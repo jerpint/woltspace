@@ -29,10 +29,13 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import time
+import urllib.parse
 import zlib
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -41,6 +44,10 @@ from .backup import AGE_RECIPIENT_ENV, _encryption, sealed_file, secret_rule
 from .backup import SESSION_ARCHIVE as ARCHIVE
 
 FORMAT = "v1"
+_SQLITE_COMPANIONS = ("-wal", "-shm", "-journal")
+_SQLITE_MAX_BYTES = 256 * 1024 * 1024
+_SQLITE_BACKUP_TIMEOUT = 30.0
+_ANTIGRAVITY_SECTIONS = ("brain", "conversations", "annotations")
 
 
 def _sessions(wolts_dir: Path) -> dict:
@@ -92,6 +99,267 @@ def _read(path: Path) -> tuple[bytes, os.stat_result]:
         return handle.read(), info
 
 
+def _no_symlinks_under(path: Path, base: Path, *, include_leaf: bool = True) -> bool:
+    """True when every path component below `base` down to `path` (or its parent)
+    exists without traversing a symlink. Uses lstat on each component."""
+    try:
+        rel = path.relative_to(base)
+    except ValueError:
+        return False
+    parts = rel.parts if include_leaf else rel.parent.parts
+    cur = base
+    for part in parts:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return False
+    return True
+
+
+def _is_sqlite_sidecar(name: str) -> bool:
+    return any(name.endswith(f".db{suffix}") for suffix in _SQLITE_COMPANIONS)
+
+
+def _antigravity_section(rel: str) -> tuple[str, tuple[str, ...]] | None:
+    """When `rel` is under `.gemini/antigravity-cli/<section>/...` (root or home),
+    return `(section, tail_parts)` where `tail_parts` are the parts below `<section>`."""
+    parts = PurePosixPath(rel).parts
+    for i in range(2, len(parts)):
+        if parts[i - 2:i] == (".gemini", "antigravity-cli") and parts[i] in _ANTIGRAVITY_SECTIONS:
+            return parts[i], parts[i + 1:]
+    return None
+
+
+def _is_antigravity_rel(rel: str) -> bool:
+    return _antigravity_section(rel) is not None
+
+
+def _is_antigravity_db_rel(rel: str) -> bool:
+    found = _antigravity_section(rel)
+    if found is None:
+        return False
+    section, tail = found
+    return section == "conversations" and len(tail) == 1 and tail[0].endswith(".db")
+
+
+def _sqlite_companions_present(path: Path) -> list[Path]:
+    """Any existing `-wal`, `-shm`, or `-journal` companion beside `path` (lstat)."""
+    found = []
+    for suffix in _SQLITE_COMPANIONS:
+        companion = Path(f"{path}{suffix}")
+        try:
+            os.lstat(companion)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            found.append(companion)
+            continue
+        found.append(companion)
+    return found
+
+
+def _validate_sqlite_companions(path: Path) -> tuple[int, int]:
+    """Verify every existing SQLite companion beside `path` is a regular file
+    (never a symlink). Returns `(wal_size, wal_mtime_ns)`."""
+    wal_size, wal_mtime_ns = 0, 0
+    for suffix in _SQLITE_COMPANIONS:
+        companion = Path(f"{path}{suffix}")
+        try:
+            st = os.lstat(companion)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise OSError(f"SQLite companion {companion.name} is not a regular file; refused")
+        if suffix == "-wal":
+            wal_size = st.st_size
+            wal_mtime_ns = st.st_mtime_ns
+    return wal_size, wal_mtime_ns
+
+
+def _sqlite_ro_uri(path: Path) -> str:
+    return f"file:{urllib.parse.quote(str(path), safe='/')}?mode=ro"
+
+
+def _snapshot_sqlite(
+    path: Path,
+    base: Path,
+    *,
+    max_bytes: int = _SQLITE_MAX_BYTES,
+    timeout: float = _SQLITE_BACKUP_TIMEOUT,
+) -> tuple[bytes, int]:
+    """Snapshot a live or quiescent SQLite DB into an in-memory DB and serialize it.
+
+    Opens the source with `mode=ro` (never `wal_checkpoint`, never `immutable=1`;
+    note SQLite may still map `-shm` on a live WAL database). Because Python's
+    `sqlite3.connect` opens by pathname rather than an `O_NOFOLLOW` descriptor,
+    this validates parents, leaf, and sidecars before opening and verifies
+    `(st_dev, st_ino)` after open and after backup to catch replacement races.
+    Returns `(sqlite_bytes, metadata_mtime_ns)`; callers must always hash bytes.
+    """
+    if not hasattr(sqlite3.Connection, "serialize"):
+        raise OSError("sqlite3.Connection.serialize is unavailable in this Python build")
+    if not _no_symlinks_under(path, base, include_leaf=True):
+        raise OSError("reached through a link; not followed")
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise OSError("not a regular file")
+    wal_size, wal_mtime_ns = _validate_sqlite_companions(path)
+    if st.st_size > max_bytes or st.st_size + wal_size > max_bytes:
+        raise OSError(f"SQLite database exceeds size cap ({max_bytes} bytes)")
+
+    deadline = time.monotonic() + timeout
+    step_timeout = min(5.0, max(0.05, timeout))
+
+    def _same_file() -> None:
+        if not _no_symlinks_under(path, base, include_leaf=True):
+            raise OSError("path changed to a link during SQLite snapshot; refused")
+        now = os.lstat(path)
+        if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+            raise OSError("SQLite database changed identity during snapshot; refused")
+        _validate_sqlite_companions(path)
+
+    with closing(sqlite3.connect(_sqlite_ro_uri(path), uri=True, timeout=step_timeout)) as src:
+        _same_file()
+        with closing(sqlite3.connect(":memory:")) as dest:
+            def _progress(_status: int, _remaining: int, _total: int) -> None:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("SQLite backup exceeded deadline")
+
+            src.backup(dest, pages=256, sleep=0.05, progress=_progress)
+            _same_file()
+            data = dest.serialize()
+
+    if len(data) > max_bytes:
+        raise OSError(f"SQLite snapshot exceeds size cap ({max_bytes} bytes)")
+    _, post_wal_mtime_ns = _validate_sqlite_companions(path)
+    mtime_ns = max(st.st_mtime_ns, wal_mtime_ns, post_wal_mtime_ns)
+    return data, mtime_ns
+
+
+def _parse_local_file_uri(uri: str, wolts_dir: Path) -> str | None:
+    """Validate a local `file://` URI and return its decoded absolute path only
+    when it is strictly contained inside `wolts_dir` with no symlink traversal."""
+    if not isinstance(uri, str) or not uri:
+        return None
+    parsed = urllib.parse.urlparse(uri)
+    if parsed.scheme.lower() != "file":
+        return None
+    if parsed.netloc.lower() not in ("", "localhost"):
+        return None
+    if parsed.query or parsed.fragment:
+        return None
+    decoded = urllib.parse.unquote(parsed.path)
+    if not decoded or "\x00" in decoded or not os.path.isabs(decoded):
+        return None
+    if not _in_lodge(decoded, wolts_dir):
+        return None
+    # Reject symlinks at or below wolts_dir (handling OS-level parent links like /var -> /private/var).
+    wolts_real = os.path.realpath(wolts_dir)
+    cur = Path(os.path.normpath(decoded))
+    while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+        else:
+            if stat.S_ISLNK(st.st_mode):
+                return None
+        if os.path.realpath(cur) == wolts_real:
+            return os.path.realpath(decoded)
+        parent = cur.parent
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _antigravity_lodge_db_ids(wolts_dir: Path) -> set[str]:
+    """Antigravity conversation UUIDs registered in `<wolts_dir>/.space/lodge.db`."""
+    db_path = wolts_dir / ".space" / "lodge.db"
+    if not db_path.exists() and not db_path.is_symlink():
+        return set()
+    if not _no_symlinks_under(db_path, wolts_dir, include_leaf=True):
+        return set()
+    try:
+        st = os.lstat(db_path)
+        if not stat.S_ISREG(st.st_mode):
+            return set()
+        _validate_sqlite_companions(db_path)
+        with closing(sqlite3.connect(_sqlite_ro_uri(db_path), uri=True, timeout=5.0)) as conn:
+            now = os.lstat(db_path)
+            if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+                return set()
+            rows = conn.execute(
+                "SELECT harness_session_id, record FROM sessions WHERE harness = 'antigravity'"
+            ).fetchall()
+    except (OSError, sqlite3.Error):
+        return set()
+    owned: set[str] = set()
+    for col_id, raw_record in rows:
+        candidate = col_id
+        if not candidate and isinstance(raw_record, str):
+            try:
+                parsed = json.loads(raw_record)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                candidate = parsed.get("harness_session_id")
+        if isinstance(candidate, str):
+            low = candidate.strip().lower()
+            if SESSION_ID.match(low):
+                owned.add(low)
+    return owned
+
+
+def _antigravity_summary_ids(wolts_dir: Path, home: Path) -> set[str]:
+    """Antigravity conversation UUIDs in `<home>/.gemini/antigravity-cli/conversation_summaries.db`
+    whose primary workspace URI (`workspace_uris[0]`) resolves strictly inside `wolts_dir`."""
+    db_path = home / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
+    if not db_path.exists() and not db_path.is_symlink():
+        return set()
+    if not _no_symlinks_under(db_path, home, include_leaf=True):
+        return set()
+    try:
+        st = os.lstat(db_path)
+        if not stat.S_ISREG(st.st_mode):
+            return set()
+        _validate_sqlite_companions(db_path)
+        with closing(sqlite3.connect(_sqlite_ro_uri(db_path), uri=True, timeout=5.0)) as conn:
+            now = os.lstat(db_path)
+            if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+                return set()
+            rows = conn.execute(
+                "SELECT conversation_id, workspace_uris FROM conversation_summaries"
+            ).fetchall()
+    except (OSError, sqlite3.Error):
+        return set()
+    owned: set[str] = set()
+    for cid, raw_uris in rows:
+        if not isinstance(cid, str) or not isinstance(raw_uris, str):
+            continue
+        low = cid.strip().lower()
+        if not SESSION_ID.match(low):
+            continue
+        try:
+            uris = json.loads(raw_uris)
+        except ValueError:
+            continue
+        if not isinstance(uris, list) or not uris or not isinstance(uris[0], str):
+            continue
+        if _parse_local_file_uri(uris[0], wolts_dir) is not None:
+            owned.add(low)
+    return owned
+
+
+def _antigravity_owned_ids(wolts_dir: Path, home: Path) -> set[str]:
+    """Conversation UUIDs proved to belong to this lodge (read once per refresh)."""
+    return _antigravity_lodge_db_ids(wolts_dir) | _antigravity_summary_ids(wolts_dir, home)
+
+
 def _inner_cwd(data: bytes) -> str | None:
     for line in data.split(b"\n", 50)[:50]:
         try:
@@ -118,13 +386,24 @@ def _sources(wolts_dir: Path, table: dict, home: Path | None, report: Report):
             for owner in owners:
                 for prefix in entry.get("session_files", ()):
                     top = owner / prefix
-                    if top.exists() and os.path.realpath(top) != os.path.join(
-                            os.path.realpath(base), top.relative_to(base)):
+                    if (top.exists() or top.is_symlink()) and not _no_symlinks_under(top, base, include_leaf=True):
                         report.skipped.append(f"{origin}:{top.relative_to(base).as_posix()}: reached through a link; not followed")
                         continue
+                    is_ag_conv = prefix == ".gemini/antigravity-cli/conversations"
                     for dirpath, dirnames, filenames in os.walk(top):
                         dirnames.sort()
+                        kept_dirs = []
+                        for dirname in dirnames:
+                            subdir = Path(dirpath) / dirname
+                            if subdir.is_symlink():
+                                rel_dir = subdir.relative_to(base).as_posix()
+                                yield origin, rel_dir, subdir
+                                continue
+                            kept_dirs.append(dirname)
+                        dirnames[:] = kept_dirs
                         for filename in sorted(filenames):
+                            if is_ag_conv and _is_sqlite_sidecar(filename):
+                                continue
                             path = Path(dirpath) / filename
                             yield origin, path.relative_to(base).as_posix(), path
 
@@ -178,7 +457,7 @@ def _parts(folder: Path, *, strict: bool = False) -> list[dict]:
     return sorted(metas, key=lambda m: (m.get("captured_at", ""), m["name"]))
 
 
-def _capture(folder: Path, origin: str, rel: str, data: bytes, info: os.stat_result) -> str | None:
+def _capture(folder: Path, origin: str, rel: str, data: bytes, mtime_ns: int) -> str | None:
     jsonl = rel.endswith(".jsonl")
     body = data[: data.rfind(b"\n") + 1] if jsonl else data  # a half-written line waits
     if not body:
@@ -191,7 +470,7 @@ def _capture(folder: Path, origin: str, rel: str, data: bytes, info: os.stat_res
     if jsonl and last and last["total_length"] < len(body) and _sha(body[: last["total_length"]]) == last["total_sha256"]:
         start, continues = last["total_length"], last["total_sha256"]
     part = body[start:]
-    mtime = datetime.fromtimestamp(info.st_mtime, UTC).strftime("%Y%m%dT%H%M%SZ")
+    mtime = datetime.fromtimestamp(mtime_ns / 1e9, UTC).strftime("%Y%m%dT%H%M%SZ")
     name = f"{mtime}-{total}"  # the whole content so far: two equal appends never share a name
     if any(meta["name"] == name for meta in parts):
         return None  # already kept, whole; a damaged copy of it is written again below
@@ -200,7 +479,7 @@ def _capture(folder: Path, origin: str, rel: str, data: bytes, info: os.stat_res
     _write(folder / f"{name}.json", json.dumps({  # written last: a part without it does not count
         "format": FORMAT, "origin": origin, "path": rel, "content": "jsonl" if jsonl else "file",
         "captured_at": datetime.now(UTC).isoformat(timespec="microseconds"),
-        "source_mtime_ns": info.st_mtime_ns, "sha256": _sha(part), "length": len(part),
+        "source_mtime_ns": mtime_ns, "sha256": _sha(part), "length": len(part),
         "offset": start, "continues": continues,
         "total_sha256": total, "total_length": len(body),
     }, indent=1).encode())
@@ -210,34 +489,73 @@ def _capture(folder: Path, origin: str, rel: str, data: bytes, info: os.stat_res
 def refresh(wolts_dir: Path, table: dict, *, home: Path | None = None) -> Report:
     """Store every session file's new part; home: the owner's, on a native lodge."""
     wolts_dir = Path(wolts_dir).resolve()
+    home_resolved = Path(home).resolve() if home is not None else None
     archive, report = wolts_dir / ARCHIVE, Report()
     (archive / FORMAT).mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(archive, 0o700)
     with os.fdopen(os.open(archive / ".lock", os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:  # one refresh at a time
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         owners: dict = {}  # an owning session file's working folder, read once per run
-        for origin, rel, path in _sources(wolts_dir, table, home, report):
+        ag_owned: set[str] | None = None  # Antigravity UUIDs proved lodge-owned, loaded once
+        for origin, rel, path in _sources(wolts_dir, table, home_resolved, report):
             key = f"{origin}:{rel}"
+            base = wolts_dir if origin == "root" else home_resolved
+            if _is_antigravity_rel(rel):
+                # Prove ownership BEFORE reading any native Antigravity payload.
+                if origin == "home":
+                    if ag_owned is None and home_resolved is not None:
+                        ag_owned = _antigravity_owned_ids(wolts_dir, home_resolved)
+                    section, tail = _antigravity_section(rel)  # type: ignore[misc]
+                    sid = session_id(rel)
+                    if sid is None and section == "brain" and len(tail) == 1 and SESSION_ID.match(tail[0].lower()):
+                        sid = tail[0].lower()  # symlinked brain/<uuid> folder itself
+                    if sid is None or not ag_owned or sid not in ag_owned:
+                        continue  # unowned or non-conversation file: pass over silently
+                if path.is_symlink():
+                    report.skipped.append(f"{key}: reached through a link; not followed")
+                    continue
+                if secret_rule(rel):
+                    report.skipped.append(f"{key}: looks like a credential; not taken")
+                    continue
+                try:
+                    if _is_antigravity_db_rel(rel):
+                        data, mtime_ns = _snapshot_sqlite(path, base)  # type: ignore[arg-type]
+                    else:
+                        if base is None or not _no_symlinks_under(path, base, include_leaf=True):
+                            raise OSError("reached through a link; not followed")
+                        data, info = _read(path)
+                        mtime_ns = info.st_mtime_ns
+                except (OSError, sqlite3.Error, TimeoutError) as exc:
+                    report.skipped.append(f"{key}: {getattr(exc, 'strerror', None) or exc}")
+                    continue
+                folder = archive / FORMAT / _sha(key.encode())
+                if name := _capture(folder, origin, rel, data, mtime_ns):
+                    report.stored.append(f"{key} -> {name}")
+                continue
+            if path.is_symlink() and path.is_dir():
+                if origin == "root" or (home_resolved is not None and _in_lodge(_owner_cwd(path, home_resolved, owners), wolts_dir)):
+                    report.skipped.append(f"{key}: reached through a link; not followed")
+                continue
             if origin == "root" and secret_rule(rel):
                 report.skipped.append(f"{key}: looks like a credential; not taken")
                 continue
             try:
                 data, info = _read(path)
             except OSError as exc:  # natively reported only once its session shows it is the lodge's
-                if origin == "root" or (home is not None and _in_lodge(_owner_cwd(path, home, owners), wolts_dir)):
+                if origin == "root" or (home_resolved is not None and _in_lodge(_owner_cwd(path, home_resolved, owners), wolts_dir)):
                     report.skipped.append(f"{key}: {exc.strerror or exc}")
                 continue
             if origin == "home":  # natively only what is shown to be the lodge's, and silently otherwise
                 cwd = _inner_cwd(data)
-                if cwd is None and home is not None:  # a tool result, say: its session decides
-                    cwd = _owner_cwd(path, home, owners)
+                if cwd is None and home_resolved is not None:  # a tool result, say: its session decides
+                    cwd = _owner_cwd(path, home_resolved, owners)
                 if not _in_lodge(cwd, wolts_dir):
                     continue  # memory notes, a relative folder, the owner's own session
                 if secret_rule(rel):
                     report.skipped.append(f"{key}: looks like a credential; not taken")
                     continue
             folder = archive / FORMAT / _sha(key.encode())
-            if name := _capture(folder, origin, rel, data, info):
+            if name := _capture(folder, origin, rel, data, info.st_mtime_ns):
                 report.stored.append(f"{key} -> {name}")
     return report
 
@@ -430,8 +748,10 @@ def session_id(path: str) -> str | None:
     """The session a file belongs to, read from one fixed place per engine and
     never from any other folder on its path: claude's <projects>/<proj>/<id>.jsonl
     (the stem) or <projects>/<proj>/<id>/... (the folder right below <proj>);
-    codex's rollout-<time>-<id>.jsonl and pi's <time>_<id>.jsonl (the trailing
-    UUID). None when that place holds no UUID: such a file is never selected."""
+    codex's rollout-<time>-<id>.jsonl; pi's <time>_<id>.jsonl; and antigravity's
+    .gemini/antigravity-cli/brain/<id>/..., conversations/<id>.db, or
+    annotations/<id>.pbtxt. None when that place holds no UUID: such a file is
+    never selected."""
     parts = PurePosixPath(path).parts
     stem = parts[-1].split(".", 1)[0] if parts else ""
     for i in range(1, len(parts) - 1):  # the prefix may hold the file itself (flat codex, native)
@@ -444,7 +764,31 @@ def session_id(path: str) -> str | None:
             return found.group(1) if (found := _ROLLOUT.match(stem)) else None
         if parts[i] == "sessions" and parts[i - 2:i] == (".pi", "agent"):
             return found.group(1) if (found := _PI.search(stem)) else None
+        if i >= 2 and parts[i] == "brain" and parts[i - 2:i] == (".gemini", "antigravity-cli"):
+            if len(parts) < i + 3:  # must name a file under brain/<id>/...
+                return None
+            here = parts[i + 1]
+            return here if SESSION_ID.match(here) else None
+        if i >= 2 and parts[i] == "conversations" and parts[i - 2:i] == (".gemini", "antigravity-cli"):
+            if len(parts) != i + 2 or not parts[-1].endswith(".db"):
+                return None
+            here = parts[-1][:-3]
+            return here if SESSION_ID.match(here) else None
+        if i >= 2 and parts[i] == "annotations" and parts[i - 2:i] == (".gemini", "antigravity-cli"):
+            if len(parts) != i + 2 or not parts[-1].endswith(".pbtxt"):
+                return None
+            here = parts[-1][:-6]
+            return here if SESSION_ID.match(here) else None
     return None
+
+
+def active_sqlite_engine_files(plan: DeletePlan) -> list[Path]:
+    """Any `.db` engine file in `plan` whose SQLite `-wal`, `-shm`, or `-journal`
+    companion is currently present on disk (quiescence not established)."""
+    return [
+        path for path in plan.engine_files
+        if path.name.endswith(".db") and _sqlite_companions_present(path)
+    ]
 
 
 def plan_delete(wolts_dir: Path, *, session: str = "", before: datetime | None = None,
@@ -478,10 +822,21 @@ def plan_delete(wolts_dir: Path, *, session: str = "", before: datetime | None =
 def delete(wolts_dir: Path, plan: DeletePlan) -> Path:
     """Remove the engine files and archive parts now, under the archive's lock
     so a refresh cannot store them again meanwhile; write the bucket keys for
-    the owner's own delete there. Returns the key list's path."""
+    the owner's own delete there. Returns the key list's path.
+
+    Refuses to unlink any SQLite `.db` engine file whose `-wal`/`-shm`/`-journal`
+    companion is present (quiescence not established) and never removes sidecars
+    or recursively removes engine directories.
+    """
     archive = Path(wolts_dir) / ARCHIVE
     with os.fdopen(os.open(archive / ".lock", os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if active := active_sqlite_engine_files(plan):
+            raise RuntimeError(
+                "refused: SQLite database has active WAL/SHM/journal sidecar(s): "
+                + ", ".join(str(p) for p in active)
+                + "; stop any process using it first"
+            )
         for path in plan.engine_files + plan.parts:
             path.unlink(missing_ok=True)
         for folder in {path.parent for path in plan.parts}:

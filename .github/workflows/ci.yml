@@ -98,6 +98,7 @@ jobs:
           test/test_wolf_runs.py
           test/test_backup.py
           test/test_session_archive.py
+          test/test_antigravity_session_archive.py
           test/test_session_upload.py
           test/test_session_delete.py
           test/test_review_archive_regressions.py

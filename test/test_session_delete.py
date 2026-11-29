@@ -93,6 +93,15 @@ CL, CX, PI = "wolt-a/.claude/projects/-w", "wolt-a/.codex/sessions/2026/01/01", 
     (f".claude/projects/{GONE}.jsonl", None),  # no <proj>: not a claude session file
     (f".pi/agent/sessions/--w--/1700000000_{GONE}.jsonl", GONE),
     (f".pi/agent/sessions/1700000000_{GONE}.jsonl", GONE),
+    (f".gemini/antigravity-cli/brain/{GONE}/.system_generated/logs/transcript.jsonl", GONE),
+    (f"wolt-a/.gemini/antigravity-cli/brain/{GONE}/scratch/note.md", GONE),
+    (f".gemini/antigravity-cli/conversations/{GONE}.db", GONE),
+    (f"wolt-a/.gemini/antigravity-cli/conversations/{GONE}.db", GONE),
+    (f".gemini/antigravity-cli/annotations/{GONE}.pbtxt", GONE),
+    (f".gemini/antigravity-cli/conversations/{GONE}.db-wal", None),
+    (".gemini/antigravity-cli/conversation_summaries.db", None),
+    (f".gemini/antigravity-cli/brain/{GONE}", None),
+    (f"{GONE}/.gemini/antigravity-cli/brain/not-a-uuid/note.md", None),
 ])
 def test_a_session_id_comes_from_one_fixed_place_per_engine(path, sid):
     assert sa.session_id(path) == sid

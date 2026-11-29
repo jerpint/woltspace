@@ -92,7 +92,11 @@ To implement `discover_session_id`: find where the agent writes new session/roll
   fall back to Ask rather than silently escalating); Bypass passes
   `--dangerously-skip-permissions` with `accept-edits` and `always-proceed`
   settings, while explicit CLI `deny` rules in the owner's config still apply.
-  The CLI keeps conversation history in the owner's home.
+  The CLI keeps conversation history in the owner's home (`~/.gemini/antigravity-cli/`).
+  When `"sessions": {"archive": true}` is enabled, `woltspace backup sessions`
+  archives lodge-owned conversations (`brain/<uuid>/**`, WAL-safe snapshots of
+  `conversations/<uuid>.db`, and `annotations/<uuid>.pbtxt`) without copying
+  shared CLI state (`conversation_summaries.db`, `settings.json`, `history.jsonl`).
   A status-line callback scoped to each launch records its first conversation UUID
   after initialization. Resume uses that UUID. The launch needs a captured UUID
   before it can be resumed after exit.
