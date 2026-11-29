@@ -382,6 +382,8 @@ def test_create_wolt_refuses_a_level_its_engine_does_not_offer_before_scaffoldin
 @pytest.mark.parametrize("level,engine,isolation,want", [
     ("auto", "claude", "host", "auto"),
     ("bypass", "claude", "host", "prompt"),
+    ("auto", "antigravity", "host", "auto"),
+    ("bypass", "antigravity", "host", "prompt"),
     ("auto", "pi", "host", "prompt"),
     ("auto", "codex", "external", "bypass"),
     ({"private": "sentinel"}, "claude", "host", "prompt"),
@@ -457,9 +459,16 @@ def test_antigravity_launch_and_exact_resume(tmp_path, monkeypatch, fake_runtime
     (home / "wolt" / "wolt.json").write_text(json.dumps({
         "name": "maple", "type": "otter", "harness": "antigravity",
     }))
-    # An existing grant for another engine must not make the default Bypass.
-    target = SessionTarget.resolve("maple", repo, wolts_dir=wolts)
-    AutoGrantStore(wolts).grant(target)
+    # Hostile standalone CLI settings must not leak into or be modified by launches.
+    host_settings = tmp_path / ".gemini" / "antigravity-cli" / "settings.json"
+    host_settings.parent.mkdir(parents=True)
+    hostile_json = json.dumps({
+        "agentMode": "plan",
+        "toolPermission": "always-proceed",
+        "artifactReviewPolicy": "asks-for-review",
+        "enableTerminalSandbox": False,
+    })
+    host_settings.write_text(hostile_json)
 
     root = Path(__file__).resolve().parents[1]
     bin_dir = tmp_path / "bin"
@@ -504,6 +513,13 @@ print(json.dumps(args))
     monkeypatch.setenv("WOLTSPACE_ISOLATION", "host")
     monkeypatch.setattr(sessions, "RUN_SESSION_SCRIPT", root / "container/bin/run-session.sh")
 
+    # Without an exact-target grant, Auto and Bypass are refused (403).
+    for blocked in ("auto", "bypass"):
+        denied = asyncio.run(_request("POST", "/sessions/new/lodge", json={
+            "wolt": "maple", "workdir": str(repo), "execution_policy": blocked,
+        }))
+        assert denied.status_code == 403, denied.text
+
     request = {"wolt": "maple", "workdir": str(repo), "prompt": "Keep this '$literal'\nand this line."}
     names = []
     for _ in range(2):
@@ -516,7 +532,8 @@ print(json.dumps(args))
         wrapper, name, *arguments = shlex.split(command)
         assert wrapper == str(sessions.RUN_SESSION_SCRIPT)
         mode = "resume" if arguments and arguments[0] == "--resume" else "spawn"
-        prompt = arguments[-1]
+        rest = arguments[1:] if mode == "resume" else arguments
+        prompt = rest[-1] if rest else ""
         engine = sessions.prepare_session_command(name, mode, prompt)
         result = subprocess.run(
             shlex.split(engine),
@@ -532,6 +549,8 @@ print(json.dumps(args))
     for name, args in zip(names, launches, strict=True):
         assert args[:2] == ["--add-dir", str(home)]
         assert "--conversation" not in args
+        assert "--mode" not in args
+        assert "--dangerously-skip-permissions" not in args
         assert args[args.index("--model") + 1] == "gemini-4-hydrogen-high"
         settings = json.loads(args[args.index("--settings") + 1])
         assert (settings["agentMode"], settings["toolPermission"]) == ("", "request-review")
@@ -546,6 +565,59 @@ print(json.dumps(args))
             assert sessions.deliver_boot_prompt(name)
         assert request["prompt"] in fake_runtime.last_paste[1]
 
+    # Granting exact-target host consent unlocks Auto and Bypass on spawn and resume.
+    target = SessionTarget.resolve("maple", repo, wolts_dir=wolts)
+    AutoGrantStore(wolts).grant(target)
+    for policy_mode, expected_flag, expected_settings in (
+        (
+            "auto",
+            ("--mode", "auto"),
+            {"agentMode": "auto", "toolPermission": "request-review", "enableTerminalSandbox": True},
+        ),
+        (
+            "bypass",
+            ("--dangerously-skip-permissions",),
+            {
+                "agentMode": "accept-edits",
+                "toolPermission": "always-proceed",
+                "artifactReviewPolicy": "always-proceed",
+                "enableTerminalSandbox": False,
+            },
+        ),
+    ):
+        resp = asyncio.run(_request("POST", "/sessions/new/lodge", json={
+            "wolt": "maple", "workdir": str(repo),
+            "execution_policy": policy_mode, "prompt": f"run {policy_mode}",
+        }))
+        assert resp.status_code == 200, resp.text
+        sname = resp.json()["name"]
+        assert resp.json()["execution_policy"]["mode"] == policy_mode
+        spawn_args = run_launch(fake_runtime.last_spawn[2])
+        spawn_settings = json.loads(spawn_args[spawn_args.index("--settings") + 1])
+        for key, value in expected_settings.items():
+            assert spawn_settings[key] == value
+        assert "statusLine" in spawn_settings
+        if expected_flag == ("--mode", "auto"):
+            assert spawn_args[spawn_args.index("--mode") + 1] == "auto"
+            assert "--dangerously-skip-permissions" not in spawn_args
+        else:
+            assert "--dangerously-skip-permissions" in spawn_args
+            assert "--mode" not in spawn_args
+
+        monkeypatch.setattr(sessions, "_tmux_alive", lambda *args: False)
+        resumed = asyncio.run(_request("POST", f"/sessions/{sname}/resume", json={"prompt": "continue"}))
+        assert resumed.status_code == 200, resumed.text
+        resume_args = run_launch(fake_runtime.last_spawn[2])
+        resume_settings = json.loads(resume_args[resume_args.index("--settings") + 1])
+        assert resume_args[resume_args.index("--conversation") + 1] == str(uuid5(NAMESPACE_URL, sname))
+        assert "statusLine" not in resume_settings
+        for key, value in expected_settings.items():
+            assert resume_settings[key] == value
+        if expected_flag == ("--mode", "auto"):
+            assert resume_args[resume_args.index("--mode") + 1] == "auto"
+        else:
+            assert "--dangerously-skip-permissions" in resume_args
+
     # A dead/finished TUI relaunches the same harness even if the wolt switches.
     (home / "wolt" / "wolt.json").write_text('{"name":"maple","harness":"claude"}')
     monkeypatch.setattr(sessions, "_tmux_alive", lambda *args: False)
@@ -555,7 +627,11 @@ print(json.dumps(args))
     assert args[args.index("--conversation") + 1] == str(uuid5(NAMESPACE_URL, names[0]))
     assert registry.get(names[0], check_alive=False)["pending_boot_prompt"] == "follow up"
     assert "-i" not in args and "--continue" not in args
-    assert "statusLine" not in json.loads(args[args.index("--settings") + 1])
+    resume_ask_settings = json.loads(args[args.index("--settings") + 1])
+    assert "statusLine" not in resume_ask_settings
+    assert (resume_ask_settings["agentMode"], resume_ask_settings["toolPermission"]) == ("", "request-review")
+    # Owner's standalone CLI settings file is never modified.
+    assert host_settings.read_text() == hostile_json
 
 
 def test_antigravity_callback_ignores_an_id_for_a_different_cwd_or_engine(tmp_path, monkeypatch):
