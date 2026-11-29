@@ -30,9 +30,24 @@ test('the level picker offers only what the wolt engine offers here, and sends t
   assert.deepEqual(spawnLevels(caps, { harness: 'opencode' }).map(([mode]) => mode), ['', 'prompt', 'bypass']);
   assert.match(spawnLevels(caps, { harness: 'opencode' })[1][1], /^Ask \(engine settings\): /);
   assert.deepEqual(spawnLevels(caps, { harness: 'claude' }).map(([mode]) => mode), ['', 'prompt', 'auto', 'bypass']);
-  const container = { levels: { codex: { bypass: 'Bypass' } }, default_harness: 'codex' };
+  const container = { levels: { codex: { bypass: 'Bypass' }, antigravity: {} }, default_harness: 'codex' };
   assert.deepEqual(spawnLevels(container, { harness: container.default_harness }).map(([mode]) => mode),
     ['', 'bypass']);  // a new wolt: the default engine's levels
+  assert.deepEqual(spawnLevels(container, { harness: 'antigravity' }).map(([mode]) => mode), ['']);
+  const nativeAntigravity = {
+    levels: {
+      antigravity: {
+        prompt: 'Ask',
+        auto: 'Auto (sandbox; Ask if unavailable)',
+        bypass: 'Bypass (except deny rules)',
+      },
+    },
+  };
+  const agyLevels = spawnLevels(nativeAntigravity, { harness: 'antigravity' });
+  assert.deepEqual(agyLevels.map(([mode]) => mode), ['', 'prompt', 'auto', 'bypass']);
+  assert.match(agyLevels[1][1], /^Ask: /);
+  assert.match(agyLevels[2][1], /^Auto \(sandbox; Ask if unavailable\): /);
+  assert.match(agyLevels[3][1], /^Bypass \(except deny rules\): /);
   assert.equal(spawnTarget(caps, { home: '/w' }, '/x', 'bypass').executionPolicy, 'bypass');
   assert.equal(spawnTarget(caps, { home: '/w' }, '/x', '').executionPolicy, undefined);
 });

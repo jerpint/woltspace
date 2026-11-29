@@ -1619,12 +1619,21 @@ def _policy(mode, isolation):
     ("opencode", "bypass", "host", "--auto"),
     ("hermes", "prompt", "host", ""),
     ("hermes", "bypass", "host", "--yolo"),
+    ("antigravity", "prompt", "host", ""),  # applied via --settings
+    ("antigravity", "auto", "host", "--mode auto"),
+    ("antigravity", "bypass", "host", "--dangerously-skip-permissions"),
     ("codex", "prompt", "external", LevelNotOffered(
         "codex does not offer Ask on external; it offers Bypass; its sandbox cannot start in this container")),
     ("opencode", "auto", "host", LevelNotOffered("opencode does not offer Auto on host")),
     ("hermes", "auto", "host", LevelNotOffered("hermes does not offer Auto on host")),
     ("pi", "prompt", "host", LevelNotOffered(
         "pi does not offer Ask on host; it offers Bypass; grant this wolt and directory first")),
+    ("antigravity", "prompt", "external", LevelNotOffered(
+        "antigravity does not offer Ask on external; it offers nothing")),
+    ("antigravity", "auto", "external", LevelNotOffered(
+        "antigravity does not offer Auto on external; it offers nothing")),
+    ("antigravity", "bypass", "external", LevelNotOffered(
+        "antigravity does not offer Bypass on external; it offers nothing")),
 ])
 def test_each_level_launches_with_its_engine_flags_or_is_refused_never_replaced(harness, mode, isolation, flags):
     if isinstance(flags, LevelNotOffered):
@@ -1641,3 +1650,102 @@ def test_levels_list_what_each_engine_offers_on_this_isolation():
     assert harnesses.levels("host")["pi"] == {"bypass": "Bypass"}
     assert harnesses.levels("host")["codex"]["prompt"] == "Ask (sandbox escalations)"
     assert harnesses.levels("external")["codex"] == {"bypass": "Bypass"}
+    assert harnesses.levels("host")["antigravity"] == {
+        "prompt": "Ask",
+        "auto": "Auto (sandbox; Ask if unavailable)",
+        "bypass": "Bypass (except deny rules)",
+    }
+    assert harnesses.levels("external")["antigravity"] == {}
+
+
+@pytest.mark.parametrize("policy_mode, expected_flag, expected_settings", [
+    (
+        "prompt",
+        None,
+        {"agentMode": "", "toolPermission": "request-review"},
+    ),
+    (
+        "auto",
+        ("--mode", "auto"),
+        {
+            "agentMode": "auto",
+            "toolPermission": "request-review",
+            "enableTerminalSandbox": True,
+        },
+    ),
+    (
+        "bypass",
+        ("--dangerously-skip-permissions",),
+        {
+            "agentMode": "accept-edits",
+            "toolPermission": "always-proceed",
+            "artifactReviewPolicy": "always-proceed",
+            "enableTerminalSandbox": False,
+        },
+    ),
+])
+def test_antigravity_command_emits_policy_flags_and_scoped_settings_for_spawn_and_resume(
+    policy_mode, expected_flag, expected_settings,
+):
+    import shlex
+
+    policy = _policy(policy_mode, "host")
+    spawn_args = shlex.split(build_command(
+        "antigravity", "spawn",
+        session_name="gravy-test-1234", model="gemini-4-neon-high",
+        execution_policy=policy,
+    ))
+    resume_args = shlex.split(build_command(
+        "antigravity", "resume",
+        session_name="gravy-test-1234", resume_id="conv-uuid-1234",
+        model="gemini-4-neon-high", execution_policy=policy,
+    ))
+
+    for is_spawn, args in ((True, spawn_args), (False, resume_args)):
+        settings = json.loads(args[args.index("--settings") + 1])
+        for key, value in expected_settings.items():
+            assert settings[key] == value
+        assert args[args.index("--model") + 1] == "gemini-4-neon-high"
+        if expected_flag is None:
+            assert "--mode" not in args
+            assert "--dangerously-skip-permissions" not in args
+        elif expected_flag == ("--mode", "auto"):
+            assert args[args.index("--mode") + 1] == "auto"
+            assert "--dangerously-skip-permissions" not in args
+            # Auto must never escalate to always-proceed.
+            assert settings["toolPermission"] != "always-proceed"
+        else:
+            assert "--dangerously-skip-permissions" in args
+            assert "--mode" not in args
+        if is_spawn:
+            assert "statusLine" in settings
+            assert "gravy-test-1234" in settings["statusLine"]["command"]
+            assert "--conversation" not in args
+        else:
+            assert "statusLine" not in settings
+            assert args[args.index("--conversation") + 1] == "conv-uuid-1234"
+
+
+def test_antigravity_command_refuses_invalid_and_v1_external_policies():
+    import shlex
+
+    # Legacy v1 "auto" on host decodes to bypass (consistent across harnesses).
+    v1_args = shlex.split(build_command(
+        "antigravity", "spawn",
+        execution_policy={"mode": "auto", "isolation": "host", "policy_version": 1},
+    ))
+    assert "--dangerously-skip-permissions" in v1_args
+    v1_settings = json.loads(v1_args[v1_args.index("--settings") + 1])
+    assert v1_settings["toolPermission"] == "always-proceed"
+
+    # Missing policy defaults to external isolation and is refused for Antigravity.
+    with pytest.raises(LevelNotOffered, match="antigravity does not offer Bypass on external"):
+        build_command("antigravity", "spawn")
+
+    for bad_policy in (
+        {"mode": "turbo", "isolation": "host", "policy_version": 2},
+        {"mode": "auto", "isolation": "cloud", "policy_version": 2},
+        {"mode": "auto", "isolation": "host", "policy_version": 99},
+    ):
+        with pytest.raises(ValueError):
+            build_command("antigravity", "spawn", execution_policy=bad_policy)

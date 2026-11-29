@@ -84,7 +84,14 @@ To implement `discover_session_id`: find where the agent writes new session/roll
   Complete first-run setup and review any workspace trust prompt in the terminal.
   Select Antigravity in the engine picker or set `"harness": "antigravity"` in the
   wolt's manifest. Use `agy models` to check which model IDs your account offers.
-  Woltspace starts the CLI in Ask mode and the CLI honors existing permission rules.
+  Woltspace supports Ask, Auto, and Bypass on native lodges via process-scoped
+  `--settings` (never modifying `~/.gemini/antigravity-cli/settings.json`):
+  Ask pins `agentMode=""` and `toolPermission="request-review"`; Auto passes
+  `--mode auto` with the terminal sandbox enabled (and `toolPermission="request-review"`
+  so standalone `always-proceed` cannot escalate it and unsupported accounts/hosts
+  fall back to Ask rather than silently escalating); Bypass passes
+  `--dangerously-skip-permissions` with `accept-edits` and `always-proceed`
+  settings, while explicit CLI `deny` rules in the owner's config still apply.
   The CLI keeps conversation history in the owner's home.
   A status-line callback scoped to each launch records its first conversation UUID
   after initialization. Resume uses that UUID. The launch needs a captured UUID

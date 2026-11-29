@@ -224,3 +224,47 @@ def test_hermes_wrapper_quotes_odd_paths_and_never_writes_through_links(tmp_path
     # YAML single-quoted scalar: the only escape is a doubled quote.
     quoted = str(wolt_home / ".claude" / "skills").replace("'", "''")
     assert f"external_dirs: ['{quoted}']" in (hermes_home / "config.yaml").read_text()
+
+
+@pytest.mark.parametrize("extra_args", [
+    ["--settings", '{"agentMode":"","toolPermission":"request-review"}'],
+    ["--mode", "auto", "--settings", '{"agentMode":"auto","toolPermission":"request-review","enableTerminalSandbox":true}'],
+    ["--dangerously-skip-permissions", "--settings", '{"agentMode":"accept-edits","toolPermission":"always-proceed","artifactReviewPolicy":"always-proceed","enableTerminalSandbox":false}'],
+])
+def test_wagy_passes_permission_flags_and_settings_verbatim_without_touching_host_config(
+    tmp_path, extra_args
+):
+    import json
+    import sys
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    probe = fake_bin / "agy"
+    probe.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    probe.chmod(0o755)
+
+    host_home = tmp_path / "host-home"
+    settings_file = host_home / ".gemini" / "antigravity-cli" / "settings.json"
+    settings_file.parent.mkdir(parents=True)
+    hostile = '{"toolPermission":"strict","agentMode":"plan"}\n'
+    settings_file.write_text(hostile)
+
+    wolt_home = tmp_path / "wolt-home"
+    wolt_home.mkdir()
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+        "HOME": str(host_home),
+        "WOLTSPACE_ISOLATION": "host",
+        "WOLTSPACE_WOLT_HOME": str(wolt_home),
+    }
+    result = subprocess.run(
+        [str(ROOT / "container" / "bin" / "wagy"), *extra_args],
+        env=env, cwd=workdir, capture_output=True, text=True, check=True,
+    )
+    forwarded = json.loads(result.stdout)
+    assert forwarded == ["--add-dir", str(wolt_home), *extra_args]
+    assert settings_file.read_text() == hostile

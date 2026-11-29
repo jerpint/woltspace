@@ -286,6 +286,8 @@ def test_the_lodge_default_level_is_read_per_engine(tmp_path, monkeypatch):
         json.dumps({"sessions": {"default_execution_policy": "auto"}}))
     assert get_default_level("claude", "host") == "auto"
     assert get_default_level("codex", "host") == "auto"
+    assert get_default_level("antigravity", "host") == "auto"
+    assert get_default_level("antigravity", "external") is None
     assert get_default_level("codex", "external") is None  # Codex offers no Auto there
     assert get_default_level("pi", "host") is None
     (tmp_path / "woltspace.json").write_text(
@@ -425,3 +427,89 @@ def test_unsupported_default_warns_on_startup_after_validation(
         "Unsupported inherited execution policy: requested=auto",
     ]
     assert capsys.readouterr().err == "Execution policy: requested=none resolved=bypass\n"
+
+
+def test_antigravity_host_consent_lodge_default_and_revocation(
+    tmp_path, monkeypatch, fake_runtime
+):
+    import shlex
+
+    import harnesses
+    import paths
+    import sessions
+
+    wolts = tmp_path / "wolts"
+    home = wolts / "gravy"
+    (home / "wolt" / "site").mkdir(parents=True)
+    (home / "wolt" / "wolt.json").write_text(
+        json.dumps({"name": "gravy", "type": "beaver", "harness": "antigravity"})
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(sessions, "WOLTS_DIR", wolts)
+    monkeypatch.setattr(paths, "WOLTS_DIR", wolts)
+    monkeypatch.setattr(harnesses, "_engine_on_path", lambda binary: True)
+    monkeypatch.setenv("WOLTSPACE_ISOLATION", "host")
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(wolts))
+
+    def _parse(cmd):
+        args = shlex.split(cmd)
+        return args, json.loads(args[args.index("--settings") + 1])
+
+    # Without grant or lodge default: defaults to Ask; Auto and Bypass are refused.
+    ask = sessions.start_session(wolt="gravy", workdir=repo)
+    assert ask["execution_policy"]["mode"] == "prompt"
+    ask_args, ask_settings = _parse(sessions.prepare_session_command(ask["name"], "spawn"))
+    assert "--mode" not in ask_args and "--dangerously-skip-permissions" not in ask_args
+    assert (ask_settings["agentMode"], ask_settings["toolPermission"]) == ("", "request-review")
+    for blocked in ("auto", "bypass"):
+        with pytest.raises(PermissionError, match="Auto and Bypass are not approved"):
+            sessions.start_session(wolt="gravy", workdir=repo, execution_policy=blocked)
+
+    # Lodge default Auto consents to Auto without a per-wolt grant; Bypass still refused.
+    (wolts / "woltspace.json").write_text(
+        json.dumps({"sessions": {"default_execution_policy": "auto"}})
+    )
+    lodge_auto = sessions.start_session(wolt="gravy", workdir=repo)
+    assert lodge_auto["execution_policy"]["mode"] == "auto"
+    assert lodge_auto["auto_grant"] is None
+    auto_args, auto_settings = _parse(sessions.prepare_session_command(lodge_auto["name"], "spawn"))
+    assert auto_args[auto_args.index("--mode") + 1] == "auto"
+    assert auto_settings["agentMode"] == "auto"
+    assert auto_settings["toolPermission"] == "request-review"
+    assert auto_settings["enableTerminalSandbox"] is True
+    with pytest.raises(PermissionError, match="Auto and Bypass are not approved"):
+        sessions.start_session(wolt="gravy", workdir=repo, execution_policy="bypass")
+
+    # Clear lodge default; exact-target host grant enables Auto and Bypass,
+    # while explicit Ask still wins and revocation restores refusal.
+    (wolts / "woltspace.json").unlink()
+    store = AutoGrantStore(wolts)
+    target = SessionTarget.resolve("gravy", repo, wolts_dir=wolts)
+    store.grant(target)
+
+    granted_auto = sessions.start_session(wolt="gravy", workdir=repo, execution_policy="auto")
+    assert granted_auto["execution_policy"]["mode"] == "auto"
+    assert granted_auto["auto_grant"]["canonical_workdir"] == str(repo.resolve())
+
+    granted_bypass = sessions.start_session(wolt="gravy", workdir=repo, execution_policy="bypass")
+    assert granted_bypass["execution_policy"]["mode"] == "bypass"
+    bypass_args, bypass_settings = _parse(
+        sessions.prepare_session_command(granted_bypass["name"], "spawn")
+    )
+    assert "--dangerously-skip-permissions" in bypass_args
+    assert bypass_settings["agentMode"] == "accept-edits"
+    assert bypass_settings["toolPermission"] == "always-proceed"
+    assert bypass_settings["artifactReviewPolicy"] == "always-proceed"
+    assert bypass_settings["enableTerminalSandbox"] is False
+
+    explicit_ask = sessions.start_session(wolt="gravy", workdir=repo, execution_policy="prompt")
+    assert explicit_ask["execution_policy"]["mode"] == "prompt"
+    assert explicit_ask["auto_grant"] is None
+
+    assert store.revoke(target) is True
+    after_revoke = sessions.start_session(wolt="gravy", workdir=repo)
+    assert after_revoke["execution_policy"]["mode"] == "prompt"
+    for blocked in ("auto", "bypass"):
+        with pytest.raises(PermissionError, match="Auto and Bypass are not approved"):
+            sessions.start_session(wolt="gravy", workdir=repo, execution_policy=blocked)

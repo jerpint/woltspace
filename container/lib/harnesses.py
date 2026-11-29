@@ -69,10 +69,22 @@ POLICY_FLAGS = {
     "opencode": {"prompt": [], "bypass": ["--auto"]},
     "hermes": {"prompt": [], "bypass": ["--yolo"]},
     "pi": {"bypass": []},  # Pi has no tool approvals at all
-    "antigravity": {"prompt": {"host": []}},  # applied via --settings
+    # Antigravity is host-only (native_only=True); each policy also passes
+    # process-scoped --settings in _antigravity_command to override standalone
+    # CLI defaults without modifying ~/.gemini/antigravity-cli/settings.json.
+    "antigravity": {
+        "prompt": {"host": []},  # applied via --settings
+        "auto": {"host": ["--mode", "auto"]},
+        "bypass": {"host": ["--dangerously-skip-permissions"]},
+    },
 }
 LEVEL_NAMES = {"prompt": "Ask", "auto": "Auto", "bypass": "Bypass"}
-LEVEL_LABELS = {("codex", "prompt"): "Ask (sandbox escalations)"}
+LEVEL_LABELS = {
+    ("codex", "prompt"): "Ask (sandbox escalations)",
+    ("antigravity", "prompt"): "Ask",
+    ("antigravity", "auto"): "Auto (sandbox; Ask if unavailable)",
+    ("antigravity", "bypass"): "Bypass (except deny rules)",
+}
 
 
 class LevelNotOffered(ValueError):
@@ -106,9 +118,12 @@ def levels(isolation: str) -> dict:
                 if isolation not in flags:
                     continue
                 flags = flags[isolation]
-            label = LEVEL_LABELS.get((harness, mode), LEVEL_NAMES[mode])
-            if mode == "prompt" and not flags:
-                label += " (engine settings)"
+            if (harness, mode) in LEVEL_LABELS:
+                label = LEVEL_LABELS[(harness, mode)]
+            else:
+                label = LEVEL_NAMES[mode]
+                if mode == "prompt" and not flags:
+                    label += " (engine settings)"
             offered[harness][mode] = label
     return offered
 
@@ -612,11 +627,36 @@ def _antigravity_command(entry: dict, mode: str, *, session_id: str = "",
     parts = [entry["wrapper"]]
     if mode == "login":
         return shlex.join(parts)  # agy opens its interactive sign-in flow
-    policy_flags("antigravity", execution_policy)
-    # Since 1.5.7, agy defaults to Auto when available. Explicitly start in
-    # default mode and request review, including when the owner uses Auto
-    # in their standalone CLI.
-    settings = {"agentMode": "", "toolPermission": "request-review"}
+    policy = ExecutionPolicy.from_record(execution_policy)
+    flags = policy_flags("antigravity", policy)
+    if policy.mode == "prompt":
+        # Since 1.5.7, agy defaults to Auto when available. Explicitly start in
+        # default mode and request review, including when the owner uses Auto,
+        # always-proceed, or strict in their standalone CLI.
+        settings = {"agentMode": "", "toolPermission": "request-review"}
+    elif policy.mode == "auto":
+        # Auto enables agy's terminal sandbox and evaluates escalations.
+        # Pin toolPermission="request-review" so standalone always-proceed
+        # cannot escalate Auto to Bypass (and strict cannot override Auto),
+        # and so any fallback when Auto is unavailable stays fail-closed in Ask.
+        settings = {
+            "agentMode": "auto",
+            "toolPermission": "request-review",
+            "enableTerminalSandbox": True,
+        }
+    elif policy.mode == "bypass":
+        # Combine --dangerously-skip-permissions with process-scoped settings so
+        # standalone defaults (plan mode, strict, artifact review, sandbox) do
+        # not stall an unattended session. Explicit CLI deny rules still apply.
+        settings = {
+            "agentMode": "accept-edits",
+            "toolPermission": "always-proceed",
+            "artifactReviewPolicy": "always-proceed",
+            "enableTerminalSandbox": False,
+        }
+    else:
+        raise ValueError(f"unknown execution policy: {policy.mode}")
+    parts += flags
     if mode == "spawn":
         if session_name:
             # A process-scoped callback carries the Woltspace session name.
