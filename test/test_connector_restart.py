@@ -208,3 +208,44 @@ def test_publishing_from_two_threads_at_once_never_fails(tmp_path):
         t.join()
     assert errors == []
     assert read_connector_report(_layout(tmp_path))["connectors"][0]["name"] == "phone"
+
+
+def test_a_scan_of_the_old_childs_log_never_lands_on_the_new_one(tmp_path, monkeypatch):
+    """The watcher is mid-scan of a 409 the old child logged when the owner restarts: the new child stays clean."""
+    import threading
+
+    layout = _layout(tmp_path)
+    clash = (sys.executable, "-c",
+             f"import sys, time; print('Conflict: terminated by other getUpdates request', flush=True); time.sleep(60)  # {MARKER}")
+    supervisor = ChannelSupervisor(layout, [_plan("phone", command=clash)], sleep=lambda _s: None)
+    supervisor.start(watch=False)
+    reading, go = threading.Event(), threading.Event()
+    real = channel_supervisor.find_token_clash
+
+    def slow(text):
+        if threading.current_thread().name == "watcher":
+            reading.set()
+            go.wait(10)  # the watcher has read the old log and holds before applying it
+        return real(text)
+
+    monkeypatch.setattr(channel_supervisor, "find_token_clash", slow)
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and "Conflict" not in Path(supervisor.states["phone"].log).read_text():
+            time.sleep(0.05)
+        watcher = threading.Thread(target=supervisor.poll_once, name="watcher")
+        watcher.start()
+        assert reading.wait(5)
+        supervisor.states["phone"].plan = _plan("phone")  # the fixed connector, clean
+        owner = threading.Thread(target=lambda: supervisor.restart("phone", timeout=5), name="owner")
+        owner.start()
+        time.sleep(0.3)
+        go.set()
+        watcher.join(10)
+        owner.join(10)
+        state = supervisor.states["phone"]
+        assert state.state == "running"
+        assert not state.token_clash
+        assert state.remedy_override == ""
+    finally:
+        supervisor.stop()

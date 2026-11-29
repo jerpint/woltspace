@@ -395,6 +395,7 @@ class ChannelSupervisor:
             state.crash_times = []
             state.fast_exits = 0
             state.token_clash = False
+            state.remedy_override = ""
             self._spawn(name)
         self.publish()
         return state.to_record()
@@ -559,8 +560,12 @@ class ChannelSupervisor:
         for name, state in self.states.items():
             if not state.plan.enabled or state.state in {"failed", "stopped", "disabled"}:
                 continue
-            if state.state in {"running", "degraded"} and self.scan_log(name):
-                changed = True
+            if state.state in {"running", "degraded"}:
+                # Under the launch lock: an owner restart clears a clash, and a
+                # scan of the old child's log must not land on the new child.
+                with self._launch_lock:
+                    if self.scan_log(name):
+                        changed = True
             with self._lock:
                 child = self._children.get(name)
             if child is None:
