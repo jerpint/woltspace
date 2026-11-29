@@ -84,7 +84,14 @@ To implement `discover_session_id`: find where the agent writes new session/roll
   Complete first-run setup and review any workspace trust prompt in the terminal.
   Select Antigravity in the engine picker or set `"harness": "antigravity"` in the
   wolt's manifest. Use `agy models` to check which model IDs your account offers.
-  Woltspace starts the CLI in Ask mode and the CLI honors existing permission rules.
+  Woltspace starts the CLI in Ask (Request Review) by default. To use Auto for
+  new sessions, set `sessions.default_execution_policy` to `"auto"` in the lodge's
+  `woltspace.json`. You can also choose Auto in the session picker or run
+  `woltspace session spawn <wolt> --policy auto` with an exact-target host grant
+  or with Auto configured as the lodge default. Explicit Ask overrides the lodge
+  default. Both modes use process-scoped settings and honor existing CLI permission
+  rules. If Auto is unavailable for the account or terminal sandbox, the CLI falls
+  back to Request Review. [Google CLI execution modes](https://antigravity.google/docs/cli/modes)
   The CLI keeps conversation history in the owner's home.
   A status-line callback scoped to each launch records its first conversation UUID
   after initialization. Resume uses that UUID. The launch needs a captured UUID

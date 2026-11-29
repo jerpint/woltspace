@@ -69,10 +69,17 @@ POLICY_FLAGS = {
     "opencode": {"prompt": [], "bypass": ["--auto"]},
     "hermes": {"prompt": [], "bypass": ["--yolo"]},
     "pi": {"bypass": []},  # Pi has no tool approvals at all
-    "antigravity": {"prompt": {"host": []}},  # applied via --settings
+    "antigravity": {
+        "prompt": {"host": []},  # applied via --settings
+        "auto": {"host": ["--mode=auto"]},
+    },
 }
 LEVEL_NAMES = {"prompt": "Ask", "auto": "Auto", "bypass": "Bypass"}
-LEVEL_LABELS = {("codex", "prompt"): "Ask (sandbox escalations)"}
+LEVEL_LABELS = {
+    ("codex", "prompt"): "Ask (sandbox escalations)",
+    ("antigravity", "prompt"): "Ask",
+    ("antigravity", "auto"): "Auto (Ask if unavailable)",
+}
 
 
 class LevelNotOffered(ValueError):
@@ -106,10 +113,10 @@ def levels(isolation: str) -> dict:
                 if isolation not in flags:
                     continue
                 flags = flags[isolation]
-            label = LEVEL_LABELS.get((harness, mode), LEVEL_NAMES[mode])
+            label = LEVEL_NAMES[mode]
             if mode == "prompt" and not flags:
                 label += " (engine settings)"
-            offered[harness][mode] = label
+            offered[harness][mode] = LEVEL_LABELS.get((harness, mode), label)
     return offered
 
 
@@ -612,10 +619,9 @@ def _antigravity_command(entry: dict, mode: str, *, session_id: str = "",
     parts = [entry["wrapper"]]
     if mode == "login":
         return shlex.join(parts)  # agy opens its interactive sign-in flow
-    policy_flags("antigravity", execution_policy)
-    # Since 1.5.7, agy defaults to Auto when available. Explicitly start in
-    # default mode and request review, including when the owner uses Auto
-    # in their standalone CLI.
+    parts += policy_flags("antigravity", execution_policy)
+    # Pin Request Review as the baseline for Ask and for Auto's fallback.
+    # --mode=auto overrides agentMode and enables the sandbox when supported.
     settings = {"agentMode": "", "toolPermission": "request-review"}
     if mode == "spawn":
         if session_name:
@@ -1326,7 +1332,7 @@ def get_default_harness() -> str:
 def get_default_level(
     harness: str | None, isolation: str, *, warn_unsupported: bool = False
 ) -> str | None:
-    """Use the lodge's level if offered, or Ask for an Ask-only engine."""
+    """Use the lodge's level if offered, or Ask where Bypass is unavailable."""
     offered = levels(isolation).get(resolve_harness(harness), {})
     try:
         cfg = json.loads(_woltspace_json_path().read_text())
@@ -1339,7 +1345,7 @@ def get_default_level(
         if warn_unsupported and level in LEVEL_NAMES:
             logger.warning("Unsupported inherited execution policy: requested=%s", level)
     # A pre-existing grant would otherwise make the host default to Bypass.
-    return "prompt" if offered.keys() == {"prompt"} else None
+    return "prompt" if "prompt" in offered and "bypass" not in offered else None
 
 
 def _load_lodge_settings_for_write() -> tuple[Path, dict]:

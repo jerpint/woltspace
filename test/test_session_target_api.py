@@ -381,6 +381,7 @@ def test_create_wolt_refuses_a_level_its_engine_does_not_offer_before_scaffoldin
 
 @pytest.mark.parametrize("level,engine,isolation,want", [
     ("auto", "claude", "host", "auto"),
+    ("auto", "antigravity", "host", "auto"),
     ("bypass", "claude", "host", "prompt"),
     ("auto", "pi", "host", "prompt"),
     ("auto", "codex", "external", "bypass"),
@@ -442,7 +443,9 @@ def test_antigravity_rejects_unavailable_runtime(tmp_path, monkeypatch, fake_run
     assert fake_runtime.spawns == []
 
 
-def test_antigravity_launch_and_exact_resume(tmp_path, monkeypatch, fake_runtime, agent_comes_up):
+@pytest.mark.parametrize("policy", ["prompt", "auto"])
+def test_antigravity_launch_and_exact_resume(tmp_path, monkeypatch, fake_runtime, agent_comes_up,
+                                            policy):
     import os
     import shlex
     import sys
@@ -457,9 +460,13 @@ def test_antigravity_launch_and_exact_resume(tmp_path, monkeypatch, fake_runtime
     (home / "wolt" / "wolt.json").write_text(json.dumps({
         "name": "maple", "type": "otter", "harness": "antigravity",
     }))
-    # An existing grant for another engine must not make the default Bypass.
+    # A grant for this exact target still leaves an unspecified launch in Ask.
     target = SessionTarget.resolve("maple", repo, wolts_dir=wolts)
     AutoGrantStore(wolts).grant(target)
+    settings_file = tmp_path / ".gemini" / "antigravity-cli" / "settings.json"
+    settings_file.parent.mkdir(parents=True)
+    standalone = '{"agentMode":"accept-edits","toolPermission":"always-proceed"}\n'
+    settings_file.write_text(standalone)
 
     root = Path(__file__).resolve().parents[1]
     bin_dir = tmp_path / "bin"
@@ -505,11 +512,13 @@ print(json.dumps(args))
     monkeypatch.setattr(sessions, "RUN_SESSION_SCRIPT", root / "container/bin/run-session.sh")
 
     request = {"wolt": "maple", "workdir": str(repo), "prompt": "Keep this '$literal'\nand this line."}
+    if policy == "auto":
+        request["execution_policy"] = "auto"
     names = []
     for _ in range(2):
         response = asyncio.run(_request("POST", "/sessions/new/lodge", json=request))
         assert response.status_code == 200, response.text
-        assert response.json()["execution_policy"]["mode"] == "prompt"
+        assert response.json()["execution_policy"]["mode"] == policy
         names.append(response.json()["name"])
 
     def run_launch(command):
@@ -525,6 +534,13 @@ print(json.dumps(args))
         )
         return json.loads(result.stdout)
 
+    def launch_settings(args):
+        assert ("--mode=auto" in args) == (policy == "auto")
+        assert "--dangerously-skip-permissions" not in args
+        settings = json.loads(args[args.index("--settings") + 1])
+        assert (settings["agentMode"], settings["toolPermission"]) == ("", "request-review")
+        return settings
+
     with ThreadPoolExecutor(max_workers=2) as pool:
         launches = list(pool.map(run_launch, [command for _, _, command in fake_runtime.spawns]))
 
@@ -533,8 +549,7 @@ print(json.dumps(args))
         assert args[:2] == ["--add-dir", str(home)]
         assert "--conversation" not in args
         assert args[args.index("--model") + 1] == "gemini-4-hydrogen-high"
-        settings = json.loads(args[args.index("--settings") + 1])
-        assert (settings["agentMode"], settings["toolPermission"]) == ("", "request-review")
+        assert "statusLine" in launch_settings(args)
         assert "-i" not in args
         data = registry.get(name, check_alive=False)
         assert request["prompt"] in data["pending_boot_prompt"]
@@ -546,8 +561,11 @@ print(json.dumps(args))
             assert sessions.deliver_boot_prompt(name)
         assert request["prompt"] in fake_runtime.last_paste[1]
 
-    # A dead/finished TUI relaunches the same harness even if the wolt switches.
+    # Resume replays the stored harness and policy even after the defaults change.
     (home / "wolt" / "wolt.json").write_text('{"name":"maple","harness":"claude"}')
+    (wolts / "woltspace.json").write_text(json.dumps({
+        "sessions": {"default_execution_policy": "auto" if policy == "prompt" else "prompt"},
+    }))
     monkeypatch.setattr(sessions, "_tmux_alive", lambda *args: False)
     response = asyncio.run(_request("POST", f"/sessions/{names[0]}/resume", json={"prompt": "follow up"}))
     assert response.status_code == 200, response.text
@@ -555,7 +573,62 @@ print(json.dumps(args))
     assert args[args.index("--conversation") + 1] == str(uuid5(NAMESPACE_URL, names[0]))
     assert registry.get(names[0], check_alive=False)["pending_boot_prompt"] == "follow up"
     assert "-i" not in args and "--continue" not in args
-    assert "statusLine" not in json.loads(args[args.index("--settings") + 1])
+    assert "statusLine" not in launch_settings(args)
+    assert settings_file.read_text() == standalone
+
+
+@pytest.mark.parametrize("lodge_default,grant_scope,requested,want", [
+    (None, None, None, "prompt"),
+    (None, "other-dir", None, "prompt"),
+    (None, "exact", None, "prompt"),
+    ("bypass", "exact", None, "prompt"),
+    ("auto", None, None, "auto"),
+    ("auto", None, "auto", "auto"),
+    ("auto", None, "prompt", "prompt"),
+    (None, "other-dir", "auto", "denied"),
+    (None, None, "auto", "denied"),
+    (None, "exact", "auto", "auto"),
+])
+def test_antigravity_spawn_uses_lodge_default_and_exact_target_consent(
+    tmp_path, monkeypatch, fake_runtime, agent_comes_up, lodge_default, grant_scope, requested, want,
+):
+    import sessions
+    from execution_policy import AutoGrantStore
+    from session_targets import SessionTarget
+
+    wolts, home, repo = _layout(tmp_path, monkeypatch)
+    (home / "wolt" / "wolt.json").write_text('{"name":"maple","harness":"antigravity"}')
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(wolts))
+    monkeypatch.setenv("WOLTSPACE_ISOLATION", "host")
+    monkeypatch.setattr(harnesses, "_engine_on_path", lambda binary: binary == "agy")
+    if lodge_default:
+        (wolts / "woltspace.json").write_text(json.dumps({
+            "sessions": {"default_execution_policy": lodge_default},
+        }))
+    if grant_scope:
+        target = SessionTarget.resolve("maple", home if grant_scope == "exact" else repo,
+                                       wolts_dir=wolts)
+        AutoGrantStore(wolts).grant(target)
+
+    if requested is None:
+        # Unattended callers ask only for the wolt, with no policy or workdir.
+        result = sessions.start_session(wolt="maple")
+    else:
+        response = asyncio.run(_request("POST", "/sessions/new/lodge", json={
+            "wolt": "maple", "execution_policy": requested,
+        }))
+        if want == "denied":
+            assert response.status_code == 403, response.text
+            assert fake_runtime.spawns == []
+            assert sessions.SessionRegistry().records() == []
+            return
+        assert response.status_code == 200, response.text
+        result = response.json()
+    assert result["execution_policy"]["mode"] == want
+    if grant_scope == "exact" and want == "auto":
+        assert result["auto_grant"]["canonical_workdir"] == str(home.resolve())
+    else:
+        assert result["auto_grant"] is None
 
 
 def test_antigravity_callback_ignores_an_id_for_a_different_cwd_or_engine(tmp_path, monkeypatch):

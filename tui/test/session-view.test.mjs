@@ -37,6 +37,15 @@ test('the level picker offers only what the wolt engine offers here, and sends t
   assert.equal(spawnTarget(caps, { home: '/w' }, '/x', '').executionPolicy, undefined);
 });
 
+test('the native Antigravity picker offers Ask and Auto', () => {
+  const caps = { levels: { antigravity: { prompt: 'Ask', auto: 'Auto (Ask if unavailable)' } } };
+  const wolt = { harness: 'antigravity', home: '/wolts/maple' };
+  const levels = spawnLevels(caps, wolt);
+  assert.deepEqual(levels.map(([mode]) => mode), ['', 'prompt', 'auto']);
+  assert.match(levels[2][1], /^Auto \(Ask if unavailable\): /);
+  assert.equal(spawnTarget(caps, wolt, '/repo', levels[2][0]).executionPolicy, 'auto');
+});
+
 test('native spawn roots the wolt in its own home, not the launch directory', () => {
   assert.deepEqual(
     spawnTarget({ supports_host_workdirs: true, default_execution_policy: 'prompt' },

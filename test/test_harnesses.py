@@ -1619,6 +1619,11 @@ def _policy(mode, isolation):
     ("opencode", "bypass", "host", "--auto"),
     ("hermes", "prompt", "host", ""),
     ("hermes", "bypass", "host", "--yolo"),
+    ("antigravity", "auto", "host", "--mode=auto"),
+    ("antigravity", "auto", "external", LevelNotOffered(
+        "antigravity does not offer Auto on external; it offers nothing")),
+    ("antigravity", "bypass", "host", LevelNotOffered(
+        "antigravity does not offer Bypass on host")),
     ("codex", "prompt", "external", LevelNotOffered(
         "codex does not offer Ask on external; it offers Bypass; its sandbox cannot start in this container")),
     ("opencode", "auto", "host", LevelNotOffered("opencode does not offer Auto on host")),
@@ -1641,3 +1646,7 @@ def test_levels_list_what_each_engine_offers_on_this_isolation():
     assert harnesses.levels("host")["pi"] == {"bypass": "Bypass"}
     assert harnesses.levels("host")["codex"]["prompt"] == "Ask (sandbox escalations)"
     assert harnesses.levels("external")["codex"] == {"bypass": "Bypass"}
+    assert harnesses.levels("host")["antigravity"] == {
+        "prompt": "Ask", "auto": "Auto (Ask if unavailable)",
+    }
+    assert harnesses.levels("external")["antigravity"] == {}
