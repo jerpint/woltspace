@@ -212,6 +212,16 @@ def publish_socket_connectors(layout: RuntimeLayout, plans) -> None:
     ])
 
 
+# The supervisor this control plane runs, so the lodge API can restart one
+# connector without restarting the lodge. None when this process runs none
+# (a reloading dev server serves the API from a child process).
+_ACTIVE: "ChannelSupervisor | None" = None
+
+
+def active_supervisor() -> "ChannelSupervisor | None":
+    return _ACTIVE
+
+
 class ChannelSupervisor:
     """Start, watch, bounded-restart, and stop connector child processes."""
 
@@ -249,6 +259,8 @@ class ChannelSupervisor:
         self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        # One owner restart at a time per supervisor, so two clicks never race.
+        self._restart_lock = threading.Lock()
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -300,6 +312,8 @@ class ChannelSupervisor:
 
     def start(self, *, watch: bool = True) -> None:
         """Spawn every enabled connector. `watch=False` leaves ticking to the caller."""
+        global _ACTIVE
+        _ACTIVE = self
         self.layout.logs_dir.mkdir(parents=True, exist_ok=True)
         if not self._already_reaped:
             orphans = self.reap_orphans()
@@ -318,6 +332,9 @@ class ChannelSupervisor:
             self._thread.start()
 
     def stop(self, *, timeout: float = 10.0) -> None:
+        global _ACTIVE
+        if _ACTIVE is self:
+            _ACTIVE = None
         self._stopping.set()
         # Snapshot and mark under one lock hold, so a _spawn racing this can
         # only ever land on the stillborn branch — never re-publish `running`.
@@ -338,6 +355,41 @@ class ChannelSupervisor:
             thread.join(timeout=timeout)
         self._thread = None
         self.publish()
+
+    def restart(self, name: str, *, timeout: float = 10.0) -> dict:
+        """Stop one connector and start it again, on the owner's word.
+
+        It runs the code and config on disk now, so a fixed connector takes
+        effect without restarting the lodge. A connector that gave up after
+        crashing gets a clean slate: its crash count and flags start over.
+        Turning a connector on or off still takes a lodge restart: that is a
+        new plan, not a new process.
+        """
+        state = self.states.get(name)
+        if state is None:
+            raise KeyError(name)
+        if not state.plan.enabled:
+            raise ValueError(f"{name} is turned off; turning it on takes a lodge restart")
+        with self._restart_lock:
+            if self._stopping.is_set():
+                raise RuntimeError("the lodge is stopping")
+            with self._lock:
+                # Out of the table first: the watcher then neither counts this
+                # exit as a crash nor starts a second copy.
+                child = self._children.pop(name, None)
+                state.state = "restarting"
+                state.error = "restarting on request"
+                state.pid = None
+            self.publish()
+            if child is not None:
+                self._terminate(child, timeout=timeout)
+                state.last_exit_code = child.poll()
+            state.crash_times = []
+            state.fast_exits = 0
+            state.token_clash = False
+            self._spawn(name)
+            self.publish()
+            return state.to_record()
 
     # -- internals ---------------------------------------------------------
 
@@ -508,11 +560,13 @@ class ChannelSupervisor:
             code = child.poll()
             if code is None:
                 continue
+            with self._lock:
+                if self._children.get(name) is not child:
+                    continue  # an owner restart took it over; not a crash
+                self._children.pop(name, None)
             changed = True
             state.last_exit_code = code
             state.pid = None
-            with self._lock:
-                self._children.pop(name, None)
             if self._stopping.is_set():
                 state.state = "stopped"
                 continue
@@ -578,6 +632,10 @@ class ChannelSupervisor:
             if self._stopping.is_set():
                 state.state = "stopped"
                 continue
+            with self._lock:
+                started = name in self._children
+            if started:
+                continue  # an owner restart already started it during the wait
             self._spawn(name)
         if changed:
             self.publish()

@@ -121,6 +121,7 @@ jobs:
           test/test_closed_loop.py::TestRegressions::test_notify_script_executable
           test/test_closed_loop.py::TestRegressions::test_den_reply_footer_consistent
           test/test_native_resilience.py
+          test/test_connector_restart.py
           test/test_native_surfaces.py
           test/test_telegram_loop.py
           test/test_telegram_media_download.py
