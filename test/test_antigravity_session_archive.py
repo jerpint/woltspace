@@ -453,3 +453,87 @@ def test_delete_refuses_active_wal_keeps_unplanned_files_and_scopes_before_per_s
     sa.delete(root, plan)
     assert not conv_db.exists() and not transcript.exists()
     assert unplanned.exists() and unplanned.read_text() == "keep me"
+
+
+def test_malformed_urlparse_uri_rejects_only_that_summary_row(tmp_path):
+    root, home = _lodge(tmp_path), tmp_path / "home"
+    _register_in_lodge_db(root, "registered", "antigravity", OWNED_REG)
+    _populate_ag_session(home, OWNED_REG, [(1, "good-reg")])
+    _populate_ag_session(home, OWNED_SUM, [(1, "good-sum")])
+    _populate_ag_session(home, MALFORMED, [(1, "bad-uri")])
+    _make_summaries_db(home, [
+        (MALFORMED, json.dumps(["file://[broken/path"])),
+        (OWNED_SUM, json.dumps([_file_uri(root / "gravy")])),
+    ])
+    report = sa.refresh(root, HARNESSES, home=home)
+    assert report.skipped == []
+    assert any(OWNED_REG in p for p in report.stored)
+    assert any(OWNED_SUM in p for p in report.stored)
+    assert not any(MALFORMED in p for p in report.stored)
+
+
+def test_before_refuses_to_delete_transcript_while_owning_db_has_live_wal(tmp_path, monkeypatch):
+    root, home = _lodge(tmp_path), tmp_path / "home"
+    _populate_ag_session(home, OWNED_SUM, [(1, "good")])
+    _make_summaries_db(home, [(OWNED_SUM, json.dumps([_file_uri(root / "gravy")]))])
+    ag = home / ".gemini/antigravity-cli"
+    db = ag / "conversations" / f"{OWNED_SUM}.db"
+    transcript = ag / "brain" / OWNED_SUM / ".system_generated/logs/transcript.jsonl"
+    os.utime(transcript, (1_600_000_000, 1_600_000_000))
+    os.utime(db, (1_800_000_000, 1_800_000_000))
+
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(root))
+    monkeypatch.setenv("WOLTSPACE_ISOLATION", "host")
+    monkeypatch.setenv("HOME", str(home))
+
+    writer = sqlite3.connect(db)
+    try:
+        writer.execute("PRAGMA journal_mode = WAL")
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        writer.execute("INSERT INTO steps(idx, body) VALUES (2, 'live')")
+        writer.commit()
+        assert Path(f"{db}-wal").exists()
+
+        # Refresh captures transcript + WAL DB; --before selects only the old transcript,
+        # NOT the newer DB, yet both CLI and sa.delete() must refuse because the owning DB is active.
+        assert cli_main(["backup", "sessions", "delete", "--before", "2025-01-01", "--yes"]) == 1
+        assert transcript.exists() and db.exists()
+
+        plan = sa.plan_delete(root, before=sa.datetime(2025, 1, 1, tzinfo=sa.UTC), home=home)
+        assert transcript in plan.engine_files and db not in plan.engine_files
+        assert sa.active_sqlite_engine_files(plan, wolts_dir=root, home=home) == [db]
+        with pytest.raises(RuntimeError, match="active WAL/SHM/journal"):
+            sa.delete(root, plan, home=home)
+        assert transcript.exists()
+    finally:
+        writer.close()
+
+    # Once quiescent, per-source --before deletes only the old transcript and keeps the newer DB.
+    assert not sa._sqlite_companions_present(db)
+    assert cli_main(["backup", "sessions", "delete", "--before", "2025-01-01", "--yes"]) == 0
+    assert not transcript.exists() and db.exists()
+
+
+def test_directory_traversal_permission_error_reported_for_owned_and_silent_for_unowned(
+    tmp_path, monkeypatch
+):
+    root, home = _lodge(tmp_path), tmp_path / "home"
+    _register_in_lodge_db(root, "registered", "antigravity", OWNED_REG)
+    _populate_ag_session(home, OWNED_REG, [(1, "owned")])
+    _populate_ag_session(home, PERSONAL, [(1, "personal")])
+
+    owned_dir = (home / ".gemini/antigravity-cli/brain" / OWNED_REG).resolve()
+    personal_dir = (home / ".gemini/antigravity-cli/brain" / PERSONAL).resolve()
+    real_scandir = os.scandir
+
+    def denied_owned(path):
+        if Path(path).resolve() in (owned_dir, personal_dir):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", denied_owned)
+    report = sa.refresh(root, HARNESSES, home=home)
+    assert len(report.skipped) == 1
+    assert OWNED_REG in report.skipped[0] and "Permission denied" in report.skipped[0]
+    assert PERSONAL not in report.skipped[0]
+

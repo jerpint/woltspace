@@ -210,6 +210,38 @@ def _snapshot_sqlite(
     if st.st_size > max_bytes or st.st_size + wal_size > max_bytes:
         raise OSError(f"SQLite database exceeds size cap ({max_bytes} bytes)")
 
+    # Quiescent WAL fast path: opening a quiescent WAL-mode DB (header bytes
+    # 18..19 == 2,2) with mode=ro makes SQLite create a fresh -shm/-wal that
+    # mode=ro cannot unlink on close. When no sidecars exist, read via
+    # O_NOFOLLOW and verify in-memory; if non-WAL or a writer appears mid-read,
+    # fall through to the live mode=ro backup path below.
+    if not _sqlite_companions_present(path) and hasattr(sqlite3.Connection, "deserialize"):
+        raw, info = _read(path)
+        if len(raw) > max_bytes:
+            raise OSError(f"SQLite database exceeds size cap ({max_bytes} bytes)")
+        if len(raw) >= 20 and raw[18:20] == b"\x02\x02" and not _sqlite_companions_present(path):
+            now = os.lstat(path)
+            if (
+                stat.S_ISREG(now.st_mode)
+                and (now.st_dev, now.st_ino) == (info.st_dev, info.st_ino)
+                and now.st_size == info.st_size
+                and now.st_mtime_ns == info.st_mtime_ns
+            ):
+                with closing(sqlite3.connect(":memory:")) as mem:
+                    mem.deserialize(raw)
+                    check = mem.execute("PRAGMA quick_check").fetchone()
+                    if not check or check[0] != "ok":
+                        raise sqlite3.DatabaseError(f"SQLite quick_check failed: {check}")
+                    data = mem.serialize()
+                if len(data) > max_bytes:
+                    raise OSError(f"SQLite snapshot exceeds size cap ({max_bytes} bytes)")
+                return data, info.st_mtime_ns
+        # Refresh stat/companion snapshot before falling through to live backup.
+        st = os.lstat(path)
+        wal_size, wal_mtime_ns = _validate_sqlite_companions(path)
+        if st.st_size > max_bytes or st.st_size + wal_size > max_bytes:
+            raise OSError(f"SQLite database exceeds size cap ({max_bytes} bytes)")
+
     deadline = time.monotonic() + timeout
     step_timeout = min(5.0, max(0.05, timeout))
 
@@ -244,7 +276,10 @@ def _parse_local_file_uri(uri: str, wolts_dir: Path) -> str | None:
     when it is strictly contained inside `wolts_dir` with no symlink traversal."""
     if not isinstance(uri, str) or not uri:
         return None
-    parsed = urllib.parse.urlparse(uri)
+    try:
+        parsed = urllib.parse.urlparse(uri)
+    except ValueError:
+        return None
     if parsed.scheme.lower() != "file":
         return None
     if parsed.netloc.lower() not in ("", "localhost"):
@@ -372,9 +407,16 @@ def _inner_cwd(data: bytes) -> str | None:
     return None
 
 
-def _sources(wolts_dir: Path, table: dict, home: Path | None, report: Report):
+def _sources(
+    wolts_dir: Path,
+    table: dict,
+    home: Path | None,
+    report: Report,
+    walk_errors: list[tuple[str, str, Path, OSError]] | None = None,
+):
     """(origin, relative path, path) of every session file: each wolt's own, and
-    with a home, the owner's (natively)."""
+    with a home, the owner's (natively). Traversal OSErrors are appended to
+    `walk_errors` when supplied so the caller can apply ownership-aware reporting."""
     bases = [("root", wolts_dir, [child for child in sorted(wolts_dir.iterdir())
                                   if child.is_dir() and not child.name.startswith(".")])]
     if home is not None:
@@ -386,11 +428,26 @@ def _sources(wolts_dir: Path, table: dict, home: Path | None, report: Report):
             for owner in owners:
                 for prefix in entry.get("session_files", ()):
                     top = owner / prefix
-                    if (top.exists() or top.is_symlink()) and not _no_symlinks_under(top, base, include_leaf=True):
+                    if not top.exists() and not top.is_symlink():
+                        continue
+                    if not _no_symlinks_under(top, base, include_leaf=True):
                         report.skipped.append(f"{origin}:{top.relative_to(base).as_posix()}: reached through a link; not followed")
                         continue
                     is_ag_conv = prefix == ".gemini/antigravity-cli/conversations"
-                    for dirpath, dirnames, filenames in os.walk(top):
+
+                    def _on_error(exc: OSError, _origin=origin, _base=base, _top=top) -> None:
+                        if walk_errors is None:
+                            return
+                        if isinstance(exc, FileNotFoundError) and exc.filename and Path(exc.filename) == _top:
+                            return
+                        err_path = Path(exc.filename) if exc.filename else _top
+                        try:
+                            rel_err = err_path.relative_to(_base).as_posix()
+                        except ValueError:
+                            rel_err = _top.relative_to(_base).as_posix()
+                        walk_errors.append((_origin, rel_err, err_path, exc))
+
+                    for dirpath, dirnames, filenames in os.walk(top, onerror=_on_error):
                         dirnames.sort()
                         kept_dirs = []
                         for dirname in dirnames:
@@ -497,19 +554,26 @@ def refresh(wolts_dir: Path, table: dict, *, home: Path | None = None) -> Report
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         owners: dict = {}  # an owning session file's working folder, read once per run
         ag_owned: set[str] | None = None  # Antigravity UUIDs proved lodge-owned, loaded once
-        for origin, rel, path in _sources(wolts_dir, table, home_resolved, report):
+        walk_errors: list[tuple[str, str, Path, OSError]] = []
+
+        def _get_ag_owned() -> set[str]:
+            nonlocal ag_owned
+            if ag_owned is None:
+                ag_owned = _antigravity_owned_ids(wolts_dir, home_resolved) if home_resolved is not None else set()
+            return ag_owned
+
+        for origin, rel, path in _sources(wolts_dir, table, home_resolved, report, walk_errors=walk_errors):
             key = f"{origin}:{rel}"
             base = wolts_dir if origin == "root" else home_resolved
             if _is_antigravity_rel(rel):
                 # Prove ownership BEFORE reading any native Antigravity payload.
                 if origin == "home":
-                    if ag_owned is None and home_resolved is not None:
-                        ag_owned = _antigravity_owned_ids(wolts_dir, home_resolved)
+                    owned_ids = _get_ag_owned()
                     section, tail = _antigravity_section(rel)  # type: ignore[misc]
                     sid = session_id(rel)
-                    if sid is None and section == "brain" and len(tail) == 1 and SESSION_ID.match(tail[0].lower()):
-                        sid = tail[0].lower()  # symlinked brain/<uuid> folder itself
-                    if sid is None or not ag_owned or sid not in ag_owned:
+                    if sid is None and section == "brain" and len(tail) == 1 and SESSION_ID.match(tail[0]):
+                        sid = tail[0]  # symlinked brain/<uuid> folder itself
+                    if sid is None or not owned_ids or sid not in owned_ids:
                         continue  # unowned or non-conversation file: pass over silently
                 if path.is_symlink():
                     report.skipped.append(f"{key}: reached through a link; not followed")
@@ -557,6 +621,30 @@ def refresh(wolts_dir: Path, table: dict, *, home: Path | None = None) -> Report
             folder = archive / FORMAT / _sha(key.encode())
             if name := _capture(folder, origin, rel, data, info.st_mtime_ns):
                 report.stored.append(f"{key} -> {name}")
+
+        # Report directory traversal errors with the same ownership rules (silent for unowned home dirs).
+        for origin, rel_err, err_path, exc in walk_errors:
+            key = f"{origin}:{rel_err}"
+            reason = exc.strerror or str(exc)
+            if origin == "root":
+                report.skipped.append(f"{key}: {reason}")
+                continue
+            if _is_antigravity_rel(rel_err):
+                owned_ids = _get_ag_owned()
+                section, tail = _antigravity_section(rel_err)  # type: ignore[misc]
+                if not tail:
+                    # Top-level brain/conversations/annotations dir itself was unreadable.
+                    if owned_ids:
+                        report.skipped.append(f"{key}: {reason}")
+                    continue
+                sid = session_id(rel_err)
+                if sid is None and section == "brain" and SESSION_ID.match(tail[0]):
+                    sid = tail[0]
+                if sid is not None and sid in owned_ids:
+                    report.skipped.append(f"{key}: {reason}")
+                continue
+            if home_resolved is not None and _in_lodge(_owner_cwd(err_path, home_resolved, owners), wolts_dir):
+                report.skipped.append(f"{key}: {reason}")
     return report
 
 
@@ -782,13 +870,54 @@ def session_id(path: str) -> str | None:
     return None
 
 
-def active_sqlite_engine_files(plan: DeletePlan) -> list[Path]:
-    """Any `.db` engine file in `plan` whose SQLite `-wal`, `-shm`, or `-journal`
-    companion is currently present on disk (quiescence not established)."""
-    return [
-        path for path in plan.engine_files
-        if path.name.endswith(".db") and _sqlite_companions_present(path)
-    ]
+def _antigravity_owning_db(path: Path) -> Path | None:
+    """For any Antigravity engine file path under `.gemini/antigravity-cli/`,
+    return the owning `conversations/<uuid>.db` path beside it, or None."""
+    parts = path.parts
+    for i in range(2, len(parts)):
+        if parts[i - 2:i] == (".gemini", "antigravity-cli") and parts[i] in _ANTIGRAVITY_SECTIONS:
+            rel_from_gemini = PurePosixPath(*parts[i - 2:]).as_posix()
+            sid = session_id(rel_from_gemini)
+            if sid is None:
+                return None
+            return Path(*parts[:i]) / "conversations" / f"{sid}.db"
+    return None
+
+
+def active_sqlite_engine_files(
+    plan: DeletePlan,
+    *,
+    wolts_dir: Path | None = None,
+    home: Path | None = None,
+) -> list[Path]:
+    """Any SQLite `.db` (either selected in `plan.engine_files` or the owning
+    Antigravity conversation DB for any selected Antigravity source/file) whose
+    `-wal`, `-shm`, or `-journal` companion is present on disk."""
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(db_path: Path | None) -> None:
+        if db_path is not None and db_path not in seen:
+            seen.add(db_path)
+            candidates.append(db_path)
+
+    for path in plan.engine_files:
+        if path.name.endswith(".db"):
+            _add(path)
+        _add(_antigravity_owning_db(path))
+
+    for source in plan.sources:
+        origin, _, rel = source.partition(":")
+        base = Path(wolts_dir) if origin == "root" and wolts_dir is not None else (
+            Path(home) if origin == "home" and home is not None else None
+        )
+        if base is None or not _is_antigravity_rel(rel):
+            continue
+        contained = _contained(origin, rel, base)
+        if contained is not None:
+            _add(_antigravity_owning_db(base / contained))
+
+    return [db for db in candidates if _sqlite_companions_present(db)]
 
 
 def plan_delete(wolts_dir: Path, *, session: str = "", before: datetime | None = None,
@@ -819,19 +948,20 @@ def plan_delete(wolts_dir: Path, *, session: str = "", before: datetime | None =
     return plan
 
 
-def delete(wolts_dir: Path, plan: DeletePlan) -> Path:
+def delete(wolts_dir: Path, plan: DeletePlan, *, home: Path | None = None) -> Path:
     """Remove the engine files and archive parts now, under the archive's lock
     so a refresh cannot store them again meanwhile; write the bucket keys for
     the owner's own delete there. Returns the key list's path.
 
-    Refuses to unlink any SQLite `.db` engine file whose `-wal`/`-shm`/`-journal`
-    companion is present (quiescence not established) and never removes sidecars
-    or recursively removes engine directories.
+    Refuses to unlink any planned files when a selected SQLite `.db` — or the
+    owning Antigravity conversation DB of any selected Antigravity source — has
+    an active `-wal`/`-shm`/`-journal` companion on disk (quiescence not
+    established), and never removes sidecars or recursively removes directories.
     """
     archive = Path(wolts_dir) / ARCHIVE
     with os.fdopen(os.open(archive / ".lock", os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        if active := active_sqlite_engine_files(plan):
+        if active := active_sqlite_engine_files(plan, wolts_dir=Path(wolts_dir), home=home):
             raise RuntimeError(
                 "refused: SQLite database has active WAL/SHM/journal sidecar(s): "
                 + ", ".join(str(p) for p in active)
