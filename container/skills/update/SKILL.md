@@ -41,3 +41,5 @@ Migration instructions are not executed by uv. Carry out only actions covered by
 If the old release predates `woltspace update`, follow the manual uv procedure in the linked documentation once. External/container lodges stay with host tooling.
 
 To restart the lodge without updating it (after a configuration change), run `woltspace restart`. It keeps the same host and port and reports health the same way.
+
+To restart one connector after its program changed, run `woltspace connector restart NAME` (NAME as `woltspace status` and the Connectors page show it). The lodge, its sessions and the other connectors stay up. A change to the connector's entry in `config.json`, including turning it on or off, still takes `woltspace restart`.
