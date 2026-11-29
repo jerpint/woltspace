@@ -147,6 +147,9 @@ class ConnectorState:
     log_offset: int = 0
     crash_times: list[float] = field(default_factory=list)
     fast_exits: int = 0
+    # Bumped by each owner restart: a watcher that waited out a backoff
+    # meanwhile must not launch a second copy.
+    incarnation: int = 0
 
     def to_record(self) -> dict:
         record = self.plan.to_record()
@@ -259,8 +262,11 @@ class ChannelSupervisor:
         self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
-        # One owner restart at a time per supervisor, so two clicks never race.
-        self._restart_lock = threading.Lock()
+        # Every launch decision — an owner restart, or the watcher's crash
+        # restart — holds this, so two launches of one connector never overlap.
+        self._launch_lock = threading.RLock()
+        # Publishing writes one temporary file; two threads must not share it.
+        self._publish_lock = threading.Lock()
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -359,8 +365,10 @@ class ChannelSupervisor:
     def restart(self, name: str, *, timeout: float = 10.0) -> dict:
         """Stop one connector and start it again, on the owner's word.
 
-        It runs the code and config on disk now, so a fixed connector takes
-        effect without restarting the lodge. A connector that gave up after
+        The new process runs the program on disk now, so a fixed connector
+        takes effect without restarting the lodge. Its command, environment
+        and secrets are the plan made at boot: a config.json change to them
+        is a new plan, and that is a lodge restart. A connector that gave up after
         crashing gets a clean slate: its crash count and flags start over.
         Turning a connector on or off still takes a lodge restart: that is a
         new plan, not a new process.
@@ -370,17 +378,17 @@ class ChannelSupervisor:
             raise KeyError(name)
         if not state.plan.enabled:
             raise ValueError(f"{name} is turned off; turning it on takes a lodge restart")
-        with self._restart_lock:
+        with self._launch_lock:
             if self._stopping.is_set():
                 raise RuntimeError("the lodge is stopping")
             with self._lock:
                 # Out of the table first: the watcher then neither counts this
                 # exit as a crash nor starts a second copy.
                 child = self._children.pop(name, None)
+                state.incarnation += 1
                 state.state = "restarting"
                 state.error = "restarting on request"
                 state.pid = None
-            self.publish()
             if child is not None:
                 self._terminate(child, timeout=timeout)
                 state.last_exit_code = child.poll()
@@ -388,8 +396,8 @@ class ChannelSupervisor:
             state.fast_exits = 0
             state.token_clash = False
             self._spawn(name)
-            self.publish()
-            return state.to_record()
+        self.publish()
+        return state.to_record()
 
     # -- internals ---------------------------------------------------------
 
@@ -560,85 +568,96 @@ class ChannelSupervisor:
             code = child.poll()
             if code is None:
                 continue
-            with self._lock:
-                if self._children.get(name) is not child:
-                    continue  # an owner restart took it over; not a crash
-                self._children.pop(name, None)
+            # Deciding what this exit means, and any launch, happen under the
+            # launch lock: an owner restart either finished before (the child
+            # is no longer ours to judge) or waits until this is settled.
+            with self._launch_lock:
+                delay = self._after_exit(name, state, child, code)
+                incarnation = state.incarnation
             changed = True
-            state.last_exit_code = code
-            state.pid = None
-            if self._stopping.is_set():
-                state.state = "stopped"
+            if delay is None:
                 continue
-            self.scan_log(name)
-            if state.token_clash:
-                # It did not merely die; it died because another poller owns the
-                # token. Restarting would lose the same race five more times.
-                state.state = "failed"
-                state.error = TOKEN_CLASH_ERROR
-                continue
-            # Wall clock, not monotonic: the window means "crashes per five
-            # minutes", and on macOS time.monotonic() does not advance while
-            # the machine is asleep — a suspend would otherwise look like no
-            # time passing at all.
-            now = self._clock()
-            died_fast = now - state.started_at < self.fast_exit_seconds
-            if state.port_clash and died_fast:
-                # It died on the socket, not on its work. Five more attempts
-                # would collide five more times; the plan's remedy already
-                # names the port and the knob that moves it.
-                #
-                # Only on a *fast* exit. A connector that ran happily for an
-                # hour did not fail to bind — whatever put the phrase in its
-                # log, it was not this death, and it deserves the ordinary
-                # restart every other crash gets.
-                tail = self.last_log_line(name)
-                state.state = "failed"
-                state.error = (
-                    f"{PORT_CLASH_ERROR} (exit code {code}); not restarting"
-                    + (f": {tail}" if tail else "")
-                )
-                continue
-            if died_fast:
-                state.fast_exits += 1
-            else:
-                state.fast_exits = 0
-            if state.fast_exits >= self.max_fast_exits:
-                tail = self.last_log_line(name)
-                state.state = "failed"
-                state.error = (
-                    f"exited within {self.fast_exit_seconds:g}s of starting "
-                    f"{state.fast_exits} times in a row (last code {code}); not restarting"
-                    + (f": {tail}" if tail else "")
-                )
-                continue
-            state.crash_times = [
-                stamp for stamp in state.crash_times if now - stamp < self.restart_window
-            ]
-            state.crash_times.append(now)
-            if len(state.crash_times) > self.max_restarts:
-                state.state = "failed"
-                state.error = (
-                    f"exited {len(state.crash_times)} times within "
-                    f"{self.restart_window:g}s (last code {code}); not restarting"
-                )
-                continue
-            state.restarts += 1
-            delay = backoff_delay(state.restarts)
-            state.state = "restarting"
-            state.error = f"exited with {code}; restarting in {delay:g}s"
             self.publish()
             self._sleep(delay)
-            if self._stopping.is_set():
-                state.state = "stopped"
-                continue
-            with self._lock:
-                started = name in self._children
-            if started:
-                continue  # an owner restart already started it during the wait
-            self._spawn(name)
+            with self._launch_lock:
+                if self._stopping.is_set():
+                    state.state = "stopped"
+                    continue
+                if state.incarnation != incarnation or name in self._children:
+                    continue  # an owner restart started it during the wait
+                self._spawn(name)
         if changed:
             self.publish()
+
+    def _after_exit(self, name: str, state: ConnectorState, child, code: int) -> float | None:
+        """Record one connector's exit. The backoff before restarting it, or None for no restart."""
+        with self._lock:
+            if self._children.get(name) is not child:
+                return None  # an owner restart took it over; not a crash
+            self._children.pop(name, None)
+        state.last_exit_code = code
+        state.pid = None
+        if self._stopping.is_set():
+            state.state = "stopped"
+            return None
+        self.scan_log(name)
+        if state.token_clash:
+            # It did not merely die; it died because another poller owns the
+            # token. Restarting would lose the same race five more times.
+            state.state = "failed"
+            state.error = TOKEN_CLASH_ERROR
+            return None
+        # Wall clock, not monotonic: the window means "crashes per five
+        # minutes", and on macOS time.monotonic() does not advance while
+        # the machine is asleep — a suspend would otherwise look like no
+        # time passing at all.
+        now = self._clock()
+        died_fast = now - state.started_at < self.fast_exit_seconds
+        if state.port_clash and died_fast:
+            # It died on the socket, not on its work. Five more attempts
+            # would collide five more times; the plan's remedy already
+            # names the port and the knob that moves it.
+            #
+            # Only on a *fast* exit. A connector that ran happily for an
+            # hour did not fail to bind — whatever put the phrase in its
+            # log, it was not this death, and it deserves the ordinary
+            # restart every other crash gets.
+            tail = self.last_log_line(name)
+            state.state = "failed"
+            state.error = (
+                f"{PORT_CLASH_ERROR} (exit code {code}); not restarting"
+                + (f": {tail}" if tail else "")
+            )
+            return None
+        if died_fast:
+            state.fast_exits += 1
+        else:
+            state.fast_exits = 0
+        if state.fast_exits >= self.max_fast_exits:
+            tail = self.last_log_line(name)
+            state.state = "failed"
+            state.error = (
+                f"exited within {self.fast_exit_seconds:g}s of starting "
+                f"{state.fast_exits} times in a row (last code {code}); not restarting"
+                + (f": {tail}" if tail else "")
+            )
+            return None
+        state.crash_times = [
+            stamp for stamp in state.crash_times if now - stamp < self.restart_window
+        ]
+        state.crash_times.append(now)
+        if len(state.crash_times) > self.max_restarts:
+            state.state = "failed"
+            state.error = (
+                f"exited {len(state.crash_times)} times within "
+                f"{self.restart_window:g}s (last code {code}); not restarting"
+            )
+            return None
+        state.restarts += 1
+        delay = backoff_delay(state.restarts)
+        state.state = "restarting"
+        state.error = f"exited with {code}; restarting in {delay:g}s"
+        return delay
 
     # -- reporting ---------------------------------------------------------
 
@@ -649,9 +668,12 @@ class ChannelSupervisor:
         }
 
     def publish(self) -> None:
-        path = report_path(self.layout)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.report(), indent=2) + "\n")
-        tmp.chmod(0o600)
-        tmp.replace(path)
+        # The watcher and an owner restart (an API thread) both publish: one
+        # at a time, or one replaces the shared temporary file under the other.
+        with self._publish_lock:
+            path = report_path(self.layout)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.report(), indent=2) + "\n")
+            tmp.chmod(0o600)
+            tmp.replace(path)

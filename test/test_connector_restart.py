@@ -145,3 +145,66 @@ def test_the_route_says_so_when_this_server_runs_no_connectors(client, monkeypat
     r = client.post("/connectors/phone/restart")
     assert r.status_code == 409
     assert "restart the lodge" in r.json()["error"]
+
+
+def test_an_owner_restart_and_a_crash_restart_never_both_launch(tmp_path):
+    """The watcher, past its backoff, is mid-launch when the owner restarts: one child survives, tracked."""
+    import os
+    import subprocess
+    import threading
+
+    layout = _layout(tmp_path)
+    launched, gate, in_launch = [], threading.Event(), threading.Event()
+
+    def popen(*a, **k):
+        if threading.current_thread().name == "watcher" and not gate.is_set():
+            in_launch.set()
+            gate.wait(10)  # the watcher holds here, between deciding to launch and registering
+        child = subprocess.Popen(*a, **k)
+        launched.append(child)
+        return child
+
+    supervisor = ChannelSupervisor(layout, [_plan("phone")], popen=popen, sleep=lambda _s: None)
+    supervisor.start(watch=False)
+    try:
+        first = supervisor._children["phone"]
+        os.kill(first.pid, 9)
+        first.wait(5)
+        watcher = threading.Thread(target=supervisor.poll_once, name="watcher")
+        watcher.start()
+        assert in_launch.wait(5)
+        owner = threading.Thread(target=lambda: supervisor.restart("phone", timeout=5), name="owner")
+        owner.start()
+        time.sleep(0.3)
+        gate.set()
+        watcher.join(10)
+        owner.join(10)
+        alive = [c for c in launched if c.poll() is None]
+        assert len(alive) == 1
+        assert supervisor._children["phone"] is alive[0]
+        assert _record(layout, "phone")["pid"] == alive[0].pid
+    finally:
+        supervisor.stop()
+    assert all(c.poll() is not None for c in launched)
+
+
+def test_publishing_from_two_threads_at_once_never_fails(tmp_path):
+    import threading
+
+    supervisor = ChannelSupervisor(_layout(tmp_path), [_plan("phone", enabled=False)])
+    errors = []
+
+    def hammer():
+        try:
+            for _ in range(300):
+                supervisor.publish()
+        except Exception as exc:  # noqa: BLE001 — the point is that none escapes
+            errors.append(exc)
+
+    threads = [threading.Thread(target=hammer) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert read_connector_report(_layout(tmp_path))["connectors"][0]["name"] == "phone"
