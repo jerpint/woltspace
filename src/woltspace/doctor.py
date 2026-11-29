@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -519,6 +520,14 @@ def run_doctor(
             + " so the archive sees them first.",
         ))
 
+    if leftovers := _lodge_db_leftovers(layout.wolts_dir):
+        checks.append(DoctorCheck(
+            "lodge-db-leftovers", "warn", ", ".join(map(str, leftovers)),
+            "Left by a crash during a first lodge.db create, or in use by one running now. Stop the "
+            "lodge first (every woltspace process that writes lodge.db), then delete them: rm "
+            + shlex.join(map(str, leftovers)),
+        ))
+
     if check_port:
         available = _port_available(layout.host, layout.port)
         checks.append(DoctorCheck(
@@ -528,6 +537,14 @@ def run_doctor(
             "Stop the existing service or choose --port <free-port>." if not available else "",
         ))
     return checks
+
+
+def _lodge_db_leftovers(wolts_dir: Path) -> list[Path]:
+    """The private names lodge_db creates a new lodge.db under, left behind when a crash
+    came between their create and their unlink (lodge.db, -wal and -shm never match).
+    A create running now has one too: nothing here tells the two apart."""
+    space = wolts_dir / ".space"
+    return [path for path in sorted(space.glob(".lodge.db.*")) if path.is_file() and not path.is_symlink()]
 
 
 def doctor_ok(checks: list[DoctorCheck]) -> bool:
