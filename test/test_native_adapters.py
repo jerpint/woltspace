@@ -674,6 +674,13 @@ def test_a_turn_ended_by_an_api_error_clears_busy_and_announces_its_end(lodge):
         stand_in.server.shutdown()
 
 
+def _ready_names(directory, pid):
+    try:
+        return json.loads((directory / "ready.json").read_text()).get("pid") == pid
+    except (OSError, ValueError):
+        return False
+
+
 def test_stop_failure_after_a_hint_turn_rearms_a_claiming_listener(lodge):  # reviewer's probe, StopFailure as Claude runs it
     _, live = lodge
     record = live("claude", ready={"armed_at": time.time()})
@@ -684,8 +691,9 @@ def test_stop_failure_after_a_hint_turn_rearms_a_claiming_listener(lodge):  # re
         proc.stdin.write(json.dumps({"session_id": "s1", "hook_event_name": "Stop"}))
         proc.stdin.close()
         deadline = time.monotonic() + 5
-        while not (directory / "listener.json").exists() and time.monotonic() < deadline:
+        while not _ready_names(directory, proc.pid) and time.monotonic() < deadline:
             time.sleep(0.05)
+        assert _ready_names(directory, proc.pid)
         assert na.deliver(record, HINT) == ("submitted", "claimed")
         assert proc.wait(5) == 2  # the hint-triggered turn has no remaining listener
         failed = subprocess.Popen([sys.executable, str(na.ASSETS / "claude_rewake.py"), str(directory), "a1"],
@@ -693,9 +701,11 @@ def test_stop_failure_after_a_hint_turn_rearms_a_claiming_listener(lodge):  # re
                                   env={**os.environ, **stand_in.env})
         failed.stdin.write(json.dumps({"session_id": "s1", "hook_event_name": "StopFailure"}))
         failed.stdin.close()
-        deadline = time.monotonic() + 5
-        while na.is_busy(directory) and time.monotonic() < deadline:
+        deadline = time.monotonic() + 5  # the rewake clears busy before it names itself in ready.json
+        while not _ready_names(directory, failed.pid) and time.monotonic() < deadline:
             time.sleep(0.05)
+        assert _ready_names(directory, failed.pid)
+        assert not na.is_busy(directory)
         assert na.deliver(record, HINT) == ("submitted", "claimed")
         assert failed.wait(5) == 2
     finally:
