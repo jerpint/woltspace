@@ -508,10 +508,46 @@ def test_before_refuses_to_delete_transcript_while_owning_db_has_live_wal(tmp_pa
     finally:
         writer.close()
 
-    # Once quiescent, per-source --before deletes only the old transcript and keeps the newer DB.
+    # Once quiescent, refreshing the closed WAL-mode DB captures it with zero skipped,
+    # creates ZERO source sidecars, and per-source --before deletes only the old transcript.
+    assert not sa._sqlite_companions_present(db)
+    quiescent_rep = sa.refresh(root, HARNESSES, home=home)
+    assert quiescent_rep.skipped == []
     assert not sa._sqlite_companions_present(db)
     assert cli_main(["backup", "sessions", "delete", "--before", "2025-01-01", "--yes"]) == 0
     assert not transcript.exists() and db.exists()
+
+
+def test_closed_quiescent_wal_db_archives_cleanly_without_creating_sidecars(tmp_path):
+    root, home = _lodge(tmp_path), tmp_path / "home"
+    _register_in_lodge_db(root, "gravy-qwal", "antigravity", OWNED_REG)
+    ag = home / ".gemini/antigravity-cli"
+    db = ag / "conversations" / f"{OWNED_REG}.db"
+    _make_conv_db(db, [(1, "first"), (2, "second")], wal=True)
+    # Closed WAL-mode DB retains header bytes 18..19 == 2,2 with no -wal/-shm sidecars.
+    source_bytes = db.read_bytes()
+    assert source_bytes[18:20] == b"\x02\x02"
+    assert not sa._sqlite_companions_present(db)
+
+    rep = sa.refresh(root, HARNESSES, home=home)
+    assert rep.skipped == []
+    assert rep.stored and any(OWNED_REG in s for s in rep.stored)
+    assert not sa._sqlite_companions_present(db)
+    assert db.read_bytes() == source_bytes
+    # Deterministic second run writes nothing new and still leaves zero sidecars.
+    rep2 = sa.refresh(root, HARNESSES, home=home)
+    assert rep2.stored == [] and rep2.skipped == []
+    assert not sa._sqlite_companions_present(db)
+    assert db.read_bytes() == source_bytes
+
+    _, refused = sa.restore(root / sa.ARCHIVE, tmp_path / "back")
+    assert refused == []
+    restored = tmp_path / "back/home/.gemini/antigravity-cli/conversations" / f"{OWNED_REG}.db"
+    with closing(sqlite3.connect(restored)) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("SELECT idx, body FROM steps ORDER BY idx").fetchall() == [
+            (1, "first"), (2, "second"),
+        ]
 
 
 def test_directory_traversal_permission_error_reported_for_owned_and_silent_for_unowned(

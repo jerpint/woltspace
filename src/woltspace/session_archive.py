@@ -32,6 +32,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import tempfile
 import time
 import urllib.parse
 import zlib
@@ -211,11 +212,12 @@ def _snapshot_sqlite(
         raise OSError(f"SQLite database exceeds size cap ({max_bytes} bytes)")
 
     # Quiescent WAL fast path: opening a quiescent WAL-mode DB (header bytes
-    # 18..19 == 2,2) with mode=ro makes SQLite create a fresh -shm/-wal that
-    # mode=ro cannot unlink on close. When no sidecars exist, read via
-    # O_NOFOLLOW and verify in-memory; if non-WAL or a writer appears mid-read,
-    # fall through to the live mode=ro backup path below.
-    if not _sqlite_companions_present(path) and hasattr(sqlite3.Connection, "deserialize"):
+    # 18..19 == 2,2) directly with mode=ro makes SQLite create a fresh -shm/-wal
+    # beside the source that mode=ro cannot unlink on close. When no sidecars
+    # exist, read via O_NOFOLLOW, verify unchanged identity, and run SQLite's
+    # backup() from a private temporary copy so the source directory stays
+    # untouched while producing the exact same canonical :memory: snapshot.
+    if not _sqlite_companions_present(path):
         raw, info = _read(path)
         if len(raw) > max_bytes:
             raise OSError(f"SQLite database exceeds size cap ({max_bytes} bytes)")
@@ -227,12 +229,22 @@ def _snapshot_sqlite(
                 and now.st_size == info.st_size
                 and now.st_mtime_ns == info.st_mtime_ns
             ):
-                with closing(sqlite3.connect(":memory:")) as mem:
-                    mem.deserialize(raw)
-                    check = mem.execute("PRAGMA quick_check").fetchone()
-                    if not check or check[0] != "ok":
-                        raise sqlite3.DatabaseError(f"SQLite quick_check failed: {check}")
-                    data = mem.serialize()
+                deadline = time.monotonic() + timeout
+                with tempfile.TemporaryDirectory(prefix="woltspace-ag-db-") as tmpdir:
+                    os.chmod(tmpdir, 0o700)
+                    copy_path = Path(tmpdir) / "snapshot.db"
+                    _write(copy_path, raw)
+                    with closing(sqlite3.connect(copy_path, timeout=min(5.0, max(0.05, timeout)))) as src:
+                        with closing(sqlite3.connect(":memory:")) as dest:
+                            def _qprogress(_status: int, _remaining: int, _total: int) -> None:
+                                if time.monotonic() > deadline:
+                                    raise TimeoutError("SQLite backup exceeded deadline")
+
+                            src.backup(dest, pages=256, sleep=0.05, progress=_qprogress)
+                            check = dest.execute("PRAGMA quick_check").fetchone()
+                            if not check or check[0] != "ok":
+                                raise sqlite3.DatabaseError(f"SQLite quick_check failed: {check}")
+                            data = dest.serialize()
                 if len(data) > max_bytes:
                     raise OSError(f"SQLite snapshot exceeds size cap ({max_bytes} bytes)")
                 return data, info.st_mtime_ns
