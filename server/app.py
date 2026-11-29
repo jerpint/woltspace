@@ -3175,6 +3175,32 @@ async def connectors_page(request: Request):
     })
 
 
+_CONNECTOR_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+
+
+@app.post("/connectors/{name}/restart")
+async def connector_restart(name: str):
+    """Restart one connector: its code and config on disk run now, the lodge stays up."""
+    from woltspace.channel_supervisor import active_supervisor
+
+    if not _CONNECTOR_NAME_RE.fullmatch(name):
+        return JSONResponse({"error": "invalid connector name"}, status_code=400)
+    supervisor = active_supervisor()
+    if supervisor is None:
+        return JSONResponse(
+            {"error": "this server does not run the connectors; restart the lodge instead"},
+            status_code=409,
+        )
+    try:
+        record = await asyncio.to_thread(supervisor.restart, name)
+    except KeyError:
+        return JSONResponse({"error": f"no connector named {name}"}, status_code=404)
+    except (ValueError, RuntimeError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    print(f"[connectors] restarted {name} on request")
+    return {"ok": True, "connector": record}
+
+
 @app.get("/inbox")
 async def inbox_page(request: Request):
     """Each agent's mailbox by counts, read from /inbox/summary; never message text."""

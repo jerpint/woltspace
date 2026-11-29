@@ -149,6 +149,20 @@ def _restart(args) -> int:
     return restart(args)
 
 
+def _connector(args) -> int:
+    """`woltspace connector restart NAME`: one connector, the lodge stays up."""
+    status, body = _wolf_request("POST", f"/connectors/{args.name}/restart")
+    if _wolf_done(status, body, args.json):
+        return 1
+    if args.json:
+        print(json.dumps(body, indent=2))
+    else:
+        record = body.get("connector") or {}
+        lore.note(f"{args.name}: {record.get('state', 'restarted')}"
+                  + (f" (pid {record['pid']})" if record.get("pid") else ""))
+    return 0
+
+
 def _setup_whatsapp(_args) -> int:
     from .whatsapp_setup import run
 
@@ -1565,6 +1579,14 @@ def build_parser() -> argparse.ArgumentParser:
     restart = sub.add_parser("restart", help="stop and start the lodge on the same address, then check health")
     restart.add_argument("--json", action="store_true")
     restart.set_defaults(func=_restart)
+
+    connector = sub.add_parser("connector", help="restart one connector without restarting the lodge")
+    connector_sub = connector.add_subparsers(dest="connector_command", required=True)
+    connector_restart = connector_sub.add_parser(
+        "restart", help="stop one connector and start it again; it runs its code and config on disk now")
+    connector_restart.add_argument("name", help="the connector, as the Connectors page and /health name it")
+    connector_restart.add_argument("--json", action="store_true")
+    connector_restart.set_defaults(func=_connector)
 
     whatsapp = sub.add_parser("whatsapp", help="configure the WhatsApp connector")
     whatsapp_commands = whatsapp.add_subparsers(dest="whatsapp_command", required=True)

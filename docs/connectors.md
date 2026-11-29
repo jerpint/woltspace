@@ -80,6 +80,14 @@ In `<data root>/.space/platform/config.json`:
 your user id in that app. Then `woltspace restart`. `woltspace status` shows
 the connector and its log is in the lodge's logs as `connector-<name>.log`.
 
+After changing a running connector's program, restart just that connector:
+`woltspace connector restart <name>`, or **Restart** on the Connectors page.
+The lodge and every other connector stay up. The new process runs the program
+as it is on disk now and reads its own files again. The command, environment
+and secrets the lodge hands it are the ones planned when the lodge started, so
+a change to its entry in `config.json` (turning it on or off included) still
+takes `woltspace restart`.
+
 ## The program
 
 Your program gets, in its environment:
