@@ -22,11 +22,7 @@
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 session expired — spawning new one for bud"
-   },
-   {
-    "kind": "reply",
-    "text": "🪵 new session for bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
+    "text": "🪵 bud-gone-grove-000004 couldn't be woken — started a new conversation with bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
    }
   ],
   "sent": [
@@ -218,7 +214,7 @@
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 session expired — new one for bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
+    "text": "🪵 bud-gone-grove-000004 couldn't be woken — started a new conversation with bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
    }
   ],
   "sent": [
@@ -319,7 +315,7 @@
  },
  "document-sibling-dog": {
   "chat_state": {
-   "active_session": "pal-live-grove-000001",
+   "active_session": "pal-new-grove-000009",
    "active_wolt": "pal"
   },
   "dog": [],
@@ -329,27 +325,36 @@
     "role": "user"
    },
    {
-    "content": "[delivered to session pal-live-grove-000001]",
+    "content": "[file received] note.txt (text/plain, 6 bytes) saved at /uploads/note.txt\nCaption: look",
+    "role": "user"
+   },
+   {
+    "content": "[delivered to session pal-new-grove-000009]",
     "role": "assistant"
    }
   ],
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 pal-gone-grove-000003 is gone — delivered to pal's live session instead\nhttps://lodge.example/tui?session=pal-live-grove-000001"
+    "text": "🪵 pal-gone-grove-000003 couldn't be woken — started a new conversation with pal\nhttps://lodge.example/tui?session=pal-new-grove-000009"
    }
   ],
   "sent": [
    [
     "pal-gone-grove-000003",
     "[telegram message from human, chat_id=4242]: [file received] note.txt (text/plain, 6 bytes) saved at /uploads/note.txt\nCaption: look\n<reply via notify --telegram 4242>"
-   ],
-   [
-    "pal-live-grove-000001",
-    "[telegram message from human, chat_id=4242]: [file received] note.txt (text/plain, 6 bytes) saved at /uploads/note.txt\nCaption: look\n<reply via notify --telegram 4242>"
    ]
   ],
-  "spawned": []
+  "spawned": [
+   {
+    "prompt": "/start-chat telegram pal\n\n[telegram message from human, chat_id=4242]: [file received] note.txt (text/plain, 6 bytes) saved at /uploads/note.txt\nCaption: look",
+    "routing": {
+     "adapter": "telegram",
+     "chat_id": "4242"
+    },
+    "wolt": "pal"
+   }
+  ]
  },
  "document-sibling-nodog": {
   "same_as": "document-sibling-dog"
@@ -367,10 +372,6 @@
    }
   ],
   "said": [
-   {
-    "kind": "reply",
-    "text": "🪵 session expired — spawning new one for ots"
-   },
    {
     "kind": "reply",
     "text": "couldn't start session for ots: engine not logged in"
@@ -425,11 +426,7 @@
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 session expired — spawning new one for bud"
-   },
-   {
-    "kind": "reply",
-    "text": "🪵 new session for bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
+    "text": "🪵 bud-gone-grove-000004 couldn't be woken — started a new conversation with bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
    }
   ],
   "sent": [
@@ -586,7 +583,7 @@
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 session expired — new one for bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
+    "text": "🪵 bud-gone-grove-000004 couldn't be woken — started a new conversation with bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
    }
   ],
   "sent": [
@@ -687,7 +684,7 @@
  },
  "photo-sibling-dog": {
   "chat_state": {
-   "active_session": "pal-live-grove-000001",
+   "active_session": "pal-new-grove-000009",
    "active_wolt": "pal"
   },
   "dog": [],
@@ -697,27 +694,36 @@
     "role": "user"
    },
    {
-    "content": "[delivered to session pal-live-grove-000001]",
+    "content": "[image received] photo_u1.jpg (image/jpeg, 6 bytes) saved at /uploads/photo_u1.jpg\nCaption: look",
+    "role": "user"
+   },
+   {
+    "content": "[delivered to session pal-new-grove-000009]",
     "role": "assistant"
    }
   ],
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 pal-gone-grove-000003 is gone — delivered to pal's live session instead\nhttps://lodge.example/tui?session=pal-live-grove-000001"
+    "text": "🪵 pal-gone-grove-000003 couldn't be woken — started a new conversation with pal\nhttps://lodge.example/tui?session=pal-new-grove-000009"
    }
   ],
   "sent": [
    [
     "pal-gone-grove-000003",
     "[telegram message from human, chat_id=4242]: [image received] photo_u1.jpg (image/jpeg, 6 bytes) saved at /uploads/photo_u1.jpg\nCaption: look\n<reply via notify --telegram 4242>"
-   ],
-   [
-    "pal-live-grove-000001",
-    "[telegram message from human, chat_id=4242]: [image received] photo_u1.jpg (image/jpeg, 6 bytes) saved at /uploads/photo_u1.jpg\nCaption: look\n<reply via notify --telegram 4242>"
    ]
   ],
-  "spawned": []
+  "spawned": [
+   {
+    "prompt": "/start-chat telegram pal\n\n[telegram message from human, chat_id=4242]: [image received] photo_u1.jpg (image/jpeg, 6 bytes) saved at /uploads/photo_u1.jpg\nCaption: look",
+    "routing": {
+     "adapter": "telegram",
+     "chat_id": "4242"
+    },
+    "wolt": "pal"
+   }
+  ]
  },
  "photo-sibling-nodog": {
   "same_as": "photo-sibling-dog"
@@ -735,10 +741,6 @@
    }
   ],
   "said": [
-   {
-    "kind": "reply",
-    "text": "🪵 session expired — spawning new one for ots"
-   },
    {
     "kind": "reply",
     "text": "couldn't start session for ots: engine not logged in"
@@ -835,11 +837,7 @@
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 session expired — spawning new one for bud"
-   },
-   {
-    "kind": "reply",
-    "text": "🪵 new session for bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
+    "text": "🪵 bud-gone-grove-000004 couldn't be woken — started a new conversation with bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
    }
   ],
   "sent": [
@@ -1123,7 +1121,7 @@
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 session expired — new one for bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
+    "text": "🪵 bud-gone-grove-000004 couldn't be woken — started a new conversation with bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
    }
   ],
   "sent": [
@@ -1224,7 +1222,7 @@
  },
  "text-sibling-dog": {
   "chat_state": {
-   "active_session": "pal-live-grove-000001",
+   "active_session": "pal-new-grove-000009",
    "active_wolt": "pal"
   },
   "dog": [],
@@ -1234,27 +1232,36 @@
     "role": "user"
    },
    {
-    "content": "[delivered to session pal-live-grove-000001]",
+    "content": "hello there",
+    "role": "user"
+   },
+   {
+    "content": "[delivered to session pal-new-grove-000009]",
     "role": "assistant"
    }
   ],
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 pal-gone-grove-000003 is gone — delivered to pal's live session instead\nhttps://lodge.example/tui?session=pal-live-grove-000001"
+    "text": "🪵 pal-gone-grove-000003 couldn't be woken — started a new conversation with pal\nhttps://lodge.example/tui?session=pal-new-grove-000009"
    }
   ],
   "sent": [
    [
     "pal-gone-grove-000003",
     "[telegram message from human, chat_id=4242]: hello there\n<reply via notify --telegram 4242>"
-   ],
-   [
-    "pal-live-grove-000001",
-    "[telegram message from human, chat_id=4242]: hello there\n<reply via notify --telegram 4242>"
    ]
   ],
-  "spawned": []
+  "spawned": [
+   {
+    "prompt": "/start-chat telegram pal\n\n[telegram message from human, chat_id=4242]: hello there",
+    "routing": {
+     "adapter": "telegram",
+     "chat_id": "4242"
+    },
+    "wolt": "pal"
+   }
+  ]
  },
  "text-sibling-nodog": {
   "same_as": "text-sibling-dog"
@@ -1272,10 +1279,6 @@
    }
   ],
   "said": [
-   {
-    "kind": "reply",
-    "text": "🪵 session expired — spawning new one for ots"
-   },
    {
     "kind": "reply",
     "text": "couldn't start session for ots: engine not logged in"
@@ -1330,11 +1333,7 @@
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 session expired — spawning new one for bud"
-   },
-   {
-    "kind": "reply",
-    "text": "🪵 new session for bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
+    "text": "🪵 bud-gone-grove-000004 couldn't be woken — started a new conversation with bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
    }
   ],
   "sent": [
@@ -1491,7 +1490,7 @@
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 session expired — new one for bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
+    "text": "🪵 bud-gone-grove-000004 couldn't be woken — started a new conversation with bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
    }
   ],
   "sent": [
@@ -1592,7 +1591,7 @@
  },
  "video-sibling-dog": {
   "chat_state": {
-   "active_session": "pal-live-grove-000001",
+   "active_session": "pal-new-grove-000009",
    "active_wolt": "pal"
   },
   "dog": [],
@@ -1602,27 +1601,36 @@
     "role": "user"
    },
    {
-    "content": "[delivered to session pal-live-grove-000001]",
+    "content": "[video received] clip.mp4 (video/mp4, 6 bytes) saved at /uploads/clip.mp4\nCaption: look",
+    "role": "user"
+   },
+   {
+    "content": "[delivered to session pal-new-grove-000009]",
     "role": "assistant"
    }
   ],
   "said": [
    {
     "kind": "reply",
-    "text": "🪵 pal-gone-grove-000003 is gone — delivered to pal's live session instead\nhttps://lodge.example/tui?session=pal-live-grove-000001"
+    "text": "🪵 pal-gone-grove-000003 couldn't be woken — started a new conversation with pal\nhttps://lodge.example/tui?session=pal-new-grove-000009"
    }
   ],
   "sent": [
    [
     "pal-gone-grove-000003",
     "[telegram message from human, chat_id=4242]: [video received] clip.mp4 (video/mp4, 6 bytes) saved at /uploads/clip.mp4\nCaption: look\n<reply via notify --telegram 4242>"
-   ],
-   [
-    "pal-live-grove-000001",
-    "[telegram message from human, chat_id=4242]: [video received] clip.mp4 (video/mp4, 6 bytes) saved at /uploads/clip.mp4\nCaption: look\n<reply via notify --telegram 4242>"
    ]
   ],
-  "spawned": []
+  "spawned": [
+   {
+    "prompt": "/start-chat telegram pal\n\n[telegram message from human, chat_id=4242]: [video received] clip.mp4 (video/mp4, 6 bytes) saved at /uploads/clip.mp4\nCaption: look",
+    "routing": {
+     "adapter": "telegram",
+     "chat_id": "4242"
+    },
+    "wolt": "pal"
+   }
+  ]
  },
  "video-sibling-nodog": {
   "same_as": "video-sibling-dog"
@@ -1640,10 +1648,6 @@
    }
   ],
   "said": [
-   {
-    "kind": "reply",
-    "text": "🪵 session expired — spawning new one for ots"
-   },
    {
     "kind": "reply",
     "text": "couldn't start session for ots: engine not logged in"
@@ -1702,11 +1706,7 @@
    },
    {
     "kind": "reply",
-    "text": "🪵 session expired — spawning new one for bud"
-   },
-   {
-    "kind": "reply",
-    "text": "🪵 new session for bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
+    "text": "🪵 bud-gone-grove-000004 couldn't be woken — started a new conversation with bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
    }
   ],
   "sent": [
@@ -1918,7 +1918,7 @@
    },
    {
     "kind": "reply",
-    "text": "🪵 session expired — new one for bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
+    "text": "🪵 bud-gone-grove-000004 couldn't be woken — started a new conversation with bud\nhttps://lodge.example/tui?session=bud-new-grove-000009"
    }
   ],
   "sent": [
@@ -2027,7 +2027,7 @@
  },
  "voice-sibling-dog": {
   "chat_state": {
-   "active_session": "pal-live-grove-000001",
+   "active_session": "pal-new-grove-000009",
    "active_wolt": "pal"
   },
   "dog": [],
@@ -2037,7 +2037,11 @@
     "role": "user"
    },
    {
-    "content": "[delivered to session pal-live-grove-000001]",
+    "content": "[voice message] spoken words",
+    "role": "user"
+   },
+   {
+    "content": "[delivered to session pal-new-grove-000009]",
     "role": "assistant"
    }
   ],
@@ -2048,20 +2052,25 @@
    },
    {
     "kind": "reply",
-    "text": "🪵 pal-gone-grove-000003 is gone — delivered to pal's live session instead\nhttps://lodge.example/tui?session=pal-live-grove-000001"
+    "text": "🪵 pal-gone-grove-000003 couldn't be woken — started a new conversation with pal\nhttps://lodge.example/tui?session=pal-new-grove-000009"
    }
   ],
   "sent": [
    [
     "pal-gone-grove-000003",
     "[telegram message from human, chat_id=4242]: [voice message] spoken words\n<reply via notify --telegram 4242>"
-   ],
-   [
-    "pal-live-grove-000001",
-    "[telegram message from human, chat_id=4242]: [voice message] spoken words\n<reply via notify --telegram 4242>"
    ]
   ],
-  "spawned": []
+  "spawned": [
+   {
+    "prompt": "/start-chat telegram pal\n\n[telegram message from human, chat_id=4242]: [voice message] spoken words",
+    "routing": {
+     "adapter": "telegram",
+     "chat_id": "4242"
+    },
+    "wolt": "pal"
+   }
+  ]
  },
  "voice-sibling-nodog": {
   "same_as": "voice-sibling-dog"
@@ -2082,10 +2091,6 @@
    {
     "kind": "reply",
     "text": "🐶 *ear perks up*"
-   },
-   {
-    "kind": "reply",
-    "text": "🪵 session expired — spawning new one for ots"
    },
    {
     "kind": "reply",
