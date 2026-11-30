@@ -1,4 +1,33 @@
 {
+ "document-busy-dog": {
+  "chat_state": {
+   "active_session": "pal-busy-grove-000006",
+   "active_wolt": "pal"
+  },
+  "dog": [],
+  "history": [
+   {
+    "content": "[file received] note.txt (text/plain, 6 bytes) saved at /uploads/note.txt\nCaption: look",
+    "role": "user"
+   }
+  ],
+  "said": [
+   {
+    "kind": "reply",
+    "text": "🪵 pal-busy-grove-000006 didn't take your message just now: the claude agent is still booting\nnothing was changed — send it again in a moment, or /new for a fresh conversation\nhttps://lodge.example/tui?session=pal-busy-grove-000006"
+   }
+  ],
+  "sent": [
+   [
+    "pal-busy-grove-000006",
+    "[telegram message from human, chat_id=4242]: [file received] note.txt (text/plain, 6 bytes) saved at /uploads/note.txt\nCaption: look\n<reply via notify --telegram 4242>"
+   ]
+  ],
+  "spawned": []
+ },
+ "document-busy-nodog": {
+  "same_as": "document-busy-dog"
+ },
  "document-gone-dog": {
   "chat_state": {
    "active_session": "bud-new-grove-000009",
@@ -190,6 +219,35 @@
     "wolt": "pal"
    }
   ]
+ },
+ "document-reply-busy-dog": {
+  "chat_state": {
+   "active_session": "pal-live-grove-000001",
+   "active_wolt": "pal"
+  },
+  "dog": [],
+  "history": [
+   {
+    "content": "[replying to: 🦝 pal: done\n]\n[file received] note.txt (text/plain, 6 bytes) saved at /uploads/note.txt\nCaption: look",
+    "role": "user"
+   }
+  ],
+  "said": [
+   {
+    "kind": "reply",
+    "text": "🪵 pal-busy-grove-000006 didn't take your message just now: the claude agent is still booting\nnothing was changed — send it again in a moment, or /new for a fresh conversation\nhttps://lodge.example/tui?session=pal-busy-grove-000006"
+   }
+  ],
+  "sent": [
+   [
+    "pal-busy-grove-000006",
+    "[telegram message from human, chat_id=4242]: [replying to: 🦝 pal: done\n]\n[file received] note.txt (text/plain, 6 bytes) saved at /uploads/note.txt\nCaption: look\n<reply via notify --telegram 4242>"
+   ]
+  ],
+  "spawned": []
+ },
+ "document-reply-busy-nodog": {
+  "same_as": "document-reply-busy-dog"
  },
  "document-reply-gone-dog": {
   "chat_state": {
@@ -403,6 +461,35 @@
  "document-wolt-nodog": {
   "same_as": "document-none-onewolt-nodog"
  },
+ "photo-busy-dog": {
+  "chat_state": {
+   "active_session": "pal-busy-grove-000006",
+   "active_wolt": "pal"
+  },
+  "dog": [],
+  "history": [
+   {
+    "content": "[image received] photo_u1.jpg (image/jpeg, 6 bytes) saved at /uploads/photo_u1.jpg\nCaption: look",
+    "role": "user"
+   }
+  ],
+  "said": [
+   {
+    "kind": "reply",
+    "text": "🪵 pal-busy-grove-000006 didn't take your message just now: the claude agent is still booting\nnothing was changed — send it again in a moment, or /new for a fresh conversation\nhttps://lodge.example/tui?session=pal-busy-grove-000006"
+   }
+  ],
+  "sent": [
+   [
+    "pal-busy-grove-000006",
+    "[telegram message from human, chat_id=4242]: [image received] photo_u1.jpg (image/jpeg, 6 bytes) saved at /uploads/photo_u1.jpg\nCaption: look\n<reply via notify --telegram 4242>"
+   ]
+  ],
+  "spawned": []
+ },
+ "photo-busy-nodog": {
+  "same_as": "photo-busy-dog"
+ },
  "photo-gone-dog": {
   "chat_state": {
    "active_session": "bud-new-grove-000009",
@@ -559,6 +646,35 @@
     "wolt": "pal"
    }
   ]
+ },
+ "photo-reply-busy-dog": {
+  "chat_state": {
+   "active_session": "pal-live-grove-000001",
+   "active_wolt": "pal"
+  },
+  "dog": [],
+  "history": [
+   {
+    "content": "[replying to: 🦝 pal: done\n]\n[image received] photo_u1.jpg (image/jpeg, 6 bytes) saved at /uploads/photo_u1.jpg\nCaption: look",
+    "role": "user"
+   }
+  ],
+  "said": [
+   {
+    "kind": "reply",
+    "text": "🪵 pal-busy-grove-000006 didn't take your message just now: the claude agent is still booting\nnothing was changed — send it again in a moment, or /new for a fresh conversation\nhttps://lodge.example/tui?session=pal-busy-grove-000006"
+   }
+  ],
+  "sent": [
+   [
+    "pal-busy-grove-000006",
+    "[telegram message from human, chat_id=4242]: [replying to: 🦝 pal: done\n]\n[image received] photo_u1.jpg (image/jpeg, 6 bytes) saved at /uploads/photo_u1.jpg\nCaption: look\n<reply via notify --telegram 4242>"
+   ]
+  ],
+  "spawned": []
+ },
+ "photo-reply-busy-nodog": {
+  "same_as": "photo-reply-busy-dog"
  },
  "photo-reply-gone-dog": {
   "chat_state": {
@@ -771,6 +887,35 @@
  },
  "photo-wolt-nodog": {
   "same_as": "photo-none-onewolt-nodog"
+ },
+ "text-busy-dog": {
+  "chat_state": {
+   "active_session": "pal-busy-grove-000006",
+   "active_wolt": "pal"
+  },
+  "dog": [],
+  "history": [
+   {
+    "content": "hello there",
+    "role": "user"
+   }
+  ],
+  "said": [
+   {
+    "kind": "reply",
+    "text": "🪵 pal-busy-grove-000006 didn't take your message just now: the claude agent is still booting\nnothing was changed — send it again in a moment, or /new for a fresh conversation\nhttps://lodge.example/tui?session=pal-busy-grove-000006"
+   }
+  ],
+  "sent": [
+   [
+    "pal-busy-grove-000006",
+    "[telegram message from human, chat_id=4242]: hello there\n<reply via notify --telegram 4242>"
+   ]
+  ],
+  "spawned": []
+ },
+ "text-busy-nodog": {
+  "same_as": "text-busy-dog"
  },
  "text-dog-spawns": {
   "chat_state": {
@@ -1098,6 +1243,35 @@
  "text-none-onewolt-nodog": {
   "same_as": "text-group-reply-to-bot"
  },
+ "text-reply-busy-dog": {
+  "chat_state": {
+   "active_session": "pal-live-grove-000001",
+   "active_wolt": "pal"
+  },
+  "dog": [],
+  "history": [
+   {
+    "content": "[replying to: 🦝 pal: done\n]\nhello there",
+    "role": "user"
+   }
+  ],
+  "said": [
+   {
+    "kind": "reply",
+    "text": "🪵 pal-busy-grove-000006 didn't take your message just now: the claude agent is still booting\nnothing was changed — send it again in a moment, or /new for a fresh conversation\nhttps://lodge.example/tui?session=pal-busy-grove-000006"
+   }
+  ],
+  "sent": [
+   [
+    "pal-busy-grove-000006",
+    "[telegram message from human, chat_id=4242]: [replying to: 🦝 pal: done\n]\nhello there\n<reply via notify --telegram 4242>"
+   ]
+  ],
+  "spawned": []
+ },
+ "text-reply-busy-nodog": {
+  "same_as": "text-reply-busy-dog"
+ },
  "text-reply-gone-dog": {
   "chat_state": {
    "active_session": "bud-new-grove-000009",
@@ -1310,6 +1484,35 @@
  "text-wolt-nodog": {
   "same_as": "text-group-reply-to-bot"
  },
+ "video-busy-dog": {
+  "chat_state": {
+   "active_session": "pal-busy-grove-000006",
+   "active_wolt": "pal"
+  },
+  "dog": [],
+  "history": [
+   {
+    "content": "[video received] clip.mp4 (video/mp4, 6 bytes) saved at /uploads/clip.mp4\nCaption: look",
+    "role": "user"
+   }
+  ],
+  "said": [
+   {
+    "kind": "reply",
+    "text": "🪵 pal-busy-grove-000006 didn't take your message just now: the claude agent is still booting\nnothing was changed — send it again in a moment, or /new for a fresh conversation\nhttps://lodge.example/tui?session=pal-busy-grove-000006"
+   }
+  ],
+  "sent": [
+   [
+    "pal-busy-grove-000006",
+    "[telegram message from human, chat_id=4242]: [video received] clip.mp4 (video/mp4, 6 bytes) saved at /uploads/clip.mp4\nCaption: look\n<reply via notify --telegram 4242>"
+   ]
+  ],
+  "spawned": []
+ },
+ "video-busy-nodog": {
+  "same_as": "video-busy-dog"
+ },
  "video-gone-dog": {
   "chat_state": {
    "active_session": "bud-new-grove-000009",
@@ -1466,6 +1669,35 @@
     "wolt": "pal"
    }
   ]
+ },
+ "video-reply-busy-dog": {
+  "chat_state": {
+   "active_session": "pal-live-grove-000001",
+   "active_wolt": "pal"
+  },
+  "dog": [],
+  "history": [
+   {
+    "content": "[replying to: 🦝 pal: done\n]\n[video received] clip.mp4 (video/mp4, 6 bytes) saved at /uploads/clip.mp4\nCaption: look",
+    "role": "user"
+   }
+  ],
+  "said": [
+   {
+    "kind": "reply",
+    "text": "🪵 pal-busy-grove-000006 didn't take your message just now: the claude agent is still booting\nnothing was changed — send it again in a moment, or /new for a fresh conversation\nhttps://lodge.example/tui?session=pal-busy-grove-000006"
+   }
+  ],
+  "sent": [
+   [
+    "pal-busy-grove-000006",
+    "[telegram message from human, chat_id=4242]: [replying to: 🦝 pal: done\n]\n[video received] clip.mp4 (video/mp4, 6 bytes) saved at /uploads/clip.mp4\nCaption: look\n<reply via notify --telegram 4242>"
+   ]
+  ],
+  "spawned": []
+ },
+ "video-reply-busy-nodog": {
+  "same_as": "video-reply-busy-dog"
  },
  "video-reply-gone-dog": {
   "chat_state": {
@@ -1679,6 +1911,39 @@
  "video-wolt-nodog": {
   "same_as": "video-none-onewolt-nodog"
  },
+ "voice-busy-dog": {
+  "chat_state": {
+   "active_session": "pal-busy-grove-000006",
+   "active_wolt": "pal"
+  },
+  "dog": [],
+  "history": [
+   {
+    "content": "[voice message] spoken words",
+    "role": "user"
+   }
+  ],
+  "said": [
+   {
+    "kind": "reply",
+    "text": "🐶 *ear perks up*"
+   },
+   {
+    "kind": "reply",
+    "text": "🪵 pal-busy-grove-000006 didn't take your message just now: the claude agent is still booting\nnothing was changed — send it again in a moment, or /new for a fresh conversation\nhttps://lodge.example/tui?session=pal-busy-grove-000006"
+   }
+  ],
+  "sent": [
+   [
+    "pal-busy-grove-000006",
+    "[telegram message from human, chat_id=4242]: [voice message] spoken words\n<reply via notify --telegram 4242>"
+   ]
+  ],
+  "spawned": []
+ },
+ "voice-busy-nodog": {
+  "same_as": "voice-busy-dog"
+ },
  "voice-gone-dog": {
   "chat_state": {
    "active_session": "bud-new-grove-000009",
@@ -1890,6 +2155,39 @@
     "wolt": "pal"
    }
   ]
+ },
+ "voice-reply-busy-dog": {
+  "chat_state": {
+   "active_session": "pal-live-grove-000001",
+   "active_wolt": "pal"
+  },
+  "dog": [],
+  "history": [
+   {
+    "content": "[replying to: 🦝 pal: done\n]\n[voice message] spoken words",
+    "role": "user"
+   }
+  ],
+  "said": [
+   {
+    "kind": "reply",
+    "text": "🐶 *ear perks up*"
+   },
+   {
+    "kind": "reply",
+    "text": "🪵 pal-busy-grove-000006 didn't take your message just now: the claude agent is still booting\nnothing was changed — send it again in a moment, or /new for a fresh conversation\nhttps://lodge.example/tui?session=pal-busy-grove-000006"
+   }
+  ],
+  "sent": [
+   [
+    "pal-busy-grove-000006",
+    "[telegram message from human, chat_id=4242]: [replying to: 🦝 pal: done\n]\n[voice message] spoken words\n<reply via notify --telegram 4242>"
+   ]
+  ],
+  "spawned": []
+ },
+ "voice-reply-busy-nodog": {
+  "same_as": "voice-reply-busy-dog"
  },
  "voice-reply-gone-dog": {
   "chat_state": {

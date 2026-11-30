@@ -88,8 +88,15 @@ def _link(p: MessagePorts, session_name: str) -> str:
     return f"{tunnel_url}/tui?session={session_name}" if tunnel_url else session_name
 
 
+# What deliver returns when the chat's conversation is still there but did not take
+# the message now: the chat stays on it, and no new conversation is started.
+KEPT = ""
+
+
 async def deliver(p: MessagePorts, session_name: str, wolt: str, text: str) -> str | None:
-    """Deliver to a session; the name it reached, or None when it could not take it.
+    """Deliver to a session; the name it reached, KEPT when it is still there but did
+    not take the message now (the owner is told to send it again), or None when it
+    cannot be resumed.
 
     A chat stays on its own conversation: a session that cannot be reached is
     never swapped for another of the wolt's sessions behind the owner's back.
@@ -103,6 +110,12 @@ async def deliver(p: MessagePorts, session_name: str, wolt: str, text: str) -> s
     p.remember_user(text)
 
     if not result.get("ok"):
+        if result.get("reason") == "busy":
+            link = result.get("url") or session_name
+            await p.say(Reply(f"🪵 {session_name} didn't take your message just now: "
+                              f"{result.get('error') or 'it is busy'}\n"
+                              f"nothing was changed — send it again in a moment, or /new for a fresh conversation\n{link}"))
+            return KEPT
         return None
 
     link = result.get("url") or session_name
@@ -189,6 +202,8 @@ async def route_message(p: MessagePorts, chat, text: str, *, reply_session: str 
                 return
             previous = p.lodge.load_chat(chat)
             delivered = await _deliver(p, reply_session, wolt, framed_text)
+            if delivered == KEPT:
+                return
             if delivered:
                 state = dict(previous)
                 state["active_wolt"] = wolt
@@ -225,6 +240,8 @@ async def route_message(p: MessagePorts, chat, text: str, *, reply_session: str 
 
     if session_name:
         delivered = await _deliver(p, session_name, wolt, text)
+        if delivered == KEPT:
+            return
         if delivered:
             if delivered != session_name:
                 state["active_session"] = delivered
