@@ -476,13 +476,18 @@ async def _send(
     adapter: str, session: str, message: str, chat_id: str,
     thread_ts: str | None = None, routing: dict | None = None,
     attachments: tuple[Attachment, ...] = (), speech: _Speech | None = None,
-    session_record: dict | None = None,
+    session_record: dict | None = None, sender_session: str | None = None,
 ) -> dict:
     """Resolve core context, dispatch a built-in, and persist its declared updates.
 
     `routing` is the session's record only when the route is the session's own
     thread, and carries its progress state. `session_record` is that record
     whatever the route, and is read only to tell whose chat this is.
+
+    `session` is who the message is linked to, and an explicit route to a chat
+    that is not the session's own leaves it blank so no footer points there.
+    `sender_session` is who is sending, always: the own-chats check asks about
+    the sender, or a chat the owner routed to it reads as a stranger's.
     """
     sender = _sender(adapter)
     secrets = {key: dotenv_env(key) for key in sender.secrets}
@@ -491,7 +496,7 @@ async def _send(
     )
 
     if (attachments or speech is not None) and str(chat_id) not in _own_chats(
-        adapter, session, session_record,
+        adapter, sender_session if sender_session is not None else session, session_record,
     ):
         # Text may go to any chat a caller names. A file can be anything on this
         # machine, so it goes only where the lodge already talks to its human.
@@ -640,6 +645,7 @@ async def _route(
             return await _send(
                 adapter, plan["session"], message, plan["chat_id"], plan["thread_ts"],
                 plan["routing"], attachments=attachments, speech=speech, session_record=routing,
+                sender_session=session,
             )
 
     # 2. Session registry lookup — find routing from session metadata
