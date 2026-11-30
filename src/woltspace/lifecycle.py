@@ -18,6 +18,7 @@ from .instance import (
     inspect_instance,
     pid_alive,
     read_health,
+    read_health_patiently,
     read_owner,
 )
 from .layout import RuntimeLayout
@@ -268,7 +269,7 @@ def stop(layout: RuntimeLayout, *, timeout: float = 10.0) -> tuple[int, dict]:
     if owner is None:
         return 1, {**current, "error": "owner metadata disappeared before stop"}
     endpoint = owner.endpoint or layout.endpoint
-    verified = read_health(endpoint)
+    verified = read_health_patiently(endpoint, read=read_health)
     if not verified or verified.get("instance_id") != owner.instance_id:
         return 1, {**current, "error": "instance identity changed before stop; nothing signalled"}
 
