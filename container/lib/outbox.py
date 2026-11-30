@@ -52,7 +52,7 @@ class OutboxError(ValueError):
 def credential_rule(path: Path) -> str | None:
     """Which credential rule a path trips, if any.
 
-    The first three are the rules of backup.secret_rule. The rest are for
+    The first four are the rules of backup.secret_rule. The rest are for
     sending only.
     """
     name = path.name
@@ -65,6 +65,9 @@ def credential_rule(path: Path) -> str | None:
         return "claude-credentials"
     if parent == ".codex" and name == "auth.json":
         return "codex-auth"
+    if (name == "antigravity-oauth-token" and parent == "antigravity-cli"
+            and path.parent.parent.name == ".gemini"):
+        return "antigravity-auth"
     # Read without regard to case: on a Mac `ID_RSA` is `id_rsa`.
     lowered = name.lower()
     if any(part.lower() == ".ssh" for part in path.parts[:-1]) and not (

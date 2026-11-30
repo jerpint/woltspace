@@ -199,6 +199,7 @@ SECRET_RULES = (
     ("dotenv", ".env or .env.* at any depth, except .example / .sample templates"),
     ("claude-credentials", ".credentials.json* directly inside a .claude directory"),
     ("codex-auth", "auth.json directly inside a .codex directory"),
+    ("antigravity-auth", "antigravity-oauth-token directly inside a .gemini/antigravity-cli directory"),
     ("platform-config", ".space/platform/config.json at the data root (bot tokens)"),
 )
 
@@ -230,6 +231,9 @@ def secret_rule(rel: str) -> str | None:
         return "claude-credentials"
     if parent == ".codex" and name == "auth.json":
         return "codex-auth"
+    if (name == "antigravity-oauth-token" and parent == "antigravity-cli"
+            and path.parent.parent.name == ".gemini"):
+        return "antigravity-auth"
     if rel == ".space/platform/config.json":
         return "platform-config"
     return None
@@ -1710,6 +1714,7 @@ REPROVISION = {
     "dotenv": "recreate it — copy .env.example and fill in the tokens",
     "claude-credentials": "re-authenticate Claude: `woltspace init`, or `claude login`",
     "codex-auth": "re-authenticate codex: `codex login`",
+    "antigravity-auth": "re-authenticate Antigravity: run `agy` and sign in",
     "platform-config": "re-provision config.json (bot tokens) — reconnect the channels",
 }
 

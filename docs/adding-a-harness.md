@@ -79,8 +79,14 @@ To implement `discover_session_id`: find where the agent writes new session/roll
 
 ## Experimental harnesses: known limits
 
-- **Antigravity** (tested with `agy` 1.5.15) is available on native lodges. Install
+- **Antigravity** (tested with `agy` 1.5.15) is available on native lodges and in the container. Install
   and sign in through the Google CLI using the OS account that runs Woltspace.
+  In the container, `agy` is baked into the image and has no keyring, so it keeps
+  its OAuth token as a file under `~/.gemini`, which the image links to
+  `<wolts>/.gemini` so the login survives rebuilds. Sign in once with
+  `docker exec -it -u node woltspace bash -lc 'cd /workspace/wolts/<wolt> && agy'`
+  (open the printed URL on the host and paste the code back). The container
+  offers Bypass only: Auto's terminal sandbox is untested there.
   Complete first-run setup and review any workspace trust prompt in the terminal.
   Select Antigravity in the engine picker or set `"harness": "antigravity"` in the
   wolt's manifest. Use `agy models` to check which model IDs your account offers.

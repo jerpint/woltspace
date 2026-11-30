@@ -75,7 +75,10 @@ POLICY_FLAGS = {
     "antigravity": {
         "prompt": {"host": []},  # applied via --settings
         "auto": {"host": ["--mode", "auto"]},
-        "bypass": {"host": ["--dangerously-skip-permissions"]},
+        # external = the container; Auto's terminal sandbox is
+        # unverified there, so only Bypass is offered (the container is the box).
+        "bypass": {"host": ["--dangerously-skip-permissions"],
+                   "external": ["--dangerously-skip-permissions"]},
     },
 }
 LEVEL_NAMES = {"prompt": "Ask", "auto": "Auto", "bypass": "Bypass"}
@@ -957,7 +960,9 @@ HARNESSES: dict[str, dict] = {
         "binary": "agy",
         "process_names": {"agy"},
         "experimental": True,
-        "native_only": True,
+        # The image bakes agy in; with no keyring there, it signs in through a
+        # token file under ~/.gemini, which the image links into the mount.
+        "native_only": False,
         # Model ids from agy models on 1.5.15.
         "models": {
             "raccoon": "gemini-4-carbon-high",
