@@ -595,7 +595,10 @@ def message_session(session_name: str, text: str) -> dict:
         reason = "busy" if isinstance(e, ResumeFailed) else "gone"
         return {"ok": False, "error": str(e), "reason": reason, "session": safe, "url": session_url}
     except subprocess.CalledProcessError as e:
-        return {"ok": False, "error": f"resume failed: {e}", "session": safe, "url": session_url}
+        # A command that failed mid-resume (a paste into tmux, say) says nothing about
+        # the conversation being gone: it is still there, so the chat keeps it.
+        return {"ok": False, "error": f"resume failed: {e}", "reason": "busy", "session": safe,
+                "url": session_url}
 
 
 def kill_session(name: str) -> bool:

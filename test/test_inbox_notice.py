@@ -203,3 +203,22 @@ def test_a_late_outcome_never_undoes_a_switch_the_owner_made_since(lodge):
     inbox_notice.outcome(lodge.root, "pal", seqs=[9], how="started", session="pal-g-h-000005",
                          chat={"adapter": "chat", "chat": "4243", "was": ""})
     assert chat_state.get(lodge.root, "chat", "4243")["active_session"] == "pal-g-h-000005"
+
+
+def test_a_switch_made_while_the_outcome_is_being_applied_stands(lodge, monkeypatch):
+    """The owner's pick lands between the outcome's decision and its write: one guarded write keeps it."""
+    import chat_state
+    chat_state.put(lodge.root, "chat", "4242", {"active_wolt": "pal", "active_session": "pal-old-den-000001"})
+    real_write = chat_state.lodge_db.write
+    raced = []
+
+    def write(root, **kw):
+        if not raced:  # the outcome's own write: the owner's switch commits just before it
+            raced.append(True)
+            chat_state.put(lodge.root, "chat", "4242", {"active_wolt": "pal", "active_session": "pal-other-den-000009"})
+        return real_write(root, **kw)
+    monkeypatch.setattr(chat_state.lodge_db, "write", write)
+    inbox_notice.outcome(lodge.root, "pal", seqs=[7], how="hinted", session="pal-a-b-000002",
+                         chat={"adapter": "chat", "chat": "4242", "was": "pal-old-den-000001"})
+    assert raced
+    assert chat_state.get(lodge.root, "chat", "4242")["active_session"] == "pal-other-den-000009"
