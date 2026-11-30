@@ -6,7 +6,10 @@ hint file, claims it with one rename and exits 2: Claude then wakes the model
 with stderr as a system notification. With `--busy` it is the UserPromptSubmit
 hook: a turn running marks the attempt busy, and the listener claims no hint until
 the Stop clears it. With `--tool` it is the PostToolUse hook: a hint placed during
-the turn is handed to the model as added context after its next tool step. A
+the turn is handed to the model as added context after its next tool step. A turn
+that ended on an API error (StopFailure, e.g. a rate limit) holds the next claim
+back, longer for each failure in a row, until a normal Stop: else queued mail
+would rewake into the same error at once, again and again. A
 newer listener, a retired attempt or a gone parent ends an older one quietly
 (exit 0). Never reads mail.
 """
@@ -18,7 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from native_adapters import (CLAUDE_BUSY_TTL, HINT, HOOK_TIMEOUT, KINDS, LISTENER, RETIRED,  # noqa: E402
-                             announce_ready, is_busy, write_ready, write_state)
+                             announce_ready, backoff_left, is_busy, turn_failed, turn_succeeded,
+                             write_ready, write_state)
 
 directory, attempt = Path(sys.argv[1]), sys.argv[2]
 event = json.load(sys.stdin)
@@ -42,6 +46,10 @@ ended = event.get("hook_event_name") in ("Stop", "StopFailure")  # StopFailure: 
 if ended:  # a hint no tool step of this turn took: the turn_end
     (directory / HINT).unlink(missing_ok=True)  # wake below hints again if mail is still queued
     write_state(directory, False)  # only a turn's end says idle: a start may already run its opening prompt
+    if event.get("hook_event_name") == "StopFailure":
+        turn_failed(directory)
+    else:
+        turn_succeeded(directory)
 if not write_ready(directory, {"kind": KINDS["claude"], "attempt": attempt, "pid": int(me), "armed_at": armed,
                                "session_id": event.get("session_id")},
                    announce="turn_end" if ended else "ready"):
@@ -57,6 +65,9 @@ while time.time() < armed + HOOK_TIMEOUT - 60:  # leave before Claude's own time
     if waited:  # the busy ended with no Stop superseding us (Esc, aged out): a turn ended all the same
         waited = False
         announce_ready(attempt, "turn_end")
+    if backoff_left(directory):  # the last turn failed on an API error: a hint now would fail the same way
+        time.sleep(0.2)
+        continue
     try:
         os.rename(directory / HINT, directory / f".claimed.{me}")
     except FileNotFoundError:

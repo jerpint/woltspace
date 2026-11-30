@@ -706,11 +706,66 @@ def test_stop_failure_after_a_hint_turn_rearms_a_claiming_listener(lodge):  # re
             time.sleep(0.05)
         assert _ready_names(directory, failed.pid)
         assert not na.is_busy(directory)
-        assert na.deliver(record, HINT) == ("submitted", "claimed")
-        assert failed.wait(5) == 2
+        assert na.deliver(record, HINT) == ("pending", "placed")  # held back by the API error's back-off
+        (directory / na.BACKOFF).write_text(json.dumps({"failures": 1, "until": time.time() - 1}))  # it passed
+        assert failed.wait(5) == 2 and not (directory / na.HINT).exists()
     finally:
         na.retire(record["native"])
         stand_in.server.shutdown()
+
+
+def _armed(directory, event, env):
+    proc = subprocess.Popen([sys.executable, str(na.ASSETS / "claude_rewake.py"), str(directory), "a1"],
+                            stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    proc.stdin.write(json.dumps({"session_id": "s1", "hook_event_name": event}))
+    proc.stdin.close()
+    return proc
+
+
+def test_a_rewake_after_an_api_error_waits_and_a_normal_stop_claims_at_once(lodge):
+    _, live = lodge
+    record = live("claude", ready={"armed_at": time.time()})
+    directory = Path(record["native"]["addr"])
+    stand_in = Lodge()
+    env = {**os.environ, **stand_in.env}
+    try:
+        failed = _armed(directory, "StopFailure", env)  # e.g. a rate limit, with mail still queued
+        deadline = time.monotonic() + 5
+        while not _ready_names(directory, failed.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert na.deliver(record, HINT) == ("pending", "placed")
+        time.sleep(1)
+        assert failed.poll() is None and (directory / na.HINT).exists()  # no rewake into the same error
+        assert 25 < na.backoff_left(directory) <= na.REWAKE_BACKOFF[0]
+        stopped = _armed(directory, "Stop", env)  # the next turn ended normally
+        deadline = time.monotonic() + 5
+        while not _ready_names(directory, stopped.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert failed.wait(5) == 0 and na.backoff_left(directory) == 0
+        assert na.deliver(record, HINT) == ("submitted", "claimed")
+        assert stopped.wait(5) == 2
+    finally:
+        na.retire(record["native"])
+        stand_in.server.shutdown()
+
+
+def test_the_api_error_back_off_doubles_up_to_its_cap_and_a_normal_stop_resets_it(tmp_path):
+    first, cap = na.REWAKE_BACKOFF
+    waits = [na.turn_failed(tmp_path) for _ in range(8)]
+    assert waits[:3] == [first, first * 2, first * 4] and waits[-1] == cap and max(waits) == cap
+    na.turn_succeeded(tmp_path)
+    assert na.backoff_left(tmp_path) == 0 and na.turn_failed(tmp_path) == first
+
+
+@pytest.mark.parametrize("content", ['{"until": Infinity}', '{"until": NaN}', '{"until": 1e999}',
+                                     '{"until": 1' + '0' * 400 + '}', '{"until": %d}' % (time.time() + 86400),
+                                     '{"failures": -5}', '{"failures": 1' + '0' * 400 + '}', '{"failures": Infinity}',
+                                     '[]', '"x"', 'not json'])
+def test_a_broken_back_off_file_never_strands_mail_or_kills_the_listener(tmp_path, content):
+    (tmp_path / na.BACKOFF).write_text(content)
+    assert na.backoff_left(tmp_path) == 0  # mail is never held past the cap
+    first, cap = na.REWAKE_BACKOFF
+    assert first <= na.turn_failed(tmp_path) <= cap and 0 < na.backoff_left(tmp_path) <= cap
 
 
 def test_an_interrupted_claude_turn_frees_the_session_after_its_busy_ages_out(lodge, monkeypatch):
