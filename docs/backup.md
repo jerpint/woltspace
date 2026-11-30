@@ -508,15 +508,37 @@ woltspace restore-sessions <data root>/.space/session-archive --to ~/sessions-ba
 ```
 
 - **What:** the session files each engine's harness entry names (Claude Code,
-  Codex, Pi) under every wolt. opencode and Hermes keep sessions in a database:
-  they are listed as "snapshots only". Natively, from your own `~/.claude`,
-  `~/.codex` and `~/.pi`, a file is taken only when the working folder recorded
-  inside it (or in the session file that owns it) is in the lodge; anything not
-  shown to be the lodge's is passed over silently, never listed. A session whose
-  own `.jsonl` cannot be read cannot be shown to be the lodge's, so it is passed
-  over too: not archived, not reported.
+  Codex, Pi, Antigravity) under every wolt. opencode and Hermes keep sessions in
+  a shared database: they are listed as "snapshots only". Natively, from your own
+  `~/.claude`, `~/.codex`, and `~/.pi`, a file is taken only when the working
+  folder recorded inside it (or in the session file that owns it) is in the
+  lodge; anything not shown to be the lodge's is passed over silently, never
+  listed. A session whose own `.jsonl` cannot be read cannot be shown to be the
+  lodge's, so it is passed over too: not archived, not reported.
+- **Antigravity (`~/.gemini/antigravity-cli/`):** archives per-conversation trees
+  only — `brain/<uuid>/**` (transcripts, chunks, step outputs, task logs,
+  messages, artifacts, scratch, and uploads), `conversations/<uuid>.db`, and
+  `annotations/<uuid>.pbtxt`. Shared or non-session files (`settings.json`,
+  `conversation_summaries.db`, `history.jsonl`, `daemon/`, `log/`, `cache/`,
+  raw `-wal`/`-shm`/`-journal` sidecars) are never archived. Natively, a
+  conversation UUID is archived only when it is registered for `antigravity` in
+  `lodge.db` or when `conversation_summaries.db` records its primary workspace
+  (`workspace_uris[0]`) as a local `file://` URI inside the lodge (note: a
+  standalone `agy` session launched inside the lodge matches that fallback, and
+  lodge association does not guarantee every artifact contains only lodge text).
+  Once proved owned, read failures are reported as skipped rather than passed
+  over silently. Each `conversations/<uuid>.db` is snapshotted read-only into an
+  in-memory SQLite DB via `backup()` + `serialize()` (never `wal_checkpoint` or
+  `immutable=1`; note SQLite may still map `-shm` on a live WAL database) and
+  hashed every run. Each `.db` snapshot is internally consistent, while
+  separately captured files under `brain/<uuid>/` are not an atomic cross-file
+  checkpoint; because the shared `conversation_summaries.db` index is not copied,
+  restored files preserve full observability and the standalone `.db`, while
+  `agy` discoverability/resume may depend on that index.
 - **What it holds:** whatever the session saw, tool output included, so a secret
-  that was ever printed is in the archive too: rotate a leaked secret.
+  that was ever printed is in the archive too: `secret_rule` filters by filename
+  only (it does not sanitize embedded transcript or DB content). Keep the archive
+  owner-only and age-encrypted off-machine, and rotate any leaked secret.
 - **Only the new part:** a JSONL session that grew stores just the complete lines
   added since last time (a half-written last line waits for the next run); a
   rewritten file is stored as a whole new version, and old versions stay.
@@ -705,8 +727,11 @@ woltspace backup sessions delete --before 2026-01-01 --yes
 
 It lists every copy first (the sessions, the engine's own files, the archive
 parts, the bucket keys) and deletes only with `--yes`; it refuses a session
-that is running. It removes the engine files (natively that includes the
-lodge's sessions in your own `~/.claude`, `~/.codex` or `~/.pi`) and the archive parts at once and
+that is running, and refuses to delete a SQLite `.db` engine file when active
+`-wal`, `-shm`, or `-journal` sidecars are present (it never deletes sidecars or
+recursively removes directories). It removes the engine files (natively that
+includes the lodge's sessions in your own `~/.claude`, `~/.codex`, `~/.pi`, or
+`~/.gemini/antigravity-cli`) and the archive parts at once and
 writes the bucket keys to `.space/session-archive/deletes/<time>.txt`. The
 lodge cannot delete from the locked prefix, by design: the command prints your
 steps (rule off, `rclone delete --files-from <list>` with your own access, rule

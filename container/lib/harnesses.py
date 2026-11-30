@@ -981,6 +981,11 @@ HARNESSES: dict[str, dict] = {
         ),
         "instructions_file": "AGENTS.md",
         "auth_file": None,  # the native CLI manages authentication
+        "session_files": (
+            ".gemini/antigravity-cli/brain",
+            ".gemini/antigravity-cli/conversations",
+            ".gemini/antigravity-cli/annotations",
+        ),
         "preset_session_id": False,
         "discover_session_id": None,  # the per-process status line reports it
         # `agy -i` can send the opening prompt while trust is still pending.

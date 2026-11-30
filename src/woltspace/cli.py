@@ -543,6 +543,13 @@ def _delete_sessions(args, layout: RuntimeLayout, wolts_dir) -> int:
     if busy := sorted(s for s in plan.sources if session_archive.session_id(s.split(":", 1)[1]) in running):
         lore.failure(f"refused: running session(s): {', '.join(busy)}; stop them first")
         return 1
+    if active_dbs := session_archive.active_sqlite_engine_files(plan, wolts_dir=Path(wolts_dir), home=home):
+        lore.failure(
+            "refused: SQLite database has active WAL/SHM/journal sidecar(s): "
+            + ", ".join(str(p) for p in active_dbs)
+            + "; stop any process using it first"
+        )
+        return 1
     for label, items in (("sessions", plan.sources), ("engine files", plan.engine_files),
                          ("archive parts", plan.parts), ("bucket keys (under sessions/)", plan.keys)):
         lore.plain(f"{label}: {len(items)}")
@@ -554,7 +561,11 @@ def _delete_sessions(args, layout: RuntimeLayout, wolts_dir) -> int:
     if not args.yes:
         lore.plain("nothing deleted: run again with --yes to delete exactly this")
         return 0
-    listing = session_archive.delete(Path(wolts_dir), plan)
+    try:
+        listing = session_archive.delete(Path(wolts_dir), plan, home=home)
+    except RuntimeError as exc:
+        lore.failure(str(exc))
+        return 1
     lore.plain(f"deleted from this lodge; bucket keys listed in {listing}")
     lore.plain("For the bucket, on your own machine with your admin access (never on the lodge):")
     lore.plain("  1. turn the sessions/ lock rule off (the whole prefix is unprotected until step 3)")
