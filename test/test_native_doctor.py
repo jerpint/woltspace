@@ -134,6 +134,40 @@ def test_doctor_warns_about_invalid_default_harness(tmp_path, monkeypatch):
     assert "first-run harness question will remain visible" in check.remedy
 
 
+def _space_with(layout, *names):
+    space = layout.wolts_dir / ".space"
+    space.mkdir(parents=True)
+    for name in names:
+        (space / name).write_bytes(b"")
+    return space
+
+
+def test_doctor_warns_about_a_lodge_db_create_left_by_a_crash(tmp_path):
+    layout = _layout(tmp_path / "a data root")
+    space = _space_with(layout, "lodge.db", ".lodge.db.k3x9qz1a")
+
+    checks = {item.name: item for item in run_doctor(layout, check_port=False)}
+    check = checks["lodge-db-leftovers"]
+
+    assert check.status == "warn"
+    assert check.detail == str(space / ".lodge.db.k3x9qz1a")
+    assert "Stop the lodge first (every woltspace process that writes lodge.db)" in check.remedy
+    assert "safe to delete" not in check.remedy
+    assert check.remedy.endswith(f"rm '{space / '.lodge.db.k3x9qz1a'}'")
+    assert doctor_ok([check]) is True
+    assert (space / ".lodge.db.k3x9qz1a").exists()
+
+
+def test_doctor_has_no_leftover_check_for_a_clean_lodge(tmp_path):
+    layout = _layout(tmp_path)
+    space = _space_with(layout, "lodge.db", "lodge.db-wal", "lodge.db-shm")
+    (space / ".lodge.db.dir").mkdir()
+
+    names = {item.name for item in run_doctor(layout, check_port=False)}
+
+    assert "lodge-db-leftovers" not in names
+
+
 def test_doctor_honors_pi_agent_dir_for_auth(tmp_path, monkeypatch):
     layout = _layout(tmp_path)
     host_home = tmp_path / "home"
