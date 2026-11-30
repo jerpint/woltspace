@@ -210,6 +210,37 @@ async def test_a_group_routed_elsewhere_is_still_refused(lodge, adapter, chat, s
     assert str(error) == _refusal("telegram", "-100777")
 
 
+@pytest.mark.parametrize("speak", [False, True])
+@pytest.mark.asyncio
+async def test_a_file_goes_to_a_connector_chat_the_owner_routed_into_a_lodge_session(lodge, speak):
+    # A folder connector's explicit route keeps the session only for its own
+    # bound chat (the footer link). A chat the owner routed to this session is
+    # still this session's chat, so a file or a voice note goes there too.
+    lodge.routing = {"adapter": "lodge"}
+    chat_state.put(lodge.tmp, "slack", "D0ROUTED001",
+                   {"active_wolt": "test", "active_session": "test-session"})
+
+    if speak:
+        await notify.send_notification("test-session", "hi\n", _slack("D0ROUTED001"), (), WORDS)
+    else:
+        await notify.send_notification("test-session", "hi\n", _slack("D0ROUTED001"), _file(lodge))
+
+    assert lodge.sent[0].destination == {"chat_id": "D0ROUTED001"}
+    assert len(lodge.sent[0].message.attachments) == 1
+    assert not lodge.sent[0].message.session_link  # still no footer into a chat it was not born in
+
+
+@pytest.mark.asyncio
+async def test_a_connector_chat_routed_to_another_session_is_still_refused(lodge):
+    lodge.routing = {"adapter": "lodge"}
+    chat_state.put(lodge.tmp, "slack", "D0ROUTED001",
+                   {"active_wolt": "test", "active_session": "other-session"})
+
+    error = await _refused(lodge, _slack("D0ROUTED001"), _file(lodge))
+
+    assert str(error) == _refusal("slack", "D0ROUTED001")
+
+
 def test_a_lodge_with_no_chats_yet_has_no_routed_chats(tmp_path):
     assert chat_state.chats_of(tmp_path, "telegram", "test-session") == set()
     assert not (tmp_path / ".space" / "lodge.db").exists()
