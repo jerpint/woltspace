@@ -184,3 +184,22 @@ def test_one_lost_line_does_not_silence_the_others(lodge):
     inbox_notice.outcome(lodge.root, "pal", seqs=[1, 2, 3], how="blocked", reason="error")
     assert len(lodge.sent) == 3  # ...and each message still got its own attempt
 
+
+
+def test_a_late_outcome_never_undoes_a_switch_the_owner_made_since(lodge):
+    import chat_state
+    # the message went in while the chat was on OLD; the owner then picked OTHER (/sessions 💬)
+    chat = {"adapter": "chat", "chat": "4242", "was": "pal-old-den-000001"}
+    chat_state.put(lodge.root, "chat", "4242", {"active_wolt": "pal", "active_session": "pal-other-den-000009"})
+    inbox_notice.outcome(lodge.root, "pal", seqs=[7], how="hinted", session="pal-a-b-000002", chat=chat)
+    assert [body["message"] for _, body in lodge.sent] == ["🪵 pal-a-b-000002 notified\npal-a-b-000002"]
+    assert chat_state.get(lodge.root, "chat", "4242")["active_session"] == "pal-other-den-000009"
+    # still on the conversation it was on: the chat follows the session reached, as before
+    chat_state.put(lodge.root, "chat", "4242", {"active_wolt": "pal", "active_session": "pal-old-den-000001"})
+    inbox_notice.outcome(lodge.root, "pal", seqs=[8], how="started", session="pal-e-f-000004", chat=chat)
+    assert chat_state.get(lodge.root, "chat", "4242")["active_session"] == "pal-e-f-000004"
+    # a chat with no conversation yet ("was" empty) follows the one started for it
+    chat_state.put(lodge.root, "chat", "4243", {"active_wolt": "pal"})
+    inbox_notice.outcome(lodge.root, "pal", seqs=[9], how="started", session="pal-g-h-000005",
+                         chat={"adapter": "chat", "chat": "4243", "was": ""})
+    assert chat_state.get(lodge.root, "chat", "4243")["active_session"] == "pal-g-h-000005"
