@@ -568,7 +568,7 @@ class ChatLodge:
             _bot_log(f"{self.name}_inbox_refused", {"wolt": wolt, "key": key, "code": code})
             await out.say(Reply(f"🪵 not queued for {self._shown(wolt)}: {code}"))
             return
-        await self._admitted(chat, wolt, text, status)
+        await self._admitted(chat, wolt, text, status, author)
 
     def _inbox_body(self, chat, key: str, wolt: str, text: str, session: str | None,
                     author: str | None = None) -> tuple[str, dict]:
@@ -586,10 +586,10 @@ class ChatLodge:
             "session": session if session and messages.wolt_from_session_name(session) == wolt else None,
             "chat": {"adapter": self.name, "chat": chat, "was": was}}
 
-    async def _admitted(self, chat, wolt: str, text: str, status) -> None:
+    async def _admitted(self, chat, wolt: str, text: str, status, author: str | None = None) -> None:
         """After an owner's message commits to the inbox: history, the chat's wolt, the wake."""
         _bot_log(f"{self.name}_inbox_admitted", {"wolt": wolt, "seq": status.seq, "key": status.key})
-        self._append_history(chat, "user", text)
+        self._append_history(chat, "user", self._as_said(text, author))
         # The next plain message goes to the wolt last written to; its session is kept
         # while it is that wolt's, as the conversation the owner is in.
         state = self._load_chat_state(chat)

@@ -82,6 +82,16 @@ def test_a_wolts_message_is_read_as_that_wolts_not_the_owners(lodge):
     assert lodge.calls["dog"] == []  # never the dog's
 
 
+def test_the_chats_own_record_keeps_whose_words_they_were(lodge):
+    handle(lodge, {"text": "your turn, pal", "from_wolt": "nunu"})
+    handle(lodge, {"text": "and from me"}, event_id="e2")
+    lodge._save_chat_state(CHAT, {"active_wolt": "pal"})  # and when a session is started for it
+    handle(lodge, {"text": "wake up, pal", "from_wolt": "nunu"}, event_id="e3")
+    said = [json.loads(line) for line in lodge._history_file(CHAT).read_text().splitlines()]
+    assert [m["content"] for m in said if m["role"] == "user"] == [
+        "[from wolt nunu] your turn, pal", "and from me", "[from wolt nunu] wake up, pal"]
+
+
 def test_it_is_not_queued_at_human_priority(lodge):
     handle(lodge, {"text": "your turn, pal", "from_wolt": "nunu"})
     if lodge.queues:

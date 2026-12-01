@@ -48,6 +48,18 @@ EVENT_KINDS = frozenset({"message", "command", "selection", "attachment"})
 # checks before it relies on one: a lodge without "from_wolt" reads every message as the owner's.
 FEATURES = ("from_wolt",)
 WOLT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+
+
+def needs(frame: dict) -> str | None:
+    """The feature a frame only means what it says on a lodge that has it, or None.
+
+    A lodge without it ignores the field and reads the frame as something else,
+    so the client never sends such a frame there (connector_client).
+    """
+    body = frame.get("body")
+    if frame.get("type") == "event" and isinstance(body, dict) and "from_wolt" in body:
+        return "from_wolt"
+    return None
 MEDIA = frozenset({"voice", "image", "video", "file"})
 RECEIPTS = frozenset({"accepted", "duplicate", "failed"})
 SEND_METHODS = frozenset({"message", "document", "voice", "audio"})

@@ -80,10 +80,27 @@ class Client:
         self._reader, self._writer, self.welcome = reader, writer, frame
         self._connected.set()
         self._read_task = asyncio.create_task(self._read(reader, writer))
-        # What the lodge never receipted goes again, in order.
-        for frame in list(self._unreceipted.values()):
-            await self._write(frame)
+        # What the lodge never receipted goes again, in order: but never what this
+        # lodge (it may not be the one that was there before) would misread.
+        for pending in list(self._unreceipted.values()):
+            if self._takes(pending):
+                await self._write(pending)
+            else:
+                self._refuse(pending)
         return frame
+
+    def _takes(self, frame: dict) -> bool:
+        """Whether the lodge now connected has what this frame needs (its welcome says)."""
+        need = wire.needs(frame)
+        return need is None or need in ((self.welcome or {}).get("features") or [])
+
+    def _refuse(self, frame: dict) -> None:
+        """A frame this lodge would misread is not sent, now or on a later reconnect: it failed."""
+        logger.warning("%s: %s not sent: this lodge lacks %s", self.name, frame["id"], wire.needs(frame))
+        self._unreceipted.pop(frame["id"], None)
+        future = self._receipts.pop(frame["id"], None)
+        if future is not None and not future.done():
+            future.set_result("failed")
 
     async def run_forever(self) -> None:
         """Stay connected: reconnect with backoff; stop for good when refused."""
@@ -127,6 +144,9 @@ class Client:
         frame = {"type": "event", "id": event_id, "kind": kind, "route": route,
                  "sender": sender, "body": body}
         wire._check_event(frame)
+        if self._connected.is_set() and not self._takes(frame):
+            logger.warning("%s: %s not sent: this lodge lacks %s", self.name, event_id, wire.needs(frame))
+            return "failed"
         while len(self._unreceipted) >= MAX_UNRECEIPTED:
             dropped, _ = self._unreceipted.popitem(last=False)
             logger.error("%s: too many unreceipted events; dropped %s", self.name, dropped)
