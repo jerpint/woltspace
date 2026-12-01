@@ -133,7 +133,7 @@ Events you hand in:
 
 | `kind` | `body` |
 |---|---|
-| `message` | `text`, and `group`, `addressed`, `mention` (booleans), `reply_to` |
+| `message` | `text`, and `group`, `addressed`, `mention` (booleans), `reply_to`, `from_wolt` |
 | `command` | `name`, `args` |
 | `selection` | `action` (the `action` of a choice the owner picked) |
 | `attachment` | `media` (`voice`, `image`, `video`, `file`), `path` (in your data dir), `name`, `mime`, `size`, `caption` |
@@ -141,6 +141,14 @@ Events you hand in:
 `reply_to` is `{"from_bot": true, "text": "...", "file_name": "...", "voice": false}`
 when the owner replies to one of the bot's messages: the lodge reads the
 session footer in it and routes the reply to that session.
+
+`from_wolt` is for a chat with several wolts in it: the name of the wolt that
+wrote this message, when it was not the owner. The wolt that reads it is told
+so, in place of "from human". Only a plain message can carry it (no command,
+selection, attachment, `reply_to` or `mention`), the chat is still the owner's
+(`sender`), and it picks no wolt: a chat with none drops it. Send it only when
+the lodge's `welcome` lists `"from_wolt"` in `features`: an older lodge ignores
+the field and reads the message as the owner's.
 
 Give each event the app's own id: if the lodge restarts before it answers,
 the client sends the event again and the lodge drops the repeat.

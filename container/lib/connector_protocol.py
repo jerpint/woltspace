@@ -6,12 +6,13 @@ checks) is all they share. Pure: no sockets, no storage.
 
 Connector to lodge:
   hello        {v, name, token}                      first frame, once
-  event        {id, kind, route, sender, body}       one owner event
+  event        {id, kind, route, sender, body}       one owner event; a message's body.from_wolt
+                                                     names the wolt that wrote it in the owner's chat
   send-result  {id, status, error, message_id}       answer to a `send`
   ping         {id}
 
 Lodge to connector:
-  welcome      {v, commands, help}                   answer to hello
+  welcome      {v, commands, help, features}         answer to hello
   receipt      {event, status}                       every event: accepted / duplicate / failed
   say          {event, route, reply, photo}          a new message in the chat
   edit         {event, reply}                        new body for the message a selection came from
@@ -43,6 +44,10 @@ MAX_CHOICE_ROWS = 100
 MAX_ROUTE_FIELDS = 4
 
 EVENT_KINDS = frozenset({"message", "command", "selection", "attachment"})
+# What this lodge does beyond version 1's first frames, said in its welcome. A connector
+# checks before it relies on one: a lodge without "from_wolt" reads every message as the owner's.
+FEATURES = ("from_wolt",)
+WOLT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 MEDIA = frozenset({"voice", "image", "video", "file"})
 RECEIPTS = frozenset({"accepted", "duplicate", "failed"})
 SEND_METHODS = frozenset({"message", "document", "voice", "audio"})
@@ -204,6 +209,14 @@ def _check_event(f: dict) -> None:
     for flag in ("group", "addressed", "mention"):
         if not isinstance(body.get(flag, False), bool):
             raise FrameError(f"body.{flag} must be a boolean")
+    if "from_wolt" in body:
+        # A wolt's words are a message and nothing else: never a command, a selection or a file.
+        if kind != "message":
+            raise FrameError("only a message can be from a wolt")
+        if not isinstance(body["from_wolt"], str) or not WOLT_NAME.fullmatch(body["from_wolt"]):
+            raise FrameError("body.from_wolt is a wolt's name")
+        if body.get("reply_to") is not None or body.get("mention"):
+            raise FrameError("a wolt's message has no reply_to and no mention")
     if kind == "message":
         _text(body.get("text"), "message text")
         _check_reply_to(body.get("reply_to"))
@@ -253,6 +266,11 @@ def _check_welcome(f: dict) -> None:
             raise FrameError("a command is [name, description]")
         _text(entry[0], "command name", 32, empty=False)
         _text(entry[1], "command description", 256)
+    features = f.get("features", [])
+    if not isinstance(features, list) or len(features) > 32:
+        raise FrameError("welcome features is a short list")
+    for feature in features:
+        _text(feature, "feature", 32, empty=False)
 
 
 def _check_receipt(f: dict) -> None:
