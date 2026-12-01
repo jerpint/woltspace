@@ -11,6 +11,7 @@ Three tiers:
 Usage: uv run pytest test/test_telegram_loop.py -v
 """
 
+import tempfile
 import json
 import os
 import re
@@ -349,8 +350,9 @@ async def _run_command(name, update, context, sessions=()):
     from connector_loopback import telegram
 
     update.effective_chat.id = 99999
-    with pytest.MonkeyPatch.context() as mp:
-        connector, side = telegram(mp, Path("/nonexistent-wolts"), owners=(str(update.effective_user.id),))
+    # a real, empty wolts folder: a command may read the chat's own state (which conversation it is on)
+    with pytest.MonkeyPatch.context() as mp, tempfile.TemporaryDirectory() as wolts:
+        connector, side = telegram(mp, Path(wolts), owners=(str(update.effective_user.id),))
         mp.setattr(connector, "is_allowed", lambda update: True)
         mp.setattr(chat_lodge, "list_sessions", lambda: list(sessions))
         mp.setattr(chat_lodge, "list_wolts", lambda: [])
