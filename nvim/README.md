@@ -59,6 +59,7 @@ These recipes require a revision containing `nvim/`; for an unmerged contributio
 
 On macOS, the Alt keys need Option sent as Alt (Meta) in your terminal's settings (see [Terminal on macOS](#terminal-on-macos)).
 `window_keys = false` keeps the plugin's other keys but leaves Alt+h/j/k/l and Alt+= / Alt+- to you.
+`keys = false` leaves the global `<M-g>` unmapped, so you can bind it yourself.
 
 Messages you send are marked as coming from you: `$WOLTSPACE_USER`, else `$HUMAN_NAME`, else `$USER` (the same rule as `woltspace tui`).
 
