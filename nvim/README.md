@@ -6,6 +6,7 @@ Talk to your woltspace wolts from Neovim, like a Claude / Codex side panel.
 - The session opens in a terminal split on the right: it is the real session (`tmux attach`), the same one `woltspace tui` shows.
 - Ask about code: select lines, press a key, type a question. The wolt gets it with a `@file#L12-20` reference.
 - Zoom the wolt to full screen and back.
+- Open a wolt's site (`<lodge url>/wolt/<name>/site/`) in your browser.
 
 ## Needs
 
@@ -50,10 +51,11 @@ These recipes require a revision containing `nvim/`; for an unmerged contributio
 | `<leader>Wa` | Ask the current wolt about this line. In visual mode: about the selection. A box opens; type, then `<C-s>` (or `<CR>` in normal mode) sends. `q` / `<Esc>` cancels. |
 | `<leader>Wz` · `<M-z>` | Zoom: the wolt alone, full screen; again to go back. `<M-z>` also works while you type in the wolt. |
 | `<leader>Wo` · `<M-w>` | Switch between the wolts open in this Neovim, last used first (the current one is marked). `+ pick another wolt...` opens the full picker. `<M-w>` also works while you type in the wolt. |
+| `<leader>Ws` · `<M-g>` | Open a wolt's site in the browser: the same wolt list as `<leader>Wp`; the picked wolt's site opens with `vim.ui.open`. The current wolt does not change, and the cursor goes back where it was (a wolt terminal is in terminal mode again). `<M-g>` ("go to site") also works while you type in the wolt. |
 | `<M-h/j/k/l>` | Move to the window left / below / above / right, from any window, so you can go from your code into the wolt and back. In the wolt's terminal it leaves terminal mode first. A normal-mode map of your own for these keys is kept. |
 | `<M-=>` · `<M-+>` · `<M-->` | Make the wolt split wider / wider / narrower by `resize_step` columns (between 20 columns and the screen width minus 20), from any window or while you type in the wolt |
 
-`:Wolts pick | toggle | ask | zoom | switch` does the same without keys (`:'<,'>Wolts ask` for a range).
+`:Wolts pick | toggle | ask | zoom | switch | site` does the same without keys (`:'<,'>Wolts ask` for a range).
 
 On macOS, the Alt keys need Option sent as Alt (Meta) in your terminal's settings (see [Terminal on macOS](#terminal-on-macos)).
 `window_keys = false` keeps the plugin's other keys but leaves Alt+h/j/k/l and Alt+= / Alt+- to you.
@@ -91,6 +93,7 @@ require('wolts').setup {
 | `from` | Sender name on messages to this lodge (default: `user`) |
 | `relative_paths` | Prefer references relative to the git root; otherwise shorten paths under home to `~/...`. Files outside home and the git root can still use absolute paths. |
 | `key` | Optional key string or callback returning a key. Custom lodge entries have no implicit credential; select a key separately for each lodge. |
+| `site` | With `container`: `true` lists this lodge's wolt sites for `<leader>Ws`. Off by default: a container lodge's pages are written by its agents and would run in your browser. |
 
 ### Authentication
 
@@ -122,6 +125,7 @@ vim.keymap.set('n', '<leader>aa', wolts.pick)
 vim.keymap.set('n', '<leader>at', wolts.toggle)
 vim.keymap.set('n', '<leader>az', wolts.zoom)
 vim.keymap.set('n', '<leader>ao', wolts.switch)
+vim.keymap.set('n', '<leader>as', wolts.site)
 vim.keymap.set('n', '<leader>ak', function() local l = vim.fn.line '.'; wolts.ask(l, l) end)
 ```
 
@@ -182,6 +186,7 @@ The Alt keys reach Neovim only if the terminal sends Option as Alt:
 - A resting session is woken with `POST /sessions/<name>/resume`; a new one is started with `POST /sessions/new/lodge`.
 - The split runs `tmux attach -t <session>` (or `docker exec -it ... tmux attach` for a container lodge) in a Neovim terminal. Closing the split leaves the session running.
 - A question goes to `POST /sessions/<name>/message`, with the sender name from `user` (or the lodge's `from`).
+- A site opens with `vim.ui.open` (your default browser) at `<lodge url>/wolt/<name>/site/`. The lodge key never goes into that URL, where it would land in browser history: a lodge that needs a login asks for it in the browser. Only `http://` and `https://` lodge URLs open, never one with `user:password@`, a query or a fragment, and only for plain wolt names (letters, digits, `_`, `-`).
 - If you use [persistence.nvim](https://github.com/folke/persistence.nvim), wolt splits are hidden before a layout is saved (a saved layout can't bring a terminal back).
 
 ## Troubleshooting
@@ -190,6 +195,8 @@ The Alt keys reach Neovim only if the terminal sends Option as Alt:
 - **`attach exited 1`**: tmux couldn't find the session. For a container lodge, check `docker ps` shows it and that `container_user` is right.
 - **HTTP 401/403**: check the selected lodge's key and permissions. A paired browser's cookie is not inherited by curl.
 - **HTTP 3xx**: redirects are refused; configure the final lodge URL.
+- **`no wolt site to open`**: no lodge answered, or every lodge is in a container without `site = true`.
+- **`could not open ...`**: `vim.ui.open` found no browser opener (`xdg-open`, `open`, ...) or it failed.
 - **`delivery not confirmed`**: the question is preserved in the unnamed register. An explicit HTTP refusal differs from a lost transport response, where delivery may already have happened. POSTs are never retried automatically; check the session before sending again.
 - **Esc doesn't reach Claude / Codex**: if your config maps `<Esc><Esc>` to leave terminal mode, the plugin keeps `<Esc><Esc>` for the wolt in its own split. Use `<C-\><C-n>` or `<M-h/j/k/l>` to leave it.
 

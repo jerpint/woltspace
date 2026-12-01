@@ -40,6 +40,8 @@ def test_nvim_plugin(tmp_path, monkeypatch):
                 self.send_header("Location", "/trap")
                 self.end_headers()
                 return
+            elif self.path.startswith("/names") and self.path.endswith("/wolts"):
+                payload = [{"name": name} for name in ("alpha", "a/b", "..", "a b", "a;b")]
             elif self.path.endswith("/wolts"): payload = [{"name": "alpha"}]
             elif self.path.endswith("/sessions"):
                 payload = [{"name": "live", "wolt": "alpha", "agent_alive": True},
