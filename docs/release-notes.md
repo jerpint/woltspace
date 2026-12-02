@@ -1,155 +1,108 @@
-# Woltspace 0.6.0
+# Woltspace 0.6.1
 
-Python **0.6.0**, with **@woltspace/tui 0.6.0**.
+Python **0.6.1** is a patch on the 0.6 line. The separately distributed
+**@woltspace/tui remains at 0.6.0**; no npm release is required.
 
-0.6 is a new release line. A plain `woltspace update` on 0.5 stays on 0.5:
-move to 0.6 by naming it with `--version 0.6.0`, after reading "Changes to
-know about" and the migration guide, `container/migrations/v0.6.0.md` (your
-wolts read it for you when you ask them to update). Take a backup first: a
-lodge that has started 0.6 cannot be opened by 0.5 again.
+Nothing changes on disk and there is no migration: a lodge on 0.6.0 moves
+with a plain `woltspace update`. Coming from 0.5? Read the
+[0.6.0 notes](https://github.com/jerpint/woltspace/releases/tag/v0.6.0) and
+the migration guide, `container/migrations/v0.6.0.md`, first.
 
-These notes describe 0.6 as a whole, compared with 0.5.25. If you ran a
-release candidate, "Since 0.6.0rc5" is the only new part.
+## Chats
 
-## Since 0.6.0rc5
+- **A chat stays on its conversation.** When the session a chat was talking
+  to can no longer be resumed, the lodge starts a fresh conversation with the
+  same wolt and says so, instead of dropping the message into another live
+  session of that wolt. A session that is only busy is kept, and you are
+  asked to send the message again in a moment (#700).
+- **`/sessions` can switch a chat.** Each live session in the list has a 💬
+  button that moves the chat onto it, on purpose. With the inbox on, a late
+  wake result moves a chat only if the chat is still where it was when the
+  message came in (#700).
+- **Voice notes and files reach a chat routed into the sender's session.**
+  A reply that named its chat explicitly (`notify --to <connector>:<chat>`)
+  could send text but had its files and voice notes refused, even when the
+  chat was on that same session. Both go through now; a chat routed to a
+  different session is still refused (#701).
 
-- **The lodge keeps its database locks under a burst of messages.** Every
-  write to the lodge database used to open and close the file by hand,
-  which silently drops the process's locks on it. A burst of wolt-to-wolt
-  messages could then end in "disk I/O error", stop waking the wolt, and
-  in rare cases lose a message that had been reported as queued. The file
-  is no longer opened by hand. A wake that reserved a session it then
-  cannot reach also no longer waits forever: it brings the wolt up another
-  way (#690).
+## Connectors
 
-## What's new
+- **Restart one connector without restarting the lodge.**
+  `woltspace connector restart <name>`, and a Restart button on each
+  connector on the Connectors page, restart that connector alone: the lodge,
+  its sessions and every other connector stay up. The connector comes back
+  with its code and settings as they are on disk, and one that had given up
+  after repeated crashes starts clean. The page also lists connectors beyond
+  Telegram, Slack and WhatsApp. Turning a connector on or off is still a
+  lodge restart (#692).
+- **A connector can hand in a message as a wolt's, not the owner's.** For a
+  connector that runs chats with more than one wolt in them: a message event
+  may carry `from_wolt`, and the wolt that reads it is told the words are
+  another wolt's, not its human's. Such a message is plain text only: it is
+  never a command or a selection, never chooses or holds a wolt, never goes
+  to the dog, and is not queued at a person's priority. The lodge's
+  `welcome` now lists `features`, and a connector must not send `from_wolt`
+  to a lodge that does not list it. See `docs/connectors.md` (#705).
 
-- **Messages: an inbox for every agent, off by default.** Chat connectors,
-  wolt-to-wolt messages and terminal sends can queue into a durable per-agent
-  inbox, and a waker tells the agent through its engine's own input path
-  instead of pasting into a live session. The owner sees waiting mail,
-  read-only, in the pill on each wolt's site and at `/inbox`. Turn it on in
-  `woltspace.json` with `"inbox": {"enabled": true}`; with it off every path
-  behaves as before (#643).
-- **Permission levels Ask, Auto and Bypass.** "Auto" now means each engine's
-  own automatic mode, and the old skip-every-check behaviour is named
-  "Bypass". The CLI has `--policy`, the TUI a level picker, and
-  `woltspace.json` can set a lodge-wide default with
-  `"sessions": {"default_execution_policy": "..."}`. A lodge default of Auto
-  needs no per-wolt grant: setting it is the owner's consent for the whole
-  lodge, new wolts included; Bypass still needs the wolt's grant. Codex
-  passes the level to its app-server on start and on resume (#652, #675,
-  #676, #678).
-- **Slack is a chat connector, like Telegram.** One DM with an active wolt:
-  `/wolt` and `/new` switch, a reply under a wolt's message goes to that
-  wolt, and voice notes, images, files, the dog and the inbox work as on
-  Telegram. See "Changes to know about" before upgrading a lodge that uses
-  Slack (#670).
-- **WhatsApp, opt-in.** The Connectors page can set up WhatsApp through the
-  Agent Platform: the key is entered in a private terminal, and the
-  connector serves one configured creator, with the same commands, pickers
-  and inbox as the other chat connectors (#683).
-- **Antigravity, experimental.** A new engine runs Google's Antigravity
-  (`agy`) in its own terminal, using the machine's Antigravity login. It
-  starts in Ask, resumes its exact conversation, and is off unless you pick
-  it (#682).
-- **Your first message waits while you pick a wolt.** On every chat
-  connector, a message sent with no wolt chosen is held for up to 10 minutes
-  and delivered once to the wolt you pick (#671).
-- **A session can answer the chat its owner is talking to it from.** When
-  the owner routes a chat into a session (a reply to one of its messages,
-  say), `notify` to that chat is no longer refused as someone else's (#668).
-- **A wolt sees what its other sessions are doing.** A new session starts
-  with a short board of its wolt's other live and recent sessions, with the
-  title and line each wrote with `woltspace session describe`. `woltspace
-  session board` prints it at any time. A wolt only ever sees its own
-  sessions (#677).
-- **Keep every session: an opt-in session archive.** With
-  `"sessions": {"archive": true}` in `woltspace.json`, the lodge keeps a copy
-  of every engine session file in `.space/session-archive/`, can send it
-  encrypted to its backup bucket, list it, restore it byte for byte, and
-  delete one session on purpose. Woltspace never writes to any engine's
-  settings (#680).
-- **Conversation history, opt in.** A lodge can keep a bounded archive of the
-  inbox mail it admitted and the text `notify` sent, so an agent can read its
-  own past conversation as context. It needs the inbox too:
-  `"conversation_log": {"enabled": true}`. See
-  [docs/conversation-history.md](https://github.com/jerpint/woltspace/blob/main/docs/conversation-history.md)
-  (#657).
-- **A Neovim client, wolts.nvim.** Pick a wolt and a session and it opens in a
-  split beside your code; send a selection with a question. See
-  `nvim/README.md` (#653, #656, #665).
-- **Updates stay on the installed release line.** `woltspace update` installs
-  a newer patch on your line; a newer line is a migration you choose with
-  `--version` (#655).
-- **The TUI is 0.6.0.** Same code as 0.5.4; the version moves so a 0.6 lodge
-  stops telling it to upgrade. It still works with 0.5 lodges.
+## Engines
 
-## Changes to know about
+- **Antigravity runs in the container.** The image now includes `agy`, and
+  a wolt in a container lodge can use it as its engine. The container has no
+  keyring, so the sign-in is kept as a file in the lodge's data folder and
+  survives rebuilds; it is left out of backups like the other engines'
+  logins. Sign in once from the host (`docs/adding-a-harness.md` has the
+  command). The container offers Bypass only: Auto's terminal sandbox is
+  untested there. Rebuild the image to get it (#704).
+- **Antigravity: Auto and Bypass on the host.** Native Antigravity sessions
+  can start in Auto or Bypass as well as Ask, through the same grants, lodge
+  default and TUI picker as the other engines. The settings are passed to
+  that process only; the engine's own settings file is never changed (#693).
+- **Antigravity sessions are archived.** With `"sessions": {"archive": true}`,
+  Antigravity transcripts, artifacts and conversation databases are kept
+  like the other engines' sessions, and can be listed, restored and deleted
+  the same way (#695).
+- **A Claude session that hits an API error is not re-woken in a loop.**
+  With mail waiting, a turn that ended on an API error (a rate limit, for
+  one) was woken again at once, into the same error. The next wake now
+  waits 30 seconds, doubling for each failure in a row up to 15 minutes, and
+  the first normal turn clears the wait. Mail is delayed, never dropped
+  (#703, #697).
 
-- **This release changes the lodge database in a way 0.5 cannot read.**
-  Starting 0.6 rewrites every stored session's permission record (0.5's
-  "auto" becomes "bypass"), and from then on 0.5.x refuses to open the lodge.
-  Installing 0.5.25 again does not undo it: going back means restoring the
-  backup you took before upgrading.
-- **Ask now really asks.** A new Claude session on Ask starts in manual mode
-  even if Claude's own default is auto, and on the host that is the default
-  for a wolt without a grant. Set the lodge default to `auto` to keep auto
-  mode. Existing sessions keep running as they did.
-- **Slack changes shape, and its app needs one reinstall.** Slack is now one
-  flat DM instead of one thread per session, and the "Agent View" status is
-  gone. Slack keeps `/apps` for itself, so the apps list is `/wapps`; inside a
-  thread type `!wolt`, `!new` or `!help`. The `channels.slack` settings are
-  unchanged, but the Slack app gains the `commands` and `files:read` scopes
-  and drops `assistant:write`: update its scopes and reinstall it once (#670).
-- **Turning the inbox on: restart running sessions.** A session gets the
-  inbox's hooks when it starts, so sessions already running when you turn
-  the inbox on are not woken by it. Every session started after works.
-- **No Inbox tab in the lodge sidebar.** Waiting mail shows in the pill on
-  each wolt's site, and the page still opens at `/inbox` (#688).
-- **Stopping an app only stops that app.** The lodge checks that a saved
-  process really is the app before stopping or keeping it; if it can't tell,
-  it touches nothing and says so (#687).
-- **Pre-releases never become the Latest release** on GitHub (#654).
-- **The container's `version-check` helper is gone**; the update notice and
-  `woltspace update --check` cover it (#654).
-- **Sessions start from a folder whose path has a space** (#659).
+## The lodge
 
-## Known issues
+- **A busy lodge stays stoppable.** On a lodge with many sessions,
+  `woltspace restart` could fail with "stop failed" or "lodge state is
+  'starting'" while the lodge was healthy and only slow to answer. Health is
+  now read patiently before a lodge is called "starting", and listing
+  sessions no longer holds up every other request (#696).
+- **`woltspace doctor` warns about a leftover database temp file.** A crash
+  at the exact moment a lodge first creates its database can leave an empty
+  hidden file in `.space/`. It is harmless; doctor now lists it, with the
+  command to remove it once the lodge is stopped. Doctor itself deletes
+  nothing (#698).
 
-- A session that fails right after an inbox launch can leave its launch marker
-  behind, so the next launch of that agent waits for it.
-- Archiving a wolt that still has queued mail leaves its mailbox in place, and
-  it cannot be deleted from the lodge yet.
+## Neovim
+
+- **Open a wolt's site from wolts.nvim.** `:Wolts site`, `<leader>Ws` or
+  Alt+g shows the wolt list and opens the picked wolt's site in the browser.
+  The lodge key is never put in the address. Container lodges need
+  `site = true` in the plugin's setup first, and `keys = false` leaves Alt+g
+  free (#706).
 
 ## Upgrade notes
 
-The migration guide, `container/migrations/v0.6.0.md`, walks a wolt through
-these steps with you. In short: take a backup first, with the release you
-are leaving, and keep it until you are sure you are staying on 0.6:
-
 ```sh
-woltspace backup --tag pre-0.6
-woltspace update --version 0.6.0
+woltspace update
 ```
 
 Native upgrades stop and restart the control plane while preserving tmux
 sessions. A container lodge rebuilds from the host with
-`woltspace rebuild --version 0.6.0`.
-
-To go back to 0.5.25, stop the lodge, reinstall 0.5.25 and start it from
-the backup. `woltspace restore` unpacks into a new folder and prints the exact
-`WOLTSPACE_WOLTS_DIR=... woltspace start` line to boot from it; anything that
-happened on 0.6 after the backup stays in the old folder:
-
-```sh
-woltspace stop
-uv tool install --force woltspace==0.5.25
-woltspace restore woltspace-backup-pre-0.6.tar.gz
-```
+`woltspace rebuild --version 0.6.1`.
 
 After upgrading, verify the lodge is healthy:
 
 ```sh
 woltspace status
 ```
+
+The known issues listed in the 0.6.0 notes still apply.
