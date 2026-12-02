@@ -184,7 +184,8 @@ async def test_spawning_message_is_in_the_opening_prompt(lodge, kind, dog, state
     assert (saved["active_wolt"], saved["active_session"]) == (WOLT, NEW)
     replies = _replies(update)
     assert not [r for r in replies if r.startswith("🪵 sent to")]
-    expected = (f"🪵 session expired — new one for {WOLT}\n{NEW}" if replying
+    # A conversation that can't be woken is replaced in plain words, never swapped for another.
+    expected = (f"🪵 {OLD} couldn't be woken — started a new conversation with {WOLT}\n{NEW}" if expired
                 else f"🪵 new session for {WOLT}\n{NEW}")
     assert replies[-1] == expected
 

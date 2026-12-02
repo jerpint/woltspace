@@ -590,9 +590,15 @@ def message_session(session_name: str, text: str) -> dict:
         # The resume errors carry the actual reason (no transcript to replay,
         # or the relaunched agent never came up). Pass it through verbatim so
         # the wolt can tell the human what happened instead of "resume failed".
-        return {"ok": False, "error": str(e), "session": safe, "url": session_url}
+        # "busy": the conversation is still there but did not take this message
+        # now (booting, changing, not confirmed up); "gone": it cannot be resumed.
+        reason = "busy" if isinstance(e, ResumeFailed) else "gone"
+        return {"ok": False, "error": str(e), "reason": reason, "session": safe, "url": session_url}
     except subprocess.CalledProcessError as e:
-        return {"ok": False, "error": f"resume failed: {e}", "session": safe, "url": session_url}
+        # A command that failed mid-resume (a paste into tmux, say) says nothing about
+        # the conversation being gone: it is still there, so the chat keeps it.
+        return {"ok": False, "error": f"resume failed: {e}", "reason": "busy", "session": safe,
+                "url": session_url}
 
 
 def kill_session(name: str) -> bool:

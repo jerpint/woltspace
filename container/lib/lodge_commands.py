@@ -155,8 +155,12 @@ def wolt_picker_choices(ports: Ports, wolts: list, active: str | None, hold: str
     return _rows(buttons, 2)
 
 
-def sessions_picker(ports: Ports, sessions: list, tunnel_url: str | None) -> Reply:
-    """The /sessions list: most recently active first, each with open and stop."""
+def sessions_picker(ports: Ports, sessions: list, tunnel_url: str | None,
+                    active: str | None = None) -> Reply:
+    """The /sessions list: most recently active first, each with open, talk and stop.
+
+    `active` is the session this chat talks to: marked, and the only one without
+    a talk button. Talk moves the chat onto that session; nothing else does."""
     alive = [s for s in sessions if s.get("alive")]
     if not alive:
         return Reply("no active sessions.", (), markdown=True)
@@ -166,19 +170,23 @@ def sessions_picker(ports: Ports, sessions: list, tunnel_url: str | None) -> Rep
     rows = []
     for s in alive:
         name = s["name"]
-        wolt = wolt_of(name)
+        wolt = s.get("wolt") or wolt_of(name)
         emoji = emoji_from(WOLT_TYPE_EMOJI, types_by_wolt.get(wolt, ""), "🦫")
         counts[wolt] = counts.get(wolt, 0) + 1
         url = _session_link(tunnel_url, name)
         label = f"{emoji} 📌 {name}" if s.get("hold") else f"{emoji} {name}"
+        if name == active:
+            label = f"▶ {label}"
         opener = Choice(label, url=url) if url else Choice(label, action=f"noop:{name}")
-        rows.append((opener, Choice("⏹", action=f"sstop:{name}")))
+        talk = () if name == active else (Choice("💬", action=f"stalk:{name}"),)
+        rows.append((opener, *talk, Choice("⏹", action=f"sstop:{name}")))
     summary = " · ".join(
         f"{emoji_from(WOLT_TYPE_EMOJI, types_by_wolt.get(w, ''), '🦫')} {w} ({c})"
         for w, c in sorted(counts.items(), key=lambda kv: -kv[1])
     )
     total = len(alive)
-    return Reply(f"**{total} active session{'s' if total != 1 else ''}**\n{summary}",
+    hint = "\n💬 talk to that session here" if any(s["name"] != active for s in alive) else ""
+    return Reply(f"**{total} active session{'s' if total != 1 else ''}**\n{summary}{hint}",
                  tuple(rows), markdown=True)
 
 
@@ -321,7 +329,7 @@ async def run_command(ports: Ports, chat, name: str, args=(), tips: tuple[str, .
             return Reply(f"couldn't start session for {ports.shown(wolt)}: {e}")
 
     if name == "sessions":
-        return sessions_picker(ports, ports.list_sessions(), ports.tunnel_url())
+        return _sessions_body(ports, chat)
 
     if name == "holds":
         return holds_list(ports, ports.list_sessions(), ports.tunnel_url())
@@ -365,8 +373,9 @@ async def _apps_body(ports: Ports) -> Reply:
     return apps_list(apps)
 
 
-def _sessions_body(ports: Ports) -> Reply:
-    return sessions_picker(ports, ports.list_sessions(), ports.tunnel_url())
+def _sessions_body(ports: Ports, chat=None) -> Reply:
+    active = ports.load_chat(chat).get("active_session") if chat is not None else None
+    return sessions_picker(ports, ports.list_sessions(), ports.tunnel_url(), active)
 
 
 def _holds_body(ports: Ports) -> Reply:
@@ -447,9 +456,22 @@ async def run_selection(ports: Ports, chat, action: str) -> Outcome:
             ports.forget_session(name)
         else:
             ack = Ack("failed — session may already be gone", alert=True)
-        return Outcome(ack, _sessions_body(ports))
+        return Outcome(ack, _sessions_body(ports, chat))
     if action == "sstop-cancel":
-        return Outcome(Ack(), _sessions_body(ports))
+        return Outcome(Ack(), _sessions_body(ports, chat))
+
+    if kind == "stalk":  # the owner moves this chat onto one of the lodge's live sessions
+        record = next((s for s in ports.list_sessions() if s.get("name") == name and s.get("alive")), None)
+        wolt = (record or {}).get("wolt") or wolt_of(name)
+        if record is None or not ports.wolt_exists(wolt):
+            return Outcome(Ack("that session is gone", alert=True), _sessions_body(ports, chat))
+        state = ports.load_chat(chat)
+        state["active_wolt"] = wolt
+        state["active_session"] = name
+        ports.save_chat(chat, state)
+        return Outcome(Ack(f"now talking to {name}"),
+                       Reply(f"🪵 now talking to {ports.session_emoji(name)} {ports.shown(wolt)} ({name})\n"
+                             "your next message goes there."))
 
     if kind == "noop":
         return Outcome(Ack())

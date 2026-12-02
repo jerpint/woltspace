@@ -49,6 +49,20 @@ def put(wolts_dir, adapter: str, chat_id, state: dict) -> None:
         conn.execute("INSERT OR REPLACE " + _INSERT, _row(adapter, chat_id, state))
 
 
+def follow(wolts_dir, adapter: str, chat_id, wolt: str, session: str, was: str | None) -> bool:
+    """Move the chat onto `session` only while it is still on `wolt` and, when `was` is given,
+    still on that conversation ("" for none): one guarded UPDATE, so a switch the owner makes
+    at the same moment is never overwritten. Whether the chat moved."""
+    sql = ("UPDATE chat_state SET active_session=?, updated_at=? WHERE adapter=? AND chat_id=?"
+           " AND active_wolt=?")
+    args = [session, int(time.time()), adapter, str(chat_id), wolt]
+    if was is not None:
+        sql += " AND COALESCE(active_session, '')=?"
+        args.append(was)
+    with lodge_db.write(wolts_dir) as conn:
+        return conn.execute(sql, args).rowcount > 0
+
+
 def delete(wolts_dir, adapter: str, chat_id) -> None:
     with lodge_db.write(wolts_dir) as conn:
         conn.execute("DELETE FROM chat_state WHERE adapter=? AND chat_id=?",

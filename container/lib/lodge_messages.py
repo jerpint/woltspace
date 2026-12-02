@@ -38,7 +38,8 @@ class MessagePorts:
     message_session: Callable[[str, str], dict]
     # The text a session reads for this message, with the connector's reply instruction.
     frame: Callable[[str], str]
-    # The wolt's live session, when the one asked for is gone.
+    # The wolt's live session. Routing no longer uses it (a chat never jumps to
+    # another session); kept so connectors that pass it still construct ports.
     resolve_live: Callable[[str], str | None]
     # Start a session for a message, the message in its opening prompt.
     spawn_with_message: Callable[[str, str], dict]
@@ -76,16 +77,30 @@ def wolt_from_session_name(session_name: str) -> str | None:
     return parts[0] if len(parts) == 4 else None
 
 
+def gone_notice(p: MessagePorts, wolt: str, session_name: str) -> str:
+    """What the owner hears when their conversation could not be woken."""
+    return (f"🪵 {session_name} couldn't be woken — started a new conversation "
+            f"with {p.lodge.shown(wolt)}")
+
+
 def _link(p: MessagePorts, session_name: str) -> str:
     tunnel_url = p.lodge.tunnel_url()
     return f"{tunnel_url}/tui?session={session_name}" if tunnel_url else session_name
 
 
-async def deliver(p: MessagePorts, session_name: str, wolt: str, text: str) -> str | None:
-    """Deliver to a session; the name it reached, or None when nothing could take it.
+# What deliver returns when the chat's conversation is still there but did not take
+# the message now: the chat stays on it, and no new conversation is started.
+KEPT = ""
 
-    A session that is not routable any more falls back to the wolt's live
-    session, and the owner is told where the message went.
+
+async def deliver(p: MessagePorts, session_name: str, wolt: str, text: str) -> str | None:
+    """Deliver to a session; the name it reached, KEPT when it is still there but did
+    not take the message now (the owner is told to send it again), or None when it
+    cannot be resumed.
+
+    A chat stays on its own conversation: a session that cannot be reached is
+    never swapped for another of the wolt's sessions behind the owner's back.
+    The caller starts a fresh one and says so.
     """
     framed = p.frame(text)
     # message_session can block for as long as the agent takes to come up;
@@ -95,17 +110,12 @@ async def deliver(p: MessagePorts, session_name: str, wolt: str, text: str) -> s
     p.remember_user(text)
 
     if not result.get("ok"):
-        live = p.resolve_live(wolt)
-        fallback = (
-            await asyncio.to_thread(p.message_session, live, framed)
-            if live and live != session_name else None
-        )
-        p.log("fallback_route", {"from": session_name, "to": live, "wolt": wolt, "result": fallback})
-        if fallback and fallback.get("ok"):
-            link = fallback.get("url") or live
-            await p.say(Reply(f"🪵 {session_name} is gone — delivered to {wolt}'s live session instead\n{link}"))
-            p.remember_delivery(live)
-            return live
+        if result.get("reason") == "busy":
+            link = result.get("url") or session_name
+            await p.say(Reply(f"🪵 {session_name} didn't take your message just now: "
+                              f"{result.get('error') or 'it is busy'}\n"
+                              f"nothing was changed — send it again in a moment, or /new for a fresh conversation\n{link}"))
+            return KEPT
         return None
 
     link = result.get("url") or session_name
@@ -192,6 +202,8 @@ async def route_message(p: MessagePorts, chat, text: str, *, reply_session: str 
                 return
             previous = p.lodge.load_chat(chat)
             delivered = await _deliver(p, reply_session, wolt, framed_text)
+            if delivered == KEPT:
+                return
             if delivered:
                 state = dict(previous)
                 state["active_wolt"] = wolt
@@ -203,7 +215,7 @@ async def route_message(p: MessagePorts, chat, text: str, *, reply_session: str 
                     await say_switch(p, previous, wolt, delivered)
                 return
             await _spawn(p, chat, dict(previous), wolt, framed_text,
-                         f"🪵 session expired — new one for {wolt}")
+                         gone_notice(p, wolt, reply_session))
             return
 
     if held:  # a reply to a wolt's own message goes through all the same
@@ -228,11 +240,14 @@ async def route_message(p: MessagePorts, chat, text: str, *, reply_session: str 
 
     if session_name:
         delivered = await _deliver(p, session_name, wolt, text)
+        if delivered == KEPT:
+            return
         if delivered:
             if delivered != session_name:
                 state["active_session"] = delivered
                 p.lodge.save_chat(chat, state)
             return
-        await p.say(Reply(f"🪵 session expired — spawning new one for {p.lodge.shown(wolt)}"))
+        await _spawn(p, chat, state, wolt, text, gone_notice(p, wolt, session_name))
+        return
 
     await _spawn(p, chat, state, wolt, text, f"🪵 new session for {p.lodge.shown(wolt)}")

@@ -545,9 +545,13 @@ class ChatLodge:
         if delimiter in text.splitlines():
             raise inbox.Invalid("delimiter")
         reply = notify_reply_instruction(*self.spec.reply_args(self.route_of(chat)), delimiter=delimiter)
+        # The conversation this chat is on as the message goes in: the wake's outcome moves the
+        # chat only while it still is, never over a switch the owner made since.
+        state = self._load_chat_state(chat)
+        was = (state.get("active_session") or "") if state.get("active_wolt") == wolt else ""
         return f"{self._session_message(text, chat)}\n{reply}", {
             "session": session if session and messages.wolt_from_session_name(session) == wolt else None,
-            "chat": {"adapter": self.name, "chat": chat}}
+            "chat": {"adapter": self.name, "chat": chat, "was": was}}
 
     async def _admitted(self, chat, wolt: str, text: str, status) -> None:
         """After an owner's message commits to the inbox: history, the chat's wolt, the wake."""

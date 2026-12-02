@@ -87,11 +87,13 @@ def _link(session: str) -> str:
 
 
 def _follow(wolts_dir, wolt: str, chat: dict, session: str) -> None:
-    """The chat's conversation is the session reached, while the chat is still on that wolt."""
+    """The chat's conversation is the session reached, while the chat is still on that wolt and on
+    the conversation it was on when the message went in ("was"): a late outcome never undoes a
+    switch the owner made since, even one made at this very moment (one guarded write). Mail
+    admitted before "was" was recorded follows as before."""
     import chat_state
-    state = chat_state.get(wolts_dir, chat["adapter"], chat["chat"])
-    if state.get("active_wolt") == wolt:
-        chat_state.put(wolts_dir, chat["adapter"], chat["chat"], {**state, "active_session": session})
+    chat_state.follow(wolts_dir, chat["adapter"], chat["chat"], wolt, session,
+                      (chat["was"] or "") if "was" in chat else None)
 
 
 def _call(method: str, path: str, body: dict | None = None):

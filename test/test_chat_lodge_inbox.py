@@ -165,7 +165,8 @@ def test_the_session_the_owner_meant_is_the_wake_s_first_choice_and_the_chat_kee
     notification = ("🦫 pal: done?\n\n---\n↩️ reply to this message to talk to this session directly\n"
                     "https://lodge.invalid/tui?session=pal-other-marsh-abc123")
     handle(lodge, event_id="e2", body={"text": "yes", "reply_to": {"from_bot": True, "text": notification}})
-    chat = {"adapter": "telegram", "chat": CHAT}
+    # each with the conversation the chat was on as it went in: a later wake outcome moves it only from there
+    chat = {"adapter": "telegram", "chat": CHAT, "was": LIVE}
     (first, _), (second, _) = lodge.calls["woken"]
     wake = inbox.Store(lodge.root, inbox.LIMITS).wake_facts("pal")["wake"]  # recorded with each message
     assert wake["prefer"]["session"] == "pal-other-marsh-abc123" and wake["prefer"]["seq"] == second.seq

@@ -42,8 +42,8 @@ WOLTS = [
     {"name": "howl", "type": "wolf"},
 ]
 SESSIONS = [
-    {"name": "pal-maple-a1b2c3", "alive": True, "status": "running", "last_activity": NOW},
-    {"name": "bud-birch-b2c3d4", "alive": True, "status": "running", "last_activity": NOW - 60},
+    {"name": "pal-maple-a1b2c3", "wolt": "pal", "alive": True, "status": "running", "last_activity": NOW},
+    {"name": "bud-birch-b2c3d4", "wolt": "bud", "alive": True, "status": "running", "last_activity": NOW - 60},
     {"name": "ots-cedar-c3d4e5", "alive": False, "status": "stopped", "last_activity": NOW - 3600},
 ]
 APPS = [
@@ -202,6 +202,7 @@ SCENARIOS = [
     ("new-unknown", {}, "handle_new", ["nobody"], None, OWNER),
     ("new-spawn-fails", {}, "handle_new", ["ots"], None, OWNER),
     ("sessions", {}, "handle_sessions", [], None, OWNER),
+    ("sessions-active", {"active_wolt": "pal", "active_session": "pal-maple-a1b2c3"}, "handle_sessions", [], None, OWNER),
     ("kill-usage", {}, "handle_kill", [], None, OWNER),
     ("kill-active", {"active_wolt": "pal", "active_session": "pal-maple-a1b2c3"}, "handle_kill", ["pal-maple-a1b2c3"], None, OWNER),
     ("kill-fails", {}, "handle_kill", ["ghost-session"], None, OWNER),
@@ -217,6 +218,8 @@ SCENARIOS = [
     ("cb-sstop-confirm", {"active_wolt": "bud", "active_session": "bud-birch-b2c3d4"}, "handle_callback", [], "sstop-confirm:bud-birch-b2c3d4", OWNER),
     ("cb-sstop-fails", {}, "handle_callback", [], "sstop-confirm:ghost-session", OWNER),
     ("cb-sstop-cancel", {}, "handle_callback", [], "sstop-cancel", OWNER),
+    ("cb-stalk", {"active_wolt": "pal", "active_session": "pal-maple-a1b2c3"}, "handle_callback", [], "stalk:bud-birch-b2c3d4", OWNER),
+    ("cb-stalk-gone", {"active_wolt": "pal", "active_session": "pal-maple-a1b2c3"}, "handle_callback", [], "stalk:bud-ghost-grove-000007", OWNER),
     ("cb-noop", {}, "handle_callback", [], "noop:wiki", OWNER),
     ("cb-unknown", {}, "handle_callback", [], "mystery:1", OWNER),
 ]
@@ -237,6 +240,7 @@ STRANGER_SCENARIOS = [
         ("handle_callback", [], "sstop-confirm:pal-maple-a1b2c3"),
         ("handle_callback", [], "astop-confirm:blog"),
         ("handle_callback", [], "wolt:bud"),
+        ("handle_callback", [], "stalk:bud-birch-b2c3d4"),
     ]
 ]
 

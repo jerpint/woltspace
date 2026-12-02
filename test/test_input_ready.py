@@ -647,6 +647,28 @@ class TestTelegramToABootingSession:
         assert not [e for e in lodge.events[first_paste:second_paste] if e[0] == "sleep"]
 
 
+class TestWhyAMessageWasNotTaken:
+    """The chat routing keeps a conversation that is only busy, and replaces one that is gone."""
+
+    @pytest.mark.parametrize("error, reason", [
+        ("ResumeFailed", "busy"), ("CalledProcessError", "busy"),
+        ("ResumeUnavailable", "gone"), ("ValueError", "gone"),
+    ])
+    def test_each_resume_error_says_busy_or_gone(self, monkeypatch, tmp_path, error, reason):
+        from bot import core
+
+        monkeypatch.setattr(core, "BOT_LOG_DIR", tmp_path)
+        import subprocess
+
+        def refuse(name, text):  # a tmux paste failing mid-resume says nothing about the conversation
+            if error == "CalledProcessError":
+                raise subprocess.CalledProcessError(1, ["tmux", "paste-buffer"])
+            raise (ValueError if error == "ValueError" else getattr(sessions, error))("nope")
+        monkeypatch.setattr(core, "resume_session", refuse)
+        answer = core.message_session(NAME, "hello")
+        assert answer["ok"] is False and answer["reason"] == reason
+
+
 # ---------------------------------------------------------------------------
 # The lodge's /message route: one wait per message
 # ---------------------------------------------------------------------------

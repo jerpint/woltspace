@@ -392,9 +392,14 @@
     "buttons": [
      [
       [
-       "🦫 pal-maple-a1b2c3",
+       "🦝 pal-maple-a1b2c3",
        "https://lodge.example/tui?session=pal-maple-a1b2c3",
        null
+      ],
+      [
+       "💬",
+       null,
+       "stalk:pal-maple-a1b2c3"
       ],
       [
        "⏹",
@@ -409,6 +414,11 @@
        null
       ],
       [
+       "💬",
+       null,
+       "stalk:bud-birch-b2c3d4"
+      ],
+      [
        "⏹",
        null,
        "sstop:bud-birch-b2c3d4"
@@ -417,7 +427,7 @@
     ],
     "kind": "edit",
     "parse_mode": "Markdown",
-    "text": "*2 active sessions*\n🦫 pal-maple-a1b2c3 (1) · 🦫 bud-birch-b2c3d4 (1)"
+    "text": "*2 active sessions*\n🦝 pal (1) · 🦫 bud (1)\n💬 talk to that session here"
    }
   ],
   "chat_state": {
@@ -438,9 +448,14 @@
     "buttons": [
      [
       [
-       "🦫 pal-maple-a1b2c3",
+       "🦝 pal-maple-a1b2c3",
        "https://lodge.example/tui?session=pal-maple-a1b2c3",
        null
+      ],
+      [
+       "💬",
+       null,
+       "stalk:pal-maple-a1b2c3"
       ],
       [
        "⏹",
@@ -455,6 +470,11 @@
        null
       ],
       [
+       "💬",
+       null,
+       "stalk:bud-birch-b2c3d4"
+      ],
+      [
        "⏹",
        null,
        "sstop:bud-birch-b2c3d4"
@@ -463,7 +483,7 @@
     ],
     "kind": "edit",
     "parse_mode": "Markdown",
-    "text": "*2 active sessions*\n🦫 pal-maple-a1b2c3 (1) · 🦫 bud-birch-b2c3d4 (1)"
+    "text": "*2 active sessions*\n🦝 pal (1) · 🦫 bud (1)\n💬 talk to that session here"
    }
   ],
   "chat_state": {
@@ -487,7 +507,85 @@
     "buttons": [
      [
       [
-       "🦫 pal-maple-a1b2c3",
+       "🦝 pal-maple-a1b2c3",
+       "https://lodge.example/tui?session=pal-maple-a1b2c3",
+       null
+      ],
+      [
+       "💬",
+       null,
+       "stalk:pal-maple-a1b2c3"
+      ],
+      [
+       "⏹",
+       null,
+       "sstop:pal-maple-a1b2c3"
+      ]
+     ],
+     [
+      [
+       "🦫 bud-birch-b2c3d4",
+       "https://lodge.example/tui?session=bud-birch-b2c3d4",
+       null
+      ],
+      [
+       "💬",
+       null,
+       "stalk:bud-birch-b2c3d4"
+      ],
+      [
+       "⏹",
+       null,
+       "sstop:bud-birch-b2c3d4"
+      ]
+     ]
+    ],
+    "kind": "edit",
+    "parse_mode": "Markdown",
+    "text": "*2 active sessions*\n🦝 pal (1) · 🦫 bud (1)\n💬 talk to that session here"
+   }
+  ],
+  "chat_state": {
+   "active_session": null,
+   "active_wolt": null
+  },
+  "killed": [
+   "ghost-session"
+  ],
+  "spawned": []
+ },
+ "cb-stalk": {
+  "app_actions": [],
+  "calls": [
+   {
+    "kind": "answer",
+    "text": "now talking to bud-birch-b2c3d4"
+   },
+   {
+    "kind": "edit",
+    "text": "🪵 now talking to 🦫 bud (bud-birch-b2c3d4)\nyour next message goes there."
+   }
+  ],
+  "chat_state": {
+   "active_session": "bud-birch-b2c3d4",
+   "active_wolt": "bud"
+  },
+  "killed": [],
+  "spawned": []
+ },
+ "cb-stalk-gone": {
+  "app_actions": [],
+  "calls": [
+   {
+    "kind": "answer",
+    "show_alert": true,
+    "text": "that session is gone"
+   },
+   {
+    "buttons": [
+     [
+      [
+       "▶ 🦝 pal-maple-a1b2c3",
        "https://lodge.example/tui?session=pal-maple-a1b2c3",
        null
       ],
@@ -504,6 +602,11 @@
        null
       ],
       [
+       "💬",
+       null,
+       "stalk:bud-birch-b2c3d4"
+      ],
+      [
        "⏹",
        null,
        "sstop:bud-birch-b2c3d4"
@@ -512,16 +615,14 @@
     ],
     "kind": "edit",
     "parse_mode": "Markdown",
-    "text": "*2 active sessions*\n🦫 pal-maple-a1b2c3 (1) · 🦫 bud-birch-b2c3d4 (1)"
+    "text": "*2 active sessions*\n🦝 pal (1) · 🦫 bud (1)\n💬 talk to that session here"
    }
   ],
   "chat_state": {
-   "active_session": null,
-   "active_wolt": null
+   "active_session": "pal-maple-a1b2c3",
+   "active_wolt": "pal"
   },
-  "killed": [
-   "ghost-session"
-  ],
+  "killed": [],
   "spawned": []
  },
  "cb-unknown": {
@@ -743,7 +844,59 @@
     "buttons": [
      [
       [
-       "🦫 pal-maple-a1b2c3",
+       "🦝 pal-maple-a1b2c3",
+       "https://lodge.example/tui?session=pal-maple-a1b2c3",
+       null
+      ],
+      [
+       "💬",
+       null,
+       "stalk:pal-maple-a1b2c3"
+      ],
+      [
+       "⏹",
+       null,
+       "sstop:pal-maple-a1b2c3"
+      ]
+     ],
+     [
+      [
+       "🦫 bud-birch-b2c3d4",
+       "https://lodge.example/tui?session=bud-birch-b2c3d4",
+       null
+      ],
+      [
+       "💬",
+       null,
+       "stalk:bud-birch-b2c3d4"
+      ],
+      [
+       "⏹",
+       null,
+       "sstop:bud-birch-b2c3d4"
+      ]
+     ]
+    ],
+    "kind": "reply",
+    "parse_mode": "Markdown",
+    "text": "*2 active sessions*\n🦝 pal (1) · 🦫 bud (1)\n💬 talk to that session here"
+   }
+  ],
+  "chat_state": {
+   "active_session": null,
+   "active_wolt": null
+  },
+  "killed": [],
+  "spawned": []
+ },
+ "sessions-active": {
+  "app_actions": [],
+  "calls": [
+   {
+    "buttons": [
+     [
+      [
+       "▶ 🦝 pal-maple-a1b2c3",
        "https://lodge.example/tui?session=pal-maple-a1b2c3",
        null
       ],
@@ -760,6 +913,11 @@
        null
       ],
       [
+       "💬",
+       null,
+       "stalk:bud-birch-b2c3d4"
+      ],
+      [
        "⏹",
        null,
        "sstop:bud-birch-b2c3d4"
@@ -768,12 +926,12 @@
     ],
     "kind": "reply",
     "parse_mode": "Markdown",
-    "text": "*2 active sessions*\n🦫 pal-maple-a1b2c3 (1) · 🦫 bud-birch-b2c3d4 (1)"
+    "text": "*2 active sessions*\n🦝 pal (1) · 🦫 bud (1)\n💬 talk to that session here"
    }
   ],
   "chat_state": {
-   "active_session": null,
-   "active_wolt": null
+   "active_session": "pal-maple-a1b2c3",
+   "active_wolt": "pal"
   },
   "killed": [],
   "spawned": []

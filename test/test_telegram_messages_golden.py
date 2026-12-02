@@ -46,6 +46,7 @@ REVIVE = "pal-sleepy-grove-000002"
 GONE_WITH_SIBLING = "pal-gone-grove-000003"
 GONE = "bud-gone-grove-000004"
 OTS_GONE = "ots-gone-grove-000005"
+BUSY = "pal-busy-grove-000006"  # still there, but did not take the message now (booting)
 FOOTER = "\n\n---\n↩️ reply to this message to talk to this session directly\n" + TUNNEL + "/tui?session="
 
 STATES = {
@@ -56,6 +57,7 @@ STATES = {
     "sibling": {"active_wolt": "pal", "active_session": GONE_WITH_SIBLING},
     "gone": {"active_wolt": "bud", "active_session": GONE},
     "spawnfail": {"active_wolt": "ots", "active_session": OTS_GONE},
+    "busy": {"active_wolt": "pal", "active_session": BUSY},
 }
 KINDS = ("text", "voice", "photo", "video", "document")
 
@@ -164,7 +166,10 @@ def lodge(monkeypatch, tmp_path):
             return {"ok": True, "url": f"{TUNNEL}/tui?session={LIVE}"}
         if name == REVIVE:
             return {"ok": True, "status": "revived", "url": ""}
-        return {"ok": False}
+        if name == BUSY:
+            return {"ok": False, "reason": "busy", "error": "the claude agent is still booting",
+                    "url": f"{TUNNEL}/tui?session={BUSY}"}
+        return {"ok": False, "reason": "gone"}
     monkeypatch.setattr(chat_lodge, "message_session", message_session)
     monkeypatch.setattr(chat_lodge, "resolve_active_session",
                         lambda wolt: LIVE if wolt == "pal" else None)
@@ -230,6 +235,7 @@ for kind in KINDS:
         SCENARIOS.append((f"{kind}-none-onewolt-{tag}", kind, "none", dog, {"wolts": WOLTS1}))
         SCENARIOS.append((f"{kind}-reply-live-while-bud-{tag}", kind, "gone", dog, {"reply_to_session": LIVE}))
         SCENARIOS.append((f"{kind}-reply-gone-{tag}", kind, "live", dog, {"reply_to_session": GONE}))
+        SCENARIOS.append((f"{kind}-reply-busy-{tag}", kind, "live", dog, {"reply_to_session": BUSY}))
         SCENARIOS.append((f"{kind}-reply-unknown-wolt-{tag}", kind, "live", dog,
                           {"reply_to_session": "zed-old-grove-000011"}))
 SCENARIOS += [
