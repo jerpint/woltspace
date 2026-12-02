@@ -182,10 +182,34 @@ def read_health(endpoint: str, *, timeout: float = 0.5) -> dict | None:
         return None
 
 
+# A busy lodge can take longer than read_health's quick timeout to answer, and
+# its process is alive the whole time. Before calling that lodge "starting"
+# (which stop, restart and update all refuse to act on), ask again with time
+# to answer: "slow" must not read as "not ours yet".
+PATIENT_HEALTH_TIMEOUT = 3.0
+PATIENT_HEALTH_ATTEMPTS = 2
+
+
+def read_health_patiently(endpoint: str, *, read=None) -> dict | None:
+    """read_health, then up to PATIENT_HEALTH_ATTEMPTS slower tries if it got no answer."""
+    read = read or read_health
+    health = read(endpoint)
+    for _ in range(PATIENT_HEALTH_ATTEMPTS):
+        if health:
+            break
+        health = read(endpoint, timeout=PATIENT_HEALTH_TIMEOUT)
+    return health
+
+
 def inspect_instance(layout: RuntimeLayout) -> dict:
     owner = read_owner(layout)
     endpoint = owner.endpoint if owner and owner.endpoint else layout.endpoint
     health = read_health(endpoint)
+    if not health and owner and pid_alive(owner.pid):
+        for _ in range(PATIENT_HEALTH_ATTEMPTS):
+            health = read_health(endpoint, timeout=PATIENT_HEALTH_TIMEOUT)
+            if health:
+                break
     if owner and health and health.get("instance_id") == owner.instance_id:
         state = "healthy"
     elif health:

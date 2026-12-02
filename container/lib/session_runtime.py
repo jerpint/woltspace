@@ -25,6 +25,7 @@ import re
 import shlex
 import subprocess
 import termios
+import threading
 import time
 from dataclasses import asdict, dataclass
 from typing import Callable, Iterable, Protocol, runtime_checkable
@@ -34,6 +35,15 @@ from runtime_context import RuntimeContext
 
 
 _TMUX_TIMEOUT = 10
+
+# The batched liveness check (`sessions_with_process`, behind every session
+# list) shares one process snapshot for this long. A lodge with a thousand
+# sessions answers a burst of list requests with one `ps` instead of one each,
+# and callers that arrive while a snapshot is being taken wait for it rather
+# than starting their own. See TmuxSessionRuntime._shared_process_table.
+PROCESS_SNAPSHOT_MAX_AGE = 1.0
+_snapshot_lock = threading.Lock()
+_snapshot: tuple | None = None  # (key, taken_at, table)
 _SAFE_BUFFER = re.compile(r"[^A-Za-z0-9_-]")
 _SESSION_ENV_KEYS = (
     "HOME",
@@ -780,6 +790,38 @@ class TmuxSessionRuntime:
                 scripts[parts[0]] = name
         return children, commands, scripts
 
+    def _shared_process_table(
+        self, panes: list[TmuxPane],
+    ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, str]] | None:
+        """A process snapshot at most PROCESS_SNAPSHOT_MAX_AGE old, shared across callers.
+
+        Only the batched list path uses this; per-session checks before a
+        delivery or a reap still take their own snapshot. A pane missing from
+        the shared snapshot means a session started after it was taken, so
+        that caller takes a fresh one: a new session never reads as orphaned
+        because of the cache. An agent that died inside the window can read
+        alive for that long, which is the direction every caller already
+        tolerates ("undetermined is never dead").
+
+        The cache is keyed by the runner and ps binary, so a runtime built
+        around a test double never sees another runtime's processes.
+        """
+        global _snapshot
+        key = (self._run, self.context.ps_bin)
+        with _snapshot_lock:
+            cached = _snapshot
+            if (
+                cached is not None
+                and cached[0] == key
+                and time.monotonic() - cached[1] < PROCESS_SNAPSHOT_MAX_AGE
+                and all(p.pane_pid in cached[2][1] for p in panes if p.pane_pid)
+            ):
+                return cached[2]
+            taken_at = time.monotonic()
+            table = self._process_table()
+            _snapshot = (key, taken_at, table) if table is not None else None
+            return table
+
     def _panes_running(
         self,
         panes: list[TmuxPane],
@@ -892,7 +934,7 @@ class TmuxSessionRuntime:
         if not panes:
             # No tmux server, or no panes at all. Genuinely empty, not unknown.
             return set()
-        table = self._process_table()
+        table = self._shared_process_table(panes)
         if table is None:
             return None
         return {

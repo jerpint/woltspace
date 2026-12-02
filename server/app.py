@@ -1244,6 +1244,21 @@ async def rest_session(session_id: str, request: Request):
     return await asyncio.to_thread(_rest_session_locked, safe, idle_since)
 
 
+def _wolt_message_target(wolt: str) -> str | None:
+    """The session a message to WOLT lands in: its active one, else its newest resting one.
+
+    Both lookups check liveness (tmux and ps), so callers run this in a thread.
+    """
+    from sessions import SessionRegistry
+    registry = SessionRegistry(WOLTS_DIR)
+    session_id = resolve_active_session(wolt, registry=registry)
+    if session_id:
+        return session_id
+    resting = [s for s in registry.list(wolt=wolt) if s.get("status") in ("resting", "stopping")]
+    resting.sort(key=lambda s: (s.get("last_activity") or 0, s.get("created_at") or 0), reverse=True)
+    return resting[0]["name"] if resting else None
+
+
 @app.post("/wolts/{name}/message")
 async def wolt_message(name: str, request: Request):
     """Message a wolt by NAME — resolves to its most-recently-active live session.
@@ -1254,13 +1269,7 @@ async def wolt_message(name: str, request: Request):
     safe_wolt = "".join(c for c in name if c.isalnum() or c in "-_")
     if inbox.enabled(WOLTS_DIR):
         return await _terminal_mail(request, safe_wolt)
-    from sessions import SessionRegistry
-    registry = SessionRegistry(WOLTS_DIR)
-    session_id = resolve_active_session(safe_wolt, registry=registry)
-    if not session_id:
-        resting = [s for s in registry.list(wolt=safe_wolt) if s.get("status") in ("resting", "stopping")]
-        resting.sort(key=lambda s: (s.get("last_activity") or 0, s.get("created_at") or 0), reverse=True)
-        session_id = resting[0]["name"] if resting else None
+    session_id = await asyncio.to_thread(_wolt_message_target, safe_wolt)
     if not session_id:
         return JSONResponse(
             {"ok": False, "status": "no-session", "wolt": safe_wolt,
@@ -1509,7 +1518,8 @@ async def list_sessions(view: str = ""):
         payload = await asyncio.to_thread(reg.list_lodge_view)
         sessions = payload["sessions"]
     else:
-        sessions = reg.list()
+        # Liveness asks tmux and ps: off the event loop, or every other request waits.
+        sessions = await asyncio.to_thread(reg.list)
     timeout = get_idle_timeout()
     keys = await asyncio.to_thread(_last_keys) if timeout is not None else {}
     now = int(time.time())

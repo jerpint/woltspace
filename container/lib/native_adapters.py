@@ -35,10 +35,12 @@ KINDS = {
 }
 ASSETS = Path(__file__).resolve().parent / "native"
 READY, HINT, RETIRED, LISTENER, STATE = "ready.json", "hint", "retired", "listener.json", "state.json"
+BACKOFF = "backoff.json"
 BUDGET = 3.0          # deliver() never takes longer than this
 CLAIM_WAIT = 1.0      # how long a file hint waits to be taken before it counts as pending
 HOOK_TIMEOUT = 86400  # Claude's asyncRewake listener lifetime, in seconds
 CLAUDE_BUSY_TTL = 300  # an Esc interrupt fires no hook: a Claude busy this old no longer counts
+REWAKE_BACKOFF = (30, 900)  # after a turn ends on an API error: first wait, then doubling up to the cap (seconds)
 _SOCKET_MAX = 100     # AF_UNIX paths stop at 107 bytes on Linux, 103 on macOS
 
 
@@ -124,6 +126,33 @@ def is_busy(directory: str | Path) -> bool:
 
 def clear_state(directory: str | Path) -> None:
     (Path(directory) / STATE).unlink(missing_ok=True)
+
+
+def turn_failed(directory: str | Path) -> float:
+    """A turn ended on an API error: the next rewake waits, longer for each failure in a row. Returns the wait."""
+    directory = Path(directory)
+    try:  # a count outside 0..20 is read as its nearest end: 20 doublings are far past the cap
+        failures = min(max(int(json.loads((directory / BACKOFF).read_text())["failures"]), 0), 20) + 1
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        failures = 1
+    first, cap = REWAKE_BACKOFF
+    wait = min(cap, first * 2 ** (failures - 1))
+    _write_private(directory / BACKOFF, {"failures": failures, "until": time.time() + wait})
+    return wait
+
+
+def turn_succeeded(directory: str | Path) -> None:
+    (Path(directory) / BACKOFF).unlink(missing_ok=True)
+
+
+def backoff_left(directory: str | Path) -> float:
+    """Seconds until a rewake may claim a hint again (0: now). A deadline that is not a
+    number, already past or further off than the cap (infinite, NaN, hand-edited) is none."""
+    try:
+        left = float(json.loads((Path(directory) / BACKOFF).read_text())["until"]) - time.time()
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return 0.0
+    return left if 0 < left <= REWAKE_BACKOFF[1] else 0.0
 
 
 def _alive(pid: int) -> bool:

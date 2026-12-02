@@ -150,6 +150,199 @@ for _, path in ipairs { '/deny', '/redirect' } do
 end
 M.setup { keys = false, lodges = { { name = 'public', url = url .. '/public' } } }; M.pick()
 wait(function() return commands[#commands][#commands[#commands]] == 'live' and vim.bo.buftype == 'terminal' end)
+-- Sites: the same wolt list, then the picked wolt's site through vim.ui.open (stubbed: no browser)
+local opened, open_error = {}, nil
+vim.ui.open = function(u)
+  table.insert(opened, u)
+  if open_error then return nil, open_error end
+  return { wait = function() end }
+end
+local function lodge(path, extra)
+  return vim.tbl_extend('force', { name = 'home', url = url .. path, key = function() return 'dummy-secret' end }, extra or {})
+end
+-- run the site picker on lodges: how = function that starts it (default M.site),
+-- choose = wolt name to pick (nil cancels), before = runs on the picked entry first.
+-- Returns the lines shown (nil: no list) and the URLs opened.
+local function site(lodges, choose, how, before)
+  M.setup { keys = true, lodges = lodges }
+  local select, shown, closed, count, seen = vim.ui.select, nil, false, #opened, #notices
+  vim.ui.select = function(items, opts, cb)
+    assert(opts.prompt == 'wolt site', opts.prompt)
+    shown = vim.tbl_map(opts.format_item, items)
+    local item = vim.iter(items):find(function(e) return e.wolt.name == choose end)
+    if item and before then before(item) end
+    cb(item)
+    vim.schedule(function() closed = true end) -- after the picker's own scheduled restore
+  end
+  local start = how or M.site
+  start()
+  wait(function() return closed or (#notices > seen and notices[#notices] == 'no wolt site to open') end)
+  vim.ui.select = select
+  return shown, vim.list_slice(opened, count + 1)
+end
+local function errors_since(n) return table.concat(vim.list_slice(notices, n + 1), '\n') end
+-- the wolt list pick shows, with its order and lines
+local function pick_lines(lodges)
+  M.setup { keys = false, lodges = lodges }
+  local select, shown = vim.ui.select, nil
+  vim.ui.select = function(items, opts, cb)
+    shown = vim.tbl_map(opts.format_item, items)
+    cb(nil)
+  end
+  M.pick()
+  wait(function() return shown ~= nil end)
+  vim.ui.select = select
+  return shown
+end
+-- a wolt is current and typed into (a wolt terminal made with the keys on)
+local rest = vim.fn.bufnr 'wolt://home/rest'
+assert(vim.b[rest].wolt_session == 'home/rest')
+vim.cmd.buffer(rest)
+local wolt_win = vim.api.nvim_get_current_win()
+local current = switch_list()
+assert(current[1] == line('rest', true), vim.inspect(current))
+local function unchanged()
+  assert(vim.deep_equal(switch_list(), current), vim.inspect(switch_list()))
+  assert(vim.api.nvim_get_current_win() == wolt_win and vim.api.nvim_get_current_buf() == rest)
+end
+local lines, urls = site { lodge '' }
+assert(vim.deep_equal(lines, pick_lines { lodge '' }), vim.inspect(lines))
+assert(#urls == 0) -- cancel opens nothing
+unchanged()
+lines, urls = site({ lodge '' }, 'alpha')
+assert(vim.deep_equal(urls, { url .. '/wolt/alpha/site/' }), vim.inspect(urls))
+unchanged()
+-- a picker that leaves the cursor in another window: it still goes back
+local other
+_, urls = site({ lodge '' }, 'alpha', nil, function()
+  vim.cmd 'new'
+  other = vim.api.nvim_get_current_win()
+end)
+assert(#urls == 1 and other ~= wolt_win)
+unchanged()
+vim.api.nvim_win_close(other, true)
+-- the same from :Wolts site, <leader>Ws and Alt+g (normal mode)
+for _, how in ipairs {
+  function() vim.cmd 'Wolts site' end,
+  function() vim.fn.maparg('<leader>Ws', 'n', false, true).callback() end,
+  function() vim.fn.maparg('<M-g>', 'n', false, true).callback() end,
+} do
+  _, urls = site({ lodge '' }, 'alpha', how)
+  assert(vim.deep_equal(urls, { url .. '/wolt/alpha/site/' }), vim.inspect(urls))
+  unchanged()
+end
+assert(vim.fn.maparg('<leader>Ws', 'n', false, true).desc == 'Wolts: open a wolt [S]ite in the browser')
+assert(vim.tbl_contains(vim.fn.getcompletion('Wolts ', 'cmdline'), 'site'))
+-- Alt+g typed in a wolt terminal, in terminal mode: a child Neovim runs the main loop that
+-- a -l script does not, so the keys go through the real mapping (same env, stubs, server)
+local child = jobstart({ vim.v.progpath, '--embed', '--headless', '-u', 'NONE', '-i', 'NONE' }, { rpc = true })
+local function remote(code, ...) return vim.rpcrequest(child, 'nvim_exec_lua', code, { ... }) end
+-- nvim_get_mode answers even when the child waits for a key (an error message): fail, do not hang
+local function mode()
+  local m = vim.rpcrequest(child, 'nvim_get_mode')
+  assert(not m.blocking, 'child Neovim is blocked in mode ' .. m.mode)
+  return m.mode
+end
+remote(
+  [[
+  local root, url = ...
+  vim.opt.runtimepath:append(root)
+  local M = require 'wolts'
+  _G.t = { opened = {}, prompts = {}, notices = {} }
+  vim.notify = function(msg) table.insert(t.notices, msg) end
+  local jobstart = vim.fn.jobstart
+  vim.fn.jobstart = function(_, opts) return jobstart({ '/bin/cat' }, opts) end -- no real tmux
+  vim.ui.open = function(u) table.insert(t.opened, u) return { wait = function() end } end
+  vim.ui.select = function(items, opts, cb)
+    table.insert(t.prompts, opts.prompt)
+    for _, item in ipairs(items) do
+      if item.name == 'live' or (item.wolt and item.wolt.name == 'alpha') then return cb(item) end
+    end
+    cb(nil)
+  end
+  t.state = function()
+    local select, shown = vim.ui.select, nil
+    vim.ui.select = function(items, opts, cb) shown = vim.tbl_map(opts.format_item, items) cb(nil) end
+    M.switch()
+    vim.ui.select = select
+    return { win = vim.api.nvim_get_current_win(), buf = vim.api.nvim_get_current_buf(), session = vim.b.wolt_session, open = shown }
+  end
+  M.setup { keys = true, lodges = { { name = 'home', url = url, key = function() return 'dummy-secret' end } } }
+  M.pick()
+]],
+  root,
+  url
+)
+wait(function() return mode() == 't' and remote 'return vim.b.wolt_session' == 'home/live' end)
+local before = remote 'return t.state()'
+assert(before.session == 'home/live' and before.open[1]:find('(current)', 1, true), vim.inspect(before))
+vim.rpcrequest(child, 'nvim_input', '<M-g>')
+wait(function() return mode() == 't' and #remote 'return t.opened' == 1 end)
+assert(vim.deep_equal(remote 'return t.opened', { url .. '/wolt/alpha/site/' }))
+assert(vim.deep_equal(remote 'return t.prompts', { 'wolt', ' alpha on home', 'wolt site' }), vim.inspect(remote 'return t.prompts'))
+assert(vim.deep_equal(remote 'return t.state()', before))
+vim.fn.jobstop(child)
+-- Alt+g only in wolt terminals; <M-g> in normal mode is global
+assert(vim.fn.maparg('<M-g>', 't', false, true).buffer == 1)
+assert(vim.api.nvim_buf_call(vim.api.nvim_create_buf(false, true), function() return vim.fn.maparg('<M-g>', 't') end) == '')
+assert(vim.fn.maparg('<M-g>', 'n') ~= '')
+-- trailing slashes: the same URL
+_, urls = site({ lodge '//' }, 'alpha')
+assert(vim.deep_equal(urls, { url .. '/wolt/alpha/site/' }), vim.inspect(urls))
+-- names that are not plain names are refused: nothing opened
+for _, bad in ipairs { 'a/b', '..', 'a b', 'a;b' } do
+  local n = #notices
+  lines, urls = site({ lodge '/names' }, bad)
+  assert(#lines == 5 and #urls == 0, bad)
+  assert(errors_since(n):find('not a plain name', 1, true), bad)
+end
+-- a lodge in a container: no sites unless site = true (strictly), checked again when opening
+for _, container in ipairs { true, 'woltspace-box' } do
+  for _, flag in ipairs { vim.NIL, false, 'true', 1 } do
+    local n = #notices
+    lines, urls = site({ lodge('', { container = container, site = flag ~= vim.NIL and flag or nil }) }, 'alpha')
+    assert(lines == nil and #urls == 0 and notices[#notices] == 'no wolt site to open', errors_since(n))
+  end
+  _, urls = site({ lodge('', { container = container, site = true }) }, 'alpha')
+  assert(vim.deep_equal(urls, { url .. '/wolt/alpha/site/' }), vim.inspect(urls))
+  local n = #notices
+  _, urls = site({ lodge('', { container = container, site = true }) }, 'alpha', nil, function(e) e.lodge.site = nil end)
+  assert(#urls == 0 and errors_since(n):find('sites are off', 1, true), errors_since(n))
+end
+-- among other lodges, only the container lodge's wolts are left out
+lines = site { lodge '', lodge('/names', { name = 'box', container = true }) }
+assert(vim.deep_equal(lines, pick_lines { lodge '' }), vim.inspect(lines))
+-- other schemes, user:password@, query or fragment in the lodge url: refused when opening
+for _, bad in ipairs {
+  'ftp://127.0.0.1',
+  'file:///etc',
+  'javascript:alert(1)',
+  'http://user:password@127.0.0.1',
+  url .. '?key=dummy-secret',
+  url .. '#x',
+  'http://',
+} do
+  local n = #notices
+  _, urls = site({ lodge '' }, 'alpha', nil, function(e) e.lodge.url = bad end)
+  assert(#urls == 0 and errors_since(n):find('refused the lodge url', 1, true), bad .. ': ' .. errors_since(n))
+end
+-- a lodge url with user:password@ that does answer: listed, but not opened
+local n = #notices
+_, urls = site({ lodge('', { url = url:gsub('^http://', 'http://user:password@') }) }, 'alpha')
+assert(#urls == 0 and errors_since(n):find('refused the lodge url', 1, true), errors_since(n))
+-- vim.ui.open failing: shown as an error, no crash
+open_error, n = 'no handler for this url', #notices
+_, urls = site({ lodge '' }, 'alpha')
+assert(#urls == 1 and errors_since(n):find('could not open ' .. url .. '/wolt/alpha/site/: no handler for this url', 1, true), errors_since(n))
+vim.ui.open, open_error = function() error 'boom' end, nil
+n = #notices
+_, urls = site({ lodge '' }, 'alpha')
+assert(errors_since(n):find('could not open', 1, true) and errors_since(n):find('boom', 1, true), errors_since(n))
+-- the lodge key never reaches a URL that was opened
+assert(#opened > 0)
+for _, u in ipairs(opened) do
+  assert(not u:find('dummy-secret', 1, true) and not u:find('@', 1, true), u)
+end
 assert(not table.concat(notices, '\n'):find('dummy-secret', 1, true))
 vim.fn.delete(home .. '/.curlrc')
 vim.cmd 'qa!'
