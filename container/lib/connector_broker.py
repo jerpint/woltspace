@@ -278,7 +278,8 @@ class Broker:
             await self._close(slot, slot.writer, "replaced by a newer connection")
         slot.writer = writer
         writer.write(wire.encode({"type": "welcome", "v": wire.VERSION,
-                                  "commands": [list(c) for c in slot.commands]}))
+                                  "commands": [list(c) for c in slot.commands],
+                                  "features": list(wire.FEATURES)}))
         await writer.drain()
         logger.info("%s: connected", slot.name)
 

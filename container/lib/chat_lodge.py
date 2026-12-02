@@ -216,10 +216,29 @@ class ChatLodge:
             # Any pick of a wolt releases a held message: its own picker's (generation), or a plain one.
             if choice in ("hold", "wolt") and self._wolt_exists(wolt):
                 await self._release_held(route, out, sender, wolt, generation if choice == "hold" else None)
+        elif kind == "message" and body.get("from_wolt"):
+            await self.on_wolt_message(route, body, out, event.get("id"))
         elif kind == "message":
             await self.on_message(route, body, out, event.get("id"), sender)
         elif kind == "attachment":
             await self.on_attachment(route, body, out, event.get("id"), sender)
+
+    async def on_wolt_message(self, route: dict, body: dict, out, event_id: str | None = None) -> None:
+        """Another wolt's words in the owner's chat (a group the connector runs).
+
+        They reach the chat's own wolt as that wolt's words, never as the
+        owner's: the turn says who wrote them. They choose nothing: a chat with
+        no wolt gets nothing, and they are never held, a command or the dog's.
+        """
+        chat = self.chat(route)
+        author = str(body["from_wolt"])
+        text = body.get("text") or ""
+        if not self._wolt_exists(author) or not self._load_chat_state(chat).get("active_wolt"):
+            _bot_log(f"{self.name}_wolt_message_dropped", {"chat_id": chat, "from_wolt": author})
+            return
+        _bot_log("message_received", {"chat_id": chat, "text": text[:100], "from_wolt": author})
+        await messages.route_message(
+            self._message_ports(route, out, event_id=event_id, author=author), chat, text)
 
     async def on_message(self, route: dict, body: dict, out, event_id: str | None = None,
                          sender: str | None = None) -> None:
@@ -374,21 +393,30 @@ class ChatLodge:
         return start_claude_session(
             prompt=prompt or self._start_chat_prompt(wolt), wolt=wolt, routing=self._routing(chat))
 
-    def _session_message(self, text: str, chat) -> str:
-        """A chat message as its session reads it, pasted or in the opening prompt."""
+    def _session_message(self, text: str, chat, author: str | None = None) -> str:
+        """A chat message as its session reads it, pasted or in the opening prompt.
+
+        `author` is the wolt that wrote it, when it was not the owner.
+        """
         fields = ", ".join(f"{k}={v}" for k, v in self.route_of(chat).items())
-        return f"[{self.name} message from human, {fields}]: {text}"
+        who = f"wolt {author} (another wolt in this chat, not your human)" if author else "human"
+        return f"[{self.name} message from {who}, {fields}]: {text}"
+
+    @staticmethod
+    def _as_said(text: str, author: str | None) -> str:
+        """The chat's own record of a message: a wolt's words are marked as that wolt's."""
+        return f"[from wolt {author}] {text}" if author else text
 
     def _reply_instruction(self, chat) -> str:
         return notify_reply_instruction(*self.spec.reply_args(self.route_of(chat)))
 
-    def _spawn_session_with_message(self, wolt: str, chat, text: str) -> dict:
+    def _spawn_session_with_message(self, wolt: str, chat, text: str, author: str | None = None) -> dict:
         """A session for an incoming message, the message in its opening prompt (#555)."""
         session = self._spawn_session(
-            wolt, chat, f"{self._start_chat_prompt(wolt)}\n\n{self._session_message(text, chat)}")
+            wolt, chat, f"{self._start_chat_prompt(wolt)}\n\n{self._session_message(text, chat, author)}")
         _bot_log(f"{self.name}_spawn_with_message", {
             "session": session["name"], "wolt": wolt, "text": text[:200]})
-        self._append_history(chat, "user", text)
+        self._append_history(chat, "user", self._as_said(text, author))
         self._append_message(chat, {"role": "assistant",
                                     "content": f"[delivered to session {session['name']}]"})
         return session
@@ -462,7 +490,7 @@ class ChatLodge:
     # --- routing ----------------------------------------------------------------------
 
     def _message_ports(self, route: dict, out, wrapped: bool = True, event_id: str | None = None,
-                       sender: str | None = None) -> messages.MessagePorts:
+                       sender: str | None = None, author: str | None = None) -> messages.MessagePorts:
         chat = self.chat(route)
         # With the inbox on, an owner's event is queued for its wolt instead of pasted.
         queue = event_id is not None and inbox.enabled(self.wolts_dir)
@@ -470,29 +498,30 @@ class ChatLodge:
             lodge=self.ports(route),
             say=lambda reply: out.say(reply),
             message_session=lambda name, text: message_session(name, text),
-            frame=lambda text: f"{self._session_message(text, chat)}\n{self._reply_instruction(chat)}",
+            frame=lambda text: f"{self._session_message(text, chat, author)}\n{self._reply_instruction(chat)}",
             resolve_live=lambda wolt: resolve_active_session(wolt),
-            spawn_with_message=lambda wolt, text: self._spawn_session_with_message(wolt, chat, text),
+            spawn_with_message=lambda wolt, text: self._spawn_session_with_message(wolt, chat, text, author),
             wolt_exists=lambda wolt: self._wolt_exists(wolt),
             creature_emoji=lambda wolt: self._creature_emoji(wolt),
-            dog_available=lambda: dog_available(),
+            dog_available=lambda: not author and dog_available(),
             ask_dog=lambda text, content: self._ask_dog(route, out, text, content),
-            remember_user=lambda text: self._append_history(chat, "user", text),
+            remember_user=lambda text: self._append_history(chat, "user", self._as_said(text, author)),
             remember_delivery=lambda name: self._append_message(chat, {
                 "role": "assistant", "content": f"[delivered to session {name}]"}),
-            deliver=(lambda name, wolt, text: self._route_to_session(route, out, name, wolt, text))
+            deliver=(lambda name, wolt, text: self._route_to_session(route, out, name, wolt, text, author))
             if wrapped else None,
-            admit=(lambda wolt, text, session: self._admit(route, out, event_id, wolt, text, session))
+            admit=(lambda wolt, text, session: self._admit(route, out, event_id, wolt, text, session, author))
             if queue else None,
             hold=(lambda text: self._hold(route, out, sender, event_id, text))
-            if event_id and sender else None,
-            waiting=lambda: self._waiting(route, out),
+            if event_id and sender and not author else None,
+            waiting=None if author else (lambda: self._waiting(route, out)),
             log=lambda event, data: _bot_log(f"{self.name}_{event}", data),
             log_error=lambda message: logger.error(message),
         )
 
-    async def _route_to_session(self, route: dict, out, session_name: str, wolt: str, text: str):
-        return await messages.deliver(self._message_ports(route, out, wrapped=False),
+    async def _route_to_session(self, route: dict, out, session_name: str, wolt: str, text: str,
+                                author: str | None = None):
+        return await messages.deliver(self._message_ports(route, out, wrapped=False, author=author),
                                       session_name, wolt, text)
 
     def _reply_target(self, reply_to: dict | None, text: str) -> tuple[str | None, str | None]:
@@ -512,8 +541,11 @@ class ChatLodge:
         return session, quote_reply(body, file_name, text, bool(reply_to.get("voice")))
 
     async def _admit(self, route: dict, out, event_id: str, wolt: str, text: str,
-                     session: str | None = None) -> None:
+                     session: str | None = None, author: str | None = None) -> None:
         """Queue an owner message in the wolt's inbox at human priority.
+
+        `author`: another wolt wrote it in the owner's chat. It is queued as
+        that wolt's, and not at human priority.
 
         Only handle reaches this, after its owner check: agent mail never says
         human. The key is the connector's event id, and the reply instruction's
@@ -528,17 +560,18 @@ class ChatLodge:
         key = f"{self.name}:{event_id}"
         store = inbox.Store(self.wolts_dir, inbox.LIMITS)
         try:
-            body, where = self._inbox_body(chat, key, wolt, text, session)
+            body, where = self._inbox_body(chat, key, wolt, text, session, author)
             status = await asyncio.to_thread(
-                store.admit, f"connector:{self.name}", key, wolt, body, human=True, route=where)
+                store.admit, f"connector:{self.name}", key, wolt, body, human=not author, route=where)
         except inbox.InboxError as e:
             code = getattr(e, "code", "invalid")
             _bot_log(f"{self.name}_inbox_refused", {"wolt": wolt, "key": key, "code": code})
             await out.say(Reply(f"🪵 not queued for {self._shown(wolt)}: {code}"))
             return
-        await self._admitted(chat, wolt, text, status)
+        await self._admitted(chat, wolt, text, status, author)
 
-    def _inbox_body(self, chat, key: str, wolt: str, text: str, session: str | None) -> tuple[str, dict]:
+    def _inbox_body(self, chat, key: str, wolt: str, text: str, session: str | None,
+                    author: str | None = None) -> tuple[str, dict]:
         """The queued body for an owner's message, and its route: the session they meant (the
         wake's first choice) and this chat. The reply delimiter comes from the key."""
         delimiter = "WOLTSPACE_NOTIFY_" + hashlib.sha256(key.encode()).hexdigest()[:16].upper()
@@ -549,14 +582,14 @@ class ChatLodge:
         # chat only while it still is, never over a switch the owner made since.
         state = self._load_chat_state(chat)
         was = (state.get("active_session") or "") if state.get("active_wolt") == wolt else ""
-        return f"{self._session_message(text, chat)}\n{reply}", {
+        return f"{self._session_message(text, chat, author)}\n{reply}", {
             "session": session if session and messages.wolt_from_session_name(session) == wolt else None,
             "chat": {"adapter": self.name, "chat": chat, "was": was}}
 
-    async def _admitted(self, chat, wolt: str, text: str, status) -> None:
+    async def _admitted(self, chat, wolt: str, text: str, status, author: str | None = None) -> None:
         """After an owner's message commits to the inbox: history, the chat's wolt, the wake."""
         _bot_log(f"{self.name}_inbox_admitted", {"wolt": wolt, "seq": status.seq, "key": status.key})
-        self._append_history(chat, "user", text)
+        self._append_history(chat, "user", self._as_said(text, author))
         # The next plain message goes to the wolt last written to; its session is kept
         # while it is that wolt's, as the conversation the owner is in.
         state = self._load_chat_state(chat)

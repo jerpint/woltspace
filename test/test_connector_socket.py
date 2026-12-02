@@ -68,6 +68,7 @@ def test_hello_welcome_event_receipt_and_say(run_dir):
         client = _client(run_dir, broker_mod.new_token(run_dir, "echo"), on_say=on_say)
         welcome = await client.connect()
         assert welcome["commands"] == [["wolt", "pick a wolt"]]
+        assert welcome["features"] == ["from_wolt"]  # what a connector may rely on
         assert await client.event("message", ROUTE, "1", {"text": "hi"}, "e1") == "accepted"
         await broker.drain("echo")
         await client.ping()
@@ -259,3 +260,50 @@ def test_frame_checks_refuse(frame):
 def test_an_oversized_frame_is_refused():
     with pytest.raises(wire.FrameError):
         wire.encode({"type": "say", "reply": {"text": "x" * wire.MAX_FRAME_BYTES}})
+
+
+def _wolt_frames_on(run_dir, monkeypatch, features, during=None):
+    """A wolt's message and a plain one, handed in before the client is connected (so both wait
+    to be sent on connect), then one of each once it is. What the lodge's handler got, and the
+    client's answers."""
+    monkeypatch.setattr(wire, "FEATURES", features)
+    got, out = [], {}
+
+    async def handler(event, out_):
+        got.append((event["id"], event["body"].get("from_wolt")))
+
+    async def main():
+        broker = _broker(run_dir, handler)
+        await broker.start()
+        client = _client(run_dir, broker_mod.new_token(run_dir, "echo"))
+        waiting = [asyncio.create_task(client.event("message", ROUTE, "1", body, eid, timeout=5))
+                   for eid, body in (("w1", {"text": "hi", "from_wolt": "nunu"}), ("h1", {"text": "hi"}))]
+        await asyncio.sleep(0.05)  # both are queued: nothing is connected yet
+        out["welcome"] = (await client.connect()).get("features")
+        out["queued"] = await asyncio.gather(*waiting)
+        out["live"] = [await client.event("message", ROUTE, "1", {"text": "again", "from_wolt": "nunu"}, "w2"),
+                       await client.event("message", ROUTE, "1", {"text": "again"}, "h2")]
+        await broker.drain("echo")
+        await client.ping()
+        out["left"] = list(client._unreceipted)
+        await client.close()
+        await broker.stop()
+    asyncio.run(main())
+    return got, out
+
+
+def test_a_wolts_message_goes_to_a_lodge_that_names_wolts(run_dir, monkeypatch):
+    got, out = _wolt_frames_on(run_dir, monkeypatch, ("from_wolt",))
+    assert out["welcome"] == ["from_wolt"]
+    assert out["queued"] == out["live"] == ["accepted", "accepted"]
+    assert sorted(got) == [("h1", None), ("h2", None), ("w1", "nunu"), ("w2", "nunu")]
+
+
+def test_a_wolts_message_is_never_sent_to_a_lodge_that_would_read_it_as_the_owners(run_dir, monkeypatch):
+    """Not when handed in, and not when what was waiting is sent again on connect: the lodge now
+    there may be an older one than the lodge the message was meant for."""
+    got, out = _wolt_frames_on(run_dir, monkeypatch, ())
+    assert out["welcome"] == []
+    assert out["queued"] == out["live"] == ["failed", "accepted"]
+    assert sorted(got) == [("h1", None), ("h2", None)]  # the owner's own messages still go
+    assert out["left"] == []  # and the refused ones are not kept to try again
