@@ -46,6 +46,13 @@ the migration guide, `container/migrations/v0.6.0.md`, first.
 
 ## Engines
 
+- **Antigravity runs in the container.** The image now includes `agy`, and
+  a wolt in a container lodge can use it as its engine. The container has no
+  keyring, so the sign-in is kept as a file in the lodge's data folder and
+  survives rebuilds; it is left out of backups like the other engines'
+  logins. Sign in once from the host (`docs/adding-a-harness.md` has the
+  command). The container offers Bypass only: Auto's terminal sandbox is
+  untested there. Rebuild the image to get it (#704).
 - **Antigravity: Auto and Bypass on the host.** Native Antigravity sessions
   can start in Auto or Bypass as well as Ask, through the same grants, lodge
   default and TUI picker as the other engines. The settings are passed to
