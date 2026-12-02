@@ -291,6 +291,7 @@ def test_check_source_file_in_a_directory_it_may_not_search(tmp_path):
     ".env", "app/.env.local", ".env.example", ".env.sample", "notes.env",
     ".claude/.credentials.json", ".claude/.credentials.json.bak", "x/.credentials.json",
     ".codex/auth.json", "auth.json", "report.pdf",
+    ".gemini/antigravity-cli/antigravity-oauth-token", "antigravity-cli/antigravity-oauth-token",
 ])
 def test_credential_rule_matches_the_backup_rules(rel):
     from woltspace.backup import secret_rule

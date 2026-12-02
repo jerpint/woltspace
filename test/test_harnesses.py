@@ -1628,12 +1628,12 @@ def _policy(mode, isolation):
     ("hermes", "auto", "host", LevelNotOffered("hermes does not offer Auto on host")),
     ("pi", "prompt", "host", LevelNotOffered(
         "pi does not offer Ask on host; it offers Bypass; grant this wolt and directory first")),
+    # The container offers Antigravity Bypass only.
     ("antigravity", "prompt", "external", LevelNotOffered(
-        "antigravity does not offer Ask on external; it offers nothing")),
+        "antigravity does not offer Ask on external; it offers Bypass")),
     ("antigravity", "auto", "external", LevelNotOffered(
-        "antigravity does not offer Auto on external; it offers nothing")),
-    ("antigravity", "bypass", "external", LevelNotOffered(
-        "antigravity does not offer Bypass on external; it offers nothing")),
+        "antigravity does not offer Auto on external; it offers Bypass")),
+    ("antigravity", "bypass", "external", "--dangerously-skip-permissions"),
 ])
 def test_each_level_launches_with_its_engine_flags_or_is_refused_never_replaced(harness, mode, isolation, flags):
     if isinstance(flags, LevelNotOffered):
@@ -1655,7 +1655,7 @@ def test_levels_list_what_each_engine_offers_on_this_isolation():
         "auto": "Auto (sandbox; Ask if unavailable)",
         "bypass": "Bypass (except deny rules)",
     }
-    assert harnesses.levels("external")["antigravity"] == {}
+    assert harnesses.levels("external")["antigravity"] == {"bypass": "Bypass (except deny rules)"}
 
 
 @pytest.mark.parametrize("policy_mode, expected_flag, expected_settings", [
@@ -1738,9 +1738,8 @@ def test_antigravity_command_refuses_invalid_and_v1_external_policies():
     v1_settings = json.loads(v1_args[v1_args.index("--settings") + 1])
     assert v1_settings["toolPermission"] == "always-proceed"
 
-    # Missing policy defaults to external isolation and is refused for Antigravity.
-    with pytest.raises(LevelNotOffered, match="antigravity does not offer Bypass on external"):
-        build_command("antigravity", "spawn")
+    # Missing policy defaults to external isolation: Bypass in the container.
+    assert "--dangerously-skip-permissions" in shlex.split(build_command("antigravity", "spawn"))
 
     for bad_policy in (
         {"mode": "turbo", "isolation": "host", "policy_version": 2},

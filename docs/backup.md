@@ -166,6 +166,7 @@ handed back to you as a checklist.
 | `.env`, `.env.local`, `.env.production`, … | `.env` or `.env.*` at any depth (apps carry their own), except `.example` and `.sample` templates |
 | `.claude/.credentials.json`, `…json.expired-*.bak`, `…json.stale-*.bak` | `.credentials.json*` directly inside a `.claude` directory |
 | `.codex/auth.json` | `auth.json` directly inside a `.codex` directory |
+| `.gemini/antigravity-cli/antigravity-oauth-token` | the Antigravity CLI's file-backed login (the container has no keyring) |
 | `.space/platform/config.json` | the lodge's own (bot tokens), at the top of the data root only |
 
 **Why, and it is not just tidiness.** A rotating OAuth chain has exactly one

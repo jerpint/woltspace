@@ -133,7 +133,8 @@ The data-plane snapshot, in the python CLI, identical native and in-container:
   `backup-manifest.json` into the archive, then re-opens the archive to verify
   it. Never touches docker.
 - **Credentials are never archived** — `.env` at any depth,
-  `.claude/.credentials.json*`, `.codex/auth.json`, `.space/platform/config.json`.
+  `.claude/.credentials.json*`, `.codex/auth.json`,
+  `.gemini/antigravity-cli/antigravity-oauth-token`, `.space/platform/config.json`.
   A restored stale OAuth chain can trip reuse-detection and revoke the live one.
   The manifest lists every withheld path and `restore` prints the re-provision
   checklist. With `WOLTSPACE_BACKUP_AGE_RECIPIENT` set (and `age` on PATH, or

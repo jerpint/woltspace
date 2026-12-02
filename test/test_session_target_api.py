@@ -424,7 +424,6 @@ def test_antigravity_picker_and_spawn_defaults_use_high_effort_tiers(tmp_path, m
 
 
 @pytest.mark.parametrize("isolation,installed,detail", [
-    ("external", True, "Antigravity requires a native Woltspace lodge."),
     ("host", False, "Antigravity is not installed (no `agy` on PATH)."),
 ])
 def test_antigravity_rejects_unavailable_runtime(tmp_path, monkeypatch, fake_runtime,
