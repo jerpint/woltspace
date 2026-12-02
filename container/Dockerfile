@@ -43,6 +43,15 @@ RUN npm install -g @openai/codex
 FROM node:22-slim AS opencode
 RUN npm install -g --prefix /opt/opencode opencode-ai
 
+# --- Stage: antigravity ---
+# Google's installer verifies the SHA-512 of the native build. Only the binary
+# is copied out; its shell-profile edits stay in this stage.
+# Update agy: docker build --no-cache-filter=antigravity ...
+FROM node:22-slim AS antigravity
+RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
+USER node
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
+
 # --- Stage: main ---
 FROM node:22-slim
 
@@ -99,6 +108,11 @@ RUN mkdir -p /workspace/wolts /home/node/.ssh \
 # Copy everything the Claude installer created (binary, launcher, shell integration)
 COPY --from=claude /home/node/ /home/node/
 ENV PATH="/home/node/.local/bin:${PATH}"
+
+# Antigravity CLI. Its state — including the OAuth token file
+# (no keyring in the container) — lives in the mount so it survives rebuilds.
+COPY --from=antigravity --chown=node /home/node/.local/bin/agy /home/node/.local/bin/agy
+RUN ln -s /workspace/wolts/.gemini /home/node/.gemini
 
 # Copy the Codex CLI (npm global package + bin symlink)
 COPY --from=codex /usr/local/lib/node_modules/@openai/codex /usr/local/lib/node_modules/@openai/codex

@@ -404,6 +404,46 @@ class TestPhaseDispatch:
         assert boot.main() == 7
 
 
+class TestEngineHomes:
+    """State folders in the mount exist before any engine is started."""
+
+    def test_a_fresh_mount_gets_both_folders(self, tmp_path):
+        wolts = tmp_path / "wolts"
+        wolts.mkdir()
+        boot.ensure_engine_homes(wolts, {})
+        assert (wolts / ".codex").is_dir()
+        assert (wolts / ".gemini").is_dir()
+
+    def test_the_antigravity_link_resolves_after_boot(self, tmp_path):
+        wolts = tmp_path / "wolts"
+        wolts.mkdir()
+        link = tmp_path / "home" / ".gemini"
+        link.parent.mkdir()
+        link.symlink_to(wolts / ".gemini")
+        assert not link.exists()
+        boot.ensure_engine_homes(wolts, {})
+        assert link.is_dir()
+
+    def test_codex_home_follows_the_environment(self, tmp_path):
+        wolts = tmp_path / "wolts"
+        wolts.mkdir()
+        custom = tmp_path / "elsewhere" / "codex"
+        boot.ensure_engine_homes(wolts, {"CODEX_HOME": str(custom)})
+        assert custom.is_dir()
+        assert not (wolts / ".codex").exists()
+
+    def test_existing_folders_are_left_alone(self, tmp_path):
+        wolts = tmp_path / "wolts"
+        (wolts / ".gemini").mkdir(parents=True)
+        (wolts / ".gemini" / "token").write_text("kept")
+        boot.ensure_engine_homes(wolts, {})
+        assert (wolts / ".gemini" / "token").read_text() == "kept"
+
+    def test_the_image_links_antigravity_into_the_mount(self):
+        dockerfile = (ROOT / "container" / "Dockerfile").read_text()
+        assert "ln -s /workspace/wolts/.gemini /home/node/.gemini" in dockerfile
+
+
 def test_boot_never_picks_a_name_only_the_archive_holds(tmp_path, monkeypatch):
     """Scaffolding it would make a blank wolt that takes the archived one's grants."""
     (tmp_path / ".archive" / "pal" / "wolt").mkdir(parents=True)
