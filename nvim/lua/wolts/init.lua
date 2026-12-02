@@ -11,15 +11,22 @@
 --                (<M-z> does the same, also while typing in the wolt)
 --   <leader>Wo   switch between the wolts open in this Neovim, last used first
 --                (<M-w> does the same, also while typing in the wolt)
+--   <leader>Ws   open a wolt's site in the browser: pick a wolt from the
+--                same list; the current wolt stays as it is
+--                (<M-g> does the same, also while typing in the wolt)
 --   <M-h/j/k/l>  move between windows, from your code into the wolt and back
 --   <M-=> <M-->  wider / narrower wolt split, from anywhere (<M-+> is wider too)
 --                (window_keys = false leaves these keys to you)
---   :Wolts pick | toggle | ask | zoom | switch
+--   :Wolts pick | toggle | ask | zoom | switch | site
 --
 -- Each lodge is reached over its HTTP API with curl. A session is shown with
 -- `tmux attach`, the same way `woltspace tui` does it: directly for a lodge on
 -- this machine, through `docker exec` for a lodge in a container. Questions go
--- through the lodge's message API, marked as coming from you.
+-- through the lodge's message API, marked as coming from you. A site opens
+-- with vim.ui.open at <lodge url>/wolt/<name>/site/, never with the lodge key
+-- in it: a lodge that needs a login asks for it in the browser. A lodge in a
+-- container lists no sites unless it has `site = true`, because its pages are
+-- written by agents and run in your browser.
 --
 -- Needs: Neovim 0.11+, curl, tmux (and docker for a lodge in a container).
 --
@@ -28,6 +35,8 @@
 --       { name = 'home', url = 'http://127.0.0.1:7777' },
 --       -- a lodge in a container, with a neutral sender and repo-relative paths:
 --       -- { name = 'box', url = 'http://127.0.0.1:7778', container = true, from = 'human', relative_paths = true },
+--       -- its wolt sites too (pages written by agents open in your browser):
+--       -- { name = 'box', url = 'http://127.0.0.1:7778', container = true, site = true },
 --     },
 --   }
 
@@ -58,6 +67,8 @@ local defaults = {
   --                   Files outside both can still have absolute paths.
   --   key             this lodge's key string or callback (no implicit key
   --                   for entries in a custom lodges list)
+  --   site            with `container`: true lists this lodge's wolt sites
+  --                   for <leader>Ws (they open in your browser)
   lodges = { { name = 'home', url = vim.env.WOLTSPACE_API or vim.env.WOLTSPACE_URL or 'http://127.0.0.1:7777', key = M.local_key } },
   -- Who messages say they are from (same rule as `woltspace tui`)
   user = vim.env.WOLTSPACE_USER or vim.env.HUMAN_NAME or vim.env.USER or 'human',
@@ -120,9 +131,9 @@ local function alive(s)
   return s.alive == true
 end
 
--- Fetch wolts + sessions from every lodge, then cb(entries, errors).
-local function fetch_all(cb)
-  local lodges = config.lodges
+-- Fetch wolts + sessions from every lodge (or the given ones), then cb(entries, errors).
+local function fetch_all(cb, lodges)
+  lodges = lodges or config.lodges
   local entries, errors, pending = {}, {}, #lodges * 2
   local per = {}
   local function done()
@@ -222,11 +233,16 @@ local function terminal_keys(buf)
     end
   end
   -- Alt+w: leave terminal mode, then the switch picker (next tick, so it gets the keys)
+  -- Alt+g: the same way, then the site picker ("go to site")
   if config.keys then
     vim.keymap.set('t', '<M-w>', function()
       vim.schedule(M.switch)
       return '<C-\\><C-n>'
     end, { buffer = buf, expr = true, desc = 'Wolts: switch between open wolts' })
+    vim.keymap.set('t', '<M-g>', function()
+      vim.schedule(M.site)
+      return '<C-\\><C-n>'
+    end, { buffer = buf, expr = true, desc = 'Wolts: open a wolt site in the browser' })
   end
   vim.api.nvim_create_autocmd('BufEnter', { buffer = buf, command = 'startinsert' })
 end
@@ -405,6 +421,20 @@ local function pick_session(entry, then_)
   end)
 end
 
+-- The wolt list: lodge order, then wolts with live sessions, then by name.
+local function sort_entries(entries)
+  table.sort(entries, function(a, b)
+    if a.idx ~= b.idx then return a.idx < b.idx end
+    if (a.live > 0) ~= (b.live > 0) then return a.live > 0 end
+    return a.wolt.name < b.wolt.name
+  end)
+end
+
+local function format_entry(e)
+  local role = e.wolt.display_name or e.wolt.role or ''
+  return ('%-5s %s %-24s %s%s'):format(e.lodge.name, e.wolt.emoji or ' ', e.wolt.name, e.live > 0 and ('● ' .. e.live .. ' live  ') or '', role)
+end
+
 ---Pick a wolt from every lodge, then one of its sessions.
 ---@param then_? fun() run instead of showing the split (used by ask)
 function M.pick(then_)
@@ -413,22 +443,66 @@ function M.pick(then_)
       notify(err, vim.log.levels.WARN)
     end
     if #entries == 0 then return notify('no lodge answered', vim.log.levels.ERROR) end
-    -- lodge order, then wolts with live sessions, then by name
-    table.sort(entries, function(a, b)
-      if a.idx ~= b.idx then return a.idx < b.idx end
-      if (a.live > 0) ~= (b.live > 0) then return a.live > 0 end
-      return a.wolt.name < b.wolt.name
-    end)
-    vim.ui.select(entries, {
-      prompt = 'wolt',
-      format_item = function(e)
-        local role = e.wolt.display_name or e.wolt.role or ''
-        return ('%-5s %s %-24s %s%s'):format(e.lodge.name, e.wolt.emoji or ' ', e.wolt.name, e.live > 0 and ('● ' .. e.live .. ' live  ') or '', role)
-      end,
-    }, function(e)
+    sort_entries(entries)
+    vim.ui.select(entries, { prompt = 'wolt', format_item = format_entry }, function(e)
       if e then pick_session(e, then_) end
     end)
   end)
+end
+
+-- Sites ---------------------------------------------------------------------------
+
+-- A lodge in a container serves pages its agents wrote: listed only with site = true.
+local function site_allowed(lodge) return not lodge.container or lodge.site == true end
+
+---The site URL of a wolt, or nil and the reason. Never carries the lodge key.
+local function site_url(lodge, name)
+  if not site_allowed(lodge) then return nil, lodge.name .. ': sites are off for a lodge in a container (site = true turns them on)' end
+  if type(name) ~= 'string' or not name:match '^[%w_-]+$' then return nil, lodge.name .. ': refused a wolt name that is not a plain name' end
+  local base = type(lodge.url) == 'string' and lodge.url:gsub('/+$', '') or ''
+  local authority = base:match '^https?://([^/?#]*)'
+  -- no user:password@ (it would land in browser history), query, fragment, spaces or control characters
+  if not authority or authority == '' or authority:find('@', 1, true) or base:find '[?#%s%c]' then
+    return nil, lodge.name .. ': refused the lodge url for a site (http:// or https:// only, without user:password@)'
+  end
+  return base .. '/wolt/' .. name .. '/site/'
+end
+
+local function open_site(lodge, name)
+  local url, why = site_url(lodge, name)
+  if not url then return notify(why, vim.log.levels.ERROR) end
+  local ok, cmd, err = pcall(vim.ui.open, url)
+  if not ok or not cmd then return notify(('could not open %s: %s'):format(url, ok and (err or 'unknown error') or cmd), vim.log.levels.ERROR) end
+end
+
+---Pick a wolt (same list as pick) and open its site in the browser.
+---The current wolt does not change; the cursor goes back where it was.
+function M.site()
+  local back = vim.api.nvim_get_current_win()
+  local function restore()
+    if not vim.api.nvim_win_is_valid(back) then return end
+    vim.api.nvim_set_current_win(back)
+    -- a wolt terminal is typed into again
+    if vim.b[vim.api.nvim_win_get_buf(back)].wolt_session then vim.cmd.startinsert() end
+  end
+  local lodges = vim.tbl_filter(site_allowed, config.lodges)
+  local function none()
+    restore()
+    notify('no wolt site to open', vim.log.levels.ERROR)
+  end
+  if #lodges == 0 then return none() end
+  fetch_all(function(entries, errors)
+    for _, err in pairs(errors) do
+      notify(err, vim.log.levels.WARN)
+    end
+    if #entries == 0 then return none() end
+    sort_entries(entries)
+    vim.ui.select(entries, { prompt = 'wolt site', format_item = format_entry }, function(e)
+      if e then open_site(e.lodge, e.wolt.name) end
+      -- after the list has closed
+      vim.schedule(restore)
+    end)
+  end, lodges)
 end
 
 -- Wake the session if it went to rest since we picked it, then cb().
@@ -577,6 +651,8 @@ local function set_keys()
   map('n', '<M-z>', function() M.zoom() end, { desc = 'Wolts: zoom the wolt full screen / back' })
   map('n', '<leader>Wo', function() M.switch() end, { desc = 'Wolts: switch between [O]pen wolts' })
   map('n', '<M-w>', function() M.switch() end, { desc = 'Wolts: switch between open wolts' })
+  map('n', '<leader>Ws', function() M.site() end, { desc = 'Wolts: open a wolt [S]ite in the browser' })
+  map('n', '<M-g>', function() M.site() end, { desc = 'Wolts: open a wolt site in the browser' })
   map('n', '<leader>Wa', function()
     local l = vim.fn.line '.'
     M.ask(l, l)
@@ -620,14 +696,16 @@ function M.setup(opts)
       M.zoom()
     elseif sub == 'switch' then
       M.switch()
+    elseif sub == 'site' then
+      M.site()
     else
-      notify('unknown: ' .. sub .. ' (pick, toggle, ask, zoom, switch)', vim.log.levels.ERROR)
+      notify('unknown: ' .. sub .. ' (pick, toggle, ask, zoom, switch, site)', vim.log.levels.ERROR)
     end
   end, {
     nargs = '?',
     range = true,
-    complete = function() return { 'pick', 'toggle', 'ask', 'zoom', 'switch' } end,
-    desc = 'Wolts: pick, toggle, ask, zoom, switch',
+    complete = function() return { 'pick', 'toggle', 'ask', 'zoom', 'switch', 'site' } end,
+    desc = 'Wolts: pick, toggle, ask, zoom, switch, site',
   })
 
   -- A saved layout (persistence.nvim) can't restore a terminal: hide wolt splits before it is saved
