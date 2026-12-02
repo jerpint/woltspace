@@ -33,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 from .envvars import export_both, get_env, warn_legacy_once
@@ -516,6 +517,19 @@ def start_tunnel_report(wolts_dir: Path, env: dict[str, str]) -> threading.Threa
 # Phase 2 — node
 # ---------------------------------------------------------------------------
 
+def ensure_engine_homes(wolts_dir: Path, env: Mapping[str, str]) -> None:
+    """Create the engine state folders that live in the wolts mount.
+
+    The mount shadows any build-time mkdir, so they are made at boot. Codex
+    errors if CODEX_HOME doesn't exist. Antigravity reaches its folder through
+    the image's ~/.gemini link and cannot start while that link dangles.
+    Harmless if an engine is never used.
+    """
+    for home in (Path(env.get("CODEX_HOME") or wolts_dir / ".codex"),
+                 wolts_dir / ".gemini"):
+        home.mkdir(parents=True, exist_ok=True)
+
+
 def run_node_phase() -> int:
     woltspace_dir = resolve_install_root(os.environ.get("WOLTSPACE_DIR"))
     wolts_dir = Path(get_env("WOLTSPACE_WOLTS_DIR") or DEFAULT_WOLTS_DIR)
@@ -558,10 +572,7 @@ def run_node_phase() -> int:
     ))
     print(f"setup complete: wolt={wolt_name} dir={wolt_dir} dev={dev_mode}")
 
-    # Codex seed home — codex errors if CODEX_HOME doesn't exist, and the wolts
-    # mount shadows any build-time mkdir. Harmless if codex is never used.
-    Path(os.environ.get("CODEX_HOME") or wolts_dir / ".codex").mkdir(
-        parents=True, exist_ok=True)
+    ensure_engine_homes(wolts_dir, os.environ)
 
     open_tmux_window(wolt_name, wolt_dir, wolts_dir)
     start_tunnel_report(wolts_dir, dict(os.environ))
