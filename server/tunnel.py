@@ -3,6 +3,8 @@
 import json
 import logging
 import os
+import threading
+import time
 from pathlib import Path
 
 from .config import SPACE_PLATFORM_DIR, WOLTS_DIR, WOLTSPACE_DIR
@@ -14,6 +16,18 @@ TUNNEL_STATE_FILE = SPACE_PLATFORM_DIR / "tunnel.json"
 _tunnel_url: str = ""
 _tunnel_domain: str = ""   # e.g. "woltspace.com" — parent domain for app subdomains
 _tunnel_hostname: str = ""  # e.g. "jerpint.woltspace.com" — the lodge itself
+
+# Supervision: cloudflared can exit long after it started (a failed first
+# connect, a network blip), so a watcher restarts it with back-off.
+_POLL_S = 10.0
+_BACKOFF_START_S = 5.0
+_BACKOFF_CAP_S = 300.0
+_STABLE_S = 300.0  # up this long -> back-off starts over
+_stop = threading.Event()
+_lock = threading.Lock()  # one launch at a time; shutdown waits for it
+_pid: int | None = None
+_watcher: threading.Thread | None = None
+_clock = time.monotonic
 
 # Lazy import helper — container/lib is on sys.path at runtime
 _lib_imported = False
@@ -87,10 +101,10 @@ def _write_state(state: dict):
 
 
 def start_tunnel():
-    """Start the lodge tunnel. Called once at server boot."""
-    global _tunnel_url
+    """Start the lodge tunnel and its watcher. Called once at server boot."""
+    global _watcher
     _import_lib()
-    from tunnel import start_cloudflared, start_named_tunnel, stop_cloudflared
+    from tunnel import stop_cloudflared
 
     if os.environ.get("WOLTSPACE_PUBLIC_TUNNEL", "true").lower() != "true":
         log.info("tunnel disabled")
@@ -110,28 +124,78 @@ def start_tunnel():
         else:
             log.info(f"discarding stale tunnel state (pid {old_pid} is not cloudflared)")
 
+    # Parse domain for wildcard subdomain routing
+    _parse_tunnel_domain(os.environ.get("CLOUDFLARE_TUNNEL_URL") or "")
+
+    _stop.clear()
+    with _lock:
+        up = _launch()
+    _watcher = threading.Thread(target=_supervise, args=(up,), daemon=True)
+    _watcher.start()
+
+
+def _launch() -> bool:
+    """Start cloudflared once (named or quick) and record it. Caller holds _lock."""
+    global _tunnel_url, _pid
+    from tunnel import start_cloudflared, start_named_tunnel
+
+    if _stop.is_set():
+        return False
     tunnel_token = os.environ.get("CLOUDFLARE_TUNNEL_TOKEN")
     tunnel_url = os.environ.get("CLOUDFLARE_TUNNEL_URL")
-
-    # Parse domain for wildcard subdomain routing
-    _parse_tunnel_domain(tunnel_url or "")
-
     try:
         if tunnel_token and tunnel_url:
             # Named tunnel — permanent URL, pre-configured on Cloudflare
             result = start_named_tunnel(token=tunnel_token, host_header=None)
-            _tunnel_url = tunnel_url
-            _write_state({"pid": result["pid"], "url": _tunnel_url, "type": "named"})
-            log.info(f"named tunnel ready: {_tunnel_url}")
+            url, kind = tunnel_url, "named"
         else:
-            # Quick tunnel — random URL, zero config
+            # Quick tunnel — random URL, zero config (a restart gets a new one)
             result = start_cloudflared(port=7777, host_header=None)
-            _tunnel_url = result["url"]
-            _write_state({"pid": result["pid"], "url": _tunnel_url, "type": "quick"})
-            log.info(f"quick tunnel ready: {_tunnel_url}")
-    except RuntimeError as e:
+            url, kind = result["url"], "quick"
+    except (RuntimeError, OSError) as e:
         log.error(f"tunnel failed: {e}")
+        _tunnel_url, _pid = "", None
         _write_state({})
+        return False
+    _tunnel_url, _pid = url, result["pid"]
+    _write_state({"pid": _pid, "url": url, "type": kind})
+    log.info(f"{kind} tunnel ready: {url}")
+    return True
+
+
+def _alive() -> bool:
+    from tunnel import is_cloudflared
+    return bool(_pid) and is_cloudflared(_pid)
+
+
+def _supervise(up: bool) -> None:
+    """Restart cloudflared whenever it is gone, until stop_tunnel()."""
+    delay = _BACKOFF_START_S
+    up_since = _clock() if up else None
+    while not _stop.wait(_POLL_S if up_since is not None else delay):
+        if up_since is not None:
+            if _alive():
+                if _clock() - up_since >= _STABLE_S:
+                    delay = _BACKOFF_START_S
+                continue
+            if _owned_elsewhere(_read_state()):
+                return
+            log.warning(f"tunnel exited; restarting in {delay:.0f}s")
+            up_since = None
+            continue
+        with _lock:
+            launched = _launch()
+        delay = min(delay * 2, _BACKOFF_CAP_S)
+        if launched:
+            up_since = _clock()
+        elif not _stop.is_set():
+            log.warning(f"tunnel restart failed; retrying in {delay:.0f}s")
+
+
+def _owned_elsewhere(state: dict) -> bool:
+    owner = state.get("instance_id")
+    mine = os.environ.get("WOLTSPACE_INSTANCE_ID", "")
+    return bool(owner and mine and owner != mine)
 
 
 def stop_tunnel():
@@ -144,6 +208,12 @@ def stop_tunnel():
     _import_lib()
     from tunnel import stop_cloudflared
 
+    # Stop the watcher first. A launch already in flight finishes under the
+    # lock and records its pid, so the state read below names it; no launch
+    # starts after this.
+    _stop.set()
+    with _lock:
+        pass
     state = _read_state()
     owner = state.get("instance_id")
     mine = os.environ.get("WOLTSPACE_INSTANCE_ID", "")
