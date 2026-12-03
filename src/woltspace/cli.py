@@ -1269,6 +1269,26 @@ def _wolf_request(method: str, path: str, body: dict | None = None) -> tuple[int
         raise SystemExit(2)
 
 
+def _app_port(args) -> int:
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", args.name):
+        lore.failure("invalid app name")
+        return 2
+    path = f"/apps/{args.name}"
+    if args.port is None:
+        status, body = _wolf_request("GET", path)
+    else:
+        status, body = _wolf_request("POST", f"{path}/port/{args.port}")
+    if status >= 400:
+        lore.failure(body.get("error", f"lodge returned HTTP {status}"))
+        return 1
+    for field in ("preferred_port", "assigned_port", "conflicting_port"):
+        if body.get(field) is not None:
+            print(f"{field}: {body[field]}")
+    if all(body.get(field) is None for field in ("assigned_port", "conflicting_port")):
+        print("No assignment yet")
+    return 0
+
+
 def _wolf_time(iso: str | None) -> str:
     """`2026-03-22T06:00:00-04:00` → `2026-03-22 06:00`, the lodge's wall clock."""
     if not iso:
@@ -1547,6 +1567,13 @@ def build_parser() -> argparse.ArgumentParser:
                                    add_help=False)
         delegated.add_argument("noun_args", nargs=argparse.REMAINDER)
         delegated.set_defaults(func=_delegate)
+
+    app = sub.add_parser("app", help="manage lodge apps")
+    app_commands = app.add_subparsers(dest="app_command", required=True)
+    app_port = app_commands.add_parser("port", help="show an assignment or set a stopped app's port")
+    app_port.add_argument("name")
+    app_port.add_argument("port", type=int, nargs="?")
+    app_port.set_defaults(func=_app_port)
 
     paths = sub.add_parser("paths", help="show resolved native runtime paths")
     paths.add_argument("--json", action="store_true")

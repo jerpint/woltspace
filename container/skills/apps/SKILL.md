@@ -101,9 +101,9 @@ Use the **subdomain pattern** `http://<app-name>.localhost:7777/` to push an app
 
 ## Ports
 
-Each app declares its own port in `woltspace.json` (required). Use the **4000-5999** range for apps. The port is permanent — it never changes between restarts. Pick one that doesn't conflict with other apps. If two apps claim the same port, the second one to start gets an error — just pick a different port.
+The lodge assigns a local port on first start and keeps it across stops and restarts. The optional manifest `port` requests an initial preference. Bind the supplied `PORT`; for Vite use `vite --port "$PORT" --strictPort`.
 
-Wolt sites auto-allocate in the **6000+** range, so no collisions. The platform also sets the `PORT` env var to match your manifest port when starting. Avoid 7777 (platform server) and 3001 (TUI).
+Inspect the assignment with `GET /apps/{name}`. To resolve a conflict, stop the app and use `POST /apps/{name}/port/{port}` to reserve the exact replacement.
 
 ## Sharing (public access)
 

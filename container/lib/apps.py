@@ -11,16 +11,20 @@ Usage:
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
 import signal
 import subprocess
 import time
-from contextlib import closing
+from collections import Counter
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+import app_ports
 import lodge_db
 from env_compat import get_env
 from paths import space_apps_dir
@@ -85,7 +89,7 @@ class WoltspaceApp(BaseModel):
     stack: str | None = Field(default=None, description="Tech stack: python, vite, node, html")
     install: str | None = Field(default=None, description="Install command (e.g. 'npm install', 'uv sync')")
     start: str | None = Field(default=None, description="Start command (e.g. 'node server.js'). Null = can't start.")
-    port: int = Field(description="Fixed port for this app's dev server")
+    port: int | None = Field(default=None, strict=True, ge=1024, le=65535, description="Preferred initial server port")
     source: str | None = Field(default=None, description="Origin wolt if cloned/forked, null if created locally")
     keeper: str = Field(description="Owning wolt name")
     emoji: str = Field(default_factory=random_emoji, description="App emoji for display")
@@ -316,6 +320,72 @@ def _is_own_app(name: str, state: dict) -> bool | None:
     return True
 
 
+def _owns_listener(name, state):
+    """Require every listening socket on this port to belong to the app group."""
+    if _is_own_app(name, state) is not True:
+        return False
+    port, leader = state["port"], state["pid"]
+    try:
+        if not _PROCFS:
+            result = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fp"],
+                                    capture_output=True, text=True, timeout=2)
+            pids = [int(line[1:]) for line in result.stdout.splitlines() if line.startswith("p")]
+            return result.returncode == 0 and bool(pids) and all(os.getpgid(pid) == leader for pid in pids)
+        sockets = set()
+        for table in ("tcp", "tcp6"):
+            path = Path("/proc/net") / table
+            if table == "tcp6" and not path.exists():
+                continue
+            for line in path.read_text().splitlines()[1:]:
+                fields = line.split()
+                if fields[3] == "0A" and int(fields[1].split(":")[1], 16) == port:
+                    sockets.add(f"socket:[{fields[9]}]")
+        if not sockets:
+            return False
+        for proc in Path("/proc").iterdir():
+            if not proc.name.isdecimal():
+                continue
+            try:
+                if os.getpgid(int(proc.name)) != leader:
+                    continue
+                for fd in (proc / "fd").iterdir():
+                    try:
+                        sockets.discard(os.readlink(fd))
+                    except FileNotFoundError:
+                        continue
+            except ProcessLookupError:
+                continue
+            except FileNotFoundError:
+                continue
+        return not sockets
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
+def _wait_for_listener(name, state, proc):
+    port = state["port"]
+    deadline = time.monotonic() + 15
+    while not _owns_listener(name, state):
+        if proc.poll() is not None:
+            raise RuntimeError(f"{name} exited before binding assigned port {port}")
+        if time.monotonic() >= deadline:
+            if _is_own_app(name, state) is True:
+                os.killpg(proc.pid, signal.SIGTERM)
+            raise RuntimeError(f"{name} did not bind assigned port {port}")
+        time.sleep(0.1)
+
+
+def port_status():
+    with closing(lodge_db.connect(WOLTS_DIR)) as conn:
+        return (dict(conn.execute("SELECT name,port FROM app_ports")),
+                dict(conn.execute("SELECT name,port FROM app_port_claims")))
+
+
+def running_endpoint(name):
+    state = _read_state(name)
+    return state if state and _owns_listener(name, state) else None
+
+
 def running_apps() -> list[dict]:
     """List all currently running apps with their state.
 
@@ -329,7 +399,7 @@ def running_apps() -> list[dict]:
     """
     running = []
     for state in _all_states():
-        if _is_own_app(state["name"], state) is not False:
+        if _owns_listener(state["name"], state):
             state["alive"] = True
             running.append(state)
     return running
@@ -348,10 +418,70 @@ def intended_apps() -> list[dict]:
     return intended
 
 
+@contextmanager
+def _lifecycle_lock(name):
+    _RUNNING_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(name.encode()).hexdigest()
+    with (_RUNNING_STATE_DIR / f"{key}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _reconcile_ports():
+    """Snapshot the pre-upgrade manifests once, before admitting new allocations."""
+    marker = "app_ports_reconciled"
+    with closing(lodge_db.connect(WOLTS_DIR)) as conn:
+        if conn.execute("SELECT 1 FROM meta WHERE key=?", (marker,)).fetchone():
+            return
+    claims = {}
+    for app in discover_apps():
+        if app.can_start() and app.port is not None:
+            claims[app.name] = app.port
+    uncertain = set()
+    verified = {}
+    for state in _all_states():
+        if state.get("port"):
+            claims[state["name"]] = state["port"]
+            if _owns_listener(state["name"], state):
+                verified.setdefault(state["port"], []).append(state["name"])
+            elif _is_own_app(state["name"], state) is not False:
+                uncertain.add(state["name"])
+    reserved = app_ports.reserved_ports()
+    counts = Counter(claims.values())
+    occupied = {port for port in counts if not app_ports.available(port)}
+    with lodge_db.write(WOLTS_DIR) as conn:
+        if conn.execute("SELECT 1 FROM meta WHERE key=?", (marker,)).fetchone():
+            return
+        for name, port in claims.items():
+            conflict = (name in uncertain or port in occupied or port in reserved
+                        or counts[port] > 1)
+            if verified.get(port) == [name]:
+                conflict = False
+            table = "app_port_claims" if conflict else "app_ports"
+            conn.execute(f"INSERT INTO {table}(name,port) VALUES (?,?)", (name, port))
+        conn.execute("INSERT INTO meta VALUES (?, '1')", (marker,))
+
+
+def reassign_app_port(name, port):
+    with _lifecycle_lock(name):
+        if not get_app(name):
+            raise ValueError(f"App {name} not found")
+        _reconcile_ports()
+        if _read_state(name):
+            raise RuntimeError(f"Stop {name} before reassigning its port")
+        return app_ports.reserve(WOLTS_DIR, name, port, exact=True)
+
+
 def start_app(name: str) -> dict:
+    with _lifecycle_lock(name):
+        _reconcile_ports()
+        return _start_app(name)
+
+
+def _start_app(name: str) -> dict:
     """Start an app's dev server. Returns state dict with port and pid.
 
-    Uses the port declared in woltspace.json — no dynamic allocation.
+    Reuse the lodge assignment or reserve a port on first start.
     """
     app = get_app(name)
     if not app:
@@ -362,13 +492,13 @@ def start_app(name: str) -> dict:
     # Check if already running
     existing = _read_state(name)
     if existing and _is_own_app(name, existing) is not False:
-        return existing
+        if _owns_listener(name, existing):
+            return existing
+        raise RuntimeError(f"Cannot confirm the listener for {name}")
 
-    # Use port from manifest — check for conflicts with running apps
-    port = app.port
-    for r in running_apps():
-        if r["port"] == port:
-            raise RuntimeError(f"Port {port} already in use by running app '{r['name']}'")
+    port = app_ports.reserve(WOLTS_DIR, name, app.port)
+    if not app_ports.available(port):
+        raise RuntimeError(f"Assigned port {port} for {name} is occupied")
 
     work_dir = app_dir(name)
 
@@ -409,6 +539,7 @@ def start_app(name: str) -> dict:
     identity = _identity(proc.pid)
     if identity:
         state["started"] = identity[1]
+    _wait_for_listener(name, state, proc)
     _write_state(name, state)
 
     # Auto-share if public=true and sharing is enabled
@@ -433,6 +564,7 @@ def apps_restore() -> list[dict]:
 
     Returns a summary list of actions for logging.
     """
+    _reconcile_ports()
     actions = []
     for state in _all_states():
         name = state["name"]
@@ -467,6 +599,11 @@ def apps_restore() -> list[dict]:
 
 
 def stop_app(name: str) -> bool:
+    with _lifecycle_lock(name):
+        return _stop_app(name)
+
+
+def _stop_app(name: str) -> bool:
     """Stop a running app. Also kills any active tunnel. Returns True if it was running."""
     state = _read_state(name)
     if not state:
@@ -497,12 +634,18 @@ def stop_app(name: str) -> bool:
 
 
 def restart_app(name: str) -> dict:
+    with _lifecycle_lock(name):
+        _reconcile_ports()
+        return _restart_app(name)
+
+
+def _restart_app(name: str) -> dict:
     """Restart an app through the same lifecycle primitives as start/stop."""
     if not get_app(name):
         raise ValueError(f"App {name} not found")
     previous = _read_state(name) or {}
     previous_pid = previous.get("pid", 0) if _is_own_app(name, previous) else 0
-    stop_app(name)
+    _stop_app(name)
     deadline = time.monotonic() + 5
     while previous_pid and time.monotonic() < deadline:
         _reap_own(previous_pid, previous.get("started"))
@@ -511,7 +654,7 @@ def restart_app(name: str) -> dict:
         time.sleep(0.05)
     if previous_pid and _is_pid_alive(previous_pid):
         raise RuntimeError(f"App {name} is still stopping")
-    state = start_app(name)
+    state = _start_app(name)
     if not _is_pid_alive(state.get("pid", 0)):
         raise RuntimeError(f"App {name} failed to stay running")
     return state
@@ -583,6 +726,9 @@ def share_app(name: str) -> dict:
     state = _read_state(name)
     if not state:
         raise ValueError(f"App {name} is not running")
+
+    if not _owns_listener(name, state):
+        raise RuntimeError(f"Cannot verify the listener for {name}")
 
     # Subdomain routing: stable URL, no per-app tunnel needed
     subdomain_url = _get_subdomain_url(name)

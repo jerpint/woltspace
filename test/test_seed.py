@@ -205,7 +205,7 @@ def test_install_creates_fresh_independent_starters(tmp_path):
     assert "Always be useful" in (target / "raccoon/CLAUDE.md").read_text()
     assert "# Platform rules" in (target / "raccoon/CLAUDE.md").read_text()
     installed_app = json.loads((target / "apps/tiny-app/woltspace.json").read_text())
-    assert installed_app["port"] == 4000
+    assert "port" not in installed_app
     assert installed_app["public"] is False
     assert (target / "raccoon/.git").is_dir()
 

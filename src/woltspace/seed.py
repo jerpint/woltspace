@@ -327,8 +327,6 @@ def install_seed(
                     package / "wolts" / name, stage / name, name,
                     Path(install_root) / "template", provenance,
                 )
-            ports = _used_ports(apps_dir)
-            next_port = 4000
             for entry in manifest["apps"]:
                 name = entry["name"]
                 target = stage / "apps" / name
@@ -353,17 +351,12 @@ def install_seed(
                         raise SeedError(f"could not check out app {name}: {checkout.stderr.strip()}")
                     _audit_checkout(target)
                     app_manifest = reference["manifest"]
-                while next_port in ports:
-                    next_port += 1
-                app_manifest["port"] = next_port
                 app_manifest["public"] = False
                 if distribution == "git":
                     app_manifest["source"] = f"{reference['url']}@{reference['revision']}"
                 else:
                     app_manifest["source"] = provenance["source"]
                 _write_json(target / "woltspace.json", app_manifest)
-                ports.add(next_port)
-                next_port += 1
 
             for name in summary.wolts:
                 target = wolts_dir / name
@@ -667,19 +660,6 @@ def _package_files(root: Path) -> list[Path]:
 def _read_skill_dirs(source: Path) -> list[str]:
     directory = source / "skills"
     return sorted(path.name for path in directory.iterdir() if path.is_dir()) if directory.is_dir() else []
-
-
-def _used_ports(apps_dir: Path) -> set[int]:
-    used = set()
-    if apps_dir.is_dir():
-        for manifest in apps_dir.glob("*/woltspace.json"):
-            try:
-                port = _read_json(manifest).get("port")
-                if isinstance(port, int):
-                    used.add(port)
-            except SeedError:
-                continue
-    return used
 
 
 def _path_occupied(path: Path) -> bool:

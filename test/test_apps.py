@@ -599,6 +599,7 @@ class TestUnitShareApp:
     def test_share_returns_existing_tunnel_if_alive(self, tmp_path, monkeypatch):
         """share_app returns existing quick tunnel info if tunnel process is alive."""
         import apps as apps_mod
+        monkeypatch.setattr(apps_mod, "_owns_listener", lambda *args: True)
         monkeypatch.setattr(apps_mod, "_RUNNING_STATE_DIR", tmp_path)
         monkeypatch.setattr(apps_mod, "WOLTS_DIR", tmp_path)
         monkeypatch.setattr(apps_mod, "_is_pid_alive", lambda pid: True)
@@ -619,6 +620,7 @@ class TestUnitShareApp:
     def test_share_uses_subdomain_when_tunnel_url_set(self, tmp_path, monkeypatch):
         """share_app returns subdomain URL when CLOUDFLARE_TUNNEL_URL is set."""
         import apps as apps_mod
+        monkeypatch.setattr(apps_mod, "_owns_listener", lambda *args: True)
         monkeypatch.setattr(apps_mod, "_RUNNING_STATE_DIR", tmp_path)
         monkeypatch.setattr(apps_mod, "WOLTS_DIR", tmp_path)
         monkeypatch.setenv("CLOUDFLARE_TUNNEL_URL", "https://jerpint.woltspace.com")
@@ -636,6 +638,7 @@ class TestUnitShareApp:
     def test_share_falls_back_to_quick_tunnel(self, tmp_path, monkeypatch):
         """share_app uses quick tunnel when CLOUDFLARE_TUNNEL_URL is not set."""
         import apps as apps_mod
+        monkeypatch.setattr(apps_mod, "_owns_listener", lambda *args: True)
         monkeypatch.setattr(apps_mod, "_RUNNING_STATE_DIR", tmp_path)
         monkeypatch.setattr(apps_mod, "WOLTS_DIR", tmp_path)
         monkeypatch.delenv("CLOUDFLARE_TUNNEL_URL", raising=False)

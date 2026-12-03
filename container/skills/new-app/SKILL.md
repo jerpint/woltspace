@@ -64,7 +64,6 @@ This is **required** — the platform only discovers apps that have `woltspace.j
   "name": "{name}",
   "description": "What this app does",
   "stack": "node",
-  "port": 4010,
   "install": "npm install",
   "start": "node server.js --port $PORT --host 0.0.0.0",
   "keeper": "{your-wolt-name}",
@@ -82,7 +81,7 @@ This is **required** — the platform only discovers apps that have `woltspace.j
 | `description` | no | What the app does |
 | `stack` | no | Tech stack: `python`, `vite`, `node`, `html` |
 | `install` | no | Install command (e.g. `npm install`, `uv sync`) |
-| `port` | yes | Fixed port for this app (use 4000-5999 range). Pick one, it's yours permanently. Avoid 7777 (platform) and 3001 (TUI). Sites use 6000+ so no collisions. |
+| `port` | no | Preferred initial port. The lodge assigns and remembers the effective port. |
 | `start` | no | Start command. Use `$PORT` — the platform expands it. Add `--host 0.0.0.0` for network access. **Null = app can't be started from the lodge.** |
 | `source` | no | Origin URL if cloned/forked |
 | `emoji` | no | Display emoji (auto-assigned if omitted) |
@@ -92,9 +91,9 @@ This is **required** — the platform only discovers apps that have `woltspace.j
 
 ## 5. Configure for serving
 
-Your port is declared in `woltspace.json` and is permanent — it never changes. Check existing apps to avoid conflicts (`ls /workspace/wolts/apps/*/woltspace.json` and look at their ports). Avoid 7777 and 3001.
+Read the assigned port from the `PORT` environment variable. For Vite, use `--port "$PORT" --strictPort`.
 
-- **Dev servers:** use `$PORT` in your start command — the platform expands it to your manifest port. Add `--host 0.0.0.0` so the server accepts connections from the proxy and tunnels.
+- **Dev servers:** use `$PORT` in your start command — the platform expands it to your assigned port. Add `--host 0.0.0.0` so the server accepts connections from the proxy and tunnels.
 - **No base path needed.** The viewport loads your app directly at its port (e.g. `blog.localhost:7777`). Internal links, WebSockets, and HMR all work naturally.
 
 - **Secrets:** if the app needs API keys, put them in its own `.env` (gitignored) and load them in the app. Never in `woltspace.json`, the start command, or the code. Apps don't get the lodge's chat, GitHub-bot or Cloudflare tokens; ask the human for a token just for this app. The woltspace apps skill has the full rules.
