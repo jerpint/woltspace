@@ -210,8 +210,16 @@ def _let_go(pid: int) -> bool:
 
 
 def _alive() -> bool:
+    """An exited child is a zombie until reaped, and still answers kill(pid, 0)."""
     from tunnel import is_cloudflared
-    return bool(_pid) and is_cloudflared(_pid)
+    if not _pid:
+        return False
+    try:
+        if os.waitpid(_pid, os.WNOHANG)[0]:  # it exited; now reaped
+            return False
+    except ChildProcessError:
+        return False
+    return is_cloudflared(_pid)
 
 
 def _supervise(up: bool) -> None:

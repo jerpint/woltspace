@@ -143,8 +143,15 @@ def test_backoff_doubles_up_to_the_cap(lodge, monkeypatch):
 
 def test_backoff_starts_over_after_the_tunnel_stayed_up(lodge, monkeypatch):
     _quick_starts(monkeypatch, [RuntimeError("x"), RuntimeError("x"), 9, 10])
-    alive = iter([True, False])
-    monkeypatch.setattr(lib, "is_cloudflared", lambda pid: pid == 9 and next(alive))
+    monkeypatch.setattr(lib, "is_cloudflared", lambda pid: True)
+    exits = iter([(0, 0), (9, 0)])  # pid 9 runs one poll, then exits; fakes are no children
+
+    def fake_waitpid(pid, options):
+        if pid == 9 and (got := next(exits, None)):
+            return got
+        raise ChildProcessError
+
+    monkeypatch.setattr(st.os, "waitpid", fake_waitpid)
     ticks = iter(range(0, 10_000, 400))
     monkeypatch.setattr(st, "_clock", lambda: next(ticks))
     stop = ScriptedStop(waits=6)
@@ -289,6 +296,18 @@ def test_a_child_that_will_not_stop_at_shutdown_stays_recorded(lodge, monkeypatc
     st.stop_tunnel()
     assert os.waitpid(child.pid, os.WNOHANG) == (0, 0)  # still running
     assert _state()["pid"] == child.pid  # the next boot finds and stops it
+
+
+def test_an_exited_child_is_dead_even_though_kill_0_still_answers(lodge, monkeypatch, request):
+    child = subprocess.Popen(["sleep", "0.1"])
+    request.addfinalizer(lambda: child.poll())  # reaps it if the code under test did not
+    monkeypatch.setattr(lib, "is_cloudflared", lambda pid: True)  # a zombie looks alive to ps/kill
+    monkeypatch.setattr(st, "_pid", child.pid)
+    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # wait for the exit, leave the zombie
+    os.kill(child.pid, 0)  # still answers: this is why is_cloudflared cannot be trusted
+    assert st._alive() is False
+    with pytest.raises(ChildProcessError):  # _alive reaped it
+        os.waitpid(child.pid, os.WNOHANG)
 
 
 def test_the_tunnel_log_is_private_and_outside_the_data_root(lodge, monkeypatch):
