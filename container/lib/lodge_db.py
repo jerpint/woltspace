@@ -280,6 +280,26 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
         "CREATE INDEX IF NOT EXISTS inbox_queued_session"
         " ON inbox_messages(mailbox, session, priority, seq) WHERE state = 'queued'",
     )),
+    # Keep history and receipts across team deletion. Team IDs are never reused.
+    # Match the exact passive layout recognized by offline restore.
+    (11, (
+        """CREATE TABLE team_posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        team_id INTEGER NOT NULL,
+        submission_id TEXT NOT NULL,
+        parent_id INTEGER CHECK (parent_id < id),
+        author TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        source TEXT NOT NULL,
+        text TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('quiet', 'lead', 'team', 'selected')),
+        queued INTEGER NOT NULL CHECK (queued >= 0),
+        fingerprint BLOB NOT NULL,
+        UNIQUE (team_id, source, submission_id),
+        UNIQUE (team_id, id),
+        FOREIGN KEY (team_id, parent_id) REFERENCES team_posts(team_id, id)
+    )""",
+    )),
 ]
 _BREAKING: set[int] = {6, 10}
 

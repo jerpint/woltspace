@@ -291,7 +291,7 @@ def directory_client(lodge, monkeypatch):
 
 def test_lodge_directory_reads_the_roster_without_changing_it(lodge, directory_client, live_runtime):
     roster = team_roster.Store(lodge)
-    active = roster.create("Survey\n<West>", lead="pal")
+    active = roster.create("Survey\n<West>", lead="wolt-a", members=["nunu", "pal"])
     closed = roster.create("Dispatch", lead="nunu")
     wolt_archive.archive_wolt("nunu", wolts_dir=lodge)
     db = lodge_db.path(lodge)
@@ -303,8 +303,10 @@ def test_lodge_directory_reads_the_roster_without_changing_it(lodge, directory_c
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["content-type"] == "application/json"
     assert response.json() == {"teams": [
-        {"team_id": active, "name": "Survey <West>", "lead": "pal"},
-        {"team_id": closed, "name": "Dispatch", "lead": None},
+        {"team_id": active, "name": "Survey <West>", "lead": "wolt-a", "members": [
+            {"wolt": "wolt-a", "role": "lead"}, {"wolt": "pal", "role": "member"},
+        ]},
+        {"team_id": closed, "name": "Dispatch", "lead": None, "members": []},
     ]}
     page = directory_client.get("/teams")
     assert page.status_code == 200
@@ -351,7 +353,9 @@ def test_lodge_directory_guards_the_read(lodge, directory_client, monkeypatch):
     monkeypatch.setattr(tunnel, "_tunnel_url", "https://lodge.example")
     tunnel.TUNNEL_STATE_FILE.write_text('{"type": "named"}')
     assert directory_client.get("https://lodge.example" + DIRECTORY).json() == {
-        "teams": [{"team_id": team, "name": "Survey", "lead": "pal"}],
+        "teams": [{"team_id": team, "name": "Survey", "lead": "pal", "members": [
+            {"wolt": "pal", "role": "lead"},
+        ]}],
     }
     lookup = directory_client.post("/inbox/teams", headers={inbox_routes.TOKEN_HEADER: token}, json={})
     assert lookup.json() == {"ok": True, "result": [
@@ -369,7 +373,9 @@ def test_lodge_directory_store_failure_can_be_retried(lodge, directory_client):
 
     team = team_roster.Store(lodge).create("Survey", lead="pal")
     assert directory_client.get(DIRECTORY).json() == {
-        "teams": [{"team_id": team, "name": "Survey", "lead": "pal"}],
+        "teams": [{"team_id": team, "name": "Survey", "lead": "pal", "members": [
+            {"wolt": "pal", "role": "lead"},
+        ]}],
     }
 
 

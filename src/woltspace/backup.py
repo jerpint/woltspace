@@ -1245,8 +1245,8 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
 # Pending mail may then run a second time: the old lodge must stay stopped.
 # Only an offline copy is supported. A layout this check cannot read, or usage
 # charged without mail, is refused before anything in the copy is touched.
-_KNOWN_SCHEMA = 10  # 7's archive and 9's roster are passive; 10's column is _INBOX_LATER
-_RESTORE_FLOORS = {*range(8), 10}  # 8 is outside this build's restore contract; 9 is never a floor
+_KNOWN_SCHEMA = 11  # 7's archive, 9's roster and 11's room history are passive; 10's column is _INBOX_LATER
+_RESTORE_FLOORS = {*range(8), 10}  # 8 is outside this build's restore contract; 9 and 11 are never a floor
 # The inbox tables exactly as lodge_db's migration 5 makes them, with or without
 # the column migration 10 adds (_INBOX_LATER); any other layout (a table or
 # column more or less) is one this check cannot read.
@@ -1274,6 +1274,24 @@ _TEAM_TABLES = {
         team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
         mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes(id),
         PRIMARY KEY (team_id, mailbox_id)
+    )""",
+}
+_TEAM_ROOM_TABLES = {
+    "team_posts": """CREATE TABLE team_posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        team_id INTEGER NOT NULL,
+        submission_id TEXT NOT NULL,
+        parent_id INTEGER CHECK (parent_id < id),
+        author TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        source TEXT NOT NULL,
+        text TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('quiet', 'lead', 'team', 'selected')),
+        queued INTEGER NOT NULL CHECK (queued >= 0),
+        fingerprint BLOB NOT NULL,
+        UNIQUE (team_id, source, submission_id),
+        UNIQUE (team_id, id),
+        FOREIGN KEY (team_id, parent_id) REFERENCES team_posts(team_id, id)
     )""",
 }
 _REFUSED = {
@@ -1348,17 +1366,25 @@ def _refuse_team_state(conn: sqlite3.Connection, tables: set[str]) -> None:
     # are a different format. Any team-linked runtime binding needs a disarmer.
     layout = dict(conn.execute(
         "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL"
-        " AND (name LIKE 'team%' OR tbl_name IN ('teams', 'team_members'))"
+        " AND (name LIKE 'team%' OR tbl_name IN ('teams', 'team_members', 'team_posts'))"
     ))
     migrated = "meta" in tables and conn.execute(
         "SELECT 1 FROM meta WHERE key = 'migration:9'"
     ).fetchone()
     if "sessions" in tables and any(c.startswith("team") for c in _columns(conn, "sessions")):
         raise RestoreRefused("safe_state_unknown")
+    room_migrated = "meta" in tables and conn.execute(
+        "SELECT 1 FROM meta WHERE key='migration:11'"
+    ).fetchone()
+    if room_migrated and not migrated:
+        raise RestoreRefused("safe_state_unknown")
     if layout or migrated:
-        if not migrated or not _INBOX_COLUMNS.keys() <= tables or layout != _TEAM_TABLES:
+        expected = dict(_TEAM_TABLES)
+        if room_migrated:
+            expected.update(_TEAM_ROOM_TABLES)
+        if not migrated or not _INBOX_COLUMNS.keys() <= tables or layout != expected:
             raise RestoreRefused("safe_state_unknown")
-        for table in _TEAM_TABLES:
+        for table in expected.keys() & tables:
             if conn.execute(f"PRAGMA foreign_key_check({table})").fetchone():
                 raise RestoreRefused("safe_state_unknown")
 

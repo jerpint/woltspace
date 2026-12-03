@@ -14,6 +14,10 @@ class RosterRefused(ValueError):
     """The requested roster change cannot be applied."""
 
 
+class TeamMissing(LookupError):
+    """No team has that ID."""
+
+
 def active_role(conn, team_id: int, mailbox_id: int) -> str | None:
     """Resolve an authenticated mailbox ID in the caller's transaction."""
     row = conn.execute(
@@ -52,6 +56,35 @@ def _summary_name(name: str) -> str:
     return name.translate(_NO_BRACKETS)
 
 
+def _name_taken(conn, name: str, team_id: int | None = None) -> bool:
+    def shown(text):
+        return unicodedata.normalize("NFC", _summary_name(_plain(text)))
+    return any(shown(other) == shown(name) for other_id, other in conn.execute("SELECT id, name FROM teams")
+               if other_id != team_id)
+
+
+def settings(conn, root, team_id: int | None) -> dict:
+    """The owner's settings view, in the caller's transaction: the team (None for a new
+    one) with its open members, lead first, and the open mailboxes of lodge wolts it may
+    name. Members and lead by stable mailbox ID; a lead whose mailbox is not open is None."""
+    options = [{"mailbox_id": mailbox, "wolt": wolt} for mailbox, wolt in conn.execute(
+        "SELECT id, wolt FROM inbox_mailboxes WHERE state = 'open' ORDER BY wolt COLLATE NOCASE, wolt")
+        if (Path(root) / wolt / "wolt" / "wolt.json").is_file()]
+    if team_id is None:
+        return {"team": None, "options": options}
+    row = conn.execute("SELECT name, lead_mailbox FROM teams WHERE id = ?", (team_id,)).fetchone()
+    if row is None:
+        raise TeamMissing(team_id)
+    members = conn.execute(
+        "SELECT b.id, b.wolt FROM team_members m JOIN inbox_mailboxes b ON b.id = m.mailbox_id"
+        " WHERE m.team_id = ? AND b.state = 'open' ORDER BY b.id = ? DESC, b.wolt COLLATE NOCASE, b.wolt",
+        (team_id, row[1])).fetchall()
+    lead = row[1] if any(mailbox == row[1] for mailbox, _ in members) else None
+    return {"team": {"team_id": team_id, "name": _plain(row[0]), "lead": lead, "members": [
+        {"mailbox_id": mailbox, "wolt": _plain(wolt), "role": "lead" if mailbox == lead else "member"}
+        for mailbox, wolt in members]}, "options": options}
+
+
 def memberships(conn, mailbox_id: int) -> list[dict]:
     """The current teams of an open mailbox, read in the caller's transaction:
     team id, name, the lead's wolt (None while its mailbox is not open), own role."""
@@ -70,14 +103,24 @@ def directory(wolts_dir) -> list[dict]:
     """Read the lodge-wide directory in a single SELECT snapshot."""
     with closing(lodge_db.connect(wolts_dir, readonly=True)) as conn:
         rows = conn.execute(
-            """SELECT t.id, t.name, lead.wolt
+            """SELECT t.id, t.name, active.wolt, active.id = t.lead_mailbox AS is_lead
                FROM teams t
-               LEFT JOIN inbox_mailboxes lead ON lead.id = t.lead_mailbox AND lead.state = 'open'
-               ORDER BY t.id"""
+               LEFT JOIN (
+                   SELECT m.team_id, b.id, b.wolt FROM team_members m
+                   JOIN inbox_mailboxes b ON b.id = m.mailbox_id AND b.state = 'open'
+               ) active ON active.team_id = t.id
+               ORDER BY t.id, is_lead DESC, active.wolt COLLATE NOCASE, active.wolt"""
         ).fetchall()
-    return [{"team_id": team_id, "name": _plain(name),
-             "lead": _plain(lead) if lead is not None else None}
-            for team_id, name, lead in rows]
+    teams: dict[int, dict] = {}
+    for team_id, name, wolt, is_lead in rows:
+        if team_id not in teams:
+            teams[team_id] = {"team_id": team_id, "name": _plain(name), "lead": None, "members": []}
+        if wolt is not None:
+            member = _plain(wolt)
+            teams[team_id]["members"].append({"wolt": member, "role": "lead" if is_lead else "member"})
+            if is_lead:
+                teams[team_id]["lead"] = member
+    return list(teams.values())
 
 
 def summary(wolts_dir, wolt: str, *, lookup: bool) -> str:
@@ -140,15 +183,43 @@ class Store:
     def create(self, name: str, *, lead: str, members=()) -> int:
         wolts = set(members) | {lead}
         with _membership_write(self.root, wolts) as conn:
-            display = unicodedata.normalize("NFC", _summary_name(_plain(name)))
-            for (existing,) in conn.execute("SELECT name FROM teams"):
-                if unicodedata.normalize("NFC", _summary_name(_plain(existing))) == display:
-                    raise RosterRefused("a team already has that displayed name")
+            if _name_taken(conn, name):
+                raise RosterRefused("a team already has that displayed name")
             mailboxes = {wolt: _resolve_member(conn, self.root, wolt) for wolt in sorted(wolts)}
             team_id = conn.execute("INSERT INTO teams(name, lead_mailbox) VALUES (?, ?)",
                                    (name, mailboxes[lead])).lastrowid
             conn.executemany("INSERT INTO team_members(team_id, mailbox_id) VALUES (?, ?)",
                              ((team_id, mailbox_id) for mailbox_id in mailboxes.values()))
+        return team_id
+
+    def save(self, team_id: int | None, name: str, lead: int, members: list[int]) -> int:
+        """Create (team_id None) or set a team's name, lead and open membership in one
+        write, by stable mailbox ID. Each must be an open mailbox of a lodge wolt; rows of
+        members whose mailboxes are not open stay as they are."""
+        marks = ",".join("?" * len(members))
+        with closing(lodge_db.connect(self.root, readonly=True)) as conn:
+            named = dict(conn.execute(f"SELECT id, wolt FROM inbox_mailboxes WHERE id IN ({marks})", members))
+        with _membership_write(self.root, set(named.values())) as conn:
+            chosen = dict(conn.execute(
+                f"SELECT id, wolt FROM inbox_mailboxes WHERE state = 'open' AND id IN ({marks})", members))
+            if (chosen != named or len(chosen) != len(members)
+                    or not all((Path(self.root) / w / "wolt" / "wolt.json").is_file() for w in chosen.values())):
+                raise RosterRefused("members must be open mailboxes of lodge wolts")
+            if lead not in chosen:
+                raise RosterRefused("lead must be a member")
+            if team_id is not None and not conn.execute("SELECT 1 FROM teams WHERE id = ?", (team_id,)).fetchone():
+                raise TeamMissing(team_id)
+            if _name_taken(conn, name, team_id):
+                raise RosterRefused("a team already has that displayed name")
+            if team_id is None:
+                team_id = conn.execute("INSERT INTO teams(name, lead_mailbox) VALUES (?, ?)", (name, lead)).lastrowid
+            else:
+                conn.execute("UPDATE teams SET name = ?, lead_mailbox = ? WHERE id = ?", (name, lead, team_id))
+                conn.execute(f"DELETE FROM team_members WHERE team_id = ? AND mailbox_id NOT IN ({marks}) AND"
+                             " mailbox_id IN (SELECT id FROM inbox_mailboxes WHERE state = 'open')",
+                             (team_id, *members))
+            conn.executemany("INSERT INTO team_members(team_id, mailbox_id) VALUES (?, ?)"
+                             " ON CONFLICT(team_id, mailbox_id) DO NOTHING", ((team_id, m) for m in members))
         return team_id
 
     def add_member(self, team_id: int, wolt: str) -> int:
