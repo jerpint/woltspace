@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block title %}Teams · Woltspace{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/teams.css?v={{ cache_bust }}">{% endblock %}
+{% block content %}
+<div class="ds-page teams-page">
+  <header class="ds-page-header"><h1 class="ds-page-title">Teams</h1></header>
+  {% block team_directory %}
+  <section class="ds-panel teams-card" aria-labelledby="session-teams">
+    <div class="ds-panel-body">
+      <h2 class="ds-panel-title" id="session-teams">Find your teams in a session</h2>
+      <p class="ds-page-description">When team discovery is on, ask your wolt which teams it belongs to. Its session can look up its current memberships and each team’s lead.</p>
+      <a class="btn teams-link" href="/?view=sessions">Open sessions <span aria-hidden="true">→</span></a>
+    </div>
+  </section>
+  {% endblock %}
+</div>
+{% endblock %}

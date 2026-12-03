@@ -273,7 +273,9 @@ def test_the_route_is_off_by_default_and_takes_no_identity(lodge):
     assert post(token="") == (401, {"error": "reader_invalid"})
     session(lodge, "s9", "nunu")
     assert [t["role"] for t in post(token=store.grant("s9", "nunu"))[1]["result"]] == ["lead"]
-    assert not [path for r in server_app.app.routes if "team" in (path := getattr(r, "path", ""))]
+    # The only team-specific Lodge route is the static session guide.
+    assert [(getattr(r, "path", ""), getattr(r, "methods", None)) for r in server_app.app.routes
+            if "team" in getattr(r, "path", "")] == [("/teams", {"GET"})]
 
 
 def test_the_cli_reads_teams_through_a_real_server(lodge):
