@@ -117,6 +117,41 @@ def test_create_change_and_remove_lead_in_caller_transactions(roster):
         assert active_role(conn, team, alpha) is None
 
 
+@pytest.mark.parametrize(("first", "second"), [
+    ("Workshop", "Workshop"),
+    ("Workshop\nOne", "Workshop One"),
+    ("Workshop [one]", "Workshop (one)"),
+    ("x" * 59 + "aa", "x" * 59 + "bb"),
+    ("Café", "Cafe\u0301"),
+])
+def test_create_refuses_duplicate_display_names(roster, first, second):
+    root, store = roster
+    team = store.create(first, lead="alpha")
+    with pytest.raises(RosterRefused, match="already has that displayed name"):
+        store.create(second, lead="beta")
+    with closing(lodge_db.connect(root, readonly=True)) as conn:
+        assert [tuple(row) for row in conn.execute("SELECT id, name FROM teams")] == [(team, first)]
+        assert not conn.execute("SELECT 1 FROM inbox_mailboxes WHERE wolt = 'beta'").fetchone()
+
+
+def test_concurrent_create_with_matching_display_names(roster):
+    _, store = roster
+    start = Barrier(2)
+
+    def create(name, lead):
+        start.wait(timeout=5)
+        try:
+            return store.create(name, lead=lead)
+        except RosterRefused as exc:
+            assert "already has that displayed name" in str(exc)
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(create, "Workshop\nOne", "alpha")
+        second = pool.submit(create, "Workshop One", "beta")
+        assert (first.result() is None) != (second.result() is None)
+
+
 def test_invalid_member_rolls_back_team_and_mailbox_creation(roster):
     root, store = roster
     with pytest.raises(RosterRefused, match="no such lodge wolt"):

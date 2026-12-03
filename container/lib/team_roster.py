@@ -47,6 +47,11 @@ def _plain(text: str) -> str:
     return text if len(text) <= NAME_CHARS else text[:NAME_CHARS - 1] + "\u2026"
 
 
+def _summary_name(name: str) -> str:
+    # Brackets in a name could pass for the summary's own markers.
+    return name.translate(_NO_BRACKETS)
+
+
 def memberships(conn, mailbox_id: int) -> list[dict]:
     """The current teams of an open mailbox, read in the caller's transaction:
     team id, name, the lead's wolt (None while its mailbox is not open), own role."""
@@ -73,8 +78,7 @@ def summary(wolts_dir, wolt: str, *, lookup: bool) -> str:
         conn.execute("COMMIT")
     if not teams:
         return ""
-    # Brackets in a name could pass for this block's own markers.
-    lines = [f"- team {t['team_id']} {json.dumps(t['name'].translate(_NO_BRACKETS), ensure_ascii=False)}: you are "
+    lines = [f"- team {t['team_id']} {json.dumps(_summary_name(t['name']), ensure_ascii=False)}: you are "
              + ("its lead" if t["role"] == "lead" else f"a member; lead: {t['lead'] or 'none active'}")
              for t in teams[:SUMMARY_TEAMS]]
     if len(teams) > SUMMARY_TEAMS:
@@ -87,7 +91,12 @@ def summary(wolts_dir, wolt: str, *, lookup: bool) -> str:
 
 @contextmanager
 def _membership_write(root, wolts):
-    """Use the archive/delete lock order: lifecycle first, then SQLite."""
+    """Use the archive/delete lock order: lifecycle first, then SQLite.
+
+    SQLite's BEGIN IMMEDIATE serializes roster write transactions, including
+    requests whose wolts have disjoint lifecycle locks. Check the name and
+    resolve active mailboxes in the same transaction as the roster changes.
+    """
     root = Path(root)
     for wolt in wolts:
         if not isinstance(wolt, str) or wolt in ("", ".", "..") or "/" in wolt or "\0" in wolt:
@@ -117,6 +126,10 @@ class Store:
     def create(self, name: str, *, lead: str, members=()) -> int:
         wolts = set(members) | {lead}
         with _membership_write(self.root, wolts) as conn:
+            display = unicodedata.normalize("NFC", _summary_name(_plain(name)))
+            for (existing,) in conn.execute("SELECT name FROM teams"):
+                if unicodedata.normalize("NFC", _summary_name(_plain(existing))) == display:
+                    raise RosterRefused("a team already has that displayed name")
             mailboxes = {wolt: _resolve_member(conn, self.root, wolt) for wolt in sorted(wolts)}
             team_id = conn.execute("INSERT INTO teams(name, lead_mailbox) VALUES (?, ?)",
                                    (name, mailboxes[lead])).lastrowid
