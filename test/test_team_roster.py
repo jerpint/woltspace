@@ -53,8 +53,9 @@ def _role(root, team, mailbox):
         return active_role(conn, team, mailbox)
 
 
-def test_migration_9_layout_matches_offline_restore(roster):
+def test_migration_9_layout_matches_offline_restore(roster, monkeypatch):
     root, _ = roster
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", [m for m in lodge_db._MIGRATIONS if m[0] <= 9])
     with closing(lodge_db.connect(root)) as conn:
         layout = dict(conn.execute(
             "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name LIKE 'team%'"
@@ -88,7 +89,7 @@ def test_app_ports_and_roster_migrations_apply_in_either_order(roster, monkeypat
             conn.execute("INSERT INTO app_ports VALUES ('demo', 4001)")
     lead = store.add_member(team, "alpha")
     with closing(lodge_db.connect(root, readonly=True)) as conn:
-        assert lodge_db.applied_migrations(conn) == list(range(1, 10))
+        assert lodge_db.applied_migrations(conn) == sorted(version for version, _ in combined)
         assert conn.execute("SELECT value FROM meta WHERE key = 'min_schema'").fetchone()[0] == "8"
         assert conn.execute("SELECT port FROM app_ports WHERE name = 'demo'").fetchone()[0] == 4001
         assert active_role(conn, team, lead) == "lead"
@@ -235,8 +236,8 @@ def test_backup_restore_disarms_inbox_and_keeps_passive_state(roster, tmp_path, 
     root, teams = roster
     roster_ids = None
     migrations = lodge_db._MIGRATIONS
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", [m for m in migrations if m[0] <= schema])
     if schema == 7:
-        monkeypatch.setattr(lodge_db, "_MIGRATIONS", migrations[:-1])
         monkeypatch.setattr(lodge_db, "_BREAKING", {6, floor})
     else:
         team = teams.create("Workshop", lead="alpha", members=["beta"])
@@ -272,6 +273,7 @@ def test_backup_restore_disarms_inbox_and_keeps_passive_state(roster, tmp_path, 
     for _ in range(2):
         with closing(lodge_db.connect(copy)) as conn:
             assert lodge_db.applied_migrations(conn).count(9) == 1
+            assert lodge_db.applied_migrations(conn).count(10) == 1
             assert not conn.execute("PRAGMA foreign_key_check").fetchall()
             if schema < 9:
                 assert not conn.execute("SELECT id FROM teams").fetchall()
@@ -289,7 +291,7 @@ def test_backup_restore_disarms_inbox_and_keeps_passive_state(roster, tmp_path, 
 def app_ports_only(roster, monkeypatch):
     root, _ = roster
     with monkeypatch.context() as draft:
-        draft.setattr(lodge_db, "_MIGRATIONS", [*lodge_db._MIGRATIONS[:-1], _APP_PORT_MIGRATION])
+        draft.setattr(lodge_db, "_MIGRATIONS", [m for m in lodge_db._MIGRATIONS if m[0] < 8] + [_APP_PORT_MIGRATION])
         draft.setattr(lodge_db, "_BREAKING", {6, 8})
         draft.setattr(lodge_db, "_build", lambda: "8.0.0")
         with lodge_db.write(root) as conn:
@@ -338,9 +340,12 @@ def test_restore_refuses_unknown_breaking_floor_8_before_disarm(app_ports_only, 
 @pytest.mark.parametrize("ddl", [
     "ALTER TABLE team_members ADD COLUMN binding TEXT",
     "CREATE TABLE team_routes (session TEXT)",
+    "ALTER TABLE team_posts ADD COLUMN binding TEXT",
+    "DELETE FROM meta WHERE key = 'migration:10'",
     "ALTER TABLE sessions ADD COLUMN team_binding TEXT",
     "ALTER TABLE team_members RENAME TO team_members_future",
     "CREATE TRIGGER side_effect AFTER UPDATE ON teams BEGIN SELECT 1; END",
+    "CREATE TRIGGER side_effect AFTER UPDATE ON team_posts BEGIN SELECT 1; END",
 ])
 def test_restore_refuses_unknown_team_layout_before_disarm(roster, tmp_path, ddl):
     root, store = roster
