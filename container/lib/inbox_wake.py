@@ -59,6 +59,7 @@ from __future__ import annotations
 import itertools
 import logging
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -80,6 +81,7 @@ HINT = ("New inbox mail{sender}. Fetch your inbox (`woltspace inbox fetch`). ACK
 BUSY_RETRIES, BUSY_PAUSE = 5, 2.0
 QUIET, QUIET_CAP = 2.0, 5.0  # paste mode: seconds with no keystroke; the most one pass defers for typing
 SENDERS = 3  # names in a hint; more are counted
+TEAMS_BYTES = 8 * 1024  # the most a hint's "Your teams" block may add
 OUTCOMES = 50  # per-message outcomes kept in the wake state
 SETTLE = 120  # seconds a running reserved session the wake cannot see is waited for
 EVERY = "*"  # a worker's lane: every lane of the wolt in one pass (never a session's name)
@@ -366,7 +368,7 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         return
     retry = False
     try:
-        hint = HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8])
+        hint = hint_text(root, record, facts)  # of the attempt read under the lock; the fence below keeps it
         fresh = registry.get(live, wolt=wolt, check_alive=False)  # the fence: re-read just before placing
         if not fresh or any(fresh.get(k) != record.get(k) for k in ("attempt", "native", "launching",
                                                                     "inbox_adapter")):
@@ -416,6 +418,8 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         if mine["result"] is None or mine["result"][0] != "hinted":
             mine["mark"] = None  # nothing reached the engine: no other lane's mail is covered by it
         answer(mine["result"])
+        if mine["result"] is not None and mine["result"][0] == "hinted":
+            _teams_shown(registry, live, wolt, fresh)
     finally:
         with _GUARD:
             _HINTS.pop(key, None)
@@ -543,7 +547,28 @@ def _paste(store, registry, wolt: str, record: dict, lane: str | None = None) ->
     facts = store.wake_facts(wolt, lane)  # the last chance to read it, before the paste
     if not facts or not facts["open"] or not facts["queued"]:
         return "pending", "taken"
-    return sessions.hint_live_agent(registry, record, HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8]))
+    return sessions.hint_live_agent(registry, record, hint_text(registry.wolts_dir, record, facts))
+
+
+def hint_text(root, record: dict, facts: dict) -> str:
+    """The hint for this attempt. The first one to reach an attempt a bare relaunch marked
+    (sessions._teams_due) says where the wolt stands now: one current "Your teams" block first."""
+    hint = HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8])
+    due = record.get("teams_due")
+    teams = sessions._boot_teams(record, TEAMS_BYTES, root) if due and due == record.get("attempt") else ""
+    return f"{teams}\n\n{hint}" if teams else hint
+
+
+def _teams_shown(registry, live: str, wolt: str, seen: dict) -> None:
+    """The attempt's due Teams block went out with this hint: later hints are plain. Best effort,
+    after the outcome is recorded: if this write fails, the next hint shows the block again."""
+    if seen.get("teams_due"):
+        try:
+            with registry.edit(live, wolt=wolt) as current:
+                if current is not None and current.get("teams_due") == seen.get("attempt"):
+                    current.pop("teams_due")
+        except (sqlite3.Error, OSError) as exc:  # the lodge database, busy or unreachable
+            log.info("inbox hint for %s via %s: teams mark left (%s)", wolt, live, type(exc).__name__)
 
 
 def _quiet(tmux_name: str, clock=time.monotonic, now=time.time, sleep=time.sleep) -> None:
