@@ -277,7 +277,7 @@ def stop_tunnel():
         )
         return
 
-    if state.get("pid"):
+    if state.get("pid") and state["pid"] != _pid:  # our own child: only _let_go, it may be reaped
         stop_cloudflared(state["pid"])  # validated: the record may name an older run
     if _pid and not _let_go(_pid):  # still running: the next boot's check stops it
         with contextlib.suppress(OSError):

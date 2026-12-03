@@ -171,6 +171,9 @@ def test_stop_tunnel_stops_the_watcher_and_nothing_restarts(lodge, monkeypatch):
     monkeypatch.setattr(st, "_BACKOFF_START_S", 0.001)
     monkeypatch.setattr(st, "_BACKOFF_CAP_S", 0.001)
 
+    let_go, real_let_go = [], st._let_go
+    monkeypatch.setattr(st, "_let_go", lambda pid: let_go.append(pid) or real_let_go(pid))
+
     st.start_tunnel()
     watcher = _watcher()
     st.stop_tunnel()
@@ -178,7 +181,8 @@ def test_stop_tunnel_stops_the_watcher_and_nothing_restarts(lodge, monkeypatch):
 
     assert not watcher.is_alive()
     started = len(calls)
-    assert lodge == [199 + started]  # the last tunnel started is the one stopped
+    assert let_go[-1] == 199 + started  # the last tunnel started is the one stopped,
+    assert lodge == []  # as our own child, never by its bare number
     assert not st.TUNNEL_STATE_FILE.exists()
     assert st._launch() is False  # a launch after shutdown starts nothing
     assert len(calls) == started
@@ -308,6 +312,17 @@ def test_an_exited_child_is_dead_even_though_kill_0_still_answers(lodge, monkeyp
     assert st._alive() is False
     with pytest.raises(ChildProcessError):  # _alive reaped it
         os.waitpid(child.pid, os.WNOHANG)
+
+
+def test_shutdown_leaves_a_reaped_childs_recycled_pid_alone(lodge, monkeypatch):
+    child = subprocess.Popen(["true"])
+    monkeypatch.setattr(lib, "start_cloudflared", lambda port, host_header, log_path: {
+        "pid": child.pid, "url": "https://q.trycloudflare.com"})
+    assert st._launch() is True
+    child.wait()  # exited and reaped, as _alive() leaves it: the number is free for reuse
+    st.stop_tunnel()
+    assert lodge == []  # stop_cloudflared never saw the stale number
+    assert not st.TUNNEL_STATE_FILE.exists()
 
 
 def test_the_tunnel_log_is_private_and_outside_the_data_root(lodge, monkeypatch):
