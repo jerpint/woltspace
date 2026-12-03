@@ -1,5 +1,7 @@
-// The inbox retains replay evidence for at least 30 days.
-const retryWindow = 29 * 24 * 60 * 60 * 1000;
+// An acked receipt is kept this long after its ack (inbox.RETAIN_SECONDS), an unacked one
+// until acked. The tab offers Retry same send one day less, inside that window.
+export const replayDays = 30;
+const retryWindow = (replayDays - 1) * 24 * 60 * 60 * 1000;
 const states = new Map();
 let selectedId;
 let openForm;
@@ -110,7 +112,8 @@ async function submit(id, name, state) {
       state.pending = null;
       state.draft = '';
       state.notice = name + ' · ' + (Array.isArray(members) ? perMember(members)
-        : 'Queued for ' + queued + (queued === 1 ? ' member.' : ' members.'));
+        : 'Queued for ' + queued + (queued === 1 ? ' member.' : ' members.')
+          + ' Per-member results aren’t available for this send.');
     } else if (response.status === 409 && (detail = await response.json().catch(() => ({}))) &&
                (detail.error === 'send_refused' || !previous)) {
       // Nothing was queued under this submission (a first send that had queued any would
