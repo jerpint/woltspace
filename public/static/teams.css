@@ -1,0 +1,29 @@
+/* Teams uses the directory mock's dark palette within the standard Lodge shell. */
+.main:has(.teams-page) {
+  color-scheme: dark;
+  background: #171713;
+}
+.teams-page {
+  --ink: #f2ecdc;
+  --ink-2: #c2bca9;
+  --ink-3: #ada997;
+  --surface: #20211c;
+  --border: #3d3d32;
+  color: var(--ink);
+}
+.teams-card {
+  max-width: 720px;
+  background: var(--surface);
+  border-inline-start: 3px solid #b2d3a4;
+}
+.teams-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+  padding: 12px 16px;
+  background: #f2bd78;
+  color: #251e15;
+  text-decoration: none;
+}
+.teams-link:hover { background: #ffd39c; }

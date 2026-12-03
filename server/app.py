@@ -3219,6 +3219,15 @@ async def connector_restart(name: str):
     return {"ok": True, "connector": record}
 
 
+@app.get("/teams")
+async def teams_page(request: Request):
+    """Point to session-scoped team discovery without reading a roster."""
+    return templates.TemplateResponse(request, "teams.html", context={
+        "active_nav": "teams",
+        "cache_bust": int(time.time()),
+    })
+
+
 @app.get("/inbox")
 async def inbox_page(request: Request):
     """Each agent's mailbox by counts, read from /inbox/summary; never message text."""

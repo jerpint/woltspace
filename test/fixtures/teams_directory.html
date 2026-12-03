@@ -1,0 +1,30 @@
+{% extends 'teams.html' %}
+{% block team_directory %}
+<section aria-label="Your teams">
+  {% for team in memberships %}
+  <article class="ds-panel teams-card" data-team-id="{{ team.team_id }}">
+    <header class="ds-panel-header">
+      <div>
+        <h2 class="ds-panel-title">{{ team.name }}</h2>
+        {% if team.lead %}
+        <p class="ds-page-description">Lead · {{ team.lead }}</p>
+        {% else %}
+        <p class="teams-warning">No active team lead</p>
+        {% endif %}
+      </div>
+      <span class="ds-pill">{{ team.role|capitalize }}</span>
+    </header>
+  </article>
+  {% else %}
+  <p class="ds-page-description">You’re on no teams.</p>
+  {% endfor %}
+</section>
+{% endblock %}
+{% block head %}
+{{ super() }}
+<style>
+  .teams-card { overflow-wrap: anywhere; }
+  .teams-card .ds-panel-header { border-bottom: 0; }
+  .teams-warning { color: #f2bd78; margin-top: var(--space-2); }
+</style>
+{% endblock %}
