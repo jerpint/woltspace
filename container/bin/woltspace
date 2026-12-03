@@ -827,6 +827,8 @@ def main():
     bh.add_argument("--limit", type=int, default=20)
     bh.add_argument("--max-bytes", type=int, default=64 * 1024, help="budget for the records' compact JSON, summed per record "
                     "(not the array or the rest of the reply)")
+    bsub.add_parser("teams", help="the teams this wolt is on now: id, name, lead and your role "
+                    "(when the lodge turns team discovery on); reads only")
     for verb_parser in bsub.choices.values():
         verb_parser.set_defaults(func=cmd_inbox)
     rearm = bsub.add_parser("rearm", help="(operator) let the lodge wake an agent for its mail again")

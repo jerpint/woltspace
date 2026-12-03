@@ -205,6 +205,38 @@ def _hash(token) -> bytes:
     return hashlib.sha256(token.encode("utf-8", "replace")).digest()
 
 
+def provider_key(sender: str, scope: str | None = None) -> str:
+    """Internal idempotency namespace, independent of displayed attribution."""
+    return f"provider:{sender}" if scope is None else f"provider-scope:{scope}:{sender}"
+
+
+# The Lodge Teams page's mail is agent traffic shown under its own label; its
+# receipts keep the namespace they were first written under (terminal, team).
+TEAM_SENDER, TEAM_SCOPE, TEAM_LABEL = "terminal", "team", "Lodge Teams page"
+# The most wolts one Teams press may wake (the Message team box, a room post to the team).
+# Above it the send is refused before anything is queued.
+TEAM_WAKE_MAX = 8
+
+
+def team_body(label: str, text: str) -> str:
+    return f"[message from {label}]\n{text}"
+
+
+def open_mailbox(conn, root, wolt) -> int:
+    """The wolt's open mailbox; a new one for a wolt the lodge knows."""
+    row = conn.execute("SELECT id, state FROM inbox_mailboxes WHERE wolt=? AND state != 'closed'",
+                       (wolt,)).fetchone()
+    if row is not None:
+        if row["state"] != "open":
+            raise Refused("mailbox_archived")
+        return row["id"]
+    if not (wolt not in ("", ".", "..") and "/" not in wolt
+            and (Path(root) / wolt / "wolt" / "wolt.json").is_file()):
+        raise Refused("no_mailbox")
+    return conn.execute("INSERT INTO inbox_mailboxes(wolt, state, created_at) VALUES (?, 'open', ?)",
+                        (wolt, time.time())).lastrowid
+
+
 class Store:
     def __init__(self, wolts_dir, limits: Limits):
         self.root = wolts_dir
@@ -224,7 +256,7 @@ class Store:
         with self._write() as conn:
             conn.execute("UPDATE inbox_readers SET revoked=1 WHERE session=?", (session,))
             try:
-                mailbox = self._mailbox(conn, wolt, create=True)
+                mailbox = open_mailbox(conn, self.root, wolt)
             except Refused as exc:
                 if exc.code != "no_mailbox":
                     raise
@@ -342,17 +374,19 @@ class Store:
         session the sender is talking to and the chat its answer goes to,
         recorded with the message (_note)."""
         _text(sender, self.limits.name_chars, "sender")
-        return self._admit(lambda conn: (f"provider:{sender}", sender), key, to, body, HUMAN if human else AGENT,
+        return self._admit(lambda conn: (provider_key(sender), sender), key, to, body, HUMAN if human else AGENT,
                            mailbox, route)
 
     def admit_within(self, conn, sender: str, key: str, to: str, body: str, *, human: bool = False,
-                     route: dict | None = None) -> Status:
+                     route: dict | None = None, key_scope: str | None = None,
+                     name: str | None = None) -> Status:
         """admit, inside the caller's open lodge_db write: the caller's own changes commit
         with the message or not at all. Never call admit there: it opens a write of its
         own and waits on this one."""
         _text(sender, self.limits.name_chars, "sender")
+        name = sender if name is None else _text(name, self.limits.name_chars, "name")
         self._prune(conn, time.time())
-        return self._admit(lambda conn: (f"provider:{sender}", sender), key, to, body,
+        return self._admit(lambda conn: (provider_key(sender, key_scope), name), key, to, body,
                            HUMAN if human else AGENT, route=route, within=conn)
 
     def fetch(self, token: str) -> Delivery | None:
@@ -373,8 +407,13 @@ class Store:
                              " WHERE seq=?", (reader, row["seq"]))
                 self._event(conn, row["seq"], "claimed", None)
             claim = row["claim"] + (0 if repeated else 1)
-        return Delivery(row["seq"], row["sender_name"], row["priority"], row["body"].decode("utf-8"),
-                        claim, repeated)
+        sender, body = row["sender_name"], row["body"].decode("utf-8")
+        if row["sender"] == provider_key(TEAM_SENDER, TEAM_SCOPE) and sender == TEAM_SENDER:
+            # Queued before the label: shown under it, stored and archived as written.
+            sender, legacy = TEAM_LABEL, team_body(TEAM_SENDER, "")
+            if body.startswith(legacy):
+                body = team_body(TEAM_LABEL, body[len(legacy):])
+        return Delivery(row["seq"], sender, row["priority"], body, claim, repeated)
 
     def ack(self, token: str, seq: int, claim: int) -> Status:
         """Receipt, by the claiming reader only: the body goes, its usage is
@@ -437,6 +476,20 @@ class Store:
             conn.execute("COMMIT")
         return page
 
+    def teams(self, token: str) -> list[dict]:
+        """The current teams of this reader's mailbox (team_roster.memberships), when the lodge
+        turns team discovery on; Refused("unsupported") otherwise. Reads only."""
+        import team_roster  # it imports this module
+        if not team_roster.discovery_enabled(self.root):
+            raise Refused("unsupported")
+        reader = _hash(token)
+        with self._read() as conn:
+            conn.execute("BEGIN")  # one snapshot: the reader is checked in the read it allows
+            mailbox, _ = self._reader(conn, reader)
+            teams = team_roster.memberships(conn, mailbox)
+            conn.execute("COMMIT")
+        return teams
+
     def events(self, after: int = 0, limit: int | None = None) -> Page:
         _count(after, "after", 0)
         limit = self.limits.page if limit is None else min(_count(limit, "limit", 1), self.limits.page)
@@ -472,7 +525,7 @@ class Store:
                         or row["body"] is not None and row["body"] != payload):
                     raise Conflict("conflict")  # fixed: the key is the caller's text
                 return self._status(conn, "m.seq=?", (row["seq"],))
-            mailbox = self._mailbox(conn, to, create=True)
+            mailbox = open_mailbox(conn, self.root, to)
             if expected is not None and mailbox != expected:  # bound to that very mailbox: its wolt was recreated
                 raise Refused("no_mailbox")
             lodge, mine = self._usage(conn, ""), self._usage(conn, str(mailbox))
@@ -520,20 +573,6 @@ class Store:
         if priority == HUMAN:
             chats[str(seq)] = route.get("chat")
         conn.execute("UPDATE inbox_mailboxes SET wake=? WHERE id=?", (json.dumps(wake), mailbox))
-
-    def _mailbox(self, conn, wolt, *, create=False) -> int:
-        """The wolt's open mailbox; a new one for a wolt the lodge knows."""
-        row = conn.execute("SELECT id, state FROM inbox_mailboxes WHERE wolt=? AND state != 'closed'",
-                           (wolt,)).fetchone()
-        if row is not None:
-            if row["state"] != "open":
-                raise Refused("mailbox_archived")
-            return row["id"]
-        if not (create and wolt not in ("", ".", "..") and "/" not in wolt
-                and (Path(self.root) / wolt / "wolt" / "wolt.json").is_file()):
-            raise Refused("no_mailbox")
-        return conn.execute("INSERT INTO inbox_mailboxes(wolt, state, created_at) VALUES (?, 'open', ?)",
-                            (wolt, time.time())).lastrowid
 
     @staticmethod
     def _reader(conn, reader: bytes) -> tuple[int, str]:

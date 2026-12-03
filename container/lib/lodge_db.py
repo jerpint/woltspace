@@ -165,7 +165,7 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
             acks       INTEGER NOT NULL DEFAULT 0
         )""",
         "CREATE INDEX IF NOT EXISTS inbox_reader_session ON inbox_readers(session)",
-        # Mail. sender is the key's namespace (mailbox:<id> or provider:<name>);
+        # Mail. sender stores the key namespace, separate from the sender name;
         # body goes at acknowledgement, while size and the SHA-256 of its UTF-8
         # bytes stay to match retries until the row is pruned.
         """CREATE TABLE IF NOT EXISTS inbox_messages (
@@ -253,6 +253,42 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
             rows  INTEGER NOT NULL,
             bytes INTEGER NOT NULL
         )""",
+    )),
+    # Passive roster data. Older builds can still disarm and use the inbox.
+    # Match the offline restore definitions in woltspace.backup.
+    (9, (
+        """CREATE TABLE teams (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        lead_mailbox INTEGER NOT NULL,
+        FOREIGN KEY (id, lead_mailbox) REFERENCES team_members(team_id, mailbox_id)
+            DEFERRABLE INITIALLY DEFERRED
+    )""",
+        """CREATE TABLE team_members (
+        team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes(id),
+        PRIMARY KEY (team_id, mailbox_id)
+    )""",
+    )),
+    # Keep history and receipts across team deletion. Team IDs are never reused.
+    # Match the exact passive layout recognized by offline restore.
+    (10, (
+        """CREATE TABLE team_posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        team_id INTEGER NOT NULL,
+        submission_id TEXT NOT NULL,
+        parent_id INTEGER CHECK (parent_id < id),
+        author TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        source TEXT NOT NULL,
+        text TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('quiet', 'lead', 'team', 'selected')),
+        queued INTEGER NOT NULL CHECK (queued >= 0),
+        fingerprint BLOB NOT NULL,
+        UNIQUE (team_id, source, submission_id),
+        UNIQUE (team_id, id),
+        FOREIGN KEY (team_id, parent_id) REFERENCES team_posts(team_id, id)
+    )""",
     )),
 ]
 _BREAKING: set[int] = {6}
@@ -375,11 +411,15 @@ def _refuse_newer(conn: sqlite3.Connection) -> int:
             "SELECT key, value FROM meta WHERE key IN ('min_schema', 'written_by')"))
     except sqlite3.OperationalError:  # no meta table: a new file
         return 0
-    floor, known = int(meta.get("min_schema", 0)), max(v for v, _ in _MIGRATIONS)
-    if floor > known:
+    floor = int(meta.get("min_schema", 0))
+    known = {version for version, _ in _MIGRATIONS}
+    if floor != 0 and floor not in known:
+        newest = max(known)
+        support = (f"this build knows up to {newest}" if floor > newest
+                   else f"this build does not know migration {floor}")
         raise SchemaTooNew(
             f"lodge.db needs schema >= {floor} (written by {meta.get('written_by', 'unknown')}); "
-            f"this build knows up to {known}. Install that build or newer.")
+            f"{support}. Install that build or newer.")
     return floor
 
 
