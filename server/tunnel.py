@@ -33,6 +33,8 @@ _lock = threading.Lock()  # one launch at a time; shutdown waits for it
 _pid: int | None = None
 _watcher: threading.Thread | None = None
 _clock = time.monotonic
+_retry_at: float | None = None  # wall time of the watcher's next try, in memory only
+_stood_down = False  # the watcher quit because another instance took over
 
 # Lazy import helper — container/lib is on sys.path at runtime
 _lib_imported = False
@@ -222,13 +224,25 @@ def _alive() -> bool:
     return is_cloudflared(_pid)
 
 
+def tunnel_watch() -> dict:
+    """What the watcher is doing, for /health: never read from or written to a file."""
+    if _stood_down:
+        return {"state": "stood down", "reason": "another instance owns it"}
+    if _stop.is_set():
+        return {"state": "stood down", "reason": "the lodge is stopping"}
+    if _retry_at is not None:
+        return {"state": "restarting", "retry_in": max(0, round(_retry_at - time.time()))}
+    return {"state": "up" if _pid else ""}
+
+
 def _supervise(up: bool) -> None:
     """Restart cloudflared whenever it is gone, until stop_tunnel()."""
+    global _retry_at, _stood_down
     delay = _BACKOFF_START_S
     up_since = _clock() if up else None
+    _stood_down = False
     while True:
-        if up_since is None:
-            _note_retry(delay)
+        _retry_at = None if up_since is not None else time.time() + delay
         if _stop.wait(_POLL_S if up_since is not None else delay):
             return
         if up_since is not None:
@@ -240,6 +254,7 @@ def _supervise(up: bool) -> None:
             up_since = None
             continue
         if _owned_elsewhere(_read_state()):  # another instance took over
+            _retry_at, _stood_down = None, True
             return
         with _lock:
             launched = _launch()
@@ -248,15 +263,6 @@ def _supervise(up: bool) -> None:
             up_since = _clock()
         elif not _stop.is_set():
             log.warning(f"tunnel restart failed; retrying in {delay:.0f}s")
-
-
-def _note_retry(delay: float) -> None:
-    """Record the next try, for `woltspace status`; never over another's record."""
-    with _lock:
-        if _stop.is_set() or _owned_elsewhere(_read_state()):
-            return
-        with contextlib.suppress(OSError):
-            _write_state({"retry_at": time.time() + delay})
 
 
 def _owned_elsewhere(state: dict) -> bool:

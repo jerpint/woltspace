@@ -96,26 +96,21 @@ def read_tunnel_url(layout: RuntimeLayout) -> str:
     return url
 
 
-def _tunnel_supervisor(layout: RuntimeLayout, instance: dict) -> dict:
-    """What the control plane's tunnel watcher is doing, from its own record.
+def _tunnel_supervisor(instance: dict) -> dict:
+    """What our running control plane's tunnel watcher says in /health.
 
-    Stood down: the record is another instance's. Restarting: the watcher wrote
-    when it will try next. A stopped lodge (stop_tunnel ran) says so in `state:`.
+    Restarting (next try in N s) or stood down (and why). Only a healthy lodge's
+    own /health counts; a stopped lodge already says so in `state:`.
     """
-    if instance.get("state") not in ("healthy", "starting"):
+    if instance.get("state") != "healthy":
         return {}
-    try:
-        data = json.loads((layout.platform_state / "tunnel.json").read_text())
-    except (OSError, json.JSONDecodeError):
-        data = {}
-    data = data if isinstance(data, dict) else {}
-    owner = (instance.get("owner") or {}).get("instance_id")
-    if data.get("instance_id") and owner and data["instance_id"] != owner:
-        return {"supervisor": "stood down", "detail": "another instance owns it"}
-    retry_at = data.get("retry_at")
-    if isinstance(retry_at, (int, float)) and not isinstance(retry_at, bool):
-        left = max(0, round(retry_at - time.time()))
-        return {"supervisor": "restarting", "detail": f"next try in {left}s"}
+    watch = (instance.get("health") or {}).get("tunnel")
+    watch = watch if isinstance(watch, dict) else {}
+    retry_in, reason = watch.get("retry_in"), watch.get("reason")
+    if watch.get("state") == "restarting" and type(retry_in) is int and retry_in >= 0:
+        return {"supervisor": "restarting", "detail": f"next try in {retry_in}s"}
+    if watch.get("state") == "stood down" and isinstance(reason, str) and reason:
+        return {"supervisor": "stood down", "detail": reason[:80]}
     return {}
 
 
@@ -143,7 +138,7 @@ def tunnel_report(
     if not settings["enabled"]:
         return {**settings, "live": ""}
     if instance is not None and not read_tunnel_url(layout):
-        settings.update(_tunnel_supervisor(layout, instance))
+        settings.update(_tunnel_supervisor(instance))
     attempts = QUICK_TUNNEL_ATTEMPTS if (wait and not settings["url"]) else 1
     for attempt in range(attempts):
         live = read_tunnel_url(layout)

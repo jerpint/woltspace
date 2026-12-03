@@ -9,7 +9,6 @@ import os
 import signal
 import subprocess
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -52,7 +51,8 @@ class ScriptedStop:
 def lodge(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.setattr(st, "SPACE_PLATFORM_DIR", tmp_path)
     monkeypatch.setattr(st, "TUNNEL_STATE_FILE", tmp_path / "tunnel.json")
-    for name in ("_tunnel_url", "_tunnel_domain", "_tunnel_hostname", "_pid", "_watcher"):
+    for name in ("_tunnel_url", "_tunnel_domain", "_tunnel_hostname", "_pid", "_watcher",
+                 "_retry_at", "_stood_down"):
         monkeypatch.setattr(st, name, getattr(st, name))
     monkeypatch.setattr(st, "_log_dir", None)
     monkeypatch.setattr(st.tempfile, "tempdir", str(tmp_path_factory.mktemp("tmp")))  # beside the data root
@@ -139,7 +139,7 @@ def test_backoff_doubles_up_to_the_cap(lodge, monkeypatch):
 
     assert stop.waited == [5, 10, 20, 40, 80, 160, 300, 300, 300, 300]
     assert len(calls) == 9
-    assert _state() == {"retry_at": pytest.approx(time.time() + 300, abs=5), "instance_id": ""}
+    assert _state() == {}
 
 
 def test_backoff_starts_over_after_the_tunnel_stayed_up(lodge, monkeypatch):
@@ -234,6 +234,7 @@ def test_retry_stops_when_another_instance_owns_the_tunnel(lodge, monkeypatch):
 
     assert stop.waited == [st._BACKOFF_START_S] and calls == []
     assert _state()["instance_id"] == "other"
+    assert st.tunnel_watch() == {"state": "stood down", "reason": "another instance owns it"}
 
 
 def test_an_unrecorded_child_is_reaped_before_another_starts(lodge, monkeypatch, request):
@@ -326,15 +327,26 @@ def test_shutdown_leaves_a_reaped_childs_recycled_pid_alone(lodge, monkeypatch):
     assert not st.TUNNEL_STATE_FILE.exists()
 
 
-def test_the_retry_record_never_overwrites_another_instances(lodge, monkeypatch):
-    monkeypatch.setenv("WOLTSPACE_INSTANCE_ID", "mine")
-    st.TUNNEL_STATE_FILE.write_text(json.dumps({"pid": 5, "instance_id": "other"}))
-    st._note_retry(5)
-    assert _state() == {"pid": 5, "instance_id": "other"}
-    st.TUNNEL_STATE_FILE.unlink()
-    st._stop.set()  # stop_tunnel ran: nothing may write a record after it
-    st._note_retry(5)
-    assert not st.TUNNEL_STATE_FILE.exists()
+def test_the_watcher_says_restarting_then_up_without_touching_the_record(lodge, monkeypatch):
+    _quick_starts(monkeypatch, [RuntimeError("x"), 7])
+    seen = []
+
+    class Watched(ScriptedStop):
+        def wait(self, seconds):
+            seen.append(st.tunnel_watch())
+            return super().wait(seconds)
+
+    monkeypatch.setattr(st, "_stop", Watched(waits=2))
+    st.TUNNEL_STATE_FILE.write_text(json.dumps({"pid": 5, "instance_id": ""}))
+    records = []
+    monkeypatch.setattr(st, "_write_state", lambda state: records.append(state))
+
+    st._supervise(up=False)
+
+    assert seen == [{"state": "restarting", "retry_in": 5}, {"state": "restarting", "retry_in": 10},
+                    {"state": "up"}]
+    assert records == [{}, {"pid": 7, "url": "https://q7.trycloudflare.com", "type": "quick"}]
+    assert st.tunnel_watch() == {"state": "stood down", "reason": "the lodge is stopping"}
 
 
 def test_the_tunnel_log_is_private_and_outside_the_data_root(lodge, monkeypatch):
