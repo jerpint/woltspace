@@ -11,3 +11,16 @@
   padding: 12px 16px;
   text-decoration: none;
 }
+.teams-page [hidden] { display: none; }
+.directory-rows {
+  max-width: 720px;
+  padding: 0;
+  list-style: none;
+}
+.directory-rows li {
+  padding: var(--space-4) var(--space-5);
+  overflow-wrap: anywhere;
+}
+.directory-rows li + li { margin-top: var(--space-3); }
+.directory-rows .ds-page-description { margin-top: var(--space-1); }
+.directory-rows .teams-warning { color: var(--amber); }

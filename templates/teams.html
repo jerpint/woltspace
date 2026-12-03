@@ -5,7 +5,12 @@
 <div class="ds-page teams-page">
   <header class="ds-page-header"><h1 class="ds-page-title">Teams</h1></header>
   {% block team_directory %}
-  <section class="ds-panel teams-card" aria-labelledby="session-teams">
+  <section id="team-directory" aria-label="Lodge teams" hidden>
+    <p id="directory-status" class="ds-page-description" role="status"></p>
+    <ul id="directory-rows" class="directory-rows"></ul>
+    <button id="directory-retry" class="btn teams-link" type="button" hidden>Retry</button>
+  </section>
+  <section class="ds-panel teams-card" id="teams-guide" aria-labelledby="session-teams">
     <div class="ds-panel-body">
       <h2 class="ds-panel-title" id="session-teams">Find your teams in a session</h2>
       <p class="ds-page-description">When team discovery is on, ask your wolt which teams it belongs to. Its session can look up its current memberships and each team’s lead.</p>
@@ -15,3 +20,4 @@
   {% endblock %}
 </div>
 {% endblock %}
+{% block scripts %}<script type="module" src="/static/teams.js?v={{ cache_bust }}"></script>{% endblock %}
