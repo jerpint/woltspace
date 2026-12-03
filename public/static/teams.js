@@ -39,6 +39,7 @@ function teamRow(team) {
   const heading = element('h2', 'ds-panel-title');
   heading.append(link(name, '#room/' + team_id));
   row.append(heading, roster(team));
+  attachComposer(row, team_id, name);
   return row;
 }
 
@@ -131,9 +132,6 @@ async function loadDirectory() {
         await api('settings', signal);
         if (!signal.aborted) {
           header.append(link('+ Create team', '#new', 'btn teams-link'));
-          [...rows.children].forEach((row, index) => {
-            attachComposer(row, teams[index].team_id, teams[index].name);
-          });
         }
       } catch (error) {
         if (!signal.aborted && !unavailable(error)) status.textContent = 'Team setup is unavailable.';
