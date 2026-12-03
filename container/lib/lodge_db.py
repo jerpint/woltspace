@@ -254,6 +254,22 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
             bytes INTEGER NOT NULL
         )""",
     )),
+    # Passive roster data. Older builds can still disarm and use the inbox.
+    # Match the offline restore definitions in woltspace.backup.
+    (9, (
+        """CREATE TABLE teams (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        lead_mailbox INTEGER NOT NULL,
+        FOREIGN KEY (id, lead_mailbox) REFERENCES team_members(team_id, mailbox_id)
+            DEFERRABLE INITIALLY DEFERRED
+    )""",
+        """CREATE TABLE team_members (
+        team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes(id),
+        PRIMARY KEY (team_id, mailbox_id)
+    )""",
+    )),
 ]
 _BREAKING: set[int] = {6}
 
@@ -375,11 +391,15 @@ def _refuse_newer(conn: sqlite3.Connection) -> int:
             "SELECT key, value FROM meta WHERE key IN ('min_schema', 'written_by')"))
     except sqlite3.OperationalError:  # no meta table: a new file
         return 0
-    floor, known = int(meta.get("min_schema", 0)), max(v for v, _ in _MIGRATIONS)
-    if floor > known:
+    floor = int(meta.get("min_schema", 0))
+    known = {version for version, _ in _MIGRATIONS}
+    if floor != 0 and floor not in known:
+        newest = max(known)
+        support = (f"this build knows up to {newest}" if floor > newest
+                   else f"this build does not know migration {floor}")
         raise SchemaTooNew(
             f"lodge.db needs schema >= {floor} (written by {meta.get('written_by', 'unknown')}); "
-            f"this build knows up to {known}. Install that build or newer.")
+            f"{support}. Install that build or newer.")
     return floor
 
 
