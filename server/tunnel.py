@@ -139,9 +139,12 @@ def start_tunnel():
 def _launch() -> bool:
     """Start cloudflared once (named or quick) and record it. Caller holds _lock."""
     global _tunnel_url, _pid
-    from tunnel import start_cloudflared, start_named_tunnel, stop_cloudflared
+    from tunnel import start_cloudflared, start_named_tunnel
 
     if _stop.is_set():
+        return False
+    if _pid and not _let_go(_pid):  # never run two tunnels at once
+        log.warning(f"tunnel pid {_pid} did not stop; not starting another yet")
         return False
     tunnel_token = os.environ.get("CLOUDFLARE_TUNNEL_TOKEN")
     tunnel_url = os.environ.get("CLOUDFLARE_TUNNEL_URL")
@@ -160,14 +163,25 @@ def _launch() -> bool:
         _write_state({"pid": _pid, "url": url, "type": kind})
     except (RuntimeError, OSError) as e:
         log.error(f"tunnel failed: {e}")
-        if _pid:  # started but not recorded: nothing could stop it later
-            stop_cloudflared(_pid)
-        _tunnel_url, _pid = "", None
+        if _pid and _let_go(_pid):  # started but not recorded: keep it until stopped
+            _pid = None
+        _tunnel_url = ""
         with contextlib.suppress(OSError):
             _write_state({})
         return False
     log.info(f"{kind} tunnel ready: {url}")
     return True
+
+
+def _let_go(pid: int) -> bool:
+    """Stop our child `pid`; True once it was signalled or has exited."""
+    from tunnel import stop_cloudflared
+    if stop_cloudflared(pid):
+        return True
+    try:  # our own child, so waitpid answers without ps
+        return os.waitpid(pid, os.WNOHANG)[0] != 0
+    except ChildProcessError:  # already reaped
+        return True
 
 
 def _alive() -> bool:

@@ -242,3 +242,41 @@ def test_retry_stops_when_another_instance_owns_the_tunnel(lodge, monkeypatch):
 
     assert stop.waited == [st._BACKOFF_START_S] and calls == []
     assert _state()["instance_id"] == "other"
+
+
+def test_a_refused_stop_keeps_the_pid_and_blocks_a_second_tunnel(lodge, monkeypatch):
+    calls = _quick_starts(monkeypatch, [101, 102])
+    real_write = st._write_state
+    writes = []
+
+    def write(state):  # the first record fails to save
+        writes.append(state)
+        if len(writes) == 1:
+            raise OSError("disk full")
+        real_write(state)
+
+    stops, refusals = [], [False, False, False]
+
+    def stop(pid):  # the first three stops are refused
+        stops.append(pid)
+        return refusals.pop(0) if refusals else True
+
+    monkeypatch.setattr(st, "_write_state", write)
+    monkeypatch.setattr(lib, "stop_cloudflared", stop)
+    monkeypatch.setattr(st.os, "waitpid", lambda pid, flags: (0, 0))  # still running
+    monkeypatch.setattr(st, "_stop", ScriptedStop(waits=0))
+
+    st.start_tunnel()
+    _watcher().join(5)
+    assert st._pid == 101 and stops == [101]
+
+    st._stop.clear()
+    assert st._launch() is False  # stop refused again: no second tunnel
+    assert calls == [7777] and stops == [101, 101]
+
+    monkeypatch.setattr(st.os, "waitpid", lambda pid, flags: (pid, 0))  # now exited
+    assert st._launch() is True and st._pid == 102
+    assert stops == [101, 101, 101]
+
+    st.stop_tunnel()  # shutdown stops the tunnel it holds
+    assert stops == [101, 101, 101, 102]
