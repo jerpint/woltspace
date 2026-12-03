@@ -213,6 +213,9 @@ def provider_key(sender: str, scope: str | None = None) -> str:
 # The Lodge Teams page's mail is agent traffic shown under its own label; its
 # receipts keep the namespace they were first written under (terminal, team).
 TEAM_SENDER, TEAM_SCOPE, TEAM_LABEL = "terminal", "team", "Lodge Teams page"
+# The most wolts one Teams press may wake (the Message team box, a room post to the team).
+# Above it the send is refused before anything is queued.
+TEAM_WAKE_MAX = 8
 
 
 def team_body(label: str, text: str) -> str:

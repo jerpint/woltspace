@@ -24,7 +24,10 @@ export async function api(path, signal, body) {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
   });
   const response = await fetch('/api/teams/' + path, options);
-  if (!response.ok) throw Object.assign(new Error('Request failed'), {status: response.status});
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({}));
+    throw Object.assign(new Error('Request failed'), {status: response.status, detail});
+  }
   return response.json();
 }
 

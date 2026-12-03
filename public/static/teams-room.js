@@ -45,6 +45,16 @@ function timeline(posts, reply) {
   return posts.length ? list : element('p', 'team-hint', 'Start the first conversation.');
 }
 
+// The notice for a post the lodge refused for sure, so its draft unlocks; null when the
+// answer leaves the post's fate open. A retry can still be refused for sure by the cap:
+// the room looks the post up before it counts recipients, so nothing was posted.
+export function refusal(error, retrying) {
+  const cap = error.status === 409 && error.detail?.reason === 'too_many_members';
+  if (retrying && !cap || ![404, 409, 422].includes(error.status)) return null;
+  return cap ? 'Post refused: it would wake more than ' + error.detail.limit + ' wolts. Pick fewer members.'
+    : 'Post refused. Check the team and your message before sending again.';
+}
+
 function validPost(post) {
   return post && Number.isSafeInteger(post.id) && Number.isFinite(post.created_at) &&
     typeof post.text === 'string' && typeof post.author === 'string' &&
@@ -206,10 +216,11 @@ export function renderRoom(panel, team, {posts, members}, signal, readOnly, relo
     } catch (error) {
       if (signal.aborted) return;
       if (error.status === 401 || error.status === 403) { readOnly(); return; }
-      if (!retrying && [404, 409, 422].includes(error.status)) {
+      const refused = refusal(error, retrying);
+      if (refused) {
         sessionStorage.removeItem(storageKey);
         pending = null;
-        notice.textContent = 'Post refused. Check the team and your message before sending again.';
+        notice.textContent = refused;
       } else notice.textContent = 'Post status unknown. Retry the same post to confirm.';
     } finally {
       busy = false;

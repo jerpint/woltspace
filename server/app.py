@@ -3302,9 +3302,15 @@ async def teams_message(request: Request):
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
             return JSONResponse({"error": "json_required"}, status_code=422, headers=headers)
         payload = await request.json()
-        queued = await run_in_threadpool(team_message.send, WOLTS_DIR, payload)
+        result = await run_in_threadpool(team_message.send, WOLTS_DIR, payload)
     except ValueError:
         return JSONResponse({"error": "invalid"}, status_code=422, headers=headers)
+    except team_message.TooMany as exc:
+        return JSONResponse({"error": "send_refused", "reason": exc.code, "members": exc.members,
+                             "limit": team_message.WAKE_MAX}, status_code=409, headers=headers)
+    except team_message.NoneQueued as exc:
+        return JSONResponse({"error": "send_refused", "reason": exc.code, "queued": 0,
+                             "members": exc.results}, status_code=409, headers=headers)
     except inbox.Refused as exc:
         status = 404 if exc.code == "team_missing" else 409
         return JSONResponse({"error": "send_refused"}, status_code=status, headers=headers)
@@ -3312,7 +3318,7 @@ async def teams_message(request: Request):
         return JSONResponse({"error": "conflict"}, status_code=409, headers=headers)
     except (inbox.Unavailable, OSError, sqlite3.Error):
         return JSONResponse({"error": "send_unavailable"}, status_code=503, headers=headers)
-    return JSONResponse({"queued": queued}, headers=headers)
+    return JSONResponse(result, headers=headers)
 
 
 async def _teams_owner(request: Request) -> bool:
@@ -3343,7 +3349,8 @@ async def teams_room(request: Request):
         return JSONResponse({"error": "invalid"}, status_code=422, headers=headers)
     except inbox.Refused as exc:
         status = 404 if exc.code in ("team_missing", "parent_missing") else 409
-        return JSONResponse({"error": "room_refused"}, status_code=status, headers=headers)
+        extra = {"reason": exc.code, "limit": inbox.TEAM_WAKE_MAX} if exc.code == "too_many_members" else {}
+        return JSONResponse({"error": "room_refused", **extra}, status_code=status, headers=headers)
     except inbox.Conflict:
         return JSONResponse({"error": "conflict"}, status_code=409, headers=headers)
     except (inbox.Unavailable, OSError, sqlite3.Error):

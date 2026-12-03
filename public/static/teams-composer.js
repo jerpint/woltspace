@@ -57,6 +57,20 @@ function updateForm(id, name, state) {
     : state.notice || (pending && !state.busy ? 'Queue status unknown. Retry will queue this message if the first attempt did not.' : '');
 }
 
+const reasons = {
+  mailbox_pending: 'its inbox is full', mailbox_bytes: 'its inbox is full',
+  pending: 'the lodge inbox is full', pending_bytes: 'the lodge inbox is full', keys: 'the lodge inbox is full',
+  no_mailbox: 'its inbox is closed', conflict: 'an earlier message conflicts',
+};
+
+// Every member by name: who has the message queued, and who did not and why.
+function perMember(members) {
+  const queued = members.filter(m => m.queued).map(m => m.wolt);
+  const missed = members.filter(m => !m.queued).map(m => m.wolt + ' (' + (reasons[m.reason] || m.reason) + ')');
+  return [queued.length ? 'Queued for ' + queued.join(', ') + '.' : '',
+    missed.length ? 'Not queued for ' + missed.join(', ') + '.' : ''].filter(Boolean).join(' ');
+}
+
 async function submit(id, name, state) {
   if (state.busy || state.storageError) return;
   const previous = state.pending;
@@ -84,21 +98,36 @@ async function submit(id, name, state) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30000);
   try {
+    let detail;
     const response = await fetch('/api/teams/message', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(pending.body), signal: controller.signal,
     });
     if (response.status === 200) {
-      const {queued} = await response.json();
+      const {queued, members} = await response.json();
       if (!Number.isSafeInteger(queued) || queued < 1) throw new Error('Invalid receipt');
       sessionStorage.removeItem(storageKey(id));
       state.pending = null;
       state.draft = '';
-      state.notice = name + ' · Queued for ' + queued + (queued === 1 ? ' member.' : ' members.');
-    } else if (!previous && [404, 409, 422].includes(response.status)) {
+      state.notice = name + ' · ' + (Array.isArray(members) ? perMember(members)
+        : 'Queued for ' + queued + (queued === 1 ? ' member.' : ' members.'));
+    } else if (response.status === 409 && (detail = await response.json().catch(() => ({}))) &&
+               (detail.error === 'send_refused' || !previous)) {
+      // Nothing was queued under this submission (a first send that had queued any would
+      // replay as 200): say why, member by member when the lodge says so. The draft stays.
+      sessionStorage.removeItem(storageKey(id));
+      state.draft = pending.body.text;
+      state.pending = null;
+      state.notice = detail.reason === 'too_many_members'
+        ? 'Send refused: ' + name + ' has ' + detail.members + ' members and one send wakes at most '
+          + detail.limit + '. Your draft is saved here.'
+        : Array.isArray(detail.members)
+        ? 'Send refused. ' + perMember(detail.members) + ' Your draft is saved here.'
+        : 'Send refused. Your draft is saved here.';
+    } else if (!previous && [404, 422].includes(response.status)) {
       sessionStorage.removeItem(storageKey(id));
       state.pending = null;
-      state.notice = {404: 'Team messaging is unavailable.', 409: 'Send refused. Your draft is saved here.',
+      state.notice = {404: 'Team messaging is unavailable.',
         422: 'Invalid message. Check the text and try again.'}[response.status];
     } else {
       throw new Error('Unconfirmed submission');
