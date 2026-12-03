@@ -9,6 +9,7 @@ import os
 import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -138,7 +139,7 @@ def test_backoff_doubles_up_to_the_cap(lodge, monkeypatch):
 
     assert stop.waited == [5, 10, 20, 40, 80, 160, 300, 300, 300, 300]
     assert len(calls) == 9
-    assert _state() == {}
+    assert _state() == {"retry_at": pytest.approx(time.time() + 300, abs=5), "instance_id": ""}
 
 
 def test_backoff_starts_over_after_the_tunnel_stayed_up(lodge, monkeypatch):
@@ -322,6 +323,17 @@ def test_shutdown_leaves_a_reaped_childs_recycled_pid_alone(lodge, monkeypatch):
     child.wait()  # exited and reaped, as _alive() leaves it: the number is free for reuse
     st.stop_tunnel()
     assert lodge == []  # stop_cloudflared never saw the stale number
+    assert not st.TUNNEL_STATE_FILE.exists()
+
+
+def test_the_retry_record_never_overwrites_another_instances(lodge, monkeypatch):
+    monkeypatch.setenv("WOLTSPACE_INSTANCE_ID", "mine")
+    st.TUNNEL_STATE_FILE.write_text(json.dumps({"pid": 5, "instance_id": "other"}))
+    st._note_retry(5)
+    assert _state() == {"pid": 5, "instance_id": "other"}
+    st.TUNNEL_STATE_FILE.unlink()
+    st._stop.set()  # stop_tunnel ran: nothing may write a record after it
+    st._note_retry(5)
     assert not st.TUNNEL_STATE_FILE.exists()
 
 

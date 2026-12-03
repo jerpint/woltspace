@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -484,6 +485,37 @@ class TestStatusSaysWhetherItIsPublished:
         assert sorted(tunnel_report(layout, wait=False)) == sorted(
             tunnel_report(layout, wait=True)
         )
+
+    def _status_of_running_lodge(self, tmp_path, monkeypatch, capsys, state):
+        """A healthy lodge (instance "mine") whose tunnel record is `state`."""
+        self._scratch(tmp_path, monkeypatch, ["WOLTSPACE_PUBLIC_TUNNEL=true"], state=state)
+        owner = {"instance_id": "mine", "pid": 1, "started_at": 0,
+                 "endpoint": "http://127.0.0.1:7799", "isolation": "host", "hostname": "h"}
+        monkeypatch.setattr("woltspace.instance.inspect_instance", lambda layout: {
+            "state": "healthy", "healthy": True, "endpoint": owner["endpoint"],
+            "wolts_dir": str(layout.wolts_dir), "owner": owner, "health": {}})
+        cli_main(["status"])
+        return capsys.readouterr().out
+
+    def test_a_running_lodge_shows_its_tunnel_up(self, tmp_path, monkeypatch, capsys):
+        out = self._status_of_running_lodge(tmp_path, monkeypatch, capsys, {
+            "url": "https://tiny-forest.trycloudflare.com", "instance_id": "mine"})
+        assert "public: https://tiny-forest.trycloudflare.com" in out
+
+    def test_a_restarting_tunnel_says_when_it_tries_next(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        out = self._status_of_running_lodge(
+            tmp_path, monkeypatch, capsys, {"retry_at": time.time() + 40.4, "instance_id": "mine"})
+        assert "tunnel restarting: next try in 40s" in out
+        assert "public:" not in out
+
+    def test_a_tunnel_owned_by_another_instance_is_stood_down(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        out = self._status_of_running_lodge(
+            tmp_path, monkeypatch, capsys, {"retry_at": 1.0, "instance_id": "other"})
+        assert "tunnel stood down: another instance owns it" in out
 
 
 class TestTunnelLines:

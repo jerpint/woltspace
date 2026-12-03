@@ -96,7 +96,32 @@ def read_tunnel_url(layout: RuntimeLayout) -> str:
     return url
 
 
-def tunnel_report(layout: RuntimeLayout, *, wait: bool = True) -> dict:
+def _tunnel_supervisor(layout: RuntimeLayout, instance: dict) -> dict:
+    """What the control plane's tunnel watcher is doing, from its own record.
+
+    Stood down: the record is another instance's. Restarting: the watcher wrote
+    when it will try next. A stopped lodge (stop_tunnel ran) says so in `state:`.
+    """
+    if instance.get("state") not in ("healthy", "starting"):
+        return {}
+    try:
+        data = json.loads((layout.platform_state / "tunnel.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    owner = (instance.get("owner") or {}).get("instance_id")
+    if data.get("instance_id") and owner and data["instance_id"] != owner:
+        return {"supervisor": "stood down", "detail": "another instance owns it"}
+    retry_at = data.get("retry_at")
+    if isinstance(retry_at, (int, float)) and not isinstance(retry_at, bool):
+        left = max(0, round(retry_at - time.time()))
+        return {"supervisor": "restarting", "detail": f"next try in {left}s"}
+    return {}
+
+
+def tunnel_report(
+    layout: RuntimeLayout, *, wait: bool = True, instance: dict | None = None
+) -> dict:
     """What to tell the human about public access.
 
     Three fields, and the difference between two of them matters:
@@ -111,11 +136,14 @@ def tunnel_report(layout: RuntimeLayout, *, wait: bool = True) -> dict:
     A quick tunnel's URL is assigned by Cloudflare at run time, so with
     ``wait=True`` (a fresh `start`) the state file is briefly watched. With
     ``wait=False`` (a `status`, which is a question about right now) nothing
-    is ever waited on.
+    is ever waited on. With ``instance`` (`status`), a tunnel that is not up
+    also says whether the watcher is restarting it or has stood down.
     """
     settings = tunnel_settings(layout)
     if not settings["enabled"]:
         return {**settings, "live": ""}
+    if instance is not None and not read_tunnel_url(layout):
+        settings.update(_tunnel_supervisor(layout, instance))
     attempts = QUICK_TUNNEL_ATTEMPTS if (wait and not settings["url"]) else 1
     for attempt in range(attempts):
         live = read_tunnel_url(layout)

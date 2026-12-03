@@ -226,7 +226,11 @@ def _supervise(up: bool) -> None:
     """Restart cloudflared whenever it is gone, until stop_tunnel()."""
     delay = _BACKOFF_START_S
     up_since = _clock() if up else None
-    while not _stop.wait(_POLL_S if up_since is not None else delay):
+    while True:
+        if up_since is None:
+            _note_retry(delay)
+        if _stop.wait(_POLL_S if up_since is not None else delay):
+            return
         if up_since is not None:
             if _alive():
                 if _clock() - up_since >= _STABLE_S:
@@ -244,6 +248,15 @@ def _supervise(up: bool) -> None:
             up_since = _clock()
         elif not _stop.is_set():
             log.warning(f"tunnel restart failed; retrying in {delay:.0f}s")
+
+
+def _note_retry(delay: float) -> None:
+    """Record the next try, for `woltspace status`; never over another's record."""
+    with _lock:
+        if _stop.is_set() or _owned_elsewhere(_read_state()):
+            return
+        with contextlib.suppress(OSError):
+            _write_state({"retry_at": time.time() + delay})
 
 
 def _owned_elsewhere(state: dict) -> bool:
