@@ -77,6 +77,8 @@ def _recipients(conn, team_id, mode, selected):
         recipients = members
     if not recipients:
         raise inbox.Refused("team_empty")
+    if len(recipients) > inbox.TEAM_WAKE_MAX:  # one post never wakes more wolts than this
+        raise inbox.Refused("too_many_members")
     return recipients
 
 
