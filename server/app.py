@@ -119,6 +119,7 @@ from apps import (
 )
 from sites import ensure_site, site_dir
 import inbox
+import team_roster
 import wolfcore
 import wolt_archive
 from site_shell import inject_shell, load_site_config, memory_payload, shell_manifest, shell_tags, shell_wanted
@@ -334,7 +335,12 @@ def _db_health(adoption: dict) -> dict:
 TEMPLATES_DIR = WOLTSPACE_DIR / "templates"
 STATIC_DIR = PUBLIC_DIR / "static"
 
-templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+def sidebar_context(_request: Request) -> dict[str, bool]:
+    return {"show_teams_nav": team_roster.discovery_enabled(WOLTS_DIR)}
+
+
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR), context_processors=[sidebar_context])
 
 # Mount static files (CSS/JS shared across pages)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
