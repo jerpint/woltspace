@@ -254,8 +254,18 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
             bytes INTEGER NOT NULL
         )""",
     )),
+    (8, (
+        """CREATE TABLE app_ports (
+            name TEXT PRIMARY KEY NOT NULL,
+            port INTEGER NOT NULL UNIQUE CHECK(port BETWEEN 1024 AND 65535)
+        )""",
+        """CREATE TABLE app_port_claims (
+            name TEXT NOT NULL, port INTEGER NOT NULL,
+            PRIMARY KEY(name, port)
+        )""",
+    )),
 ]
-_BREAKING: set[int] = {6}
+_BREAKING: set[int] = {6, 8}
 
 
 class SchemaTooNew(sqlite3.DatabaseError):

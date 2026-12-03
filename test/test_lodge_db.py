@@ -411,6 +411,8 @@ def test_migration_6_leaves_version_2_and_unknown_versions_as_they_are(tmp_path,
 
 def test_after_migration_6_an_older_build_refuses_the_file(tmp_path, monkeypatch):
     _lodge_at_5(tmp_path, monkeypatch, {"s": "auto"})
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", [m for m in lodge_db._MIGRATIONS if m[0] <= 6])
+    monkeypatch.setattr(lodge_db, "_BREAKING", {6})
     lodge_db.connect(tmp_path).close()
     monkeypatch.setattr(lodge_db, "_MIGRATIONS", _V5)
     monkeypatch.setattr(lodge_db, "_BREAKING", set())
@@ -418,7 +420,7 @@ def test_after_migration_6_an_older_build_refuses_the_file(tmp_path, monkeypatch
         lodge_db.connect(tmp_path)
 
 
-def test_a_fresh_lodge_starts_at_the_migration_6_floor(tmp_path):
+def test_a_fresh_lodge_starts_at_the_migration_8_floor(tmp_path):
     with closing(lodge_db.connect(tmp_path)) as conn:
         assert 6 in lodge_db.applied_migrations(conn)
-        assert conn.execute("SELECT value FROM meta WHERE key='min_schema'").fetchone()[0] == "6"
+        assert conn.execute("SELECT value FROM meta WHERE key='min_schema'").fetchone()[0] == "8"

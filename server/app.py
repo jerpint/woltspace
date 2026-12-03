@@ -103,11 +103,14 @@ from harnesses import (
 from apps import (
     WoltspaceApp,
     apps_restore,
+    reassign_app_port,
+    port_status,
     discover_apps,
     get_app,
     app_dir,
     app_log_file,
     running_apps,
+    running_endpoint,
     share_app,
     start_app,
     stop_app,
@@ -462,9 +465,7 @@ async def subdomain_proxy(request: Request, call_next):
     app_name = _extract_app_subdomain(host)
     if app_name:
         try:
-            from apps import running_apps
-            running = {r["name"]: r for r in running_apps()}
-            run_state = running.get(app_name)
+            run_state = await asyncio.to_thread(running_endpoint, app_name)
             if not run_state:
                 return HTMLResponse(
                     f"<h1>App '{app_name}' is not running</h1>",
@@ -2427,8 +2428,10 @@ async def list_apps_api():
     apps = discover_apps()
     running = {r["name"]: r for r in running_apps()}
     result = []
+    assigned, conflicts = port_status()
     for a in apps:
         entry = a.model_dump()
+        entry.update(preferred_port=a.port, assigned_port=assigned.get(a.name), conflicting_port=conflicts.get(a.name))
         entry["configured_port"] = a.port
         run_state = running.get(a.name)
         entry["running"] = run_state is not None
@@ -2449,7 +2452,9 @@ async def app_detail(name: str):
     if not app_obj:
         return JSONResponse({"error": f"app {name} not found"}, status_code=404)
     running = {r["name"]: r for r in running_apps()}
+    assigned, conflicts = port_status()
     entry = app_obj.model_dump()
+    entry.update(preferred_port=app_obj.port, assigned_port=assigned.get(name), conflicting_port=conflicts.get(name))
     entry["configured_port"] = app_obj.port
     run_state = running.get(name)
     entry["running"] = run_state is not None
@@ -2458,6 +2463,19 @@ async def app_detail(name: str):
     entry["tunnel_url"] = run_state.get("tunnel_url") if run_state else None
     entry["sharing"] = bool(run_state.get("tunnel_pid") and run_state.get("tunnel_url")) if run_state else False
     return entry
+
+
+@app.post("/apps/{name}/port/{port}")
+async def app_port_reassign(name: str, port: int):
+    if invalid := _invalid_app_name(name):
+        return invalid
+    try:
+        assigned = await asyncio.to_thread(reassign_app_port, name, port)
+        return {"name": name, "assigned_port": assigned}
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
 
 
 @app.post("/apps/{name}/start")
@@ -2891,8 +2909,7 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
     # the tunnel. We never redirect to the raw app port: it isn't published to
     # the host (only 7777 is), so a direct-port redirect is a dead end for
     # every client except a same-host browser that happens to expose the port.
-    running = {r["name"]: r for r in running_apps()}
-    run_state = running.get(app_name)
+    run_state = await asyncio.to_thread(running_endpoint, app_name)
     if run_state:
         qs = f"?{request.url.query}" if request.url.query else ""
         td = tunnel_mgr.get_tunnel_domain()
@@ -3085,9 +3102,7 @@ async def subdomain_ws_proxy(ws: WebSocket, path: str):
     if not app_name:
         await ws.close(code=1008)
         return
-    from apps import running_apps
-    running = {r["name"]: r for r in running_apps()}
-    run_state = running.get(app_name)
+    run_state = await asyncio.to_thread(running_endpoint, app_name)
     if not run_state:
         await ws.close(code=1008)
         return

@@ -1054,6 +1054,7 @@ def _lodge_db_runtime(wolts: Path, live_pid: int) -> None:
             [("auto", f"{source}/beaverwolt", None), ("auto", "/workspace/wolts/beaverwolt", None),
              ("auto", "/elsewhere/repo", None), ("dig", "pi", json.dumps({"host": "pi.lan"}))],
         )
+        conn.execute("INSERT INTO app_ports VALUES ('demo',4001), ('stopped',4002)")
         conn.execute(
             "INSERT INTO apps_running (name, pid, port, tunnel_pid, tunnel_url, keeper,"
             " started_at, record) VALUES ('demo', ?, 4001, ?, ?, 'beaverwolt', 1, ?)",
@@ -1105,6 +1106,7 @@ def test_restore_disarms_the_copys_lodge_db(wolts, tmp_path):
     assert _rows(db, "SELECT kind, scope FROM grants ORDER BY kind") == [
         ("auto", str(copy / "beaverwolt")), ("dig", "pi"),
     ]
+    assert _rows(db, "SELECT name,port FROM app_ports ORDER BY name") == [("demo", 4001), ("stopped", 4002)]
     # Apps: still wanted, but no pid of anyone's.
     (pid, port, tunnel_pid, tunnel_url, record), = _rows(
         db, "SELECT pid, port, tunnel_pid, tunnel_url, record FROM apps_running")

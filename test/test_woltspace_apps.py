@@ -28,7 +28,10 @@ import apps
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def wolts_dir(tmp_path):
+def wolts_dir(tmp_path, monkeypatch):
+    # These lifecycle fixtures use sleeping children or mock Popen. Real listeners
+    # are exercised separately in test_app_port_allocation.py.
+    monkeypatch.setattr(apps, "_wait_for_listener", lambda *args: None)
     """Create a temporary wolts directory and patch apps module paths."""
     import paths
     original = apps.WOLTS_DIR
@@ -81,9 +84,8 @@ class TestWoltspaceApp:
         assert a.source is None
         assert a.emoji in apps.FOREST_EMOJIS
 
-    def test_port_is_required(self):
-        with pytest.raises(Exception):
-            apps.WoltspaceApp(name="test", keeper="neowolt")
+    def test_port_is_optional(self):
+        assert apps.WoltspaceApp(name="test", keeper="neowolt").port is None
 
     def test_all_fields(self):
         a = apps.WoltspaceApp(
@@ -319,12 +321,13 @@ class TestStartStop:
             "name": "occupant", "port": 4300, "pid": os.getpid(),
         })
         _make_app(wolts_dir, "conflict", start="echo hi", port=4300)
-        with pytest.raises(RuntimeError, match="already in use"):
+        with pytest.raises(RuntimeError, match="historical port conflict"):
             apps.start_app("conflict")
 
     @patch("apps._is_own_app", return_value=True)
     @patch("apps.subprocess.Popen")
-    def test_start_returns_existing_if_alive(self, mock_popen, _own, wolts_dir):
+    def test_start_returns_existing_if_alive(self, mock_popen, _own, wolts_dir, monkeypatch):
+        monkeypatch.setattr(apps, "_owns_listener", lambda *args: True)
         """Starting an already-running app returns its existing state."""
         _make_app(wolts_dir, "already", start="echo hi", port=4005)
         apps._write_state("already", {
@@ -681,8 +684,9 @@ class TestProcessIdentityWithoutProcfs:
             started = state.pop("started")
             apps._write_state("notes", state)
             assert apps.apps_restore() == [{"name": "notes", "action": "unverified", "pid": state["pid"]}]
-            assert apps.start_app("notes") == state  # no second copy
-            assert [r["pid"] for r in apps.running_apps()] == [state["pid"]]
+            with pytest.raises(RuntimeError, match="Cannot confirm"):
+                apps.start_app("notes")
+            assert apps.running_apps() == []
             with pytest.raises(RuntimeError, match="Can't confirm"):
                 apps.stop_app("notes")
             assert apps._is_pid_alive(state["pid"])

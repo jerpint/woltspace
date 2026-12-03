@@ -1,8 +1,9 @@
 # Draft: lodge-owned app port assignments
 
-Status: design proposal. This document does not change the manifest schema,
-allocate ports, migrate data, or alter app startup. Implementation and isolated
-validation follow review of this contract.
+Draft implementation on the proposal branch. The launcher allocates on first start.
+Inspect with `woltspace app port NAME` and reassign a stopped app with
+`woltspace app port NAME PORT`. The lifecycle table and acceptance list below
+also describe follow-up work, including explicit removal and install-time registration.
 
 ## Problem and intended behavior
 
@@ -120,14 +121,8 @@ This must be resumable and must not restart running apps.
   affected port and do not allocate it elsewhere.
 - Preserve valid, nonconflicting preferences for existing stopped apps so an
   unrelated new installation cannot take their historical port first.
-- For duplicate stopped preferences, choose a deterministic winner by canonical
-  app name and allocate distinct ports to the others. A verified running owner
-  always takes precedence over a stopped preference. Report all reassignment.
-- If multiple live records claim the same port, do not infer ownership from row
-  order or probe success. Report the conflict; do not move or kill a live app.
-- For a stopped app whose historical port is occupied externally, assign another
-  available port during initial reconciliation and report it. Once its assignment
-  has been persisted, subsequent conflicts use the explicit-repair policy above.
+- When stopped apps share a historical port, retain their claims and report the conflict. An owner explicitly moves an app to an available port. A verified running owner keeps its assignment.
+- Preserve ambiguous live claims and externally occupied historical ports for explicit repair. Continue starting unrelated apps.
 - Re-running reconciliation must retain completed assignments. Never free ports
   simply because app discovery omitted a broken or temporarily missing manifest.
 
@@ -178,8 +173,8 @@ Run against disposable lodges inside containers, never live lodge data.
   assignments or children; allocation and restart are idempotent.
 - Stop/start, lodge restart, reboot-style process loss, source updates, and
   preference edits retain assignments without changing run intent.
-- Migration preserves verified running endpoints, reconciles stopped duplicates
-  deterministically, fences ambiguous live claims, and resumes after interruption.
+- Migration preserves verified running endpoints, retains conflicting stopped claims
+  for explicit repair, fences ambiguous live claims, and resumes after interruption.
 - External occupancy at allocation, after assignment, and between probe/bind
   never routes to an unrelated service; include IPv4 and IPv6 conflicts.
 - Failed startup leaves a diagnosable assignment; unknown live ownership is
