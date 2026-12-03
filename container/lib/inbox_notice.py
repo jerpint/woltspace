@@ -32,6 +32,12 @@ REASONS = {
     "busy": "it was busy starting or stopping",
     "error": "the lodge hit an error while waking it",
     "queued_not_ready": "the session is not ready for a native inbox hint",
+    # mail for one session, which can no longer take it; it stays queued for that session
+    "session_stopped": "the session it was sent to was stopped; it waits there until that session is resumed",
+    "session_unresumable": "the session it was sent to can't be resumed; send it again to the wolt",
+    "session_ended": "the session it was sent to has ended; send it again to the wolt",
+    "session_unknown": "the session it was sent to is gone; send it again to the wolt",
+    "session_unreachable": "the session it was sent to could not be reached; it stays queued for it",
 }
 NOT_READY = "The session is not ready for a native inbox hint; your mail remains queued."
 REACHED = ("hinted", "resumed", "started", "busy")
@@ -117,10 +123,10 @@ def owner_notice(wolts_dir, wolt: str, reason: str) -> None:
         log.warning("owner notice for %s not sent: %s", wolt, type(exc).__name__)
 
 
-def sender_notices(wolts_dir, wolt: str, reason: str) -> None:
+def sender_notices(wolts_dir, wolt: str, reason: str, session=inbox.WHOLE) -> None:
     try:
         store = inbox.Store(wolts_dir, inbox.LIMITS)
-        for mail in store.unnoticed_agent_mail(wolt, reason):
+        for mail in store.unnoticed_agent_mail(wolt, reason, session):
             try:
                 status = store.admit("lodge", f"stuck:{mail['seq']}:{reason}", mail["sender"],
                                      f"[lodge] your message {mail['key']} to {wolt} is queued, but {wolt} "
@@ -134,7 +140,8 @@ def sender_notices(wolts_dir, wolt: str, reason: str) -> None:
         log.warning("sender notices for %s not sent: %s", wolt, type(exc).__name__)
 
 
-def notice(wolts_dir, wolt: str, reason: str, *, owner: bool) -> None:
+def notice(wolts_dir, wolt: str, reason: str, *, owner: bool, session=inbox.WHOLE) -> None:
+    """session: only the senders of that lane's mail (None: mail that names no session)."""
     if owner:
         owner_notice(wolts_dir, wolt, reason)
-    sender_notices(wolts_dir, wolt, reason)
+    sender_notices(wolts_dir, wolt, reason, session)

@@ -575,3 +575,152 @@ def test_event_page_and_gap_share_one_committed_snapshot(tmp_path, store, monkey
     page = store.events()
     assert ([e.cursor for e in page.events], page.gap) in [([1], False), ([2], True)]
     assert rows(tmp_path, "SELECT min(cursor), max(cursor) FROM inbox_events") == [(2, 4)]
+
+
+# -- a named session is a destination ------------------------------------------------------------
+
+def _two_sessions(store):
+    """Two running sessions of pal, each with its own reader."""
+    return reader(store, "pal-a"), reader(store, "pal-b")
+
+
+def test_mail_for_one_session_is_never_fetched_by_another_session_of_its_wolt(tmp_path):
+    store = inbox.Store(tmp_path, limits())
+    a, b = _two_sessions(store)
+    store.admit("telegram", "for-b", "pal", "meant for b", human=True, route={"session": "pal-b"})
+    store.admit("telegram", "for-a", "pal", "meant for a", route={"session": "pal-a"})
+    assert store.fetch(a).body == "meant for a"  # b's human mail is older and higher priority: still not a's
+    got = store.fetch(b)
+    assert got.body == "meant for b"
+    store.ack(b, got.seq, got.claim)
+    assert store.fetch(b) is None  # a's mail stays a's, claimed or not
+    assert state(tmp_path, "for-a")[0][0] == "claimed"
+
+
+def test_mail_that_names_no_session_goes_to_whichever_session_fetches_first(tmp_path):
+    store = inbox.Store(tmp_path, limits())
+    a, b = _two_sessions(store)
+    store.admit("telegram", "any", "pal", "for the wolt")
+    assert store.fetch(b).body == "for the wolt" and store.fetch(a) is None
+
+
+def test_a_session_fetches_its_own_mail_and_the_wolts_in_the_usual_order(tmp_path):
+    store = inbox.Store(tmp_path, limits())
+    a, _ = _two_sessions(store)
+    store.admit("telegram", "agent-any", "pal", "agent, any")
+    store.admit("telegram", "human-a", "pal", "human, a", human=True, route={"session": "pal-a"})
+    store.admit("telegram", "human-b", "pal", "human, b", human=True, route={"session": "pal-b"})
+    bodies = []
+    while (got := store.fetch(a)) is not None:
+        bodies.append(got.body)
+        store.ack(a, got.seq, got.claim)
+    assert bodies == ["human, a", "agent, any"]  # human first, then oldest; b's is never offered
+
+
+RESUMABLE = {"harness_session_id": "conv-1"}
+
+
+@pytest.mark.parametrize("name, owner, status, record, code", [
+    ("pal-gone", None, None, {}, "session_unknown"),
+    ("nunu-s1", "nunu", "running", {}, "session_not_wolts"),
+    ("pal-stopping", "pal", "stopping", RESUMABLE, "session_stopping"),
+    ("pal-stopped", "pal", "stopped", RESUMABLE, "session_stopped"),
+    ("pal-archived", "pal", "archived", RESUMABLE, "session_stopped"),
+    ("pal-marked", "pal", "resting", {**RESUMABLE, "wake_inhibit": True}, "session_stopped"),
+    ("pal-broken", "pal", "resting", {**RESUMABLE, "resume_failed": True}, "session_unresumable"),
+    ("pal-blank", "pal", "resting", {}, "session_unresumable"),
+    ("pal-legacy-odd", "pal", "resting", {"claude_session_id": "not-a-uuid"}, "session_unresumable"),
+    ("pal-done", "pal", "completed", RESUMABLE, "session_ended"),
+    ("pal-failed", "pal", "failed", RESUMABLE, "session_ended"),
+    ("pal-odd", "pal", "something-new", RESUMABLE, "session_ended"),
+])
+def test_a_session_that_cannot_take_mail_is_refused_and_nothing_is_written(tmp_path, name, owner, status, record, code):
+    """Only a running session, or a resting one the waker may resume, is a destination."""
+    store = inbox.Store(tmp_path, limits())
+    wolt(tmp_path, "pal")
+    if owner:
+        wolt(tmp_path, owner)
+        session(tmp_path, name, owner, status, **record)
+    with pytest.raises(inbox.Refused) as refused:
+        store.admit("telegram", "k1", "pal", "hello", route={"session": name})
+    assert refused.value.code == code
+    assert rows(tmp_path, "SELECT count(*) FROM inbox_messages") == [(0,)] and usage(tmp_path).get("", (0, 0, 0))[0] == 0
+
+
+@pytest.mark.parametrize("record", [
+    {"claude_session_id": "0a1b2c3d-0000-4000-8000-0123456789ab"},
+    {"harness_session_id": "conv-1", "claude_session_id": "not-a-uuid"},
+])
+def test_a_resting_session_is_resumable_by_the_id_the_waker_would_use(tmp_path, record):
+    """A legacy id counts only as a UUID; the generic id counts whatever sits beside it."""
+    store = inbox.Store(tmp_path, limits())
+    wolt(tmp_path, "pal")
+    session(tmp_path, "pal-old", "pal", "resting", **record)
+    assert store.admit("telegram", "k1", "pal", "hello", route={"session": "pal-old"}).session == "pal-old"
+
+
+def test_a_resting_session_takes_mail_and_keeps_it_until_it_is_back(tmp_path):
+    store = inbox.Store(tmp_path, limits())
+    a, _ = _two_sessions(store)
+    session(tmp_path, "pal-rest", "pal", "resting", **RESUMABLE)
+    status = store.admit("telegram", "k1", "pal", "for the resting one", route={"session": "pal-rest"})
+    assert (status.state, status.session) == ("queued", "pal-rest")
+    assert store.fetch(a) is None  # a running sibling does not take it meanwhile
+    session(tmp_path, "pal-rest", "pal", "running", **RESUMABLE)
+    assert store.fetch(store.grant("pal-rest", "pal")).body == "for the resting one"
+
+
+def test_a_resend_keeps_the_destination_it_was_first_admitted_with(tmp_path):
+    store = inbox.Store(tmp_path, limits())
+    a, b = _two_sessions(store)
+    first = store.admit("telegram", "k1", "pal", "hello", route={"session": "pal-a"})
+    again = store.admit("telegram", "k1", "pal", "hello", route={"session": "pal-b"})  # the chat moved on since
+    unnamed = store.admit("telegram", "k1", "pal", "hello")
+    assert first.seq == again.seq == unnamed.seq and again.session == unnamed.session == "pal-a"
+    assert store.fetch(b) is None and store.fetch(a).body == "hello"
+
+
+def test_mail_queued_before_sessions_had_destinations_stays_the_wolts(tmp_path):
+    """A row from before migration 10 has no session: it keeps mailbox semantics, never backfilled."""
+    store = inbox.Store(tmp_path, limits())
+    a, b = _two_sessions(store)
+    store.admit("telegram", "old", "pal", "from before", route={"session": "pal-a"})
+    with lodge_db.write(tmp_path) as conn:
+        conn.execute("UPDATE inbox_messages SET session=NULL")
+    assert store.fetch(b).body == "from before"
+
+
+def test_a_reader_that_names_another_session_under_a_used_key_is_told_where_it_already_went(tmp_path):
+    """A connector's resend keeps its first destination quietly; a sender that chose the session
+    itself gets a conflict that carries the original receipt, and the row never changes."""
+    store = inbox.Store(tmp_path, limits())
+    a, b = _two_sessions(store)
+    wolt(tmp_path, "nunu")
+    nunu = reader(store, "nunu-s1", "nunu")
+    first = store.send(nunu, "pal", "k1", "hello", session="pal-a")
+    assert store.send(nunu, "pal", "k1", "hello", session="pal-a").seq == first.seq  # the same send again
+    assert store.send(nunu, "pal", "k1", "hello").session == "pal-a"  # naming none: the message already queued
+    with pytest.raises(inbox.DestinationConflict) as conflict:
+        store.send(nunu, "pal", "k1", "hello", session="pal-b")
+    assert conflict.value.code == "destination_conflict"
+    assert (conflict.value.status.seq, conflict.value.status.session) == (first.seq, "pal-a")
+    assert store.fetch(b) is None and store.fetch(a).body == "hello"
+
+
+@pytest.mark.parametrize("bad", ["", 0, False, [], {"name": "pal-a"}])
+def test_a_malformed_session_is_invalid_never_mail_for_the_wolt(tmp_path, bad):
+    store = inbox.Store(tmp_path, limits())
+    _two_sessions(store)
+    with pytest.raises(inbox.Invalid):
+        store.admit("telegram", "k1", "pal", "hello", route={"session": bad})
+    assert rows(tmp_path, "SELECT count(*) FROM inbox_messages") == [(0,)]
+
+
+def test_a_released_claim_stays_with_the_session_it_is_for(tmp_path):
+    store = inbox.Store(tmp_path, limits())
+    a, b = _two_sessions(store)
+    store.admit("telegram", "k1", "pal", "for a", route={"session": "pal-a"})
+    got = store.fetch(a)
+    store.release(a, got.seq, got.claim)
+    assert store.fetch(b) is None
+    assert store.fetch(a).body == "for a"

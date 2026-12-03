@@ -27,6 +27,17 @@ after the first ack, then goes; a key is free again after that.
 
 States: queued -> claimed -> acknowledged (body gone), or claimed -> queued
 on release. "held" is derived, never stored.
+
+A message may name a session. That name is its destination: only a reader of
+that session can fetch it, and it is never handed to another session of the
+wolt. Admission takes a name only for a session that can read the mail: one
+that is running, or resting and resumable. Any other is refused (_destination
+lists the codes). A provider's retry under the same key is the message already
+queued, with the destination it was first admitted with, whatever the retry
+names; a reader's own send that names another session under a used key is a
+DestinationConflict carrying that receipt. Mail that names no session is the wolt's: any of its
+sessions may fetch it. History (history) stays mailbox-wide: every reader of
+the wolt reads the same archive, whichever session a message was for.
 """
 
 from __future__ import annotations
@@ -37,14 +48,16 @@ import secrets
 import sqlite3
 import time
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import conversation_log
 import lodge_db
+from resume_ids import stop_seen, stored_resume_id
 
 MAX_PAYLOAD_BYTES = 32 * 1024  # of UTF-8
 RETAIN_SECONDS = 30 * 86400    # acknowledged metadata, from the first ack
+WHOLE = object()               # wake_facts: every lane's mail at once
 HUMAN, AGENT = 0, 1            # priority: lower is fetched first
 MESSAGE_PAGE = 50              # rows per page of the owner's viewer (Store.messages)
 _MAX_INT = 2**63 - 1  # SQLite's INTEGER
@@ -89,6 +102,16 @@ class Invalid(InboxError, ValueError):
 class Conflict(InboxError):
     """The key holds a different body or destination."""
     code = "conflict"
+
+
+class DestinationConflict(Conflict):
+    """The key already holds this message for another session than the one this send names.
+    `status` is the original receipt: the first destination stands."""
+    code = "destination_conflict"
+
+    def __init__(self, status):
+        super().__init__(self.code)
+        self.status = status
 
 
 class Refused(InboxError):
@@ -152,6 +175,10 @@ class Status:
     to: str
     priority: int
     state: str      # queued, claimed, held or acknowledged
+    session: str | None = None  # the session it is for; None: the wolt's
+    # On the admission that decided it only, never on a resend: the owner's message brought
+    # its conversation back, "resume" (the stopped session it names) or "start" (a fresh one).
+    revive: str | None = None
 
 
 @dataclass(frozen=True)
@@ -254,38 +281,71 @@ class Store:
 
     # -- the waker's (inbox_wake.py), under the agent's lifecycle lock ------------
 
-    def wake_facts(self, wolt: str) -> dict | None:
+    def wake_facts(self, wolt: str, session=WHOLE) -> dict | None:
         """The open mailbox's queued counts, its wake state and the mail no wake answered
-        yet, in one snapshot."""
+        yet, in one snapshot. session: one lane of it, the mail for that session and that
+        lane's own state (None: the wolt's lane, mail that names no session); left out, the
+        whole mailbox against the wolt lane's state, as a caller that only reads the shared
+        outcomes wants it."""
         with self._read() as conn:
             row = conn.execute("SELECT id, state, wake FROM inbox_mailboxes WHERE wolt=?"
                                " AND state != 'closed'", (wolt,)).fetchone()
             if row is None:
                 return None
-            wake = json.loads(row["wake"] or "{}")
+            stored = json.loads(row["wake"] or "{}")
+            wake = {k: v for k, v in stored.items() if k != "lanes"}
+            lane, lane_args = "", ()
+            if session is not WHOLE:
+                lane, lane_args = " AND m.session IS ?", (session,)
+                if session is not None:  # its own cursor, reservation and hint; the rest is shared
+                    wake = {**{k: v for k, v in wake.items() if k in ("outcomes", "chats")},
+                            **stored.get("lanes", {}).get(session, {})}
             # mail after the last one a wake answered, in any state (before any answer: the
             # queued only); a reader's session once one has taken it
             since, args = (("m.seq > ?", (wake["answered"],)) if "answered" in wake
                            else ("m.state = 'queued'", ()))
+            queued = f"FROM inbox_messages m WHERE m.mailbox=? AND m.state='queued'{lane}"
             return {"open": row["state"] == "open", "wake": wake,
-                    "queued": conn.execute("SELECT count(*) FROM inbox_messages WHERE mailbox=?"
-                                           " AND state='queued'", (row["id"],)).fetchone()[0],
-                    "human": conn.execute("SELECT count(*) FROM inbox_messages WHERE mailbox=?"
-                                          " AND state='queued' AND priority=?", (row["id"], HUMAN)).fetchone()[0],
-                    "human_seq": conn.execute("SELECT max(seq) FROM inbox_messages WHERE mailbox=?"
-                                              " AND state='queued' AND priority=?", (row["id"], HUMAN)).fetchone()[0],
+                    "queued": conn.execute(f"SELECT count(*) {queued}", (row["id"], *lane_args)).fetchone()[0],
+                    "human": conn.execute(f"SELECT count(*) {queued} AND m.priority=?",
+                                          (row["id"], *lane_args, HUMAN)).fetchone()[0],
+                    "human_seq": conn.execute(f"SELECT max(m.seq) {queued} AND m.priority=?",
+                                              (row["id"], *lane_args, HUMAN)).fetchone()[0],
                     "prefer_queued": conn.execute(  # the preference's own message, still for its session
                         "SELECT 1 FROM inbox_messages WHERE seq=? AND state='queued'",
                         ((wake.get("prefer") or {}).get("seq"),)).fetchone() is not None,
                     "senders": list(dict.fromkeys(  # who the queued agent mail is from, oldest first
                         name for name, in conn.execute(
-                            "SELECT sender_name FROM inbox_messages WHERE mailbox=? AND state='queued'"
-                            " AND priority != ? ORDER BY seq", (row["id"], HUMAN)))),
+                            f"SELECT m.sender_name {queued} AND m.priority != ? ORDER BY m.seq",
+                            (row["id"], *lane_args, HUMAN)))),
+                    "waiting": [{"seq": seq, "human": priority == HUMAN, "session": None}  # still queued
+                                for seq, priority in conn.execute(
+                        f"SELECT m.seq, m.priority {queued} ORDER BY m.seq", (row["id"], *lane_args))],
                     "unanswered": [{"seq": seq, "human": priority == HUMAN, "session": taker}
                                    for seq, priority, taker in conn.execute(
                         "SELECT m.seq, m.priority, CASE WHEN m.state != 'queued' THEN r.session END"
                         " FROM inbox_messages m LEFT JOIN inbox_readers r ON r.hash = m.reader"
-                        f" WHERE m.mailbox=? AND {since} ORDER BY m.seq", (row["id"], *args))]}
+                        f" WHERE m.mailbox=? AND {since}{lane} ORDER BY m.seq", (row["id"], *args, *lane_args))]}
+
+    def lanes(self, wolt: str) -> list[str | None]:
+        """The destinations a wake has work for: every session (None: the wolt itself) with
+        mail queued, or with mail past its lane's answered cursor. Sessions first, by name."""
+        with self._read() as conn:
+            row = conn.execute("SELECT id, wake FROM inbox_mailboxes WHERE wolt=? AND state != 'closed'",
+                               (wolt,)).fetchone()
+            if row is None:
+                return []
+            stored = json.loads(row["wake"] or "{}")
+            found = {name for name, in conn.execute(
+                "SELECT DISTINCT session FROM inbox_messages WHERE mailbox=? AND state='queued'", (row["id"],))}
+            cursors = {None: stored.get("answered"),
+                       **{name: lane.get("answered") for name, lane in stored.get("lanes", {}).items()}}
+            for name, cursor in cursors.items():
+                if cursor is not None and name not in found and conn.execute(
+                        "SELECT 1 FROM inbox_messages WHERE mailbox=? AND session IS ? AND seq > ? LIMIT 1",
+                        (row["id"], name, cursor)).fetchone():
+                    found.add(name)
+            return sorted(found - {None}) + ([None] if None in found else [])
 
     def reader_session(self, token: str) -> tuple[str, str] | None:
         """(session, wolt) of a valid reader, or None."""
@@ -300,32 +360,84 @@ class Store:
                 "SELECT DISTINCT b.wolt FROM inbox_mailboxes b JOIN inbox_messages m ON m.mailbox = b.id"
                 " WHERE b.state = 'open' AND m.state = 'queued'")]
 
-    def set_wake(self, wolt: str, wake: dict) -> None:
-        """The waker's write. What admission records in the same field (_note) is kept from
-        the stored state, never from the waker's copy: the baseline once set, the preferred
-        session, and the routes of the mail not answered yet."""
+    def high_water(self, wolt: str) -> int:
+        """The highest seq committed to the wolt's mailbox so far (-1: none). A wake's bound."""
+        with self._read() as conn:
+            row = conn.execute("SELECT max(m.seq) FROM inbox_messages m JOIN inbox_mailboxes b ON b.id = m.mailbox"
+                               " WHERE b.wolt=? AND b.state != 'closed'", (wolt,)).fetchone()
+            return -1 if row is None or row[0] is None else row[0]
+
+    def wake_wolts(self) -> list[str]:
+        """Every wolt a wake has work for: mail queued, or mail no wake answered yet."""
+        with self._read() as conn:
+            wolts = [row[0] for row in conn.execute("SELECT wolt FROM inbox_mailboxes WHERE state = 'open'")]
+        return [wolt for wolt in wolts if self.lanes(wolt)]
+
+    def set_wake(self, wolt: str, wake: dict, session: str | None = None, *, reset: bool = False) -> None:
+        """The waker's write, to one lane's state (session; None: the wolt's lane, the top
+        level). What admission records in the same field (_note) is kept from the stored
+        state, never from the waker's copy: the baseline once set, the preferred session,
+        and the routes of the mail not answered yet. A lane's cursor never moves back. The
+        outcomes are one ring for every lane. A lane with nothing past its cursor and
+        nothing queued is dropped. reset (the operator's rearm): every other lane keeps
+        only its cursor."""
         with self._write() as conn:
-            row = conn.execute("SELECT wake FROM inbox_mailboxes WHERE wolt=? AND state != 'closed'",
+            row = conn.execute("SELECT id, wake FROM inbox_mailboxes WHERE wolt=? AND state != 'closed'",
                                (wolt,)).fetchone()
             if row is None:
                 return
-            stored, wake = json.loads(row[0] or "{}"), {k: v for k, v in (wake or {}).items()
-                                                          if k not in ("prefer", "chats")}
+            stored, wake = json.loads(row["wake"] or "{}"), dict(wake or {})
+            lanes = {name: dict(lane) for name, lane in stored.get("lanes", {}).items()}
+            if session is None:
+                top = {k: v for k, v in wake.items() if k not in ("prefer", "chats", "lanes")}
+            else:
+                top = {k: v for k, v in stored.items() if k not in ("prefer", "chats", "lanes", "outcomes")}
+                if "outcomes" in wake or "outcomes" in stored:
+                    top["outcomes"] = wake.get("outcomes", stored.get("outcomes"))
+                lane, old = {k: wake[k] for k in ("answered", "reserved", "hinted", "stuck") if k in wake}, lanes.get(session, {})
+                if "answered" in old:
+                    lane["answered"] = max(lane.get("answered", old["answered"]), old["answered"])
+                if "revive" in old and not ("revive" in wake and wake["revive"] is None):
+                    lane["revive"] = old["revive"]  # admission's; only an explicit None clears it
+                    if "seen" in old:
+                        lane["seen"] = old["seen"]
+                lanes[session] = lane
             if "answered" in stored:
-                wake["answered"] = max(wake.get("answered", stored["answered"]), stored["answered"])
+                top["answered"] = max(top.get("answered", stored["answered"]), stored["answered"])
+            if reset:
+                lanes = {name: {k: lane[k] for k in ("answered", "revive", "seen") if k in lane}
+                         for name, lane in lanes.items() if "answered" in lane or "revive" in lane}
+            mail = conn.execute(
+                "SELECT seq, session, state FROM inbox_messages WHERE mailbox=? AND (state='queued' OR seq > ?)",
+                (row["id"], min([top.get("answered", -1)] + [lane.get("answered", -1) for lane in lanes.values()]))
+            ).fetchall()
+            sessions = {str(seq): name for seq, name, _ in mail}
+            held = {str(seq) for seq, name, state in mail if name is not None and state == "queued"}
+
+            def cursor(name):
+                return (top if name is None else lanes.get(name, {})).get("answered", -1)
+            lanes = {name: lane for name, lane in lanes.items() if lane and (
+                "reserved" in lane or "stuck" in lane or "revive" in lane or any(n == name and int(k) > cursor(name) for k, n in sessions.items())
+                or conn.execute("SELECT 1 FROM inbox_messages WHERE mailbox=? AND session=? AND state='queued' LIMIT 1",
+                                (row["id"], name)).fetchone())}
             if "prefer" in stored:
-                wake["prefer"] = stored["prefer"]
-            chats = {k: v for k, v in stored.get("chats", {}).items() if int(k) > wake.get("answered", -1)}
+                top["prefer"] = stored["prefer"]
+            # a route is kept until its own message's lane has answered it, and while mail for
+            # one session still waits there: a later stop of that session is told on its chat
+            chats = {k: v for k, v in stored.get("chats", {}).items()
+                     if k in held or int(k) > cursor(sessions.get(k) if k in sessions else None)}
             if chats:
-                wake["chats"] = chats
+                top["chats"] = chats
+            if lanes:
+                top["lanes"] = lanes
             conn.execute("UPDATE inbox_mailboxes SET wake=? WHERE wolt=? AND state != 'closed'",
-                         (json.dumps(wake) if wake else None, wolt))
+                         (json.dumps(top) if top else None, wolt))
 
     # -- the reader's -----------------------------------------------------------
 
     def send(self, token: str, to: str, key: str, body: str, session: str | None = None) -> Status:
         """Mail from the reader's own wolt, always at agent priority. session: the one the
-        sender named, only the wake's first choice (inbox_wake checks it is to's)."""
+        sender named, its destination (_admit refuses one that cannot take mail)."""
         reader = _hash(token)
         if session is not None:
             _text(session, self.limits.name_chars, "session")
@@ -333,40 +445,51 @@ class Store:
         def sender(conn):
             mailbox, wolt = self._reader(conn, reader)
             return f"mailbox:{mailbox}", wolt
-        return self._admit(sender, key, to, body, AGENT, route={"session": session})
+        return self._admit(sender, key, to, body, AGENT, route={"session": session}, explicit=True)
 
     def admit(self, sender: str, key: str, to: str, body: str, *, human: bool = False,
-              mailbox: int | None = None, route: dict | None = None) -> Status:
+              mailbox: int | None = None, route: dict | None = None, explicit: bool = False,
+              revive: str | None = None) -> Status:
         """Library admission for a trusted provider that has verified its
         sender itself; only it may say human. route: {"session", "chat"}, the
-        session the sender is talking to and the chat its answer goes to,
-        recorded with the message (_note)."""
+        session the message is for (its destination) and the chat its answer
+        goes to, recorded with the message (_note). explicit: the sender chose
+        the session itself (a terminal's send), so naming another under a used
+        key is a DestinationConflict; a connector's resend of an event is not.
+        revive: only for the owner's own message, verified by the caller: a name
+        no session has yet. When the named session can take no mail, the message
+        brings its conversation back instead of being refused, decided in this
+        same write (_revival) and carried out by the waker; Status.revive says
+        which. A reader's send can never ask for this."""
         _text(sender, self.limits.name_chars, "sender")
         return self._admit(lambda conn: (f"provider:{sender}", sender), key, to, body, HUMAN if human else AGENT,
-                           mailbox, route)
+                           mailbox, route, explicit=explicit, revive=revive)
 
     def admit_within(self, conn, sender: str, key: str, to: str, body: str, *, human: bool = False,
-                     route: dict | None = None) -> Status:
+                     route: dict | None = None, revive: str | None = None) -> Status:
         """admit, inside the caller's open lodge_db write: the caller's own changes commit
         with the message or not at all. Never call admit there: it opens a write of its
         own and waits on this one."""
         _text(sender, self.limits.name_chars, "sender")
         self._prune(conn, time.time())
         return self._admit(lambda conn: (f"provider:{sender}", sender), key, to, body,
-                           HUMAN if human else AGENT, route=route, within=conn)
+                           HUMAN if human else AGENT, route=route, within=conn, revive=revive)
 
     def fetch(self, token: str) -> Delivery | None:
         """The reader's open claim again, or a claim on the next queued
-        message (human first, then oldest), or None when there is none."""
+        message it may take (human first, then oldest), or None when there is
+        none: mail for its own session, and mail that names no session."""
         reader = _hash(token)
         with self._write() as conn:
             mailbox, _ = self._reader(conn, reader)
+            session = conn.execute("SELECT session FROM inbox_readers WHERE hash=?", (reader,)).fetchone()[0]
             row = conn.execute("SELECT * FROM inbox_messages WHERE reader=? AND state='claimed'",
                                (reader,)).fetchone()
             repeated = row is not None
             if row is None:
                 row = conn.execute("SELECT * FROM inbox_messages WHERE mailbox=? AND state='queued'"
-                                   " ORDER BY priority, seq LIMIT 1", (mailbox,)).fetchone()
+                                   " AND (session IS NULL OR session = ?)"
+                                   " ORDER BY priority, seq LIMIT 1", (mailbox, session)).fetchone()
                 if row is None:
                     return None
                 conn.execute("UPDATE inbox_messages SET state='claimed', reader=?, claim=claim+1"
@@ -454,13 +577,20 @@ class Store:
 
     # -- inside a write ---------------------------------------------------------
 
-    def _admit(self, sender_of, key, to, body, priority, expected=None, route=None, within=None) -> Status:
+    def _admit(self, sender_of, key, to, body, priority, expected=None, route=None, within=None,
+               explicit=False, revive=None) -> Status:
         _text(key, self.limits.key_chars, "key")
         _text(to, self.limits.name_chars, "to")
         payload = _text(body, MAX_PAYLOAD_BYTES, "body", 0).encode("utf-8")
         if len(payload) > MAX_PAYLOAD_BYTES:
             raise Invalid(f"body exceeds {MAX_PAYLOAD_BYTES} bytes of UTF-8")
         digest, now = hashlib.sha256(payload).digest(), time.time()
+        session = (route or {}).get("session")  # None: the wolt's. Anything else must be a name
+        if session is not None and (type(session) is not str or not session):
+            raise Invalid("session must be a non-empty string")  # its length is the registry's: it must be a row there
+        if revive is not None and (type(revive) is not str or not revive):
+            raise Invalid("revive must be a non-empty string")  # a session's name, as the launcher makes them
+        plan = seen = None
         with nullcontext(within) if within is not None else self._write() as conn:
             sender, name = sender_of(conn)
             row = conn.execute("SELECT * FROM inbox_messages WHERE sender=? AND key=?", (sender, key)).fetchone()
@@ -471,10 +601,20 @@ class Store:
                         != (current and current[0], priority, len(payload), digest)
                         or row["body"] is not None and row["body"] != payload):
                     raise Conflict("conflict")  # fixed: the key is the caller's text
+                # A resend is the message already queued, and its first destination stands
+                # (Status.session says which): a chat that moved on since never moves its mail.
+                # A sender that chose another session itself is told so, with that receipt.
+                if explicit and session is not None and row["session"] != session:
+                    raise DestinationConflict(self._status(conn, "m.seq=?", (row["seq"],)))
                 return self._status(conn, "m.seq=?", (row["seq"],))
             mailbox = self._mailbox(conn, to, create=True)
             if expected is not None and mailbox != expected:  # bound to that very mailbox: its wolt was recreated
                 raise Refused("no_mailbox")
+            if session is not None:
+                try:
+                    self._destination(conn, to, session)
+                except Refused as refused:
+                    plan, session, seen = self._revival(conn, session, revive, refused)
             lodge, mine = self._usage(conn, ""), self._usage(conn, str(mailbox))
             limits = self.limits
             for code, over in (
@@ -488,17 +628,73 @@ class Store:
                     raise Refused(code)
             seq = conn.execute(
                 "INSERT INTO inbox_messages(sender, sender_name, key, mailbox, priority, body, size, digest,"
-                " state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
-                (sender, name, key, mailbox, priority, payload, len(payload), digest, now)).lastrowid
+                " state, created_at, session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                (sender, name, key, mailbox, priority, payload, len(payload), digest, now, session)).lastrowid
             self._charge(conn, mailbox, 1, len(payload), 1)
             self._event(conn, seq, "queued", None)
-            self._note(conn, mailbox, seq, priority, route or {}, now)
+            self._note(conn, mailbox, seq, priority, {**(route or {}), "session": session, "revive": plan, "seen": seen}, now)
             if self.archive:  # the admitted text as it is queued, in this same commit
                 conversation_log.append(
                     conn, kind="inbox", text=body, at=now, human=priority == HUMAN, sender_name=name,
                     sender_mailbox=int(sender[8:]) if sender.startswith("mailbox:") else None,
                     recipient_mailbox=mailbox, recipient_name=to)
-            return self._status(conn, "m.seq=?", (seq,))
+            status = self._status(conn, "m.seq=?", (seq,))
+            return replace(status, revive=plan) if plan else status
+
+    @staticmethod
+    def _revival(conn, session: str, fresh: str | None, refused: Refused) -> tuple[str, str, dict | None]:
+        """The owner's message for a session that can take no mail (refused), when its
+        caller allows a revival (fresh). Returns (plan, destination, seen):
+        ("resume", that session, the stop it saw) when the owner had stopped it and its
+        conversation can be resumed, since their message to it is their word to bring it
+        back, that stop and no later one (resume_ids.stop_seen); ("start", fresh, None) when
+        it ended, has nothing to resume, failed to resume, is archived or is gone: a new
+        session under that name, which only this mail's lane will start. Never an existing
+        sibling. A session still being stopped, or another wolt's, is refused as ever."""
+        if not fresh or refused.code in ("session_stopping", "session_not_wolts"):
+            raise refused
+        row = conn.execute("SELECT status, finished_at, record FROM sessions WHERE name=?", (session,)).fetchone()
+        if refused.code == "session_stopped" and row is not None and row["status"] != "archived":
+            try:
+                record = json.loads(row["record"] or "{}")
+            except ValueError:
+                record = {}
+            if stored_resume_id(record) and not record.get("resume_failed"):
+                return "resume", session, stop_seen({**record, "finished_at": row["finished_at"]})
+        if conn.execute("SELECT 1 FROM sessions WHERE name=?", (fresh,)).fetchone():
+            raise Invalid("revive must name no existing session")
+        return "start", fresh, None
+
+    @staticmethod
+    def _destination(conn, wolt: str, session: str) -> None:
+        """Take a named session only if it can read the mail, judged in the admission's own
+        write: running, or resting with a conversation the waker may resume. Refused:
+        session_unknown (no such row), session_not_wolts (another wolt's), session_stopping
+        (a stop is under way: retry), session_stopped (stopped, archived, or resting under
+        the owner's stop mark), session_unresumable (resting with nothing to resume, or
+        whose resume failed), session_ended (completed, failed, or any other state)."""
+        row = conn.execute("SELECT wolt, status, record FROM sessions WHERE name=?", (session,)).fetchone()
+        if row is None:
+            raise Refused("session_unknown")
+        if row["wolt"] != wolt:
+            raise Refused("session_not_wolts")
+        status = row["status"]
+        if status == "running":
+            return
+        if status == "stopping":
+            raise Refused("session_stopping")
+        if status in ("stopped", "archived"):
+            raise Refused("session_stopped")
+        if status != "resting":
+            raise Refused("session_ended")
+        try:
+            record = json.loads(row["record"] or "{}")
+        except ValueError:
+            record = {}
+        if record.get("wake_inhibit"):
+            raise Refused("session_stopped")
+        if record.get("resume_failed") or not stored_resume_id(record):
+            raise Refused("session_unresumable")
 
     @staticmethod
     def _note(conn, mailbox: int, seq: int, priority: int, route: dict, now: float) -> None:
@@ -517,6 +713,16 @@ class Store:
             chats.update({str(q): None for q, p in queued if p == HUMAN})
         if route.get("session"):
             wake["prefer"] = {"session": route["session"], "seq": seq, "at": int(now)}
+            lane = wake.setdefault("lanes", {}).setdefault(route["session"], {})
+            if route.get("revive"):  # the waker's order to bring it back, kept until it has
+                lane["revive"] = route["revive"]
+                lane.pop("seen", None)  # the stop this message saw, and no earlier message's
+                if route.get("seen"):
+                    lane["seen"] = route["seen"]
+            if "answered" not in lane:  # the session's own baseline, just below its queued mail
+                lane["answered"] = conn.execute(
+                    "SELECT min(seq) FROM inbox_messages WHERE mailbox=? AND session=? AND state='queued'",
+                    (mailbox, route["session"])).fetchone()[0] - 1
         if priority == HUMAN:
             chats[str(seq)] = route.get("chat")
         conn.execute("UPDATE inbox_mailboxes SET wake=? WHERE id=?", (json.dumps(wake), mailbox))
@@ -557,7 +763,7 @@ class Store:
     def _status(conn, where, args) -> Status | None:
         row = conn.execute(
             "SELECT m.seq, m.sender_name, m.key, b.wolt, m.priority, CASE WHEN m.state='claimed' AND NOT EXISTS ("
-            + _VALID.replace("r.hash = ?", "r.hash = m.reader") + ") THEN 'held' ELSE m.state END"
+            + _VALID.replace("r.hash = ?", "r.hash = m.reader") + ") THEN 'held' ELSE m.state END, m.session"
             " FROM inbox_messages m JOIN inbox_mailboxes b ON b.id = m.mailbox WHERE " + where,
             args).fetchone()
         return None if row is None else Status(*row)
@@ -665,18 +871,20 @@ class Store:
                  "state": r[5], "text": (r[6] or b"").decode("utf-8", "replace")} for r in rows[:limit]]
         return {"messages": page, "next": page[-1]["seq"] if len(rows) > limit else None}
 
-    def unnoticed_agent_mail(self, wolt: str, reason: str) -> list[dict]:
+    def unnoticed_agent_mail(self, wolt: str, reason: str, session=WHOLE) -> list[dict]:
         """Queued mail for the wolt from other agents (never a provider: a lodge
         notice is never noticed) without a lodge notice for this reason yet:
         its seq, the sending mailbox's wolt (only while that very mailbox is
         not closed: a recreated wolt is someone else) and the sender's own key.
+        session: only the mail of that lane (None: mail that names no session).
         Reads no body."""
+        lane, lane_args = ("", ()) if session is WHOLE else (" AND m.session IS ?", (session,))
         with self._read() as conn:
             rows = conn.execute(
                 "SELECT m.seq, s.wolt, m.key, s.id FROM inbox_messages m JOIN inbox_mailboxes b ON b.id = m.mailbox"
                 " JOIN inbox_mailboxes s ON m.sender = 'mailbox:' || s.id AND s.state != 'closed'"
-                " WHERE b.wolt = ? AND b.state != 'closed' AND m.state = 'queued'"
+                f" WHERE b.wolt = ? AND b.state != 'closed' AND m.state = 'queued'{lane}"
                 " AND NOT EXISTS (SELECT 1 FROM inbox_messages n"
                 " WHERE n.sender = 'provider:lodge' AND n.key = 'stuck:' || m.seq || ':' || ?) ORDER BY m.seq",
-                (wolt, reason)).fetchall()
+                (wolt, *lane_args, reason)).fetchall()
         return [{"seq": r[0], "sender": r[1], "key": r[2], "mailbox": r[3]} for r in rows]

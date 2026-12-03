@@ -26,7 +26,18 @@ _FIELDS = {"send": {"to", "key", "text", "session"}, "fetch": set(), "ack": {"se
            "release": {"seq", "claim"}, "status": {"key"}, "history": {"before", "limit", "max_bytes"}}
 _HTTP = {"inbox_disabled": 404, "unsupported": 404, "invalid": 400, "reader_invalid": 401,
          "store_busy": 503, "store_failed": 503, "lifecycle_busy": 409, "launch_unknown": 409,
-         "too_large": 413, "owner_only": 403, "unknown_wolt": 404}
+         "too_large": 413, "owner_only": 403, "unknown_wolt": 404,
+         "session_unknown": 404, "session_not_wolts": 409, "session_stopped": 409, "session_stopping": 409,
+         "session_unresumable": 409, "session_ended": 409, "destination_conflict": 409}
+# What a sender is told when the session they named cannot take mail ({session}, {wolt}).
+SESSION_REFUSALS = {
+    "session_unknown": "there is no session {session}; send to {wolt} for any of its sessions",
+    "session_not_wolts": "{session} is not a session of {wolt}",
+    "session_stopping": "{session} is being stopped; try again in a moment",
+    "session_stopped": "{session} was stopped; resume it first, or send to {wolt} for any of its sessions",
+    "session_unresumable": "{session} is resting and cannot be resumed; send to {wolt} for any of its sessions",
+    "session_ended": "{session} has ended; send to {wolt} for any of its sessions",
+}
 # No message can be larger than a whole mailbox; the rest is JSON's own room.
 MAX_BODY = inbox.LIMITS.mailbox_bytes + 64 * 1024
 
@@ -160,6 +171,9 @@ async def inbox_call(verb: str, request: Request):
     }[verb]
     try:
         result = await run_in_threadpool(call)
+    except inbox.DestinationConflict as exc:  # already queued, for the session it first named
+        return JSONResponse({"error": exc.code, "queued": dataclasses.asdict(exc.status)},
+                            status_code=_HTTP[exc.code])
     except inbox.InboxError as exc:
         return _error(exc.code)
     if verb == "send":  # committed: wake the recipient (never blocks or raises)

@@ -26,6 +26,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -46,6 +47,7 @@ from connector_contract import Ack, Reply
 from creature_types import emoji_from
 from env_compat import get_env
 from harnesses import platform_skill_invoke
+from sessions import session_name as fresh_session_name
 from notify_prompt import notify_reply_instruction
 from paths import space_dir, space_outbox_dir
 from sessions import resolve_active_session, wolt_harness
@@ -163,6 +165,15 @@ _DOG_LOCK = threading.Lock()
 def _dog_response(*args, **kwargs):
     with _DOG_LOCK:
         return get_response(*args, **kwargs)
+
+# What the owner is told when the session a chat message is for can take no mail
+# (inbox.Store._destination names the codes). Nothing is queued: they choose where it goes.
+_AGAIN = ". Send /new to start a fresh session, or reply to a message from the session you want, then send it again."
+_SESSION_GONE = {"session_unknown": "is gone" + _AGAIN, "session_not_wolts": "is gone" + _AGAIN,
+                 "session_stopped": "was stopped" + _AGAIN, "session_unresumable": "can't be resumed" + _AGAIN,
+                 "session_ended": "has ended" + _AGAIN,
+                 "session_stopping": "is being stopped. Send it again in a moment."}
+
 
 class ChatLodge:
     """Everything the lodge does for one connector's chats."""
@@ -553,27 +564,47 @@ class ChatLodge:
         gets the message already queued. Anything else under the key is a
         conflict. Custody starts when admit commits; a failure is told to the
         owner, never pasted instead. Otherwise the owner hears once, when the
-        wake has decided (inbox_notice.outcome); `session`, the one they meant,
-        is only the wake's first choice: any session of the wolt may fetch.
+        wake has decided (inbox_notice.outcome). `session`, the conversation the
+        chat is on or the one replied to, is the mail's destination: only it may
+        fetch. When it can no longer take mail, another session of the wolt
+        must never read a message meant for this conversation, so nothing is
+        queued for the wolt at large. The owner's own message brings its
+        conversation back instead, decided inside the admission (Store.admit's
+        revive) and carried out by the wake: a session they stopped is resumed,
+        one that ended or cannot be resumed is replaced by a fresh one that
+        only this mail starts. The owner is told which, once it is queued. A
+        wolt's message in the owner's chat revives nothing: it is refused with
+        the reason, as is anything while the session is still being stopped.
         """
         chat = self.chat(route)
         key = f"{self.name}:{event_id}"
         store = inbox.Store(self.wolts_dir, inbox.LIMITS)
         try:
             body, where = self._inbox_body(chat, key, wolt, text, session, author)
-            status = await asyncio.to_thread(
-                store.admit, f"connector:{self.name}", key, wolt, body, human=not author, route=where)
+            status = await asyncio.to_thread(partial(
+                store.admit, f"connector:{self.name}", key, wolt, body, human=not author, route=where,
+                revive=None if author or not where.get("session") else fresh_session_name(wolt)))
         except inbox.InboxError as e:
             code = getattr(e, "code", "invalid")
             _bot_log(f"{self.name}_inbox_refused", {"wolt": wolt, "key": key, "code": code})
-            await out.say(Reply(f"🪵 not queued for {self._shown(wolt)}: {code}"))
+            if code in _SESSION_GONE:
+                await out.say(Reply(f"🪵 not sent: that session of {self._shown(wolt)} {_SESSION_GONE[code]}"))
+            else:
+                await out.say(Reply(f"🪵 not queued for {self._shown(wolt)}: {code}"))
             return
+        if status.revive:  # said once it is queued; the wake's own line names the session when it is up
+            _bot_log(f"{self.name}_inbox_revived", {"wolt": wolt, "key": key, "how": status.revive,
+                                                     "session": status.session})
+            await out.say(Reply(
+                f"🪵 {status.session} was stopped. Resuming it for your message." if status.revive == "resume"
+                else f"🪵 that session of {self._shown(wolt)} can't take messages any more. "
+                     "Starting a fresh one for your message."))
         await self._admitted(chat, wolt, text, status, author)
 
     def _inbox_body(self, chat, key: str, wolt: str, text: str, session: str | None,
                     author: str | None = None) -> tuple[str, dict]:
-        """The queued body for an owner's message, and its route: the session they meant (the
-        wake's first choice) and this chat. The reply delimiter comes from the key."""
+        """The queued body for an owner's message, and its route: the session it is for (its
+        destination, judged by the store) and this chat. The reply delimiter comes from the key."""
         delimiter = "WOLTSPACE_NOTIFY_" + hashlib.sha256(key.encode()).hexdigest()[:16].upper()
         if delimiter in text.splitlines():
             raise inbox.Invalid("delimiter")
@@ -583,7 +614,7 @@ class ChatLodge:
         state = self._load_chat_state(chat)
         was = (state.get("active_session") or "") if state.get("active_wolt") == wolt else ""
         return f"{self._session_message(text, chat, author)}\n{reply}", {
-            "session": session if session and messages.wolt_from_session_name(session) == wolt else None,
+            "session": session or None,
             "chat": {"adapter": self.name, "chat": chat, "was": was}}
 
     async def _admitted(self, chat, wolt: str, text: str, status, author: str | None = None) -> None:

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from inbox_support import rows, wolt
+from inbox_support import rows, session, wolt
 
 ROOT = Path(__file__).resolve().parents[1]
 for part in ("container", "container/lib"):
@@ -39,6 +39,8 @@ def lodge(tmp_path, monkeypatch):
     import chat_lodge
     import connector_registry
     wolt(tmp_path, "pal")
+    session(tmp_path, LIVE)  # the chat's conversation: a named session must exist to take mail
+    session(tmp_path, "pal-other-marsh-abc123")  # the one a replied-to notification names
     (tmp_path / "woltspace.json").write_text(json.dumps({"inbox": {"enabled": True}}))
     side = chat_lodge.ChatLodge(connector_registry.spec("telegram"), [OWNER])
     calls = {"pasted": [], "spawned": [], "woken": []}
@@ -173,3 +175,76 @@ def test_the_session_the_owner_meant_is_the_wake_s_first_choice_and_the_chat_kee
     assert wake["chats"] == {str(first.seq): chat, str(second.seq): chat}
     assert lodge._load_chat_state(CHAT) == {"active_wolt": "pal", "active_session": LIVE}  # same wolt: kept
 
+
+
+def destinations(side):
+    return rows(side.root, "SELECT key, session FROM inbox_messages ORDER BY seq")
+
+
+def test_a_chat_message_is_mail_for_the_session_the_chat_is_on(lodge):
+    handle(lodge)
+    notification = ("🦫 pal: done?\n\n---\n↩️ reply to this message to talk to this session directly\n"
+                    "https://lodge.invalid/tui?session=pal-other-marsh-abc123")
+    handle(lodge, event_id="e2", body={"text": "yes", "reply_to": {"from_bot": True, "text": notification}})
+    assert destinations(lodge) == [("telegram:e1", LIVE), ("telegram:e2", "pal-other-marsh-abc123")]
+
+
+AGAIN = ". Send /new to start a fresh session, or reply to a message from the session you want, then send it again."
+OTHER = "pal-other-marsh-abc123"
+NOTIFICATION = ("🦫 pal: done?\n\n---\n↩️ reply to this message to talk to this session directly\n"
+                "https://lodge.invalid/tui?session=")
+
+
+@pytest.mark.parametrize("path", ["plain", "reply"])
+@pytest.mark.parametrize("status, how, more", [
+    ("stopped", "resume", {"harness_session_id": "conv-1"}), ("stopped", "start", {}),  # nothing to resume
+    ("stopped", "start", {"harness_session_id": "conv-1", "resume_failed": True}),
+    ("archived", "start", {"harness_session_id": "conv-1"}), ("completed", "start", {}), ("resting", "start", {})])
+def test_the_owners_message_brings_its_conversation_back_and_no_sibling_reads_it(lodge, status, how, more, path):
+    """A session the owner stopped is to be resumed; one that cannot come back is replaced by a
+    fresh one. The decision is in the admission: the mail names its one session before anything
+    is launched, the connector launches nothing, and a resent event is the same mail."""
+    store = inbox.Store(lodge.root, inbox.LIMITS)
+    target = LIVE if path == "plain" else OTHER
+    sibling = store.grant(OTHER if path == "plain" else LIVE, "pal")  # awake and polling
+    session(lodge.root, target, status=status, **more)
+    body = {"text": "hello pal"} if path == "plain" else {
+        "text": "yes", "reply_to": {"from_bot": True, "text": NOTIFICATION + OTHER}}
+    said = handle(lodge, body=body)
+    [(key, went)] = destinations(lodge)
+    assert key == "telegram:e1" and len(lodge.calls["woken"]) == 1
+    lane = json.loads(rows(lodge.root, "SELECT wake FROM inbox_mailboxes")[0][0])["lanes"][went]
+    assert lane["revive"] == how and lodge.calls["pasted"] == lodge.calls["spawned"] == []
+    if how == "resume":
+        assert went == target and said == [f"🪵 {target} was stopped. Resuming it for your message."]
+    else:
+        assert went.startswith("pal-") and went not in (LIVE, OTHER)
+        assert rows(lodge.root, "SELECT count(*) FROM sessions WHERE name=?", went) == [(0,)]  # the wake starts it
+        assert said == ["🪵 that session of pal can't take messages any more. Starting a fresh one for your message."]
+    assert store.fetch(sibling) is None  # it never sees the message
+    assert handle(lodge, body=body) == [] and destinations(lodge) == [(key, went)]  # a resent event
+
+
+def test_a_wolts_message_or_a_stopping_session_revives_nothing(lodge):
+    store = inbox.Store(lodge.root, inbox.LIMITS)
+    session(lodge.root, LIVE, status="stopped")
+    with pytest.raises(inbox.Refused) as refused:  # no revive without the caller's word: a reader's send has none
+        store.send(store.grant(OTHER, "pal"), "pal", "k1", "hello", session=LIVE)
+    assert refused.value.code == "session_stopped"
+    assert handle(lodge, body={"text": "ping", "from_wolt": "nunu"}) == [] and destinations(lodge) == []
+    session(lodge.root, LIVE, status="stopping")
+    assert handle(lodge) == ["🪵 not sent: that session of pal is being stopped. Send it again in a moment."]
+    assert destinations(lodge) == [] and lodge.calls["woken"] == [] and lodge.calls["spawned"] == []
+
+
+def test_a_revival_never_takes_an_existing_sessions_name_or_another_wolts_session(lodge):
+    store = inbox.Store(lodge.root, inbox.LIMITS)
+    session(lodge.root, LIVE, status="completed")
+    with pytest.raises(inbox.Invalid):
+        store.admit("connector:telegram", "k1", "pal", "hello", human=True, route={"session": LIVE}, revive=OTHER)
+    wolt(lodge.root, "nunu")
+    session(lodge.root, "nunu-s1", wolt="nunu", status="stopped")
+    with pytest.raises(inbox.Refused) as refused:
+        store.admit("connector:telegram", "k2", "pal", "hello", human=True, route={"session": "nunu-s1"},
+                    revive="pal-fresh-reed-000009")
+    assert refused.value.code == "session_not_wolts" and destinations(lodge) == []

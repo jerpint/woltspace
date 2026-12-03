@@ -38,6 +38,10 @@ def lodge(tmp_path, monkeypatch):
     wolt(tmp_path, "pal")
     for module, attr in ((sessions, "WOLTS_DIR"),):
         monkeypatch.setattr(module, attr, tmp_path)
+    # no real recheck timer outlives its test (the timers fixture holds them to fire by hand)
+    monkeypatch.setattr(inbox_wake, "_timer", lambda delay, fire: None)
+    for table in (inbox_wake._RECHECKS, inbox_wake._TIMERS, inbox_wake._HINTS):
+        table.clear()
     calls = types.SimpleNamespace(spawned=[], stopped=[], delivered=[], prepared=[], retired=[])
 
     def spawn(name, cwd, command):
@@ -267,7 +271,7 @@ def test_nothing_happens_without_eligible_mail(lodge, wake, why):
 
 def test_a_burst_coalesces_into_one_wake_and_never_raises(lodge, monkeypatch):
     runs, gate = [], threading.Event()
-    monkeypatch.setattr(inbox_wake, "_wake", lambda root, wolt, once=False: (runs.append(wolt), gate.wait(5)))
+    monkeypatch.setattr(inbox_wake, "_run", lambda root, wolt, once=False, lane=None: (runs.append(wolt), gate.wait(5)))
     statuses = [mail(lodge, f"k{i}") for i in range(8)]
     for status in statuses:
         inbox_wake.notify_admitted(lodge.root, status)
@@ -333,7 +337,7 @@ def test_a_policy_that_is_not_auto_inhibits_instead_of_starting(lodge, wake, mon
 
 def test_boot_reconcile_wakes_every_agent_with_queued_mail(lodge, monkeypatch):
     woken = []
-    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt: woken.append(wolt))
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, **k: woken.append(wolt))
     wolt(lodge.root, "nunu")
     mail(lodge)
     mail(lodge, "k2", "nunu")
@@ -408,7 +412,7 @@ def notices(monkeypatch):
     """The owner's lines (outcome: how, seqs, session or reason, chat) and the senders' notices."""
     told = types.SimpleNamespace(lines=[], senders=[])
     monkeypatch.setitem(sys.modules, "inbox_notice", types.SimpleNamespace(
-        notice=lambda root, wolt, reason, owner: told.senders.append((wolt, reason, owner)),
+        notice=lambda root, wolt, reason, owner, session=None: told.senders.append((wolt, reason, owner)),
         outcome=lambda root, wolt, *, seqs, how, session=None, reason=None, chat=None:
         told.lines.append((how, seqs, session or reason, chat))))
     return told
@@ -478,7 +482,7 @@ def test_the_owner_is_told_whenever_mail_neither_hints_nor_starts(lodge, wake, n
 
 def test_only_the_sessions_own_reader_for_its_current_attempt_schedules_a_pickup(lodge, monkeypatch):
     scheduled = []
-    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False: scheduled.append((wolt, once)))
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False, lane=None: scheduled.append((wolt, once)))
     for name in ("pal-a", "pal-b"):
         lodge.registry.create(name, wolt="pal")
         lodge.registry.update(name, attempt=f"{name}-1", runtime={"x": 1})
@@ -547,7 +551,7 @@ def test_no_earlier_inhibition_holds_new_mail(lodge, wake, notices, inhibited, h
 
 def test_whichever_comes_later_of_publication_and_readiness_hints_once(lodge, monkeypatch):
     scheduled = []
-    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False: scheduled.append((wolt, once)))
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False, lane=None: scheduled.append((wolt, once)))
     store = inbox.Store(lodge.root, limits(name_chars=64))
     early = []
 
@@ -606,7 +610,7 @@ def resting(lodge, monkeypatch):
 
 def test_agent_mail_resumes_a_resting_prompt_mode_wolt_with_no_input_and_a_pickup(lodge, resting, monkeypatch):
     picked = []
-    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False: picked.append((wolt, once)))
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False, lane=None: picked.append((wolt, once)))
     monkeypatch.setattr(sessions, "start_session", lambda **kw: pytest.fail("a new session instead of a resume"))
     mail(lodge, human=False)
     inbox_wake._wake(str(lodge.root), "pal")
@@ -739,7 +743,8 @@ def test_a_failed_resume_left_running_without_an_endpoint_is_given_up_once_and_a
     inbox_wake._wake(str(lodge.root), "pal")  # due at once: one hint, unavailable, and this pass starts one
     assert seen == ["pal-rest"] and len(starts) == 1
     assert record(lodge, "pal-rest")["hint_unreachable"] == record(lodge, "pal-rest")["attempt"]
-    assert [o["how"] for o in wake_state(lodge)["outcomes"]] == ["error", "started"]
+    # the first mail was never answered with a failure nobody knew of: both are the new session's
+    assert [o["how"] for o in wake_state(lodge)["outcomes"]] == ["started", "started"]
     mail(lodge, "k3", human=False)
     inbox_wake._wake(str(lodge.root), "pal")  # that attempt is skipped; the new session is waited for
     assert seen == ["pal-rest"] and len(starts) == 1
@@ -870,20 +875,46 @@ def test_a_hint_that_cannot_be_delivered_is_the_owners_blocked_line(lodge, wake,
 
 
 @pytest.mark.parametrize("crash", [RuntimeError("boom"), lifecycle.LifecycleBusy("pal")])
-def test_a_wake_that_raises_still_answers_the_owner_with_an_error(lodge, notices, monkeypatch, crash):
+@pytest.mark.parametrize("worker", ["lane", "every"])
+def test_a_wake_that_raises_still_answers_the_owner_with_an_error(lodge, notices, monkeypatch, crash, worker):
+    """Only for the lane it failed in: the other lane's mail keeps waiting, unanswered."""
     monkeypatch.setattr(inbox_wake, "BUSY_RETRIES", 1)
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    lodge.registry.create("pal-a", wolt="pal")
+    lodge.registry.update("pal-a", attempt="a1")
+    lane = inbox_wake._lane
 
-    def broken(root, wolt, once=False):
-        raise crash
-    monkeypatch.setattr(inbox_wake, "_wake", broken)
-    mail(lodge)
-    inbox_wake._PENDING[(str(lodge.root), "pal")] = None  # as _schedule leaves it for its worker
-    inbox_wake._worker(str(lodge.root), "pal")
+    def broken(store, registry, root, wolt, name, once, told, work, again):  # before any effect began
+        if name is None:
+            raise crash
+        return lane(store, registry, root, wolt, name, once, told, work, again)
+    monkeypatch.setattr(inbox_wake, "_lane", broken)
+    monkeypatch.setattr(sessions, "resolve_active_session", lambda wolt, registry=None: "pal-a")
+    plain, named = mail(lodge), mail(lodge, "k2", route={"session": "pal-a", "chat": None})
+    key = (str(lodge.root), "pal", None if worker == "lane" else inbox_wake.EVERY)
+
+    def run():
+        inbox_wake._PENDING[key] = None  # as _schedule leaves it for its worker
+        inbox_wake._worker(*key[:2], False, key[2])
+    run()
     reason = "busy" if isinstance(crash, lifecycle.LifecycleBusy) else "error"
-    assert notices.lines == [("error", seqs(lodge), reason, None)] and notices.senders == [("pal", reason, False)]
-    inbox_wake._PENDING[(str(lodge.root), "pal")] = None
-    inbox_wake._worker(str(lodge.root), "pal")
-    assert len(notices.lines) == 1
+    failed = ("error", [plain.seq], reason, None)
+    assert failed in notices.lines and notices.senders == [("pal", reason, False)]
+    # the session's own lane was not the one that failed: hinted by the pass over every lane, else untouched
+    reached = worker == "every"
+    assert notices.lines == [("hinted", [named.seq], "pal-a", None), failed][not reached:]
+    run()
+    assert notices.lines.count(failed) == 1
+
+
+def test_a_pass_that_fails_outside_every_lane_answers_nothing(lodge, notices, monkeypatch):
+    monkeypatch.setattr(inbox_wake, "_wake", lambda root, wolt, once=False: (_ for _ in ()).throw(RuntimeError("boom")))
+    mail(lodge)
+    key = (str(lodge.root), "pal", inbox_wake.EVERY)
+    inbox_wake._PENDING[key] = None
+    inbox_wake._worker(*key[:2], False, key[2])
+    assert notices.lines == [] and notices.senders == []  # pending, for the next wake or boot
+    assert [m["seq"] for m in lodge.store.wake_facts("pal", None)["unanswered"]] == seqs(lodge)
 
 
 def test_the_preferred_live_session_is_hinted_and_answered_on_its_chat(lodge, wake, notices, monkeypatch):
@@ -910,21 +941,21 @@ def test_the_preferred_resting_session_is_resumed_over_a_newer_one(lodge, restin
     assert notices.lines == [("resumed", seqs(lodge), "pal-rest", None)]
 
 
-@pytest.mark.parametrize("stale", ["gone", "stopped"])
-def test_a_stale_preference_falls_back_keeps_its_chat_and_is_cleared(lodge, resting, notices, monkeypatch, stale):
+@pytest.mark.parametrize("stale, code", [("gone", "session_unknown"), ("stopped", "session_stopped")])
+def test_mail_for_a_session_that_cannot_take_it_is_refused_never_given_to_another(lodge, resting, notices, stale, code):
+    """A named session is a destination. One the lodge does not know, or one the owner stopped,
+    takes no new mail, and no other session of the wolt is woken in its place."""
     if stale == "stopped":
         sessions.stop_session("pal-rest")
     lodge.registry.create("pal-new", wolt="pal")
     lodge.registry.update("pal-new", status="resting", harness_session_id="conv-new")
-    with lodge.registry.edit("pal-new", wolt="pal") as data:  # the newest (update stamps now)
-        data["last_activity"] = int(time.time()) + 100
-    chat = {"adapter": "slack", "chat_id": "D1"}
-    mail(lodge, route={
-        "session": "pal-gone" if stale == "gone" else "pal-rest", "chat": chat})
+    with pytest.raises(inbox.Refused) as refused:
+        mail(lodge, route={"session": "pal-gone" if stale == "gone" else "pal-rest",
+                           "chat": {"adapter": "slack", "chat_id": "D1"}})
+    assert refused.value.code == code
+    assert rows(lodge.root, "SELECT count(*) FROM inbox_messages") == [(0,)]
     inbox_wake._wake(str(lodge.root), "pal")
-    (command,) = resting.spawned
-    assert command.endswith("pal-new --resume")
-    assert notices.lines == [("resumed", seqs(lodge), "pal-new", chat)] and _stale_prefer(lodge)
+    assert resting.spawned == [] and notices.lines == []
 
 
 def test_a_resume_that_fails_is_the_owners_error_line(lodge, resting, notices, monkeypatch):
@@ -960,8 +991,9 @@ def test_every_message_an_agents_too_gets_its_outcome_recorded_in_a_bounded_ring
 
 
 def _stale_prefer(lodge):
+    """The named session's own lane answered its message; the wolt's cursor is not what moved."""
     wake = wake_state(lodge)
-    return wake["prefer"]["seq"] <= wake["answered"]  # its message answered: never a first choice again
+    return wake["prefer"]["seq"] <= wake["lanes"][wake["prefer"]["session"]]["answered"]
 
 
 def test_a_wake_right_after_the_commit_answers_on_the_route_admitted_with_it(lodge, wake, notices, monkeypatch):
@@ -977,14 +1009,15 @@ def test_an_admission_between_a_wakes_read_and_its_write_keeps_its_route_and_pre
                                                                                        monkeypatch):
     monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
     slack = {"adapter": "slack", "chat": "D1"}
+    lodge.registry.create("pal-meant", wolt="pal")
     first = mail(lodge)
     late = []
     write = inbox.Store.set_wake
 
-    def admission_lands_first(self, wolt, state):  # paused: the answer has read, not written yet
+    def admission_lands_first(self, wolt, state, *lane, **how):  # paused: the answer has read, not written yet
         if not late and "outcomes" in state:
             late.append(mail(lodge, "k2", route={"session": "pal-meant", "chat": slack}))
-        write(self, wolt, state)
+        write(self, wolt, state, *lane, **how)
     monkeypatch.setattr(inbox.Store, "set_wake", admission_lands_first)
     inbox_wake._wake(str(lodge.root), "pal")
     monkeypatch.setattr(inbox.Store, "set_wake", write)
@@ -994,21 +1027,24 @@ def test_an_admission_between_a_wakes_read_and_its_write_keeps_its_route_and_pre
     assert stored["prefer"]["session"] == "pal-meant" and stored["prefer"]["seq"] == late[0].seq
     wake.live = kw["name"]
     inbox_wake._wake(str(lodge.root), "pal")
-    assert notices.lines == [("started", [first.seq], kw["name"], None), ("hinted", [late[0].seq], kw["name"], slack)]
+    # the late mail is for pal-meant: that session is hinted, not the one the first mail started
+    assert notices.lines == [("started", [first.seq], kw["name"], None), ("hinted", [late[0].seq], "pal-meant", slack)]
 
 
 def test_a_true_duplicate_admission_keeps_the_route_and_accounting_it_was_accepted_with(lodge, wake, notices):
     telegram, slack = {"adapter": "telegram", "chat": "42"}, {"adapter": "slack", "chat": "D1"}
+    lodge.registry.create("pal-meant", wolt="pal")
     status = mail(lodge, route={"session": "pal-meant", "chat": telegram})
     before = wake_state(lodge)
     again = mail(lodge, route={"session": "pal-other", "chat": slack})  # a resend of the same event
     assert again.seq == status.seq and wake_state(lodge) == before
+    assert again.session == status.session == "pal-meant"  # the first destination stands
     inbox_wake._wake(str(lodge.root), "pal")
     answered = wake_state(lodge)
     mail(lodge, route={"session": "pal-other", "chat": slack})  # and after its answer: nothing reopens
     inbox_wake._wake(str(lodge.root), "pal")
-    (kw, _), = wake.starts
-    assert wake_state(lodge) == answered and notices.lines == [("started", [status.seq], kw["name"], telegram)]
+    assert wake.starts == []  # its own session is live: hinted, no second worker
+    assert wake_state(lodge) == answered and notices.lines == [("hinted", [status.seq], "pal-meant", telegram)]
 
 
 @pytest.mark.parametrize("adapter, chat", [("telegram", "4242"), ("slack", "D0000000001")])
@@ -1060,9 +1096,9 @@ def test_while_the_preferred_live_session_has_not_fetched_only_it_is_hinted(lodg
 
 
 @pytest.mark.parametrize("end", ["stopped", "died"])
-def test_a_preferred_session_that_ends_with_its_message_queued_hands_it_on(lodge, wake, notices, monkeypatch, end):
+def test_mail_for_a_session_that_ends_stays_with_it_and_the_owner_is_told(lodge, wake, notices, monkeypatch, end):
     scheduled = []
-    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False: scheduled.append((wolt, once)))
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False, lane=None: scheduled.append((wolt, once)))
     for name in ("pal-s1", "pal-s2"):
         lodge.registry.create(name, wolt="pal")
         lodge.registry.update(name, attempt=f"{name}-a1")
@@ -1075,21 +1111,42 @@ def test_a_preferred_session_that_ends_with_its_message_queued_hands_it_on(lodge
     else:  # its tmux is gone: not live, not resumable (the vulture's settle schedules a pickup)
         monkeypatch.setattr(sessions, "_tmux_alive", lambda data: data.get("name") != "pal-s1")
     inbox_wake._wake(str(lodge.root), "pal", once=True)
-    assert [d[0] for d in lodge.calls.delivered] == ["pal-s1", "pal-s2"]
-    assert len(notices.lines) == 1  # the message's one line was already sent
+    assert [d[0] for d in lodge.calls.delivered] == ["pal-s1"]  # mail for pal-s1 never goes to its sibling
+    [queued] = seqs(lodge)
+    assert rows(lodge.root, "SELECT session, state FROM inbox_messages") == [("pal-s1", "queued")]
+    if end == "stopped":  # the owner hears once more: the message they were told about is held there
+        assert notices.lines == [("hinted", [queued], "pal-s1", None), ("blocked", [queued], "session_stopped", None)]
+        inbox_wake._wake(str(lodge.root), "pal")
+        assert len(notices.lines) == 2 and wake_state(lodge)["lanes"]["pal-s1"]["stuck"] == "session_stopped"
+    else:  # confirmed gone: told once, kept for it until its settle or a rearm
+        assert notices.lines == [("hinted", [queued], "pal-s1", None), ("blocked", [queued], "session_unreachable", None)]
+        inbox_wake._wake(str(lodge.root), "pal")
+        assert len(notices.lines) == 2
 
 
-@pytest.mark.parametrize("named", ["pal-s1", "nunu-s9"])  # its own session, or another wolt's: ignored
-def test_an_enrolled_send_naming_a_session_nudges_only_that_one(lodge, wake, notices, monkeypatch, named):
+def test_an_enrolled_send_naming_a_session_nudges_only_that_one(lodge, wake, notices, monkeypatch):
     monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
     wolt(lodge.root, "nunu")
     for name, owner in (("pal-s1", "pal"), ("pal-s2", "pal"), ("nunu-s9", "nunu")):
         lodge.registry.create(name, wolt=owner)
     wake.live = "pal-s2"  # the newest live session
-    lodge.store.send(lodge.store.grant("nunu-s9", "nunu"), "pal", "k1", "hello", session=named)
+    lodge.store.send(lodge.store.grant("nunu-s9", "nunu"), "pal", "k1", "hello", session="pal-s1")
     inbox_wake._wake(str(lodge.root), "pal")
     inbox_wake._wake(str(lodge.root), "pal", once=True)
-    assert [d[0] for d in lodge.calls.delivered] == (["pal-s1"] if named == "pal-s1" else ["pal-s2"])
+    assert [d[0] for d in lodge.calls.delivered] == ["pal-s1"]
+
+
+def test_an_enrolled_send_naming_another_wolts_session_is_refused(lodge, wake, notices, monkeypatch):
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    wolt(lodge.root, "nunu")
+    for name, owner in (("pal-s2", "pal"), ("nunu-s9", "nunu")):
+        lodge.registry.create(name, wolt=owner)
+    wake.live = "pal-s2"
+    with pytest.raises(inbox.Refused) as refused:
+        lodge.store.send(lodge.store.grant("nunu-s9", "nunu"), "pal", "k1", "hello", session="nunu-s9")
+    assert refused.value.code == "session_not_wolts"
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert lodge.calls.delivered == [] and rows(lodge.root, "SELECT count(*) FROM inbox_messages") == [(0,)]
 
 
 # -- a busy engine gets no hint; the end of its turn does (bug note 5) -------------------------
@@ -1347,3 +1404,528 @@ def test_a_native_codex_locator_is_left_to_its_supervisor(lodge, monkeypatch):
     assert sessions.discover_session_id_for("pal-n", timeout=1) == "" and found == []
     assert sessions.discover_session_id_for("pal-p", timeout=1) == "r-1" and found == ["pal-p"]
     assert record(lodge, "pal-p")["last_activity"] == used  # a discovered id is not use
+
+
+# -- lanes: mail for one session is that session's, in the wake as in the store ----------------
+
+def destinations(lodge):
+    return [(name, hint.split(". Fetch")[0]) for name, hint, _ in lodge.calls.delivered]
+
+
+def test_two_chats_on_two_sessions_each_get_their_own_mail_and_their_own_line(lodge, wake, notices, monkeypatch):
+    """The cutover scenario: the owner talks to pal-a on Telegram and to pal-b on Slack at once."""
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    for name in ("pal-a", "pal-b"):
+        lodge.registry.create(name, wolt="pal")
+        lodge.registry.update(name, attempt=f"{name}-1")
+    wake.live = "pal-b"  # the newest live session: before lanes, it got every hint
+    telegram, slack = {"adapter": "telegram", "chat_id": "42"}, {"adapter": "slack", "chat": "D1"}
+    for_a = mail(lodge, "a1", route={"session": "pal-a", "chat": telegram})
+    for_b = mail(lodge, "b1", route={"session": "pal-b", "chat": slack})
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert sorted(d[0] for d in lodge.calls.delivered) == ["pal-a", "pal-b"]
+    assert sorted(notices.lines) == sorted([("hinted", [for_a.seq], "pal-a", telegram),
+                                            ("hinted", [for_b.seq], "pal-b", slack)])
+    a, b = lodge.store.grant("pal-a", "pal"), lodge.store.grant("pal-b", "pal")
+    assert lodge.store.fetch(b).seq == for_b.seq and lodge.store.fetch(b).seq == for_b.seq  # never pal-a's
+    got = lodge.store.fetch(a)
+    assert got.seq == for_a.seq
+    lodge.store.ack(a, got.seq, got.claim)
+    more = mail(lodge, "a2", route={"session": "pal-a", "chat": telegram})  # pal-b still holds its claim
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert [d[0] for d in lodge.calls.delivered][2:] == ["pal-a"]
+    assert notices.lines[2:] == [("hinted", [more.seq], "pal-a", telegram)]
+
+
+def test_wolt_mail_and_session_mail_for_the_same_session_are_one_hint(lodge, wake, notices, monkeypatch):
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    lodge.registry.create("pal-a", wolt="pal")
+    lodge.registry.update("pal-a", attempt="a1")
+    wake.live = "pal-a"
+    named, plain = mail(lodge, "k1", route={"session": "pal-a", "chat": None}), mail(lodge, "k2")
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert [d[0] for d in lodge.calls.delivered] == ["pal-a"] and wake.starts == []
+    assert sorted(notices.lines) == [("hinted", [named.seq], "pal-a", None), ("hinted", [plain.seq], "pal-a", None)]
+    state = wake_state(lodge)
+    assert state["answered"] == plain.seq and state["lanes"]["pal-a"]["answered"] == named.seq
+    assert sorted(o["seq"] for o in state["outcomes"]) == [named.seq, plain.seq]
+
+
+def test_a_session_being_resumed_never_delays_the_hint_of_one_that_is_up(lodge, resting, notices, monkeypatch):
+    lodge.registry.create("pal-up", wolt="pal")
+    lodge.registry.update("pal-up", attempt="u1", native={"kind": "claude", "addr": "x", "attempt": "u1"})
+    monkeypatch.setattr(inbox_wake, "_live", lambda registry, wolt, name: name if name == "pal-up" else None)
+    monkeypatch.setattr(inbox_wake, "_gone", lambda registry, wolt, name: False)
+    order = []
+    resume = sessions.resume_session
+    monkeypatch.setattr(sessions, "resume_session", lambda *a, **k: order.append(("resume", a[0])) or resume(*a, **k))
+    sys.modules["native_adapters"].deliver = lambda record_, hint: order.append(("hint", record_["name"])) or (
+        "submitted", "ok")
+    mail(lodge, "k1", route={"session": "pal-rest", "chat": None})  # admitted first, sorts first by name
+    mail(lodge, "k2", route={"session": "pal-up", "chat": None})
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert order == [("hint", "pal-up"), ("resume", "pal-rest")]
+    assert wake_state(lodge)["lanes"]["pal-rest"]["reserved"]["session"] == "pal-rest"
+    assert sorted(line[:1] + line[2:3] for line in notices.lines) == [("hinted", "pal-up"), ("resumed", "pal-rest")]
+
+
+def test_only_wolt_mail_starts_a_session_and_only_once(lodge, wake, notices, monkeypatch):
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    lodge.registry.create("pal-a", wolt="pal")
+    named = mail(lodge, "k1", route={"session": "pal-a", "chat": None})
+    sessions.stop_session("pal-a")  # the stop that lands after the admission
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert wake.starts == [] and lodge.calls.delivered == []  # nobody is brought up in its place
+    assert notices.lines == [("blocked", [named.seq], "session_stopped", None)]
+    assert notices.senders == [("pal", "session_stopped", False)]
+    first, second = mail(lodge, "k2"), mail(lodge, "k3")
+    inbox_wake._wake(str(lodge.root), "pal")
+    (kw, _), = wake.starts  # one start for the wolt's own mail, none for the held one
+    assert notices.lines[1:] == [("started", [first.seq, second.seq], kw["name"], None)]
+    assert rows(lodge.root, "SELECT session, state FROM inbox_messages ORDER BY seq") == [
+        ("pal-a", "queued"), (None, "queued"), (None, "queued")]
+    assert wake_state(lodge)["lanes"]["pal-a"]["stuck"] == "session_stopped"
+
+
+def test_a_stopped_sessions_mail_is_hinted_when_the_owner_resumes_it(lodge, wake, notices, monkeypatch):
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    lodge.registry.create("pal-a", wolt="pal")
+    named = mail(lodge, "k1", route={"session": "pal-a", "chat": None})
+    lodge.registry.update("pal-a", status="stopped")
+    inbox_wake._wake(str(lodge.root), "pal")
+    lodge.registry.update("pal-a", status="running", attempt="a2")  # the owner resumed it: its ready pickup
+    inbox_wake._wake(str(lodge.root), "pal", once=True)
+    assert [d[0] for d in lodge.calls.delivered] == ["pal-a"]
+    assert notices.lines == [("blocked", [named.seq], "session_stopped", None)]  # answered once already
+    assert "stuck" not in wake_state(lodge)["lanes"]["pal-a"]
+
+
+def test_an_unresolved_launch_holds_every_lane(lodge, resting, notices):
+    lodge.registry.create("pal-other", wolt="pal")
+    sessions.mark_launching(lodge.registry, "pal-other", "pal", "claude", "native")
+    named = mail(lodge, "k1", route={"session": "pal-rest", "chat": None})
+    plain = mail(lodge, "k2")
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert resting.spawned == []
+    assert sorted(notices.lines) == [("blocked", [named.seq], "launch_unknown", None),
+                                     ("blocked", [plain.seq], "launch_unknown", None)]
+
+
+def test_rearm_clears_every_lanes_reservation_and_keeps_its_cursor(lodge, resting, notices, monkeypatch):
+    named = mail(lodge, "k1", route={"session": "pal-rest", "chat": None})
+    inbox_wake._failed(str(lodge.root), "pal", "error", "pal-rest")
+    assert notices.lines == [("error", [named.seq], "error", None)]
+    lodge.store.set_wake("pal", {"reserved": {"session": "pal-rest", "at": 1}}, "pal-rest")
+    inbox_wake.rearm(str(lodge.root), "pal")
+    assert wake_state(lodge)["lanes"] == {"pal-rest": {"answered": named.seq}}
+
+
+def test_a_notice_to_agent_senders_names_only_the_blocked_lanes_mail(lodge):
+    wolt(lodge.root, "nunu")
+    for name, owner in (("pal-a", "pal"), ("nunu-s9", "nunu")):
+        lodge.registry.create(name, wolt=owner)
+    token = lodge.store.grant("nunu-s9", "nunu")
+    named = lodge.store.send(token, "pal", "k1", "hello", session="pal-a")
+    plain = lodge.store.send(token, "pal", "k2", "hello")
+    assert [m["seq"] for m in lodge.store.unnoticed_agent_mail("pal", "session_stopped", "pal-a")] == [named.seq]
+    assert [m["seq"] for m in lodge.store.unnoticed_agent_mail("pal", "busy", None)] == [plain.seq]
+    assert [m["seq"] for m in lodge.store.unnoticed_agent_mail("pal", "busy")] == [named.seq, plain.seq]
+
+
+def _idle(seconds=5):
+    deadline = time.monotonic() + seconds
+    while inbox_wake._PENDING and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not inbox_wake._PENDING
+
+
+def test_mail_acknowledged_before_any_wake_still_gets_its_outcome_after_a_restart(lodge, wake, notices, monkeypatch):
+    """The session's cursor is set with the admission, so "nothing queued" is not "nothing to answer"."""
+    monkeypatch.setattr(inbox_wake, "_schedule", inbox_wake._run)
+    lodge.registry.create("pal-a", wolt="pal")
+    chat = {"adapter": "telegram", "chat_id": "42"}
+    first = mail(lodge, "k1", route={"session": "pal-a", "chat": chat})  # its notify never ran: the lodge went down
+    token = lodge.store.grant("pal-a", "pal")
+    got = lodge.store.fetch(token)
+    lodge.store.ack(token, got.seq, got.claim)
+    assert lodge.store.queued_wolts() == [] and lodge.store.wake_wolts() == ["pal"]
+    inbox_wake.reconcile(lodge.root)  # boot
+    assert notices.lines == [("hinted", [first.seq], "pal-a", chat)] and lodge.calls.delivered == []
+    assert [o for o in wake_state(lodge)["outcomes"] if o["seq"] == first.seq] == [
+        {"seq": first.seq, "how": "hinted", "session": "pal-a"}]
+    inbox_wake.reconcile(lodge.root)
+    assert len(notices.lines) == 1 and lodge.store.wake_wolts() == []  # answered once, and the lane is done
+
+
+def test_an_answer_never_covers_mail_admitted_after_the_wake_read(lodge, wake, notices, monkeypatch):
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    lodge.registry.create("pal-a", wolt="pal")
+    lodge.registry.update("pal-a", attempt="a1")
+    monkeypatch.setattr(inbox_wake, "_gone", lambda registry, wolt, name: False)
+    first, late = mail(lodge, "k1", route={"session": "pal-a", "chat": None}), []
+    sys.modules["native_adapters"].deliver = lambda record_, hint: late.append(
+        mail(lodge, "k2", route={"session": "pal-a", "chat": None})) or ("submitted", "ok")
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert notices.lines == [("hinted", [first.seq], "pal-a", None)]  # the late one is its own wake's
+    assert wake_state(lodge)["lanes"]["pal-a"]["answered"] == first.seq
+    assert [m["seq"] for m in lodge.store.wake_facts("pal", "pal-a")["unanswered"]] == [late[0].seq]
+
+
+def test_a_session_stuck_in_its_resume_holds_no_other_lane(lodge, notices, monkeypatch):
+    """A is blocked inside its resume. Live B is hinted meanwhile; resting C waits for that launch
+    instead of being called unknown, and is resumed when A's ends. A's own outcome survives."""
+    for name in ("pal-a", "pal-c"):
+        sessions.start_session(wolt="pal", name=name, execution_policy="prompt")
+        lodge.registry.update(name, status="resting", harness_session_id=f"conv-{name}")
+    lodge.registry.create("pal-b", wolt="pal")
+    lodge.registry.update("pal-b", attempt="b1", native={"kind": "claude", "addr": "x", "attempt": "b1"})
+    monkeypatch.setattr(sessions, "resolve_active_session", lambda wolt, registry=None: "pal-b")
+    monkeypatch.setattr(inbox_wake, "_gone", lambda registry, wolt, name: False)
+    monkeypatch.setattr(inbox_wake, "_live", lambda registry, wolt, name: name if name == "pal-b" else None)
+    entered, release, resumed = threading.Event(), threading.Event(), []
+
+    def resume(name, prompt, only_resting=False, revived=None):
+        resumed.append(name)
+        if name == "pal-a":
+            sessions.mark_launching(lodge.registry, name, "pal", "claude", "native")
+            entered.set()
+            assert release.wait(10)
+            lodge.registry.update(name, launching=None)
+        lodge.registry.update(name, status="running", attempt=f"{name}-2")
+    monkeypatch.setattr(sessions, "resume_session", resume)
+    for_a = mail(lodge, "a1", route={"session": "pal-a", "chat": None})
+    inbox_wake.notify_admitted(lodge.root, for_a)
+    assert entered.wait(5)
+    for_b = mail(lodge, "b1", route={"session": "pal-b", "chat": None})
+    plain = mail(lodge, "p1")
+    for_c = mail(lodge, "c1", route={"session": "pal-c", "chat": None})
+    for status in (for_b, plain, for_c):
+        inbox_wake.notify_admitted(lodge.root, status)
+    deadline = time.monotonic() + 5
+    while len(notices.lines) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.2)
+    # while A is still inside its resume: B has both hints' outcomes, C and A have none, nobody is "unknown"
+    assert sorted(notices.lines) == [("hinted", [for_b.seq], "pal-b", None), ("hinted", [plain.seq], "pal-b", None)]
+    assert resumed == ["pal-a"] and (str(lodge.root), "pal") in inbox_wake._DEFERRED
+    release.set()
+    _idle()
+    assert resumed == ["pal-a", "pal-c"]
+    assert sorted(notices.lines) == [("hinted", [for_b.seq], "pal-b", None), ("hinted", [plain.seq], "pal-b", None),
+                                     ("resumed", [for_a.seq], "pal-a", None), ("resumed", [for_c.seq], "pal-c", None)]
+    assert not inbox_wake._RESUMING and not inbox_wake._DEFERRED
+
+
+# -- the owner's message brings its conversation back: decided at admission, done by the wake --
+
+def test_the_wake_resumes_a_session_the_owner_stopped_when_their_message_revived_it(lodge, resting, notices):
+    sessions.stop_session("pal-rest")
+    chat = {"adapter": "telegram", "chat_id": "42"}
+    status = lodge.store.admit("connector:telegram", "k1", "pal", "hello", human=True,
+                               route={"session": "pal-rest", "chat": chat}, revive="pal-fresh-000009")
+    assert (status.session, status.revive) == ("pal-rest", "resume")
+    again = lodge.store.admit("connector:telegram", "k1", "pal", "hello", human=True,
+                              route={"session": "pal-rest", "chat": chat}, revive="pal-other-000010")
+    assert (again.seq, again.session, again.revive) == (status.seq, "pal-rest", None)  # a resend decides nothing
+    inbox_wake._wake(str(lodge.root), "pal")
+    (command,) = resting.spawned
+    assert command.endswith("pal-rest --resume") and record(lodge, "pal-rest")["status"] == "running"
+    assert notices.lines == [("resumed", [status.seq], "pal-rest", chat)]
+    assert "revive" not in wake_state(lodge)["lanes"]["pal-rest"]
+    sessions.stop_session("pal-rest")  # a stop after it: an ordinary stop, and it wins
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert len(resting.spawned) == 1 and notices.lines[1:] == [("blocked", [status.seq], "session_stopped", chat)]
+
+
+def test_the_wake_starts_the_fresh_session_an_owners_message_was_readdressed_to(lodge, wake, notices, monkeypatch):
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    lodge.registry.create("pal-old", wolt="pal")
+    lodge.registry.update("pal-old", status="completed")
+    lodge.registry.create("pal-b", wolt="pal")  # a live sibling: never the one
+    wake.live = "pal-b"
+    chat = {"adapter": "telegram", "chat": "42"}
+    status = lodge.store.admit("connector:telegram", "k1", "pal", "hello", human=True,
+                               route={"session": "pal-old", "chat": chat}, revive="pal-fresh-000009")
+    assert (status.session, status.revive) == ("pal-fresh-000009", "start")
+    assert lodge.store.fetch(lodge.store.grant("pal-b", "pal")) is None
+    inbox_wake._wake(str(lodge.root), "pal")
+    (kw, _), = wake.starts
+    assert kw["name"] == "pal-fresh-000009" and kw["wolt"] == "pal" and "hello" not in kw["prompt"]
+    assert notices.lines == [("started", [status.seq], "pal-fresh-000009", chat)] and lodge.calls.delivered == []
+    assert "revive" not in wake_state(lodge)["lanes"]["pal-fresh-000009"]
+    inbox_wake._wake(str(lodge.root), "pal")  # restart or a second wake: never a second session
+    assert len(wake.starts) == 1
+    got = lodge.store.fetch(lodge.store.grant("pal-fresh-000009", "pal"))
+    assert got.seq == status.seq
+
+
+def test_a_revival_admitted_just_before_a_restart_is_carried_out_at_boot(lodge, wake, notices, monkeypatch):
+    monkeypatch.setattr(inbox_wake, "_schedule", inbox_wake._run)
+    lodge.registry.create("pal-old", wolt="pal")
+    lodge.registry.update("pal-old", status="completed")
+    status = lodge.store.admit("connector:telegram", "k1", "pal", "hello", human=True,
+                               route={"session": "pal-old", "chat": None}, revive="pal-fresh-000009")
+    inbox_wake.reconcile(lodge.root)  # the lodge went down before the admission's own wake
+    assert [kw["name"] for kw, _ in wake.starts] == ["pal-fresh-000009"]
+    assert notices.lines == [("started", [status.seq], "pal-fresh-000009", None)]
+
+
+@pytest.fixture
+def timers(monkeypatch):
+    """Recheck timers, held: fire them by hand."""
+    held = []
+    monkeypatch.setattr(inbox_wake, "_timer", lambda delay, fire: held.append(fire))
+    for table in (inbox_wake._RECHECKS, inbox_wake._TIMERS, inbox_wake._HINTS):
+        table.clear()
+    return held
+
+
+def test_a_stop_after_the_owners_message_is_newer_than_it_and_wins(lodge, resting, notices):
+    """The message asked for the session back out of the stop it saw. Stopped again before the
+    wake got to it (resumed by hand and stopped, or just stopped again): that stop is the
+    owner's later word. Nothing is relaunched and the mail stays queued for its session."""
+    sessions.stop_session("pal-rest")
+    chat = {"adapter": "telegram", "chat_id": "42"}
+    status = lodge.store.admit("connector:telegram", "k1", "pal", "hello", human=True,
+                               route={"session": "pal-rest", "chat": chat}, revive="pal-fresh-000009")
+    assert status.revive == "resume" and wake_state(lodge)["lanes"]["pal-rest"]["seen"]["stop"]
+    sessions.stop_session("pal-rest")
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert resting.spawned == [] and record(lodge, "pal-rest")["status"] == "stopped"
+    assert not record(lodge, "pal-rest").get("resume_failed")  # nothing failed: it stays resumable
+    assert notices.lines == [("blocked", [status.seq], "session_stopped", chat)]
+    assert rows(lodge.root, "SELECT session, state FROM inbox_messages") == [("pal-rest", "queued")]
+    again = lodge.store.admit("connector:telegram", "k2", "pal", "hello", human=True,
+                              route={"session": "pal-rest", "chat": chat}, revive="pal-fresh-000010")
+    assert again.revive == "resume"  # their next message sees this stop, and brings it back
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert len(resting.spawned) == 1 and record(lodge, "pal-rest")["status"] == "running"
+
+
+def test_a_stop_that_lands_at_the_relaunch_itself_wins_under_the_launchers_lock(lodge, resting, notices, monkeypatch):
+    real = sessions.resume_session
+    sessions.stop_session("pal-rest")
+    status = lodge.store.admit("connector:telegram", "k1", "pal", "hello", human=True,
+                               route={"session": "pal-rest", "chat": None}, revive="pal-fresh-000009")
+
+    def stop_first(name, prompt="", **kw):  # after the wake chose it, before the relaunch takes the lock
+        lodge.registry.update(name, stop="a-later-stop", finished_at=int(time.time()) + 5)
+        return real(name, prompt, **kw)
+    monkeypatch.setattr(sessions, "resume_session", stop_first)
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert resting.spawned == [] and "launching" not in record(lodge, "pal-rest")
+    assert not record(lodge, "pal-rest").get("resume_failed")
+    assert notices.lines == [("blocked", [status.seq], "session_stopped", None)]
+    assert rows(lodge.root, "SELECT session, state FROM inbox_messages") == [("pal-rest", "queued")]
+
+
+@pytest.mark.parametrize("launch", ["start", "fresh", "resume"])
+def test_a_launcher_that_publishes_its_attempt_and_then_raises_is_not_a_known_failure(lodge, notices, monkeypatch,
+                                                                                     timers, launch):
+    """Once the launcher was called, an exception no longer says nothing happened. No error is
+    answered, nothing is marked failed, no second session is started: the lane is looked at
+    again and the registry says what became of the attempt."""
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    monkeypatch.setattr(inbox_wake, "_gone", lambda registry, wolt, name: False)
+    monkeypatch.setattr(sessions, "resolve_active_session", lambda wolt, registry=None: None)
+    calls = []
+
+    def start(**kw):
+        calls.append(kw["name"])
+        lodge.registry.create(kw["name"], wolt=kw["wolt"])
+        lodge.registry.update(kw["name"], attempt="a1", runtime={"x": 1})
+        raise RuntimeError("lost after the launch")
+
+    def resume(name, prompt="", **kw):
+        calls.append(name)
+        lodge.registry.update(name, status="running", attempt="a2", runtime={"x": 1})
+        raise sessions.ResumeFailed("lost after the launch")
+    monkeypatch.setattr(sessions, "start_session", start)
+    monkeypatch.setattr(sessions, "resume_session", resume)
+    lane = None
+    if launch == "start":
+        sent = mail(lodge)
+    elif launch == "fresh":
+        lodge.registry.create("pal-old", wolt="pal")
+        lodge.registry.update("pal-old", status="completed")
+        sent = lodge.store.admit("connector:telegram", "k1", "pal", "hello", human=True,
+                                 route={"session": "pal-old", "chat": None}, revive="pal-fresh-000009")
+        lane = "pal-fresh-000009"
+    else:
+        lodge.registry.create("pal-a", wolt="pal")
+        lodge.registry.update("pal-a", status="resting", harness_session_id="conv-a", attempt="a1")
+        sent = mail(lodge, route={"session": "pal-a", "chat": None})
+        lane = "pal-a"
+    key = (str(lodge.root), "pal", lane)
+    inbox_wake._PENDING[key] = None
+    inbox_wake._worker(*key[:2], False, lane)
+    assert notices.lines == [] and notices.senders == [] and len(calls) == 1 and len(timers) == 1
+    assert [m["seq"] for m in lodge.store.wake_facts("pal", lane)["unanswered"]] == [sent.seq]  # the cursor stands
+    assert not any(r.get("resume_failed") for r in lodge.registry.records(wolt="pal"))
+    name = calls[0]
+    monkeypatch.setattr(sessions, "resolve_active_session", lambda wolt, registry=None: name)
+    timers.pop()()
+    inbox_wake._wake(str(lodge.root), "pal")  # the look after it: the session is there, and is hinted
+    assert len(calls) == 1 and notices.lines == [("hinted", [sent.seq], name, None)]
+
+
+def test_a_read_that_fails_before_the_resume_leaves_no_resuming_marker(lodge, resting, notices, monkeypatch, timers):
+    """The worker marks the session as being resumed, then reads the registry. That read failing
+    must not leave the marker: later wakes would take the session for one in mid-resume and
+    leave its mail waiting until the lodge restarts."""
+    lodge.registry.update("pal-rest", attempt="a1")
+    sent = mail(lodge, route={"session": "pal-rest", "chat": None})
+    real, failed = sessions.SessionRegistry.get, []
+
+    def get(self, name=None, *a, **kw):
+        if name == "pal-rest" and (str(lodge.root), "pal-rest") in inbox_wake._RESUMING and not failed:
+            failed.append(1)
+            raise OSError("the registry could not be read just then")
+        return real(self, name, *a, **kw)
+    monkeypatch.setattr(sessions.SessionRegistry, "get", get)
+    key = (str(lodge.root), "pal", "pal-rest")
+    inbox_wake._PENDING[key] = None
+    inbox_wake._worker(*key[:2], False, "pal-rest")
+    assert failed and not inbox_wake._RESUMING and resting.spawned == []
+    assert notices.lines == [("error", [sent.seq], "error", None)]  # known to have done nothing
+    assert rows(lodge.root, "SELECT session, state FROM inbox_messages") == [("pal-rest", "queued")]
+    again = mail(lodge, "k2", route={"session": "pal-rest", "chat": None})
+    inbox_wake._wake(str(lodge.root), "pal")  # a later wake resumes that same session
+    assert len(resting.spawned) == 1 and record(lodge, "pal-rest")["status"] == "running"
+    assert notices.lines[1:] == [("resumed", [again.seq], "pal-rest", None)] and not inbox_wake._RESUMING
+
+
+def test_a_worker_that_gives_up_behind_another_hint_says_so_once(lodge, wake, notices, monkeypatch, timers):
+    """A hint in flight that never finishes: the lane behind it is rechecked, and when the
+    rechecks are spent the owner gets one line and the mail stays queued."""
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    monkeypatch.setattr(inbox_wake, "_gone", lambda registry, wolt, name: False)
+    monkeypatch.setattr(inbox_wake, "FLIGHT_WAIT", 0.01)
+    lodge.registry.create("pal-a", wolt="pal")
+    lodge.registry.update("pal-a", attempt="a1")
+    named = mail(lodge, "k1", route={"session": "pal-a", "chat": None})
+    inbox_wake._HINTS[(str(lodge.root), "pal-a")] = {"attempt": "a1", "mark": None, "result": None,
+                                                     "done": threading.Event()}
+    for look in range(inbox_wake.RECHECKS):
+        inbox_wake._wake(str(lodge.root), "pal")
+        assert notices.lines == [] and len(timers) == 1
+    inbox_wake._wake(str(lodge.root), "pal")  # the budget is spent
+    assert notices.lines == [("queued_not_ready", [named.seq], "pal-a", None)]
+    assert rows(lodge.root, "SELECT session, state FROM inbox_messages") == [("pal-a", "queued")]
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert len(notices.lines) == 1  # said once
+
+
+# -- one operation per session across workers; failures bounded; a wait with no callback rechecked --
+
+def test_workers_that_want_the_same_session_share_one_hint_and_later_mail_gets_its_own(lodge, wake, notices,
+                                                                                      monkeypatch, timers):
+    """The session's own lane, the wolt's lane and a pickup pass all pick pal-a at once."""
+    lodge.registry.create("pal-a", wolt="pal")
+    lodge.registry.update("pal-a", attempt="a1")
+    wake.live = "pal-a"
+    monkeypatch.setattr(inbox_wake, "_gone", lambda registry, wolt, name: False)
+    entered, release, sent = threading.Event(), threading.Event(), []
+
+    def deliver(record_, hint):
+        sent.append(record_["attempt"])
+        entered.set()
+        assert release.wait(10)
+        return "submitted", "ok"
+    sys.modules["native_adapters"].deliver = deliver
+    named, plain = mail(lodge, "k1", route={"session": "pal-a", "chat": None}), mail(lodge, "k2")
+    inbox_wake.notify_admitted(lodge.root, named)
+    assert entered.wait(5)
+    inbox_wake.notify_admitted(lodge.root, plain)  # the wolt's lane: the same session
+    inbox_wake._schedule(str(lodge.root), "pal", once=False)  # a turn end's pass over every lane
+    time.sleep(0.3)
+    assert sent == ["a1"] and notices.lines == []  # one in flight; nobody answered on a guess
+    late = mail(lodge, "k3")  # after that hint went out: not covered by it
+    release.set()
+    _idle()
+    inbox_wake.notify_admitted(lodge.root, late)
+    _idle()
+    # the first hint answers the two messages committed before it and never the late one, which
+    # takes a second hint (from its own wake, or from the pass if that reached the lane after it)
+    assert sent[:2] == ["a1", "a1"] and len(sent) <= 3  # a third: late's own wake after the pass already hinted for it
+    answered = [seq for how, seqs_, session_, _ in notices.lines for seq in seqs_]
+    assert sorted(answered) == [named.seq, plain.seq, late.seq] and {line[0] for line in notices.lines} == {"hinted"}
+    first = next(line for line in notices.lines if named.seq in line[1])
+    assert first == ("hinted", [named.seq], "pal-a", None)
+
+
+def test_a_hint_to_an_earlier_attempt_never_answers_for_the_next(lodge, wake, notices, monkeypatch, timers):
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    lodge.registry.create("pal-a", wolt="pal")
+    lodge.registry.update("pal-a", attempt="a1")
+    wake.live = "pal-a"
+    monkeypatch.setattr(inbox_wake, "_gone", lambda registry, wolt, name: False)
+    named, plain = mail(lodge, "k1", route={"session": "pal-a", "chat": None}), mail(lodge, "k2")
+    told = {}
+    inbox_wake._wake_lane(lodge.store, lodge.registry, str(lodge.root), "pal", "pal-a", False, told)
+    lodge.registry.update("pal-a", attempt="a2")  # a turn ended and it relaunched between the two lanes
+    inbox_wake._wake_lane(lodge.store, lodge.registry, str(lodge.root), "pal", None, False, told)
+    assert [d[0] for d in lodge.calls.delivered] == ["pal-a", "pal-a"]  # the new attempt gets its own hint
+    assert notices.lines == [("hinted", [named.seq], "pal-a", None), ("hinted", [plain.seq], "pal-a", None)]
+
+
+def test_a_failure_before_any_effect_answers_only_the_mail_that_wake_read(lodge, wake, notices, monkeypatch, timers):
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    first, late = mail(lodge), []
+
+    def start(store, registry, wolt, facts, work=None):  # a second admission lands while the first wake is at work
+        late.append(mail(lodge, "k2"))
+        raise RuntimeError("boom")
+    monkeypatch.setattr(inbox_wake, "_start", start)
+    key = (str(lodge.root), "pal", None)
+    inbox_wake._PENDING[key] = None
+    inbox_wake._worker(*key[:2], False, None)
+    assert notices.lines == [("error", [first.seq], "error", None)] and timers == []
+    assert [m["seq"] for m in lodge.store.wake_facts("pal", None)["unanswered"]] == [late[0].seq]
+
+
+@pytest.mark.parametrize("effect", ["hint", "resume"])
+def test_a_failure_after_an_effect_began_answers_nothing_and_is_looked_at_again(lodge, wake, notices, monkeypatch,
+                                                                              timers, effect):
+    """An exception after a hint went out or a resume began does not say whether it arrived."""
+    scheduled = []
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False, lane=None: scheduled.append(lane))
+    monkeypatch.setattr(inbox_wake, "_gone", lambda registry, wolt, name: False)
+    lodge.registry.create("pal-a", wolt="pal")
+    lodge.registry.update("pal-a", attempt="a1", **({} if effect == "hint" else {
+        "status": "resting", "harness_session_id": "conv-a"}))
+    sys.modules["native_adapters"].deliver = lambda record_, hint: 1 / 0
+    monkeypatch.setattr(sessions, "resume_session", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    named = mail(lodge, "k1", route={"session": "pal-a", "chat": None})
+    key = (str(lodge.root), "pal", "pal-a")
+    inbox_wake._PENDING[key] = None
+    try:
+        inbox_wake._worker(*key[:2], False, "pal-a")
+    except KeyboardInterrupt:  # the worker itself died inside the resume
+        inbox_wake._PENDING.pop(key, None)
+        assert notices.lines == [] and not inbox_wake._RESUMING
+        return
+    assert notices.lines == [] and notices.senders == []  # nothing claimed either way
+    assert [m["seq"] for m in lodge.store.wake_facts("pal", "pal-a")["unanswered"]] == [named.seq]
+    assert len(timers) == 1 and not inbox_wake._HINTS
+    timers.pop()()
+    assert scheduled == ["pal-a"]  # the lane's own recheck
+
+
+def test_a_session_never_ready_for_a_paste_is_rechecked_then_said_once(lodge, wake, notices, monkeypatch, timers):
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
+    monkeypatch.setattr(inbox_wake, "_gone", lambda registry, wolt, name: False)
+    lodge.registry.create("pal-a", wolt="pal")
+    lodge.registry.update("pal-a", attempt="a1", inbox_adapter="paste")
+    monkeypatch.setattr(inbox_wake, "_paste", lambda *a, **k: ("pending", "not_ready"))
+    named = mail(lodge, "k1", route={"session": "pal-a", "chat": None})
+    for look in range(inbox_wake.RECHECKS):
+        inbox_wake._wake(str(lodge.root), "pal")
+        assert notices.lines == [] and len(timers) == 1  # one timer per lane, however many looks
+    timers.pop()()
+    inbox_wake._wake(str(lodge.root), "pal")  # the budget is spent
+    assert notices.lines == [("queued_not_ready", [named.seq], "pal-a", None)]
+    assert rows(lodge.root, "SELECT session, state FROM inbox_messages") == [("pal-a", "queued")]  # custody kept
+    monkeypatch.setattr(inbox_wake, "_paste", lambda *a, **k: ("submitted", "ok"))
+    inbox_wake._wake(str(lodge.root), "pal")  # a later look reaches it
+    assert len(notices.lines) == 1 and wake_state(lodge)["lanes"]["pal-a"]["hinted"]["attempt"] == "a1"

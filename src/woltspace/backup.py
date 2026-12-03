@@ -1245,9 +1245,10 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
 # Pending mail may then run a second time: the old lodge must stay stopped.
 # Only an offline copy is supported. A layout this check cannot read, or usage
 # charged without mail, is refused before anything in the copy is touched.
-_KNOWN_SCHEMA = 7  # lodge_db's newest migration this check understands; 7's archive is passive text
-# The inbox tables exactly as lodge_db's migration 5 makes them; any other
-# layout (a table or column more or less) is one this check cannot read.
+_KNOWN_SCHEMA = 10  # lodge_db's newest migration this check understands; 7's archive is passive text
+# The inbox tables exactly as lodge_db's migration 5 makes them, with or without
+# the column migration 10 adds (_INBOX_LATER); any other layout (a table or
+# column more or less) is one this check cannot read.
 _INBOX_COLUMNS = {
     "inbox_mailboxes": {"id", "wolt", "state", "created_at", "wake"},
     "inbox_readers": {"hash", "mailbox", "session", "created_at", "revoked", "acks"},
@@ -1256,6 +1257,9 @@ _INBOX_COLUMNS = {
     "inbox_events": {"cursor", "seq", "state", "reason", "repeats"},
     "inbox_usage": {"scope", "pending", "bytes", "keys"},
 }
+# 10: the session a message is for. It restores as it is: mail for a session stays that
+# session's, which comes back resting with the lodge or is reported gone by the wake.
+_INBOX_LATER = {"inbox_messages": {"session"}}
 _REFUSED = {
     "safe_state_unknown": "its lodge.db holds inbox state in a layout this restore cannot read",
     "inspect_path_unsafe": "a path to inspect runs through a symlink or out of the copy",
@@ -1305,7 +1309,8 @@ def _refuse_inbox_state(conn: sqlite3.Connection) -> None:
     inbox = {t for t in tables if t.startswith("inbox")}
     binding = {c for c in _columns(conn, "sessions") if c.startswith("inbox")} if "sessions" in tables else set()
     migrated = "meta" in tables and conn.execute("SELECT 1 FROM meta WHERE key='migration:5'").fetchone()
-    if binding or (inbox or migrated) and {table: _columns(conn, table) for table in inbox} != _INBOX_COLUMNS:
+    if binding or (inbox or migrated) and {
+            table: _columns(conn, table) - _INBOX_LATER.get(table, set()) for table in inbox} != _INBOX_COLUMNS:
         raise RestoreRefused("safe_state_unknown")
     if conn.execute("PRAGMA user_version").fetchone()[0] != 0:  # lodge_db never sets it
         raise RestoreRefused("safe_state_unknown")
