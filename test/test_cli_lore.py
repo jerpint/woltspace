@@ -519,6 +519,22 @@ class TestStatusSaysWhetherItIsPublished:
             "state": "stood down", "reason": "another instance owns it"})
         assert "tunnel stood down: another instance owns it" in out
 
+    def test_a_tunnel_that_comes_up_mid_report_drops_the_watcher_state(
+        self, tmp_path, monkeypatch
+    ):
+        # /health still says restarting; the tunnel is down at the first read
+        # and up from the next one on. Watcher state goes only with no URL.
+        url = "https://tiny-forest.trycloudflare.com"
+        readings = iter([""])
+        monkeypatch.setattr("woltspace.lifecycle.tunnel_settings", lambda layout: {
+            "enabled": True, "kind": "quick", "url": ""})
+        monkeypatch.setattr("woltspace.lifecycle.read_tunnel_url",
+                            lambda layout: next(readings, url))
+        report = tunnel_report(_colony(tmp_path), wait=False, instance={
+            "state": "healthy",
+            "health": {"tunnel": {"state": "restarting", "retry_in": 5}}})
+        assert ("supervisor" in report) == (report["live"] == "")
+
     @pytest.mark.parametrize("watch", [
         {"state": "restarting", "retry_in": 1e999}, {"state": "restarting", "retry_in": True},
         {"state": "restarting", "retry_in": -3}, {"state": "stood down", "reason": 5}, "junk",

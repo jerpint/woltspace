@@ -137,8 +137,6 @@ def tunnel_report(
     settings = tunnel_settings(layout)
     if not settings["enabled"]:
         return {**settings, "live": ""}
-    if instance is not None and not read_tunnel_url(layout):
-        settings.update(_tunnel_supervisor(instance))
     attempts = QUICK_TUNNEL_ATTEMPTS if (wait and not settings["url"]) else 1
     for attempt in range(attempts):
         live = read_tunnel_url(layout)
@@ -146,7 +144,10 @@ def tunnel_report(
             return {**settings, "live": live, "url": settings["url"] or live}
         if attempt + 1 < attempts:
             time.sleep(QUICK_TUNNEL_INTERVAL)
-    return {**settings, "live": ""}
+    # Only when nothing is live: a URL that came up during the reads above
+    # wins over watcher metadata taken before it did.
+    supervisor = _tunnel_supervisor(instance) if instance is not None else {}
+    return {**settings, **supervisor, "live": ""}
 
 
 def start(layout: RuntimeLayout, *, timeout: float = 15.0) -> tuple[int, dict]:
