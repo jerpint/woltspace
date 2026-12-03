@@ -8,6 +8,18 @@
   <section id="team-directory" aria-label="Lodge teams" hidden>
     <p id="directory-status" class="ds-page-description" role="status"></p>
     <ul id="directory-rows" class="directory-rows"></ul>
+    <template id="team-composer">
+      <form class="team-composer">
+        <label for="team-message-text"></label>
+        <textarea id="team-message-text" rows="3" required></textarea>
+        <p class="team-audience">Goes to the active members at send time.</p>
+        <div class="team-send-actions">
+          <button class="btn teams-link" type="submit"></button>
+          <button class="btn btn-ghost" type="button" data-new hidden>Start a new message</button>
+        </div>
+        <p class="team-send-status" role="status"></p>
+      </form>
+    </template>
     <button id="directory-retry" class="btn teams-link" type="button" hidden>Retry</button>
   </section>
   <section class="ds-panel teams-card" id="teams-guide" aria-labelledby="session-teams">

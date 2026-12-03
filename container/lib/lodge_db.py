@@ -165,7 +165,7 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
             acks       INTEGER NOT NULL DEFAULT 0
         )""",
         "CREATE INDEX IF NOT EXISTS inbox_reader_session ON inbox_readers(session)",
-        # Mail. sender is the key's namespace (mailbox:<id> or provider:<name>);
+        # Mail. sender stores the key namespace, separate from the sender name;
         # body goes at acknowledgement, while size and the SHA-256 of its UTF-8
         # bytes stay to match retries until the row is pruned.
         """CREATE TABLE IF NOT EXISTS inbox_messages (

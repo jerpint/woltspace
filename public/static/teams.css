@@ -24,3 +24,32 @@
 .directory-rows li + li { margin-top: var(--space-3); }
 .directory-rows .ds-page-description { margin-top: var(--space-1); }
 .directory-rows .teams-warning { color: var(--amber); }
+
+.team-compose-toggle {
+  margin-top: var(--space-3);
+  color: var(--ink-2);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.team-composer {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.team-composer label { display: block; color: var(--ink); font-weight: 600; }
+.team-composer textarea {
+  width: 100%;
+  margin: var(--space-2) 0;
+  padding: 10px 12px;
+  resize: vertical;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--ink-3);
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+.team-audience, .team-send-status { color: var(--ink-2); font-size: 14px; }
+.team-send-status:not(:empty) { margin-top: var(--space-3); }
+.team-send-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-3); }
+.team-send-actions .btn { margin: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.team-send-actions :disabled { cursor: default; opacity: .65; }

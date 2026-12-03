@@ -1,3 +1,5 @@
+import {attachComposer} from './teams-composer.js';
+
 const directory = document.getElementById('team-directory');
 const guide = document.getElementById('teams-guide');
 const title = document.querySelector('.teams-page h1');
@@ -33,6 +35,7 @@ function teamRow({team_id, name, lead}) {
   if (lead === null) detail.classList.add('teams-warning');
   detail.textContent = lead === null ? 'No active team lead' : 'Lead · ' + lead;
   row.append(heading, detail);
+  attachComposer(row, team_id, name);
   return row;
 }
 

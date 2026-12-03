@@ -125,6 +125,7 @@ import wolt_archive
 from site_shell import inject_shell, load_site_config, memory_payload, shell_manifest, shell_tags, shell_wanted
 from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
+from . import team_message
 from notify_prompt import session_send_reply_instruction
 from starlette.concurrency import run_in_threadpool
 from .state import (
@@ -3225,6 +3226,14 @@ async def connector_restart(name: str):
     return {"ok": True, "connector": record}
 
 
+def _teams_available(request: Request) -> bool:
+    import team_roster
+
+    return (TOKEN_HEADER not in request.headers
+            and team_roster.discovery_enabled(WOLTS_DIR)
+            and tunnel_mgr.get_tunnel_mode() in {"off", "named"})
+
+
 @app.get("/api/teams/directory")
 async def teams_directory(request: Request):
     """Serve the read-only roster through the Lodge HTTP boundary."""
@@ -3232,14 +3241,34 @@ async def teams_directory(request: Request):
 
     headers = {"Cache-Control": "no-store"}
     try:
-        if (TOKEN_HEADER not in request.headers
-                and team_roster.discovery_enabled(WOLTS_DIR)
-                and tunnel_mgr.get_tunnel_mode() in {"off", "named"}):
+        if _teams_available(request):
             teams = await run_in_threadpool(team_roster.directory, WOLTS_DIR)
             return JSONResponse({"teams": teams}, headers=headers)
     except (OSError, sqlite3.Error):
         return JSONResponse({"error": "directory_unavailable"}, status_code=503, headers=headers)
     return JSONResponse({"error": "unsupported"}, status_code=404, headers=headers)
+
+
+@app.post("/api/teams/message")
+async def teams_message(request: Request):
+    headers = {"Cache-Control": "no-store"}
+    try:
+        if not _teams_available(request) or not inbox.enabled(WOLTS_DIR):
+            return JSONResponse({"error": "unsupported"}, status_code=404, headers=headers)
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            return JSONResponse({"error": "json_required"}, status_code=422, headers=headers)
+        payload = await request.json()
+        queued = await run_in_threadpool(team_message.send, WOLTS_DIR, payload)
+    except ValueError:
+        return JSONResponse({"error": "invalid"}, status_code=422, headers=headers)
+    except inbox.Refused as exc:
+        status = 404 if exc.code == "team_missing" else 409
+        return JSONResponse({"error": "send_refused"}, status_code=status, headers=headers)
+    except inbox.Conflict:
+        return JSONResponse({"error": "conflict"}, status_code=409, headers=headers)
+    except (inbox.Unavailable, OSError, sqlite3.Error):
+        return JSONResponse({"error": "send_unavailable"}, status_code=503, headers=headers)
+    return JSONResponse({"queued": queued}, headers=headers)
 
 
 @app.get("/teams")
