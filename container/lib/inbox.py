@@ -205,6 +205,11 @@ def _hash(token) -> bytes:
     return hashlib.sha256(token.encode("utf-8", "replace")).digest()
 
 
+def provider_key(sender: str, scope: str | None = None) -> str:
+    """Internal idempotency namespace, independent of displayed attribution."""
+    return f"provider:{sender}" if scope is None else f"provider-scope:{scope}:{sender}"
+
+
 def open_mailbox(conn, root, wolt) -> int:
     """The wolt's open mailbox; a new one for a wolt the lodge knows."""
     row = conn.execute("SELECT id, state FROM inbox_mailboxes WHERE wolt=? AND state != 'closed'",
@@ -357,17 +362,17 @@ class Store:
         session the sender is talking to and the chat its answer goes to,
         recorded with the message (_note)."""
         _text(sender, self.limits.name_chars, "sender")
-        return self._admit(lambda conn: (f"provider:{sender}", sender), key, to, body, HUMAN if human else AGENT,
+        return self._admit(lambda conn: (provider_key(sender), sender), key, to, body, HUMAN if human else AGENT,
                            mailbox, route)
 
     def admit_within(self, conn, sender: str, key: str, to: str, body: str, *, human: bool = False,
-                     route: dict | None = None) -> Status:
+                     route: dict | None = None, key_scope: str | None = None) -> Status:
         """admit, inside the caller's open lodge_db write: the caller's own changes commit
         with the message or not at all. Never call admit there: it opens a write of its
         own and waits on this one."""
         _text(sender, self.limits.name_chars, "sender")
         self._prune(conn, time.time())
-        return self._admit(lambda conn: (f"provider:{sender}", sender), key, to, body,
+        return self._admit(lambda conn: (provider_key(sender, key_scope), sender), key, to, body,
                            HUMAN if human else AGENT, route=route, within=conn)
 
     def fetch(self, token: str) -> Delivery | None:
