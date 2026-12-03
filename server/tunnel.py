@@ -1,5 +1,6 @@
 """Lodge tunnel — starts cloudflared at server boot, writes URL + PID to state."""
 
+import contextlib
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ from .config import SPACE_PLATFORM_DIR, WOLTS_DIR, WOLTSPACE_DIR
 log = logging.getLogger("woltspace.tunnel")
 
 TUNNEL_STATE_FILE = SPACE_PLATFORM_DIR / "tunnel.json"
+TUNNEL_LOG_FILE = SPACE_PLATFORM_DIR / "tunnel.log"  # one log, reused by every restart
 
 _tunnel_url: str = ""
 _tunnel_domain: str = ""   # e.g. "woltspace.com" — parent domain for app subdomains
@@ -137,28 +139,33 @@ def start_tunnel():
 def _launch() -> bool:
     """Start cloudflared once (named or quick) and record it. Caller holds _lock."""
     global _tunnel_url, _pid
-    from tunnel import start_cloudflared, start_named_tunnel
+    from tunnel import start_cloudflared, start_named_tunnel, stop_cloudflared
 
     if _stop.is_set():
         return False
     tunnel_token = os.environ.get("CLOUDFLARE_TUNNEL_TOKEN")
     tunnel_url = os.environ.get("CLOUDFLARE_TUNNEL_URL")
+    logf = str(TUNNEL_LOG_FILE)
+    _tunnel_url, _pid = "", None
     try:
         if tunnel_token and tunnel_url:
             # Named tunnel — permanent URL, pre-configured on Cloudflare
-            result = start_named_tunnel(token=tunnel_token, host_header=None)
+            result = start_named_tunnel(token=tunnel_token, host_header=None, log_path=logf)
             url, kind = tunnel_url, "named"
         else:
             # Quick tunnel — random URL, zero config (a restart gets a new one)
-            result = start_cloudflared(port=7777, host_header=None)
+            result = start_cloudflared(port=7777, host_header=None, log_path=logf)
             url, kind = result["url"], "quick"
+        _tunnel_url, _pid = url, result["pid"]
+        _write_state({"pid": _pid, "url": url, "type": kind})
     except (RuntimeError, OSError) as e:
         log.error(f"tunnel failed: {e}")
+        if _pid:  # started but not recorded: nothing could stop it later
+            stop_cloudflared(_pid)
         _tunnel_url, _pid = "", None
-        _write_state({})
+        with contextlib.suppress(OSError):
+            _write_state({})
         return False
-    _tunnel_url, _pid = url, result["pid"]
-    _write_state({"pid": _pid, "url": url, "type": kind})
     log.info(f"{kind} tunnel ready: {url}")
     return True
 
@@ -178,11 +185,11 @@ def _supervise(up: bool) -> None:
                 if _clock() - up_since >= _STABLE_S:
                     delay = _BACKOFF_START_S
                 continue
-            if _owned_elsewhere(_read_state()):
-                return
             log.warning(f"tunnel exited; restarting in {delay:.0f}s")
             up_since = None
             continue
+        if _owned_elsewhere(_read_state()):  # another instance took over
+            return
         with _lock:
             launched = _launch()
         delay = min(delay * 2, _BACKOFF_CAP_S)
@@ -223,8 +230,8 @@ def stop_tunnel():
         )
         return
 
-    pid = state.get("pid")
-    if pid:
-        stop_cloudflared(pid)
+    for pid in {state.get("pid"), _pid}:  # disk, and the child we hold
+        if pid:
+            stop_cloudflared(pid)
 
     TUNNEL_STATE_FILE.unlink(missing_ok=True)

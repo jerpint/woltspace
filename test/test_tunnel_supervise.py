@@ -47,6 +47,7 @@ class ScriptedStop:
 def lodge(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "SPACE_PLATFORM_DIR", tmp_path)
     monkeypatch.setattr(st, "TUNNEL_STATE_FILE", tmp_path / "tunnel.json")
+    monkeypatch.setattr(st, "TUNNEL_LOG_FILE", tmp_path / "tunnel.log")
     for name in ("_tunnel_url", "_tunnel_domain", "_tunnel_hostname", "_pid", "_watcher"):
         monkeypatch.setattr(st, name, getattr(st, name))
     monkeypatch.setattr(st, "_stop", threading.Event())
@@ -72,7 +73,7 @@ def _quick_starts(monkeypatch, outcomes):
     """Each outcome is a pid (success, url derived from it) or an exception to raise."""
     calls = []
 
-    def fake_start(port, host_header):
+    def fake_start(port, host_header, log_path):
         calls.append(port)
         out = outcomes.pop(0)
         if isinstance(out, Exception):
@@ -102,7 +103,7 @@ def test_failed_first_start_is_retried(lodge, monkeypatch):
     monkeypatch.setenv("CLOUDFLARE_TUNNEL_URL", "https://lodge.example.test")
     outcomes = [RuntimeError("cloudflared exited with code 1"), {"pid": 7}]
 
-    def fake_named(token, host_header):
+    def fake_named(token, host_header, log_path):
         out = outcomes.pop(0)
         if isinstance(out, Exception):
             raise out
@@ -169,3 +170,75 @@ def test_stop_tunnel_stops_the_watcher_and_nothing_restarts(lodge, monkeypatch):
     assert not st.TUNNEL_STATE_FILE.exists()
     assert st._launch() is False  # a launch after shutdown starts nothing
     assert len(calls) == started
+
+
+def test_unrecorded_child_is_stopped_and_shutdown_stops_the_held_child(lodge, monkeypatch):
+    _quick_starts(monkeypatch, [101, 102])
+    real_write = st._write_state
+    writes = []
+
+    def write(state):  # the first record fails to save
+        writes.append(state)
+        if len(writes) == 1:
+            raise OSError("disk full")
+        real_write(state)
+
+    monkeypatch.setattr(st, "_write_state", write)
+    monkeypatch.setattr(st, "_stop", ScriptedStop(waits=0))
+
+    st.start_tunnel()  # the write error stays inside supervision
+    _watcher().join(5)
+    assert lodge == [101]
+
+    st._stop.clear()
+    assert st._launch() is True and st._pid == 102
+    st.TUNNEL_STATE_FILE.unlink()  # the record is gone; the held child is not
+    st.stop_tunnel()
+    assert lodge == [101, 102]
+
+
+def test_retries_reuse_one_log_and_reap_a_timed_out_child(lodge, monkeypatch, tmp_path):
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(lib.tempfile, "tempdir", str(temp))
+    monkeypatch.setattr(lib.time, "sleep", lambda s: None)
+    children = []
+
+    class Child:  # starts, never prints a URL
+        pid = 4242
+        returncode = None
+
+        def __init__(self, cmd, stdout, **kw):
+            self.log = stdout.name
+            self.events = []
+            children.append(self)
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.events.append("terminate")
+
+        def wait(self, timeout=None):
+            self.events.append("wait")
+
+    monkeypatch.setattr(lib.subprocess, "Popen", Child)
+
+    assert [st._launch() for _ in range(3)] == [False] * 3
+
+    assert {c.log for c in children} == {str(st.TUNNEL_LOG_FILE)}
+    assert all(c.events == ["terminate", "wait"] for c in children)
+    assert list(temp.iterdir()) == []
+
+
+def test_retry_stops_when_another_instance_owns_the_tunnel(lodge, monkeypatch):
+    calls = _quick_starts(monkeypatch, [RuntimeError("x")])
+    monkeypatch.setenv("WOLTSPACE_INSTANCE_ID", "mine")
+    st.TUNNEL_STATE_FILE.write_text(json.dumps({"pid": 5, "instance_id": "other"}))
+    stop = ScriptedStop(waits=3)
+    monkeypatch.setattr(st, "_stop", stop)
+
+    st._supervise(up=False)  # as after a failed first start
+
+    assert stop.waited == [st._BACKOFF_START_S] and calls == []
+    assert _state()["instance_id"] == "other"
