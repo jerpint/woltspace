@@ -123,7 +123,7 @@ import wolfcore
 import wolt_archive
 from site_shell import inject_shell, load_site_config, memory_payload, shell_manifest, shell_tags, shell_wanted
 from . import inbox_routes
-from .inbox_routes import router as inbox_router
+from .inbox_routes import TOKEN_HEADER, router as inbox_router
 from notify_prompt import session_send_reply_instruction
 from starlette.concurrency import run_in_threadpool
 from .state import (
@@ -3215,6 +3215,23 @@ async def connector_restart(name: str):
         return JSONResponse({"error": str(exc)}, status_code=409)
     print(f"[connectors] restarted {name} on request")
     return {"ok": True, "connector": record}
+
+
+@app.get("/api/teams/directory")
+async def teams_directory(request: Request):
+    """Serve the read-only roster through the Lodge HTTP boundary."""
+    import team_roster
+
+    headers = {"Cache-Control": "no-store"}
+    try:
+        if (TOKEN_HEADER not in request.headers
+                and team_roster.discovery_enabled(WOLTS_DIR)
+                and tunnel_mgr.get_tunnel_mode() in {"off", "named"}):
+            teams = await run_in_threadpool(team_roster.directory, WOLTS_DIR)
+            return JSONResponse({"teams": teams}, headers=headers)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({"error": "directory_unavailable"}, status_code=503, headers=headers)
+    return JSONResponse({"error": "unsupported"}, status_code=404, headers=headers)
 
 
 @app.get("/teams")

@@ -66,6 +66,20 @@ def memberships(conn, mailbox_id: int) -> list[dict]:
             for r in rows]
 
 
+def directory(wolts_dir) -> list[dict]:
+    """Read the lodge-wide directory in a single SELECT snapshot."""
+    with closing(lodge_db.connect(wolts_dir, readonly=True)) as conn:
+        rows = conn.execute(
+            """SELECT t.id, t.name, lead.wolt
+               FROM teams t
+               LEFT JOIN inbox_mailboxes lead ON lead.id = t.lead_mailbox AND lead.state = 'open'
+               ORDER BY t.id"""
+        ).fetchall()
+    return [{"team_id": team_id, "name": _plain(name),
+             "lead": _plain(lead) if lead is not None else None}
+            for team_id, name, lead in rows]
+
+
 def summary(wolts_dir, wolt: str, *, lookup: bool) -> str:
     """The "Your teams" block for the wolt's open mailbox; "" when it is on no team. lookup:
     name `woltspace inbox teams` (only where the inbox serves it). Reads only: a missing
