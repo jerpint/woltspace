@@ -53,6 +53,9 @@ jobs:
           test/test_lodge_skills.py
           test/test_push_view.py
           test/test_lodge_db.py
+          test/test_team_roster.py
+          test/test_team_discovery.py
+          test/test_team_discovery_wake.py
           test/test_inbox.py
           test/test_inbox_api.py
           test/test_conversation_log.py

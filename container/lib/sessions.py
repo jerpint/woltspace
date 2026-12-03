@@ -1601,6 +1601,44 @@ def _boot_board(data: dict, room: int) -> str:
         return ""
 
 
+def _boot_teams(data: dict, room: int, root=None) -> str:
+    """The wolt's current "Your teams" block (team_roster.summary) for a prompt or hint; ""
+    when team discovery is off, the wolt is on no team, or it does not fit in `room` bytes.
+    The wolt is the registry record's, as for the boot memory. Never raises: a roster that
+    cannot be read is left out, and the launch goes on."""
+    root, wolt = Path(root or WOLTS_DIR), data.get("wolt_id") or data.get("wolt") or ""
+    try:
+        import inbox
+        import team_roster
+        if not wolt or room <= 0 or not team_roster.discovery_enabled(root):
+            return ""
+        wolt = SessionTarget.from_record(data, wolts_dir=root, fallback_wolt=wolt).wolt_id
+        text = team_roster.summary(root, wolt, lookup=inbox.enabled(root))
+        return text if len(text.encode()) <= room else ""
+    except (ImportError, OSError, sqlite3.Error, ValueError, TypeError) as exc:  # lodge.db or a record
+        print(f"[sessions] no team summary for {data.get('name') or wolt}: {type(exc).__name__}",
+              file=sys.stderr)
+        return ""
+
+
+def _slash_first(text: str) -> bool:
+    """A text that opens with a slash invocation (a skill or command): a block put in front of
+    it would make it plain text, and one after it would become its arguments."""
+    return text.lstrip().startswith("/")
+
+
+def _teams_due(attempt: str) -> dict:
+    """Registry fields for a relaunch that hands the agent nothing: with team discovery on, the
+    first inbox hint to reach this attempt carries the block (inbox_wake.hint_text). Published
+    in the same write as the attempt (publish_runtime), so no hint can see one without the other."""
+    try:
+        import team_roster
+        return {"teams_due": attempt} if attempt and team_roster.discovery_enabled(WOLTS_DIR) else {}
+    except ImportError as exc:  # discovery_enabled itself never raises
+        print(f"[sessions] no team summary due: {type(exc).__name__}", file=sys.stderr)
+        return {}
+
+
 # A platform-skill invocation, in either delivered spelling: a sigil at the
 # start of a word, then the woltspace namespace (`woltspace:`) or the
 # copy-sync prefix (`woltspace-`), then a name. Anchored on the sigil so a
@@ -1641,8 +1679,10 @@ def _assemble_spawn_prompt(data: dict, prompt: str, harness: str) -> str:
 
     Over BOOT_PROMPT_MAX_BYTES the boot memory is cut, never the rest. Nothing
     here raises for size: a raise in `prepare` would end run-session.sh before
-    it records the session as failed.
+    it records the session as failed. A paste harness's Teams block is left to the
+    delivery (deliver_boot_prompt), which reads the roster when it pastes.
     """
+    teams_here = not get_harness(harness).get("prompt_via_paste")
     context = _adapter_context(data)
     wolt = data.get("wolt") or "wolt"
     delivery = wolt_skills_delivery(WOLTS_DIR / wolt)
@@ -1658,14 +1698,18 @@ def _assemble_spawn_prompt(data: dict, prompt: str, harness: str) -> str:
         rest = f"{prompt}{context} {start_chat} {adapter} {wolt}"
     boot_context = _wolt_boot_context(data)
     if not boot_context:
-        return rest
+        teams_here = teams_here and not _slash_first(rest)
+        teams = _boot_teams(data, BOOT_PROMPT_MAX_BYTES - len(rest.encode()) - 2) if teams_here else ""
+        return f"{teams}\n\n{rest}" if teams else rest
     over = len(f"{boot_context}\n\n{rest}".encode()) - BOOT_PROMPT_MAX_BYTES
     if over > 0:
         boot_context = _wolt_boot_context(data, over=over)
-    else:  # the board gives way first: it is there only when the memory is whole and it fits
-        board = _boot_board(data, -over - 2)
-        if board:  # after the memory, before the request
-            rest = f"{board}\n\n{rest}"
+    else:  # teams, then the board, give way first: each only when the memory is whole and it fits
+        teams = _boot_teams(data, -over - 2) if teams_here else ""
+        board = _boot_board(data, -over - 2 - (len(teams.encode()) + 2 if teams else 0))
+        for block in (board, teams):  # after the memory, before the request
+            if block:
+                rest = f"{block}\n\n{rest}"
     return f"{boot_context}\n\n{rest}"
 
 
@@ -1948,9 +1992,9 @@ def prepare_session_command(name: str, mode: str, prompt: str = "") -> str:
         if get_harness(harness).get("preset_session_id"):
             session_id = str(uuid.uuid4())
             updates["harness_session_id"] = session_id
-        full_prompt = _assemble_spawn_prompt(data, prompt, harness)
         # Harnesses that can't take the boot prompt on the CLI (opencode) get
         # it stamped here and pasted in by deliver_boot_prompt after launch.
+        full_prompt = _assemble_spawn_prompt(data, prompt, harness)
         if get_harness(harness).get("prompt_via_paste"):
             updates["pending_boot_prompt"] = full_prompt
             full_prompt = ""
@@ -1981,8 +2025,12 @@ def prepare_session_command(name: str, mode: str, prompt: str = "") -> str:
                 f"record (the {harness} conversation id was never stamped, so "
                 f"there is no transcript to resume) — {guidance}"
             )
-        # Same CLI-prompt constraint as spawn — stamp for paste delivery.
-        if get_harness(harness).get("prompt_via_paste"):
+        paste_in = get_harness(harness).get("prompt_via_paste")
+        if prompt and not paste_in and not _slash_first(prompt):  # a message says where the wolt stands now
+            teams = _boot_teams(data, BOOT_PROMPT_MAX_BYTES - len(prompt.encode()) - 2)
+            prompt = f"{teams}\n\n{prompt}" if teams else prompt
+        # Same CLI-prompt constraint as spawn — stamp for paste delivery, which adds Teams.
+        if paste_in:
             if prompt:
                 # A boot prompt may already be pending (the agent died before
                 # deliver_boot_prompt could fire, e.g. an OOM-kill at boot).
@@ -2133,7 +2181,11 @@ def deliver_boot_prompt(name: str, timeout: int = 90) -> bool:
     wolt = data.get("wolt", "")
     registry.update(name, wolt=wolt, pending_boot_prompt="")
     try:
-        text = prompt if entry.get("preserve_boot_prompt_newlines") else prompt.replace("\n", " ")
+        # One current Teams block, read now and sized against what is pasted; the stamp stays as written.
+        room = BOOT_PROMPT_MAX_BYTES - len(prompt.encode()) - 2
+        teams = "" if _slash_first(prompt) else _boot_teams(claim, room)
+        text = f"{teams}\n\n{prompt}" if teams else prompt
+        text = text if entry.get("preserve_boot_prompt_newlines") else text.replace("\n", " ")
         _tmux_paste(name, _guard_paste_text(harness, text),
                     settle=entry.get("paste_settle", 0.0))
     except Exception:
@@ -2444,6 +2496,10 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False) -
     # Resume with the harness the session was born on — old sessions have no
     # harness field, which resolves to claude.
     harness = resolve_harness(data.get("harness"))
+    # A relaunch that hands the agent nothing (no prompt, and no pending boot prompt to paste):
+    # its first inbox hint says where the wolt stands now (_teams_due).
+    passive = not prompt and not (get_harness(harness).get("prompt_via_paste")
+                                  and (data.get("pending_boot_prompt") or "").strip())
     tunnel_url = get_tunnel_url()
     session_url = f"{tunnel_url}/tui?session={name}" if tunnel_url else ""
 
@@ -2560,7 +2616,8 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False) -
                         _tmux_paste(target, resume_cmd)
                 except subprocess.CalledProcessError as exc:
                     raise ResumeFailed(f"session '{name}': the resume command could not be pasted ({exc})") from exc
-                publish_runtime(registry, name, wolt, attempt, target.to_record(), status="running")
+                publish_runtime(registry, name, wolt, attempt, target.to_record(), status="running",
+                                **(_teams_due(attempt) if passive else {}))
             _schedule_pickup(wolt)
             detail = "agent exited, restarted with --resume in existing pane"
         else:
@@ -2573,7 +2630,8 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False) -
                         target = _tmux_spawn_in_session(target, work_dir or "/workspace", resume_cmd)
                 except subprocess.CalledProcessError as exc:
                     raise ResumeFailed(f"session '{name}': no window could be opened for the resume ({exc})") from exc
-                publish_runtime(registry, name, wolt, attempt, target.to_record(), status="running")
+                publish_runtime(registry, name, wolt, attempt, target.to_record(), status="running",
+                                **(_teams_due(attempt) if passive else {}))
             _schedule_pickup(wolt)
             # The pane on disk just moved. Keep the in-memory record in step so
             # nothing below this line addresses the pane we already replaced.
@@ -2612,7 +2670,8 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False) -
     with _relaunch(registry, name, wolt, harness, only_resting) as attempt:
         with _launch_step(registry, name, wolt, attempt, name, settle=True):  # a fresh new-session
             handle = _tmux_spawn(name, work_dir or "/workspace", resume_cmd)
-        publish_runtime(registry, name, wolt, attempt, handle.to_record(), status="running")
+        publish_runtime(registry, name, wolt, attempt, handle.to_record(), status="running",
+                                **(_teams_due(attempt) if passive else {}))
     _schedule_pickup(wolt)
     if not _await_agent(handle, harness):
         # run-session.sh may have exited before an agent appeared: a prepare
