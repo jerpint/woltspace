@@ -33,7 +33,7 @@ _lock = threading.Lock()  # one launch at a time; shutdown waits for it
 _pid: int | None = None
 _watcher: threading.Thread | None = None
 _clock = time.monotonic
-_retry_at: float | None = None  # wall time of the watcher's next try, in memory only
+_retry_at: float | None = None  # monotonic time of the watcher's next try, in memory only
 _stood_down = False  # the watcher quit because another instance took over
 
 # Lazy import helper — container/lib is on sys.path at runtime
@@ -230,8 +230,9 @@ def tunnel_watch() -> dict:
         return {"state": "stood down", "reason": "another instance owns it"}
     if _stop.is_set():
         return {"state": "stood down", "reason": "the lodge is stopping"}
-    if _retry_at is not None:
-        return {"state": "restarting", "retry_in": max(0, round(_retry_at - time.time()))}
+    retry_at = _retry_at
+    if retry_at is not None:
+        return {"state": "restarting", "retry_in": max(0, round(retry_at - _clock()))}
     return {"state": "up" if _pid else ""}
 
 
@@ -242,7 +243,7 @@ def _supervise(up: bool) -> None:
     up_since = _clock() if up else None
     _stood_down = False
     while True:
-        _retry_at = None if up_since is not None else time.time() + delay
+        _retry_at = None if up_since is not None else _clock() + delay
         if _stop.wait(_POLL_S if up_since is not None else delay):
             return
         if up_since is not None:

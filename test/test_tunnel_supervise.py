@@ -349,6 +349,24 @@ def test_the_watcher_says_restarting_then_up_without_touching_the_record(lodge, 
     assert st.tunnel_watch() == {"state": "stood down", "reason": "the lodge is stopping"}
 
 
+def test_retry_countdown_ignores_wall_clock_jumps(lodge, monkeypatch):
+    elapsed, wall = 100, 10_000
+    monkeypatch.setattr(st, "_clock", lambda: elapsed)
+    monkeypatch.setattr(st.time, "time", lambda: wall)
+
+    class Watched(ScriptedStop):
+        def wait(self, seconds):
+            nonlocal elapsed, wall
+            assert st.tunnel_watch() == {"state": "restarting", "retry_in": seconds}
+            elapsed += 1
+            for wall in (7_000, 13_000):
+                assert st.tunnel_watch() == {"state": "restarting", "retry_in": seconds - 1}
+            return super().wait(seconds)
+
+    monkeypatch.setattr(st, "_stop", Watched(waits=0))
+    st._supervise(up=False)
+
+
 def test_the_tunnel_log_is_private_and_outside_the_data_root(lodge, monkeypatch):
     monkeypatch.setenv("CLOUDFLARE_TUNNEL_TOKEN", "t")
     monkeypatch.setenv("CLOUDFLARE_TUNNEL_URL", "https://lodge.example.test")
