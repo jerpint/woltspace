@@ -56,7 +56,7 @@ function updateForm(id, name, state) {
     ? 'Couldn’t read pending submissions. Check tab storage before sending.'
     : expired
     ? 'Queue status unknown. The retry window has ended. Check with the team before starting another message.'
-    : state.notice || (pending && !state.busy ? 'Queue status unknown. Retry will queue this message if the first attempt did not.' : '');
+    : state.notice || (pending && !state.busy ? 'Queue status unknown. Retry in this tab will queue this message if the first attempt did not.' : '');
 }
 
 const reasons = {
@@ -136,7 +136,7 @@ async function submit(id, name, state) {
       throw new Error('Unconfirmed submission');
     }
   } catch {
-    state.notice = 'Queue status unknown. Retry will queue this message if the first attempt did not.';
+    state.notice = 'Queue status unknown. Retry in this tab will queue this message if the first attempt did not.';
   } finally {
     clearTimeout(timer);
     state.busy = false;
