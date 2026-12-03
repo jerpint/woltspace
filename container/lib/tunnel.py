@@ -14,6 +14,11 @@ import time
 from pathlib import Path
 
 
+def _private(path, flags):
+    """Open a cloudflared log owner-only: it can print TUNNEL_* env, the token too."""
+    return os.open(path, flags, 0o600)
+
+
 def start_cloudflared(
     port: int, host_header: str | None = "localhost", log_path: str | None = None
 ) -> dict:
@@ -37,7 +42,7 @@ def start_cloudflared(
     if host_header:
         cmd += ["--http-host-header", host_header]
 
-    with open(log_file, "w") as lf:
+    with open(log_file, "w", opener=_private) as lf:
         proc = subprocess.Popen(
             cmd,
             stdout=lf,
@@ -179,7 +184,7 @@ def start_named_tunnel(
     if host_header:
         cmd += ["--http-host-header", host_header]
 
-    with open(log_file, "w") as lf:
+    with open(log_file, "w", opener=_private) as lf:
         proc = subprocess.Popen(
             cmd,
             env={**os.environ, "TUNNEL_TOKEN": token},

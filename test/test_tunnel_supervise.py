@@ -9,6 +9,7 @@ import os
 import signal
 import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -47,12 +48,13 @@ class ScriptedStop:
 
 
 @pytest.fixture
-def lodge(tmp_path, monkeypatch):
+def lodge(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.setattr(st, "SPACE_PLATFORM_DIR", tmp_path)
     monkeypatch.setattr(st, "TUNNEL_STATE_FILE", tmp_path / "tunnel.json")
-    monkeypatch.setattr(st, "TUNNEL_LOG_FILE", tmp_path / "tunnel.log")
     for name in ("_tunnel_url", "_tunnel_domain", "_tunnel_hostname", "_pid", "_watcher"):
         monkeypatch.setattr(st, name, getattr(st, name))
+    monkeypatch.setattr(st, "_log_dir", None)
+    monkeypatch.setattr(st.tempfile, "tempdir", str(tmp_path_factory.mktemp("tmp")))  # beside the data root
     monkeypatch.setattr(st, "_stop", threading.Event())
     monkeypatch.setenv("WOLTSPACE_PUBLIC_TUNNEL", "true")
     monkeypatch.delenv("CLOUDFLARE_TUNNEL_TOKEN", raising=False)
@@ -204,9 +206,9 @@ def test_retries_reuse_one_log_and_reap_a_timed_out_child(lodge, monkeypatch, tm
 
     assert [st._launch() for _ in range(3)] == [False] * 3
 
-    assert {c.log for c in children} == {str(st.TUNNEL_LOG_FILE)}
+    assert {c.log for c in children} == {st._log_path()}
     assert all(c.events == ["terminate", "wait"] for c in children)
-    assert list(temp.iterdir()) == []
+    assert list(temp.iterdir()) == [Path(st._log_path()).parent]  # no other temp log
 
 
 def test_retry_stops_when_another_instance_owns_the_tunnel(lodge, monkeypatch):
@@ -287,3 +289,27 @@ def test_a_child_that_will_not_stop_at_shutdown_stays_recorded(lodge, monkeypatc
     st.stop_tunnel()
     assert os.waitpid(child.pid, os.WNOHANG) == (0, 0)  # still running
     assert _state()["pid"] == child.pid  # the next boot finds and stops it
+
+
+def test_the_tunnel_log_is_private_and_outside_the_data_root(lodge, monkeypatch):
+    monkeypatch.setenv("CLOUDFLARE_TUNNEL_TOKEN", "t")
+    monkeypatch.setenv("CLOUDFLARE_TUNNEL_URL", "https://lodge.example.test")
+    monkeypatch.setattr(lib.time, "sleep", lambda s: None)
+    logs = []
+
+    class Child:  # cloudflared exits at once; the log is already open
+        pid, returncode = 4242, 1
+
+        def __init__(self, cmd, stdout, **kw):
+            logs.append(stdout.name)
+
+        def poll(self):
+            return 1
+
+    monkeypatch.setattr(lib.subprocess, "Popen", Child)
+    assert st._launch() is False
+    log = Path(logs[0])
+    assert log.stat().st_mode & 0o777 == 0o600
+    assert log.parent.stat().st_mode & 0o777 == 0o700
+    for root in (st.SPACE_PLATFORM_DIR, st.WOLTS_DIR):
+        assert not log.resolve().is_relative_to(Path(root).resolve())

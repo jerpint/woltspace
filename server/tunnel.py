@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import signal
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -14,9 +15,9 @@ from .config import SPACE_PLATFORM_DIR, WOLTS_DIR, WOLTSPACE_DIR
 log = logging.getLogger("woltspace.tunnel")
 
 TUNNEL_STATE_FILE = SPACE_PLATFORM_DIR / "tunnel.json"
-TUNNEL_LOG_FILE = SPACE_PLATFORM_DIR / "tunnel.log"  # one log, reused by every restart
 
 _tunnel_url: str = ""
+_log_dir: str | None = None  # private (0700), outside the data root, one per server
 _tunnel_domain: str = ""   # e.g. "woltspace.com" — parent domain for app subdomains
 _tunnel_hostname: str = ""  # e.g. "jerpint.woltspace.com" — the lodge itself
 
@@ -150,7 +151,7 @@ def _launch() -> bool:
         return False
     tunnel_token = os.environ.get("CLOUDFLARE_TUNNEL_TOKEN")
     tunnel_url = os.environ.get("CLOUDFLARE_TUNNEL_URL")
-    logf = str(TUNNEL_LOG_FILE)
+    logf = _log_path()
     _tunnel_url, _pid = "", None
     try:
         if tunnel_token and tunnel_url:
@@ -173,6 +174,14 @@ def _launch() -> bool:
         return False
     log.info(f"{kind} tunnel ready: {url}")
     return True
+
+
+def _log_path() -> str:
+    """One log for every restart, kept out of the data root and its backups."""
+    global _log_dir
+    if _log_dir is None:
+        _log_dir = tempfile.mkdtemp(prefix="woltspace-tunnel-")
+    return os.path.join(_log_dir, "tunnel.log")
 
 
 def _let_go(pid: int) -> bool:
