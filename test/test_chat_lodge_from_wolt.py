@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from inbox_support import rows, wolt
+from inbox_support import rows, session, wolt
 
 ROOT = Path(__file__).resolve().parents[1]
 for part in ("container", "container/lib"):
@@ -43,6 +43,8 @@ def lodge(request, tmp_path, monkeypatch):
     wolt(tmp_path, "pal")
     wolt(tmp_path, "nunu")
     (tmp_path / "woltspace.json").write_text(json.dumps({"inbox": {"enabled": request.param}}))
+    if request.param:
+        session(tmp_path, LIVE)  # the chat's conversation: mail names a session the lodge knows
     side = chat_lodge.ChatLodge(connector_registry.spec("telegram"), [OWNER])
     calls = {"pasted": [], "spawned": [], "woken": [], "dog": []}
     for name, value in [

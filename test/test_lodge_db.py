@@ -414,11 +414,56 @@ def test_after_migration_6_an_older_build_refuses_the_file(tmp_path, monkeypatch
     lodge_db.connect(tmp_path).close()
     monkeypatch.setattr(lodge_db, "_MIGRATIONS", _V5)
     monkeypatch.setattr(lodge_db, "_BREAKING", set())
-    with pytest.raises(lodge_db.SchemaTooNew, match="needs schema >= 6"):
+    with pytest.raises(lodge_db.SchemaTooNew, match="needs schema >= 10"):
         lodge_db.connect(tmp_path)
 
 
-def test_a_fresh_lodge_starts_at_the_migration_6_floor(tmp_path):
+def test_a_fresh_lodge_starts_at_the_newest_breaking_floor(tmp_path):
     with closing(lodge_db.connect(tmp_path)) as conn:
-        assert 6 in lodge_db.applied_migrations(conn)
-        assert conn.execute("SELECT value FROM meta WHERE key='min_schema'").fetchone()[0] == "6"
+        assert {6, 10} <= set(lodge_db.applied_migrations(conn))
+        assert conn.execute("SELECT value FROM meta WHERE key='min_schema'").fetchone()[0] == "10"
+
+
+def test_a_build_without_session_mail_refuses_a_file_that_has_it(tmp_path, monkeypatch):
+    """Migration 10 puts a destination on each message. A build that stops at 7 would fetch
+    another session's addressed mail, so the file refuses it before it reads a row."""
+    with closing(lodge_db.connect(tmp_path)) as conn:
+        assert "session" in {row[1] for row in conn.execute("PRAGMA table_info(inbox_messages)")}
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", [m for m in lodge_db._MIGRATIONS if m[0] <= 7])
+    monkeypatch.setattr(lodge_db, "_BREAKING", {6})
+    with pytest.raises(lodge_db.SchemaTooNew, match="needs schema >= 10"):
+        lodge_db.connect(tmp_path)
+    with pytest.raises(lodge_db.SchemaTooNew):
+        lodge_db.connect(tmp_path, readonly=True)
+
+
+@pytest.mark.parametrize("before", ["released", "with later ones"])
+def test_session_mail_upgrades_a_lodge_from_the_schema_just_before_it(tmp_path, monkeypatch, before):
+    """From the released schema (7), and from a lodge that already took the migrations numbered
+    between (8, 9: other changes). The mail it holds stays, as the wolt's; everything applied
+    before is still recorded; and the build it came from then refuses the file."""
+    newest = list(lodge_db._MIGRATIONS)
+    between = [(8, ("CREATE TABLE IF NOT EXISTS between_8 (id INTEGER PRIMARY KEY)",)),
+               (9, ("CREATE TABLE IF NOT EXISTS between_9 (id INTEGER PRIMARY KEY)",))]
+    older = [m for m in newest if m[0] <= 7] + (between if before == "with later ones" else [])
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", older)
+    monkeypatch.setattr(lodge_db, "_BREAKING", {6})
+    with lodge_db.write(tmp_path) as conn:
+        assert "session" not in {row[1] for row in conn.execute("PRAGMA table_info(inbox_messages)")}
+        conn.execute("INSERT INTO inbox_mailboxes(wolt, state, created_at) VALUES ('pal', 'open', 1)")
+        conn.execute("INSERT INTO inbox_messages(sender, sender_name, key, mailbox, priority, body, size, digest,"
+                     " state, created_at) VALUES ('provider:x', 'x', 'k1', 1, 0, x'68', 1, x'00', 'queued', 1)")
+        was = set(lodge_db.applied_migrations(conn))
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", newest + (between if before == "with later ones" else []))
+    monkeypatch.setattr(lodge_db, "_BREAKING", {6, 10})
+    with closing(lodge_db.connect(tmp_path)) as conn:
+        assert set(lodge_db.applied_migrations(conn)) == was | {10}
+        assert [tuple(row) for row in conn.execute("SELECT key, state, session FROM inbox_messages")] == [
+            ("k1", "queued", None)]
+        assert conn.execute("SELECT value FROM meta WHERE key='min_schema'").fetchone()[0] == "10"
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert ({"between_8", "between_9"} <= tables) == (before == "with later ones")
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", older)  # the build it was upgraded from
+    monkeypatch.setattr(lodge_db, "_BREAKING", {6})
+    with pytest.raises(lodge_db.SchemaTooNew, match="needs schema >= 10"):
+        lodge_db.connect(tmp_path)

@@ -254,8 +254,18 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
             bytes INTEGER NOT NULL
         )""",
     )),
+    (10, (
+        # (8 and 9 are taken by changes still open; each id is recorded on its own, so they
+        # may land before or after this one.)
+        # The session a message is for: a destination, not a hint. NULL is mail for the wolt,
+        # which any of its sessions may take. Breaking: a build that does not know the column
+        # would hand addressed mail to whichever session fetched first (inbox.Store.fetch).
+        "ALTER TABLE inbox_messages ADD COLUMN session TEXT",
+        "CREATE INDEX IF NOT EXISTS inbox_queued_session"
+        " ON inbox_messages(mailbox, session, priority, seq) WHERE state = 'queued'",
+    )),
 ]
-_BREAKING: set[int] = {6}
+_BREAKING: set[int] = {6, 10}
 
 
 class SchemaTooNew(sqlite3.DatabaseError):

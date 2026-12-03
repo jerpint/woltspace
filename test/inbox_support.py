@@ -25,10 +25,10 @@ def wolt(root, name):
     (Path(root) / name / "wolt" / "wolt.json").write_text("{}")
 
 
-def session(root, name, wolt="pal", status="running"):
-    """A session row as the registry writes it."""
+def session(root, name, wolt="pal", status="running", **record):
+    """A session row as the registry writes it. record: more of its fields (a resume id, a mark)."""
     with lodge_db.write(root) as conn:
-        sessions.put_session(conn, dict(name=name, wolt=wolt, status=status, created_at=1))
+        sessions.put_session(conn, dict(name=name, wolt=wolt, status=status, created_at=1, **record))
 
 
 def reader(store, name, wolt_name="pal"):
