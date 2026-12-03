@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock
 
 import inbox
@@ -450,3 +451,10 @@ def test_encrypted_room_restore_keeps_lineage_receipts_and_inbox_custody(
     delivery = restored_store.fetch(reader(restored_store, "s-new", "finch"))
     assert delivery is not None
     assert (delivery.seq, delivery.claim, delivery.body) == (pending.seq, pending.claim + 1, pending.body)
+
+
+def test_composer_retry_offer_stays_inside_the_inbox_receipt_window():
+    # The tab offers a retry for replayDays - 1 days; the receipts a retry replays are kept RETAIN_SECONDS.
+    source = (Path(__file__).resolve().parents[1] / "public/static/teams-composer.js").read_text()
+    assert f"export const replayDays = {inbox.RETAIN_SECONDS // 86400};" in source
+    assert inbox.RETAIN_SECONDS % 86400 == 0
