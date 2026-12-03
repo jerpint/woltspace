@@ -37,7 +37,7 @@ def owner(monkeypatch):
     """The shared verifier's seam: allowed(headers, tunnel_mode) -> bool."""
     verifier = types.SimpleNamespace(answer=True, calls=[])
 
-    def allowed(headers, mode):
+    def allowed(headers, mode, **kwargs):
         verifier.calls.append((headers.get("cf-access-jwt-assertion"), mode))
         return verifier.answer
     monkeypatch.setattr(teams_owner, "allowed", allowed)
@@ -53,7 +53,7 @@ def test_unverified_callers_get_no_store_403_and_change_nothing(lodge_root, monk
     team = team_roster.Store(root).create("Survey", lead="lark", members=["finch"])
     before = rows(root, TABLES)
     body = {"team_id": team, "name": "Taken", "lead": ids["tern"], "members": [ids["tern"]]}
-    monkeypatch.setattr(teams_owner, "allowed", lambda headers, mode: False)
+    monkeypatch.setattr(teams_owner, "allowed", lambda headers, mode, **kwargs: False)
     for response in (client().get(ROUTE), client().get(ROUTE, params={"team_id": team}),
                      client().post(ROUTE, json=body), client().post(ROUTE, json={"name": 1})):
         assert (response.status_code, response.json()) == (403, {"error": "forbidden"})

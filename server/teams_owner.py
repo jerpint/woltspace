@@ -7,6 +7,12 @@ from functools import lru_cache
 import jwt
 
 TEAM_SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+DNS_OWNER_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}")
+
+
+def configured_host() -> str:
+    host = os.getenv("WOLTSPACE_TEAMS_OWNER_HOST", "").strip().lower()
+    return host if DNS_OWNER_HOST.fullmatch(host) and not host.endswith(".localhost") else ""
 
 
 @lru_cache(maxsize=4)
@@ -14,8 +20,13 @@ def _access_keys(issuer):
     return jwt.PyJWKClient(issuer + "/cdn-cgi/access/certs", timeout=3)
 
 
-def allowed(headers, tunnel_mode) -> bool:
-    if tunnel_mode != "named":
+def allowed(headers, tunnel_mode, *, owner_host: str, write: bool = False) -> bool:
+    if not owner_host or tunnel_mode != "named" or headers.get("host", "").lower() != owner_host:
+        return False
+    origin = headers.get("origin")
+    if (write or origin is not None) and origin != f"https://{owner_host}":
+        return False
+    if headers.get("sec-fetch-site", "same-origin") != "same-origin":
         return False
     token = headers.get("Cf-Access-Jwt-Assertion", "")
     if not token or len(token) > 16384:

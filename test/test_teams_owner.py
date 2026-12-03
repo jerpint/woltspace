@@ -5,7 +5,9 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.datastructures import Headers
+from starlette.testclient import TestClient
 
+from server import app as lodge
 from server import teams_owner
 
 
@@ -20,6 +22,7 @@ def sign(monkeypatch, keys):
     now = int(time())
     claims = {"exp": now + 60, "iat": now, "iss": "https://test-lodge.cloudflareaccess.com",
               "aud": ["application"], "sub": "owner-id", "email": "owner@example.test"}
+    monkeypatch.setenv("WOLTSPACE_TEAMS_OWNER_HOST", "teams.owner.test")
     monkeypatch.setenv("WOLTSPACE_TEAMS_ACCESS_TEAM", "test-lodge")
     monkeypatch.setenv("WOLTSPACE_TEAMS_ACCESS_AUD", "application")
     monkeypatch.setenv("WOLTSPACE_TEAMS_ACCESS_OWNER_EMAIL", "Owner@example.test")
@@ -32,18 +35,18 @@ def sign(monkeypatch, keys):
 
     def headers(*, trusted_key=True, **overrides):
         token = jwt.encode(claims | overrides, trusted if trusted_key else other, algorithm="RS256")
-        return Headers({"Cf-Access-Jwt-Assertion": token})
+        return Headers({"Cf-Access-Jwt-Assertion": token, "Host": "teams.owner.test"})
 
     return headers
 
 
 def test_verified_owner_access(sign):
-    assert teams_owner.allowed(sign(), "named")
+    assert teams_owner.allowed(sign(), "named", owner_host="teams.owner.test")
 
 
 @pytest.mark.parametrize("mode", ["quick", "off", None])
 def test_requires_named_tunnel(sign, mode):
-    assert not teams_owner.allowed(sign(), mode)
+    assert not teams_owner.allowed(sign(), mode, owner_host="teams.owner.test")
 
 
 @pytest.mark.parametrize("changed", [
@@ -55,10 +58,64 @@ def test_requires_named_tunnel(sign, mode):
     {"nbf": 9999999999},
 ])
 def test_rejects_invalid_owner_assertions(sign, changed):
-    assert not teams_owner.allowed(sign(**changed), "named")
+    assert not teams_owner.allowed(sign(**changed), "named", owner_host="teams.owner.test")
 
 
 def test_rejects_forwarded_identity_and_missing_configuration(monkeypatch, sign):
-    assert not teams_owner.allowed(Headers({"Cf-Access-Authenticated-User-Email": "owner@example.test"}), "named")
+    assert not teams_owner.allowed(Headers({"Cf-Access-Authenticated-User-Email": "owner@example.test",
+                                                 "Host": "teams.owner.test"}),
+                                   "named", owner_host="teams.owner.test")
     monkeypatch.delenv("WOLTSPACE_TEAMS_ACCESS_OWNER_EMAIL")
-    assert not teams_owner.allowed(sign(), "named")
+    assert not teams_owner.allowed(sign(), "named", owner_host="teams.owner.test")
+
+
+@pytest.fixture
+def surfaces(tmp_path, monkeypatch, sign):
+    (tmp_path / "woltspace.json").write_text('{"teams":{"discovery":true},"inbox":{"enabled":true}}')
+    monkeypatch.setattr(lodge, "WOLTS_DIR", tmp_path)
+    monkeypatch.setattr(lodge.tunnel_mgr, "get_tunnel_mode", lambda: "named")
+    monkeypatch.setattr(lodge.tunnel_mgr, "get_tunnel_domain", lambda: "owner.test")
+    monkeypatch.setattr(lodge.tunnel_mgr, "get_tunnel_hostname", lambda: "lodge.owner.test")
+    monkeypatch.setattr(lodge.tunnel_mgr, "get_tunnel_url", lambda: "https://lodge.owner.test")
+    return TestClient(lodge.app, base_url="https://teams.owner.test"), sign
+
+
+def test_owner_host_serves_only_teams(surfaces):
+    client, _ = surfaces
+    assert lodge._extract_app_subdomain("teams.owner.test") is None
+    assert lodge._extract_app_subdomain("example.owner.test") == "example"
+    assert client.get("/", follow_redirects=False).headers["location"] == "/teams"
+    assert client.get("/teams").status_code == 200
+    assert client.get("/static/teams.js").status_code == 200
+    for path in ("/wolt/alpha/site/", "/apps", "/app/example/", "/uploads/file.html",
+                 "/tools/example/", "/api/teams/unknown", "/connectors", "/livereload"):
+        assert client.get(path).status_code == 404, path
+    assert client.options("/api/teams/settings").status_code == 404
+    regular = client.get("https://lodge.owner.test/health")
+    assert regular.status_code == 200
+
+
+def test_every_owner_write_requires_host_origin_and_dedicated_audience(surfaces, monkeypatch):
+    client, sign = surfaces
+    headers = {"Cf-Access-Jwt-Assertion": sign()["Cf-Access-Jwt-Assertion"],
+               "Origin": "https://teams.owner.test", "Sec-Fetch-Site": "same-origin"}
+    writes = ("/api/teams/room", "/api/teams/settings")
+    for route in writes:
+        assert client.post(route, json={}, headers=headers).status_code == 422
+        assert client.post("https://lodge.owner.test" + route, json={}, headers={
+            **headers, "Origin": "https://lodge.owner.test"
+        }).status_code == 403
+        for bad in ({"Origin": "https://lodge.owner.test"}, {"Origin": "http://teams.owner.test"},
+                    {"Origin": ""}, {"Sec-Fetch-Site": "same-site"},
+                    {"Cf-Access-Jwt-Assertion": sign(aud=["main-app"])["Cf-Access-Jwt-Assertion"]},
+                    {"Cf-Access-Jwt-Assertion": sign(aud=["proxy-app"])["Cf-Access-Jwt-Assertion"]}):
+            response = client.post(route, json={}, headers=headers | bad)
+            assert response.status_code == 403
+            assert "access-control-allow-origin" not in response.headers
+        no_origin = {"Cf-Access-Jwt-Assertion": headers["Cf-Access-Jwt-Assertion"]}
+        assert client.post(route, json={}, headers=no_origin).status_code == 403
+    monkeypatch.setenv("WOLTSPACE_TEAMS_OWNER_HOST", "lodge.owner.test")
+    assert client.post("https://lodge.owner.test/api/teams/settings", json={}, headers={
+        **headers, "Origin": "https://lodge.owner.test"
+    }).status_code == 403
+    assert client.get("https://lodge.owner.test/health").status_code == 200
