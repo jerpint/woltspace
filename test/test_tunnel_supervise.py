@@ -5,6 +5,9 @@ and the watcher's waits go through a scripted stop event.
 """
 
 import json
+import os
+import signal
+import subprocess
 import threading
 
 import pytest
@@ -172,31 +175,6 @@ def test_stop_tunnel_stops_the_watcher_and_nothing_restarts(lodge, monkeypatch):
     assert len(calls) == started
 
 
-def test_unrecorded_child_is_stopped_and_shutdown_stops_the_held_child(lodge, monkeypatch):
-    _quick_starts(monkeypatch, [101, 102])
-    real_write = st._write_state
-    writes = []
-
-    def write(state):  # the first record fails to save
-        writes.append(state)
-        if len(writes) == 1:
-            raise OSError("disk full")
-        real_write(state)
-
-    monkeypatch.setattr(st, "_write_state", write)
-    monkeypatch.setattr(st, "_stop", ScriptedStop(waits=0))
-
-    st.start_tunnel()  # the write error stays inside supervision
-    _watcher().join(5)
-    assert lodge == [101]
-
-    st._stop.clear()
-    assert st._launch() is True and st._pid == 102
-    st.TUNNEL_STATE_FILE.unlink()  # the record is gone; the held child is not
-    st.stop_tunnel()
-    assert lodge == [101, 102]
-
-
 def test_retries_reuse_one_log_and_reap_a_timed_out_child(lodge, monkeypatch, tmp_path):
     temp = tmp_path / "temp"
     temp.mkdir()
@@ -244,10 +222,19 @@ def test_retry_stops_when_another_instance_owns_the_tunnel(lodge, monkeypatch):
     assert _state()["instance_id"] == "other"
 
 
-def test_a_refused_stop_keeps_the_pid_and_blocks_a_second_tunnel(lodge, monkeypatch):
-    calls = _quick_starts(monkeypatch, [101, 102])
-    real_write = st._write_state
-    writes = []
+def test_an_unrecorded_child_is_reaped_before_another_starts(lodge, monkeypatch, request):
+    children = []
+
+    def start(port, host_header, log_path):  # real children; the first ignores SIGTERM
+        trap = "" if children else "trap '' TERM; "
+        child = subprocess.Popen(["sh", "-c", trap + "echo up; exec sleep 60"], stdout=subprocess.PIPE)
+        assert child.stdout and child.stdout.readline() == b"up\n"  # the trap is set before any signal
+        children.append(child)
+        return {"pid": children[-1].pid, "url": "https://q.trycloudflare.com"}
+
+    request.addfinalizer(lambda: [c.kill() for c in children])
+    monkeypatch.setattr(lib, "start_cloudflared", start)
+    real_write, writes = st._write_state, []
 
     def write(state):  # the first record fails to save
         writes.append(state)
@@ -255,28 +242,30 @@ def test_a_refused_stop_keeps_the_pid_and_blocks_a_second_tunnel(lodge, monkeypa
             raise OSError("disk full")
         real_write(state)
 
-    stops, refusals = [], [False, False, False]
-
-    def stop(pid):  # the first three stops are refused
-        stops.append(pid)
-        return refusals.pop(0) if refusals else True
-
     monkeypatch.setattr(st, "_write_state", write)
-    monkeypatch.setattr(lib, "stop_cloudflared", stop)
-    monkeypatch.setattr(st.os, "waitpid", lambda pid, flags: (0, 0))  # still running
+    monkeypatch.setattr(st, "_REAP_S", 0.3)
+    real_kill, sent = os.kill, []
+
+    def refuse(pid, sig):
+        raise PermissionError("refused")
+
+    monkeypatch.setattr(st.os, "kill", refuse)
     monkeypatch.setattr(st, "_stop", ScriptedStop(waits=0))
 
-    st.start_tunnel()
+    st.start_tunnel()  # the kill fails: the pid is held, the error stays inside
     _watcher().join(5)
-    assert st._pid == 101 and stops == [101]
-
+    first = children[0].pid
+    assert st._pid == first
     st._stop.clear()
-    assert st._launch() is False  # stop refused again: no second tunnel
-    assert calls == [7777] and stops == [101, 101]
+    assert st._launch() is False and len(children) == 1  # no second tunnel
 
-    monkeypatch.setattr(st.os, "waitpid", lambda pid, flags: (pid, 0))  # now exited
-    assert st._launch() is True and st._pid == 102
-    assert stops == [101, 101, 101]
+    monkeypatch.setattr(st.os, "kill", lambda pid, sig: sent.append(sig) or real_kill(pid, sig))
+    assert st._launch() is True  # SIGTERM ignored -> SIGKILL, reaped, then a new start
+    assert sent == [signal.SIGTERM, signal.SIGKILL] and len(children) == 2
+    with pytest.raises(ChildProcessError):
+        os.waitpid(first, os.WNOHANG)
 
-    st.stop_tunnel()  # shutdown stops the tunnel it holds
-    assert stops == [101, 101, 101, 102]
+    st.TUNNEL_STATE_FILE.unlink()  # the record is gone; the held child is not
+    st.stop_tunnel()
+    with pytest.raises(ChildProcessError):
+        os.waitpid(children[1].pid, os.WNOHANG)

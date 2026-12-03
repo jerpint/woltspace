@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import os
+import signal
 import threading
 import time
 from pathlib import Path
@@ -25,6 +26,7 @@ _POLL_S = 10.0
 _BACKOFF_START_S = 5.0
 _BACKOFF_CAP_S = 300.0
 _STABLE_S = 300.0  # up this long -> back-off starts over
+_REAP_S = 5.0  # SIGTERM grace before SIGKILL
 _stop = threading.Event()
 _lock = threading.Lock()  # one launch at a time; shutdown waits for it
 _pid: int | None = None
@@ -174,14 +176,28 @@ def _launch() -> bool:
 
 
 def _let_go(pid: int) -> bool:
-    """Stop our child `pid`; True once it was signalled or has exited."""
-    from tunnel import stop_cloudflared
-    if stop_cloudflared(pid):
+    """Stop our child `pid`. True only once it has been reaped, so it is gone.
+
+    It is our own unreaped child, so its pid cannot be recycled and waitpid
+    answers without ps: SIGTERM, a short grace, then SIGKILL.
+    """
+    try:
+        if os.waitpid(pid, os.WNOHANG)[0]:
+            return True
+        os.kill(pid, signal.SIGTERM)
+        deadline = _clock() + _REAP_S
+        while _clock() < deadline:
+            time.sleep(0.1)
+            if os.waitpid(pid, os.WNOHANG)[0]:
+                return True
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
         return True
-    try:  # our own child, so waitpid answers without ps
-        return os.waitpid(pid, os.WNOHANG)[0] != 0
-    except ChildProcessError:  # already reaped
+    except ChildProcessError:  # not ours to wait on any more: already reaped
         return True
+    except OSError as e:  # the kill failed: keep holding the pid
+        log.warning(f"could not stop tunnel pid {pid}: {e}")
+        return False
 
 
 def _alive() -> bool:
@@ -244,8 +260,9 @@ def stop_tunnel():
         )
         return
 
-    for pid in {state.get("pid"), _pid}:  # disk, and the child we hold
-        if pid:
-            stop_cloudflared(pid)
+    if state.get("pid"):
+        stop_cloudflared(state["pid"])  # validated: the record may name an older run
+    if _pid:
+        _let_go(_pid)  # the child we hold, reaped
 
     TUNNEL_STATE_FILE.unlink(missing_ok=True)
