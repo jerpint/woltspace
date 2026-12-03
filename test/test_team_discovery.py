@@ -229,6 +229,23 @@ def test_lookup_is_scoped_to_a_live_reader_and_reads_the_roster_each_time(lodge,
     assert "New" in now and "Dam" not in now
 
 
+def test_deleted_lead_stays_inactive_when_a_new_wolt_uses_the_name(lodge, live_runtime):
+    store, roster = inbox.Store(lodge, limits()), team_roster.Store(lodge)
+    pal = reader(store, "s1")
+    team = roster.create("Workshop", lead="nunu", members=["pal"])
+    wolt_archive.archive_wolt("nunu", wolts_dir=lodge)
+    wolt_archive.delete_archived_wolt("nunu", wolts_dir=lodge)
+    wolt(lodge, "nunu")
+    rejoined = roster.add_member(team, "nunu")
+
+    assert store.teams(pal) == [
+        {"team_id": team, "name": "Workshop", "lead": None, "role": "member"},
+    ]
+    assert "lead: none active" in team_roster.summary(lodge, "pal", lookup=True)
+    roster.set_lead(team, rejoined)
+    assert store.teams(pal)[0]["lead"] == "nunu"
+
+
 def test_the_route_is_off_by_default_and_takes_no_identity(lodge):
     from fastapi import FastAPI
 
