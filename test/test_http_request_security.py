@@ -1,9 +1,13 @@
 """The localhost lodge is not a public cross-origin control API."""
 
 import sys
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -259,3 +263,57 @@ def test_app_websocket_router_rewrites_before_fastapi_route_selection(monkeypatc
     asyncio.run(middleware(scope, None, None))
 
     assert seen == ["/__woltspace_app_ws__/tui"]
+
+
+@pytest.mark.parametrize(("host", "path"), [
+    ("demo.localhost:7777", "/echo"),
+    ("localhost:7777", "/tools/demo/echo"),
+])
+def test_proxy_keeps_access_credentials_from_upstream(monkeypatch, host, path):
+    """Run both Lodge proxy entry points against a loopback HTTP receiver."""
+    import apps
+
+    received = Mock()
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            received(self.path, self.headers, self.rfile.read(length))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"upstream response")
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+    port = upstream.server_port
+    monkeypatch.setattr(apps, "running_apps", lambda: [{"name": "demo", "port": port}])
+    monkeypatch.setattr(server_app.tool_registry, "get", lambda name: {"name": name, "port": port})
+    monkeypatch.setattr(server_app.httpx, "AsyncClient", partial(httpx.AsyncClient, trust_env=False))
+    thread = Thread(target=upstream.serve_forever, daemon=True)
+    thread.start()
+    try:
+        response = _client().post(f"{path}?term=one%20two", content=b"ordinary body", headers=[
+            ("Host", host),
+            ("Origin", f"http://{host}"),
+            ("Cf-Access-Jwt-Assertion", "dummy-assertion"),
+            ("CF-Access-Authenticated-User-Email", "owner@example.invalid"),
+            ("Cookie", "app_theme=dark; CF_Authorization=dummy-cookie; CF_Authorization_hint=keep"),
+            ("Cookie", "CF_Authorization=duplicate; app_session=a=b"),
+            ("Cookie", "CF_Authorization=standalone"),
+            ("X-App-Marker", "keep"),
+        ])
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+        thread.join()
+
+    assert response.status_code == 200
+    assert response.content == b"upstream response"
+    assert received.call_count == 1
+    target, headers, body = received.call_args.args
+    assert target == "/echo?term=one%20two"
+    assert body == b"ordinary body"
+    assert headers.get("Cf-Access-Jwt-Assertion") is None
+    assert headers.get("Cf-Access-Authenticated-User-Email") is None
+    assert headers.get_all("Cookie") == ["app_theme=dark; CF_Authorization_hint=keep", "app_session=a=b"]
+    assert headers.get("X-App-Marker") == "keep"
+    assert headers.get("Origin") == f"http://{host}"
