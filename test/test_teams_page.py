@@ -10,9 +10,17 @@ from server import app as server_app
 def test_teams_page_is_a_session_guide(tmp_path, monkeypatch):
     monkeypatch.setattr(server_app, "WOLTS_DIR", tmp_path)
     client = TestClient(server_app.app, base_url="http://localhost:7777")
-    assert 'href="/teams"' in client.get("/connectors").text
 
     with patch("lodge_db.connect", side_effect=AssertionError("unexpected database read")):
+        config = tmp_path / "woltspace.json"
+        assert 'id="nav-teams"' not in client.get("/connectors").text
+        config.write_text('{"teams":{"discovery":false}}')
+        off_page = client.get("/teams")
+        assert off_page.status_code == 200
+        assert 'id="nav-teams"' not in off_page.text
+        assert "Find your teams in a session" in off_page.text
+        config.write_text('{"teams":{"discovery":true}}')
+        assert 'id="nav-teams"' in client.get("/connectors").text
         page = client.get("/teams?wolt=finch")
 
     assert page.status_code == 200
