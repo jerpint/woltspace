@@ -262,7 +262,9 @@ def stop_tunnel():
 
     if state.get("pid"):
         stop_cloudflared(state["pid"])  # validated: the record may name an older run
-    if _pid:
-        _let_go(_pid)  # the child we hold, reaped
+    if _pid and not _let_go(_pid):  # still running: the next boot's check stops it
+        with contextlib.suppress(OSError):
+            _write_state({**state, "pid": _pid})
+        return
 
     TUNNEL_STATE_FILE.unlink(missing_ok=True)

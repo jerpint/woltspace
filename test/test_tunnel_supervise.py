@@ -226,6 +226,9 @@ def test_an_unrecorded_child_is_reaped_before_another_starts(lodge, monkeypatch,
     children = []
 
     def start(port, host_header, log_path):  # real children; the first ignores SIGTERM
+        if children:  # the first child is reaped before a second one starts
+            with pytest.raises(ChildProcessError):
+                os.waitpid(children[0].pid, os.WNOHANG)
         trap = "" if children else "trap '' TERM; "
         child = subprocess.Popen(["sh", "-c", trap + "echo up; exec sleep 60"], stdout=subprocess.PIPE)
         assert child.stdout and child.stdout.readline() == b"up\n"  # the trap is set before any signal
@@ -262,10 +265,25 @@ def test_an_unrecorded_child_is_reaped_before_another_starts(lodge, monkeypatch,
     monkeypatch.setattr(st.os, "kill", lambda pid, sig: sent.append(sig) or real_kill(pid, sig))
     assert st._launch() is True  # SIGTERM ignored -> SIGKILL, reaped, then a new start
     assert sent == [signal.SIGTERM, signal.SIGKILL] and len(children) == 2
-    with pytest.raises(ChildProcessError):
-        os.waitpid(first, os.WNOHANG)
 
     st.TUNNEL_STATE_FILE.unlink()  # the record is gone; the held child is not
     st.stop_tunnel()
     with pytest.raises(ChildProcessError):
         os.waitpid(children[1].pid, os.WNOHANG)
+
+
+def test_a_child_that_will_not_stop_at_shutdown_stays_recorded(lodge, monkeypatch, request):
+    child, real_kill = subprocess.Popen(["sleep", "60"]), os.kill
+    request.addfinalizer(lambda: (real_kill(child.pid, signal.SIGKILL), child.wait()))
+    monkeypatch.setattr(lib, "start_cloudflared", lambda port, host_header, log_path: {
+        "pid": child.pid, "url": "https://q.trycloudflare.com"})
+    assert st._launch() is True
+    st.TUNNEL_STATE_FILE.unlink()  # no record left: shutdown must write one
+
+    def refuse(pid, sig):
+        raise PermissionError("refused")
+
+    monkeypatch.setattr(st.os, "kill", refuse)
+    st.stop_tunnel()
+    assert os.waitpid(child.pid, os.WNOHANG) == (0, 0)  # still running
+    assert _state()["pid"] == child.pid  # the next boot finds and stops it
