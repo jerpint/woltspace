@@ -14,12 +14,20 @@ import time
 from pathlib import Path
 
 
-def start_cloudflared(port: int, host_header: str | None = "localhost") -> dict:
+def _private(path, flags):
+    """Open a cloudflared log owner-only: it can print TUNNEL_* env, the token too."""
+    return os.open(path, flags, 0o600)
+
+
+def start_cloudflared(
+    port: int, host_header: str | None = "localhost", log_path: str | None = None
+) -> dict:
     """Start a cloudflared quick tunnel to a local port.
 
     Args:
         port: local port to tunnel to
         host_header: value for --http-host-header (None to skip)
+        log_path: reuse this log (truncated) instead of a new temp file
 
     Returns:
         {"url": str, "pid": int, "log_file": str}
@@ -28,11 +36,13 @@ def start_cloudflared(port: int, host_header: str | None = "localhost") -> dict:
         RuntimeError: if tunnel fails to start within 15s
     """
     log_file = tempfile.mktemp(suffix="-cloudflared.log")
+    if log_path:
+        log_file = log_path
     cmd = ["cloudflared", "tunnel", "--url", f"http://localhost:{port}"]
     if host_header:
         cmd += ["--http-host-header", host_header]
 
-    with open(log_file, "w") as lf:
+    with open(log_file, "w", opener=_private) as lf:
         proc = subprocess.Popen(
             cmd,
             stdout=lf,
@@ -57,10 +67,12 @@ def start_cloudflared(port: int, host_header: str | None = "localhost") -> dict:
             pass
 
     if not url:
+        proc.terminate()
         try:
-            proc.terminate()
-        except Exception:
-            pass
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
         raise RuntimeError("cloudflared tunnel failed to start — is cloudflared installed?")
 
     return {"url": url, "pid": proc.pid, "log_file": log_file}
@@ -147,12 +159,15 @@ def stop_cloudflared(pid: int, *, ps_bin: str | None = None, runner=subprocess.r
         return False
 
 
-def start_named_tunnel(token: str, host_header: str | None = None) -> dict:
+def start_named_tunnel(
+    token: str, host_header: str | None = None, log_path: str | None = None
+) -> dict:
     """Start a named cloudflared tunnel with a pre-configured token.
 
     Args:
         token: tunnel token from Cloudflare
         host_header: value for --http-host-header (None to skip)
+        log_path: reuse this log (truncated) instead of a new temp file
 
     Returns:
         {"pid": int, "log_file": str}
@@ -161,13 +176,15 @@ def start_named_tunnel(token: str, host_header: str | None = None) -> dict:
         RuntimeError: if tunnel fails to start
     """
     log_file = tempfile.mktemp(suffix="-cloudflared.log")
+    if log_path:
+        log_file = log_path
     # The token goes in TUNNEL_TOKEN, never argv: every user on the machine
     # can read any process's command line (ps), but not its environment.
     cmd = ["cloudflared", "tunnel", "run"]
     if host_header:
         cmd += ["--http-host-header", host_header]
 
-    with open(log_file, "w") as lf:
+    with open(log_file, "w", opener=_private) as lf:
         proc = subprocess.Popen(
             cmd,
             env={**os.environ, "TUNNEL_TOKEN": token},

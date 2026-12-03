@@ -96,7 +96,27 @@ def read_tunnel_url(layout: RuntimeLayout) -> str:
     return url
 
 
-def tunnel_report(layout: RuntimeLayout, *, wait: bool = True) -> dict:
+def _tunnel_supervisor(instance: dict) -> dict:
+    """What our running control plane's tunnel watcher says in /health.
+
+    Restarting (next try in N s) or stood down (and why). Only a healthy lodge's
+    own /health counts; a stopped lodge already says so in `state:`.
+    """
+    if instance.get("state") != "healthy":
+        return {}
+    watch = (instance.get("health") or {}).get("tunnel")
+    watch = watch if isinstance(watch, dict) else {}
+    retry_in, reason = watch.get("retry_in"), watch.get("reason")
+    if watch.get("state") == "restarting" and type(retry_in) is int and retry_in >= 0:
+        return {"supervisor": "restarting", "detail": f"next try in {retry_in}s"}
+    if watch.get("state") == "stood down" and isinstance(reason, str) and reason:
+        return {"supervisor": "stood down", "detail": reason[:80]}
+    return {}
+
+
+def tunnel_report(
+    layout: RuntimeLayout, *, wait: bool = True, instance: dict | None = None
+) -> dict:
     """What to tell the human about public access.
 
     Three fields, and the difference between two of them matters:
@@ -111,7 +131,8 @@ def tunnel_report(layout: RuntimeLayout, *, wait: bool = True) -> dict:
     A quick tunnel's URL is assigned by Cloudflare at run time, so with
     ``wait=True`` (a fresh `start`) the state file is briefly watched. With
     ``wait=False`` (a `status`, which is a question about right now) nothing
-    is ever waited on.
+    is ever waited on. With ``instance`` (`status`), a tunnel that is not up
+    also says whether the watcher is restarting it or has stood down.
     """
     settings = tunnel_settings(layout)
     if not settings["enabled"]:
@@ -123,7 +144,10 @@ def tunnel_report(layout: RuntimeLayout, *, wait: bool = True) -> dict:
             return {**settings, "live": live, "url": settings["url"] or live}
         if attempt + 1 < attempts:
             time.sleep(QUICK_TUNNEL_INTERVAL)
-    return {**settings, "live": ""}
+    # Only when nothing is live: a URL that came up during the reads above
+    # wins over watcher metadata taken before it did.
+    supervisor = _tunnel_supervisor(instance) if instance is not None else {}
+    return {**settings, **supervisor, "live": ""}
 
 
 def start(layout: RuntimeLayout, *, timeout: float = 15.0) -> tuple[int, dict]:

@@ -288,6 +288,9 @@ def status_tunnel_line(tunnel: dict) -> None:
     # `.env` whether or not cloudflared ever started, and printing it as though
     # the lodge were reachable there would be the one lie this line must not
     # tell — so it is named as configuration, in amber, on one line.
+    if tunnel.get("supervisor"):  # restarting / stood down, and why
+        headline(TREE, f"tunnel {tunnel['supervisor']}: {tunnel['detail']}")
+        return
     configured = tunnel.get("url")
     if configured:
         headline(TREE, f"tunnel configured, not up: {configured}")

@@ -179,7 +179,7 @@ def _status(args) -> int:
     # state file `start` reads — one resolution, one shape in `--json` — but
     # with `wait=False`: a question about right now must never sit for eight
     # seconds hoping cloudflared turns up.
-    result["tunnel"] = tunnel_report(layout, wait=False)
+    result["tunnel"] = tunnel_report(layout, wait=False, instance=result)
     if args.json:
         print(json.dumps(result, indent=2))
     else:
