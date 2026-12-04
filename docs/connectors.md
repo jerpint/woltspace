@@ -57,6 +57,10 @@ commands, pickers and routing.
   bring your own dependencies.
 - `capabilities`: what the app can do: `text`, `files`, `voice_in`,
   `voice_out`, `images`, `threads`, `edit`, `status`, `reply_to`, `reactions`.
+  An optional `sender_session` capability includes the sending session name on
+  outbound socket `send` frames when the lodge knows it. This can identify a
+  writer from another chat even when the message has no reply footer. Use
+  it for attribution after routing. It grants no access to that session.
   Files and voice notes are sent to you only if you list `files` / `voice_out`.
 - `command_input`: how the owner types commands: `native` (an app menu),
   `text` (typed `/wolt`), `buttons`.
