@@ -528,7 +528,23 @@ local function team_label(team)
   for _, member in ipairs(team.members) do
     table.insert(members, plain(member.wolt))
   end
-  return ('team  %s  (%d members: %s)'):format(plain(team.name), #members, table.concat(members, ', '))
+  local count = #members == 1 and '1 member' or (#members .. ' members')
+  return ('team  %s  (%s: %s)'):format(plain(team.name), count, table.concat(members, ', '))
+end
+
+local team_cache = setmetatable({}, { __mode = 'k' })
+local team_ttl = 15000 -- milliseconds
+
+local function refresh_teams(lodge, cached)
+  if cached.pending then return end
+  cached.pending = true
+  vim.schedule(function()
+    api(lodge, 'GET', '/api/teams/directory', nil, function(err, data)
+      cached.pending = false
+      cached.teams = not err and type(data) == 'table' and type(data.teams) == 'table' and data.teams or nil
+      cached.updated = vim.uv.now()
+    end, 3)
+  end)
 end
 
 local ask_team
@@ -544,36 +560,37 @@ function M.switch()
   local current = state.current
   local lodge = current and current.lodge or config.lodges[1]
   if not lodge then return M.pick() end
-  api(lodge, 'GET', '/api/teams/directory', nil, function(err, data)
-    if not err and type(data) == 'table' and type(data.teams) == 'table' then
-      for _, team in ipairs(data.teams) do
-        if type(team) == 'table' and type(team.team_id) == 'number' and type(team.members) == 'table' then table.insert(open, { team = team }) end
-      end
+  local cached = team_cache[lodge] or {}
+  team_cache[lodge] = cached
+  if cached.teams and vim.uv.now() - cached.updated < team_ttl then
+    for _, team in ipairs(cached.teams) do
+      if type(team) == 'table' and type(team.team_id) == 'number' and type(team.members) == 'table' then table.insert(open, { team = team }) end
     end
-    if #open == 0 then return M.pick() end
-    table.insert(open, { other = true })
-    local cur = current and key(current.lodge, current.session)
-    vim.ui.select(open, {
-      prompt = 'open wolts',
-      format_item = function(m)
-        if m.other then return '+ pick another wolt...' end
-        if m.team then return team_label(m.team) end
-        local label = (m.title ~= nil and m.title ~= '') and m.title or m.session
-        return ('%s  %s %s  %s%s'):format(m.lodge.name, m.emoji or ' ', m.wolt, label, m.key == cur and '  (current)' or '')
-      end,
-    }, function(m)
-      if not m then return end
-      if m.other then return M.pick() end
-      if m.team then return ask_team(lodge, m.team) end
-      make_current(m.key)
-      -- the chosen one, even if a BufEnter moved state.current while waking it
-      local chosen = state.current
-      wake(chosen, function()
-        state.current = chosen
-        show(true)
-      end)
+  end
+  refresh_teams(lodge, cached)
+  if #open == 0 then return M.pick() end
+  table.insert(open, { other = true })
+  local cur = current and key(current.lodge, current.session)
+  vim.ui.select(open, {
+    prompt = 'open wolts',
+    format_item = function(m)
+      if m.other then return '+ pick another wolt...' end
+      if m.team then return team_label(m.team) end
+      local label = (m.title ~= nil and m.title ~= '') and m.title or m.session
+      return ('%s  %s %s  %s%s'):format(m.lodge.name, m.emoji or ' ', m.wolt, label, m.key == cur and '  (current)' or '')
+    end,
+  }, function(m)
+    if not m then return end
+    if m.other then return M.pick() end
+    if m.team then return ask_team(lodge, m.team) end
+    make_current(m.key)
+    -- the chosen one, even if a BufEnter moved state.current while waking it
+    local chosen = state.current
+    wake(chosen, function()
+      state.current = chosen
+      show(true)
     end)
-  end, 3)
+  end)
 end
 
 -- Ask box -----------------------------------------------------------------------
