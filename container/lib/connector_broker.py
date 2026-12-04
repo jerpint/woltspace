@@ -339,7 +339,7 @@ class Broker:
 
     async def send(self, name: str, route: dict, method: str, text: str = "", *,
                    path: str | None = None, filename: str | None = None,
-                   content_type: str | None = None,
+                   content_type: str | None = None, sender_session: str | None = None,
                    timeout: float = DEFAULT_SEND_TIMEOUT) -> dict:
         """Ask the connector to send; its send-result, or SendFailed / ConnectorUnavailable.
 
@@ -348,12 +348,14 @@ class Broker:
         if self._loop is not None and asyncio.get_running_loop() is not self._loop:
             return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
                 self.send(name, route, method, text, path=path, filename=filename,
-                          content_type=content_type, timeout=timeout), self._loop))
+                          content_type=content_type, sender_session=sender_session, timeout=timeout), self._loop))
         slot = self._slots.get(name)
         if slot is None or slot.writer is None:
             raise ConnectorUnavailable(f"{name} is not connected to the lodge")
         send_id = f"s{next(self._ids)}"
         frame = {"type": "send", "id": send_id, "route": dict(route), "method": method, "text": text}
+        if sender_session:
+            frame["sender_session"] = sender_session
         if method != "message":
             frame.update(path=str(path), filename=filename, content_type=content_type)
         future = asyncio.get_running_loop().create_future()
