@@ -94,13 +94,16 @@ local function ask(expected)
 end
 ask('@~/project/sample.lua#L1-2')
 wait(function() return notices[#notices] == 'sent to alpha' end)
-target = 'rest'; pick(''); assert(commands[#commands][#commands[#commands]] == 'rest')
-target = 'fresh'; pick(''); assert(commands[#commands][#commands[#commands]] == 'fresh')
+target = 'rest'
+pick ''
+assert(commands[#commands][#commands[#commands]] == 'rest')
 -- open sessions, last used first, current marked, then the wolt picker
 local list = { line('fresh', true), line 'rest', line 'live', '+ pick another wolt...' }
 -- Stub the process boundary, leaving the real api() and its curl config in use.
 do
-  local original_system = vim.system
+  local original_system, now = vim.system, vim.uv.now
+  local elapsed = 0
+  vim.uv.now = function() return now() + elapsed end
   local text = 'send this team question'
   local team = { team_id = 7, name = 'alpha\n100%\27[31m', members = { { wolt = 'wolt-a' }, { wolt = 'wolt-b' } } }
   local directory = { teams = { team, { team_id = 8, name = 'beta', members = { { wolt = 'wolt-a' } } } } }
@@ -139,6 +142,10 @@ do
     end
     cb { code = 0, stdout = vim.json.encode(payload) .. '\n' .. code, stderr = 'private stderr' }
   end
+  target = 'fresh'
+  pick ''
+  assert(commands[#commands][#commands[#commands]] == 'fresh')
+  wait(function() return reply_directory ~= nil end) -- becoming current prefetched teams
   local original_buf, original_wins = vim.api.nvim_get_current_buf(), wolt_wins()
   local count = #notices
   assert(vim.deep_equal(switch_list(nil, true), list))
@@ -182,11 +189,21 @@ do
   switch_list(4)
   vim.fn.maparg('q', 'n', false, true).callback()
   assert(#posts == 5 and vim.api.nvim_get_current_buf() == original_buf)
-  directory_status = 404
+  assert(gets == 1) -- no refresh while the cache is fresh
+  elapsed = elapsed + 16000
+  assert(vim.deep_equal(switch_list(), shown))
   wait(function() return reply_directory ~= nil end)
+  assert(vim.deep_equal(switch_list(), shown) and gets == 2)
+  directory_status = 503
   resolve_directory()
-  assert(vim.deep_equal(switch_list(), list) and #notices == count + 5 and gets == 2)
-  vim.system = original_system
+  assert(vim.deep_equal(switch_list(), shown)) -- keep teams after a transient failure
+  elapsed = elapsed + 16000
+  switch_list()
+  wait(function() return reply_directory ~= nil end)
+  directory_status = 404
+  resolve_directory()
+  assert(vim.deep_equal(switch_list(), list) and #notices == count + 5 and gets == 3)
+  vim.system, vim.uv.now = original_system, now
 end
 -- switch to the first one opened: it is current and the one wolt split shows it
 switch_list(3)

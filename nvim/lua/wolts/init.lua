@@ -127,6 +127,30 @@ local function api(lodge, method, path, body, cb, timeout)
   end)
 end
 
+local team_cache = setmetatable({}, { __mode = 'k' })
+local team_ttl = 15000 -- milliseconds
+
+local function refresh_teams(lodge)
+  local cached = team_cache[lodge] or {}
+  team_cache[lodge] = cached
+  if not cached.pending and (not cached.updated or vim.uv.now() - cached.updated >= team_ttl) then
+    cached.pending = true
+    vim.schedule(function()
+      api(lodge, 'GET', '/api/teams/directory', nil, function(err, data, status)
+        cached.pending = false
+        cached.updated = vim.uv.now()
+        if type(data) ~= 'table' then return end
+        if not err and type(data.teams) == 'table' then
+          cached.teams = data.teams
+        elseif status == 404 and data.error == 'unsupported' then
+          cached.teams = nil
+        end
+      end, 3)
+    end)
+  end
+  return cached.teams or {}
+end
+
 local function alive(s)
   if type(s.agent_alive) == 'boolean' then return s.agent_alive end
   return s.alive == true
@@ -254,6 +278,7 @@ local function make_current(k)
   if not m then return end
   m.used = vim.uv.hrtime()
   state.current = { lodge = m.lodge, wolt = m.wolt, session = m.session }
+  refresh_teams(m.lodge)
 end
 
 ---Show the current wolt in the right split, creating its terminal if needed.
@@ -532,21 +557,6 @@ local function team_label(team)
   return ('team  %s  (%s: %s)'):format(plain(team.name), count, table.concat(members, ', '))
 end
 
-local team_cache = setmetatable({}, { __mode = 'k' })
-local team_ttl = 15000 -- milliseconds
-
-local function refresh_teams(lodge, cached)
-  if cached.pending then return end
-  cached.pending = true
-  vim.schedule(function()
-    api(lodge, 'GET', '/api/teams/directory', nil, function(err, data)
-      cached.pending = false
-      cached.teams = not err and type(data) == 'table' and type(data.teams) == 'table' and data.teams or nil
-      cached.updated = vim.uv.now()
-    end, 3)
-  end)
-end
-
 local ask_team
 
 ---Switch between open wolt sessions or message a team in the current lodge.
@@ -560,14 +570,9 @@ function M.switch()
   local current = state.current
   local lodge = current and current.lodge or config.lodges[1]
   if not lodge then return M.pick() end
-  local cached = team_cache[lodge] or {}
-  team_cache[lodge] = cached
-  if cached.teams and vim.uv.now() - cached.updated < team_ttl then
-    for _, team in ipairs(cached.teams) do
-      if type(team) == 'table' and type(team.team_id) == 'number' and type(team.members) == 'table' then table.insert(open, { team = team }) end
-    end
+  for _, team in ipairs(refresh_teams(lodge)) do
+    if type(team) == 'table' and type(team.team_id) == 'number' and type(team.members) == 'table' then table.insert(open, { team = team }) end
   end
-  refresh_teams(lodge, cached)
   if #open == 0 then return M.pick() end
   table.insert(open, { other = true })
   local cur = current and key(current.lodge, current.session)
