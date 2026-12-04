@@ -23,6 +23,28 @@ def test_path_is_under_space(tmp_path):
     assert lodge_db.path(tmp_path) == tmp_path / ".space" / "lodge.db"
 
 
+def test_session_registry_fallback_runs_without_the_woltspace_package(tmp_path):
+    fallback_bin = tmp_path / "bin"
+    fallback_bin.mkdir()
+    python = fallback_bin / "python3"
+    python.write_text('#!/bin/sh\nexec "$TEST_PYTHON" -S "$@"\n')
+    python.chmod(0o755)
+    script = Path(__file__).resolve().parents[1] / "container" / "bin" / "session-reg"
+    result = subprocess.run(
+        [str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False,
+        env={
+            "PATH": os.pathsep.join((str(fallback_bin), os.defpath)),
+            "HOME": str(tmp_path),
+            "WOLTSPACE_WOLTS_DIR": str(tmp_path),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "TEST_PYTHON": sys.executable,
+        },
+    )
+
+    assert result.returncode == 1
+    assert result.stderr.startswith("Usage: session-reg"), result.stderr
+
+
 def test_connect_creates_the_file_and_sets_the_pragmas(tmp_path):
     conn = lodge_db.connect(tmp_path)
     try:

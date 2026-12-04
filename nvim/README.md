@@ -50,10 +50,12 @@ These recipes require a revision containing `nvim/`; for an unmerged contributio
 | `<leader>Ww` | Show / hide the current wolt's split |
 | `<leader>Wa` | Ask the current wolt about this line. In visual mode: about the selection. A box opens; type, then `<C-s>` (or `<CR>` in normal mode) sends. `q` / `<Esc>` cancels. |
 | `<leader>Wz` · `<M-z>` | Zoom: the wolt alone, full screen; again to go back. `<M-z>` also works while you type in the wolt. |
-| `<leader>Wo` · `<M-w>` | Switch between the wolts open in this Neovim, last used first (the current one is marked). `+ pick another wolt...` opens the full picker. `<M-w>` also works while you type in the wolt. |
+| `<leader>Wo` · `<M-w>` | Switch between the wolts open in this Neovim, last used first (the current one is marked), followed by the lodge’s teams. `+ pick another wolt...` opens the full picker. `<M-w>` also works while you type in the wolt. |
 | `<leader>Ws` · `<M-g>` | Open a wolt's site in the browser: the same wolt list as `<leader>Wp`; the picked wolt's site opens with `vim.ui.open`. The current wolt does not change, and the cursor goes back where it was (a wolt terminal is in terminal mode again). `<M-g>` ("go to site") also works while you type in the wolt. |
 | `<M-h/j/k/l>` | Move to the window left / below / above / right, from any window, so you can go from your code into the wolt and back. In the wolt's terminal it leaves terminal mode first. A normal-mode map of your own for these keys is kept. |
 | `<M-=>` · `<M-+>` · `<M-->` | Make the wolt split wider / wider / narrower by `resize_step` columns (between 20 columns and the screen width minus 20), from any window or while you type in the wolt |
+
+Team entries require `teams.discovery: true` in the lodge configuration. Alt+w lists teams from the current wolt’s lodge, or the first configured lodge when no wolt is current. Pick a team to open the ask box and send one message to its members. The result reports how many messages were queued and names any members skipped.
 
 `:Wolts pick | toggle | ask | zoom | switch | site` does the same without keys (`:'<,'>Wolts ask` for a range).
 

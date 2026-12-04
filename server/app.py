@@ -118,11 +118,14 @@ from apps import (
 )
 from sites import ensure_site, site_dir
 import inbox
+import team_roster
 import wolfcore
 import wolt_archive
 from site_shell import inject_shell, load_site_config, memory_payload, shell_manifest, shell_tags, shell_wanted
 from . import inbox_routes
-from .inbox_routes import router as inbox_router
+from .inbox_routes import TOKEN_HEADER, router as inbox_router
+from . import team_message, team_settings, teams_owner
+import team_room
 from notify_prompt import session_send_reply_instruction
 from starlette.concurrency import run_in_threadpool
 from .state import (
@@ -333,7 +336,12 @@ def _db_health(adoption: dict) -> dict:
 TEMPLATES_DIR = WOLTSPACE_DIR / "templates"
 STATIC_DIR = PUBLIC_DIR / "static"
 
-templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+def sidebar_context(_request: Request) -> dict[str, bool]:
+    return {"show_teams_nav": team_roster.discovery_enabled(WOLTS_DIR)}
+
+
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR), context_processors=[sidebar_context])
 
 # Mount static files (CSS/JS shared across pages)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -351,9 +359,21 @@ def _split_host(host_header: str) -> tuple[str, int | None]:
         return "", None
 
 
+def _teams_owner_hostname() -> str:
+    host = teams_owner.configured_host()
+    primary = tunnel_mgr.get_tunnel_hostname().lower().rstrip(".")
+    if not host or host == primary:
+        return ""
+    try:
+        current = (urlsplit(tunnel_mgr.get_tunnel_url()).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+    return host if host != current else ""
+
+
 def _allowed_http_hostname(hostname: str) -> bool:
     """Allow only the lodge's loopback/tunnel names and valid app subdomains."""
-    if hostname in {"localhost", "127.0.0.1", "::1"}:
+    if hostname in {"localhost", "127.0.0.1", "::1"} or hostname and hostname == _teams_owner_hostname():
         return True
     if hostname.endswith(".localhost"):
         return bool(_APP_HOST_RE.fullmatch(hostname.removesuffix(".localhost")))
@@ -418,6 +438,8 @@ def _extract_app_subdomain(host_header: str) -> str | None:
     Excludes: localhost, jerpint.woltspace.com (the lodge itself)
     """
     host, _port = _split_host(host_header)
+    if host and host == _teams_owner_hostname():
+        return None
     if host.endswith(".localhost") and host != "localhost":
         return host.removesuffix(".localhost")
     td = tunnel_mgr.get_tunnel_domain()
@@ -439,6 +461,10 @@ class AppWebSocketRoutingMiddleware:
                 key.decode("latin-1").lower(): value.decode("latin-1")
                 for key, value in scope.get("headers", [])
             }
+            host, _port = _split_host(headers.get("host", ""))
+            if host and host == _teams_owner_hostname():
+                await send({"type": "websocket.close", "code": 1008})
+                return
             if _extract_app_subdomain(headers.get("host", "")) is not None:
                 original = scope.get("path", "/")
                 scope = dict(scope)
@@ -448,6 +474,22 @@ class AppWebSocketRoutingMiddleware:
 
 
 app.add_middleware(AppWebSocketRoutingMiddleware)
+
+
+def _proxy_request_headers(request: Request) -> httpx.Headers:
+    """Keep lodge Access credentials on the lodge side of the proxy."""
+    forwarded = []
+    for name, value in request.headers.items():
+        if name in {"host", "cf-access-jwt-assertion", "cf-access-authenticated-user-email"}:
+            continue
+        if name == "cookie":
+            cookies = [cookie.strip() for cookie in value.split(";")
+                       if cookie.strip() and cookie.partition("=")[0].strip() != "CF_Authorization"]
+            if cookies:
+                forwarded.append((name, "; ".join(cookies)))
+        else:
+            forwarded.append((name, value))
+    return httpx.Headers(forwarded)
 
 
 @app.middleware("http")
@@ -478,7 +520,7 @@ async def subdomain_proxy(request: Request, call_next):
             # Use a streaming proxy so SSE/chunked responses (like Vite HMR)
             # flow through without buffering the entire response first.
             client = httpx.AsyncClient()
-            headers = dict(request.headers)
+            headers = _proxy_request_headers(request)
             headers["host"] = f"localhost:{port}"
             body = await request.body()
             req = client.build_request(
@@ -526,13 +568,27 @@ async def subdomain_proxy(request: Request, call_next):
 # additionally have to be same-authority and not cross-site. Native CLI and
 # connector clients send no browser provenance headers and keep working.
 _READ_ONLY_HTTP_METHODS = {"GET", "HEAD", "OPTIONS"}
+_OWNER_TEAMS_API_METHODS = {
+    "/api/teams/directory": {"GET"},
+    "/api/teams/room": {"GET", "POST"},
+    "/api/teams/settings": {"GET", "POST"},
+    "/api/teams/message": {"POST"},
+}
+
 
 
 @app.middleware("http")
 async def request_origin_guard(request: Request, call_next):
     host_header = request.headers.get("host") or ""
     hostname, _port = _split_host(host_header)
-    if not _allowed_http_hostname(hostname):
+    if hostname and hostname == _teams_owner_hostname():
+        path, method = request.url.path, request.method
+        if path == "/" and method in {"GET", "HEAD"}:
+            return RedirectResponse("/teams", status_code=307)
+        shell = method in {"GET", "HEAD"} and (path == "/teams" or path.startswith("/static/"))
+        if not shell and method not in _OWNER_TEAMS_API_METHODS.get(path, ()):
+            return JSONResponse({"error": "not found"}, status_code=404)
+    elif not _allowed_http_hostname(hostname):
         return JSONResponse({"error": "untrusted request host"}, status_code=403)
 
     if request.method.upper() not in _READ_ONLY_HTTP_METHODS:
@@ -2977,7 +3033,7 @@ async def proxy_tool(tool_name: str, path: str, request: Request):
         try:
             resp = await client.request(
                 request.method, target,
-                headers={k: v for k, v in request.headers.items() if k.lower() != "host"},
+                headers=_proxy_request_headers(request),
                 content=await request.body(),
             )
             return Response(resp.content, status_code=resp.status_code, headers=dict(resp.headers))
@@ -3209,6 +3265,141 @@ async def connector_restart(name: str):
         return JSONResponse({"error": str(exc)}, status_code=409)
     print(f"[connectors] restarted {name} on request")
     return {"ok": True, "connector": record}
+
+
+def _teams_available(request: Request) -> bool:
+    import team_roster
+
+    return (TOKEN_HEADER not in request.headers
+            and team_roster.discovery_enabled(WOLTS_DIR)
+            and tunnel_mgr.get_tunnel_mode() in {"off", "named"})
+
+
+@app.get("/api/teams/directory")
+async def teams_directory(request: Request):
+    """Serve the read-only roster through the Lodge HTTP boundary."""
+    import team_roster
+
+    headers = {"Cache-Control": "no-store"}
+    try:
+        if _teams_available(request):
+            teams = await run_in_threadpool(team_roster.directory, WOLTS_DIR)
+            return JSONResponse({"teams": teams}, headers=headers)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({"error": "directory_unavailable"}, status_code=503, headers=headers)
+    return JSONResponse({"error": "unsupported"}, status_code=404, headers=headers)
+
+
+@app.post("/api/teams/message")
+async def teams_message(request: Request):
+    headers = {"Cache-Control": "no-store"}
+    try:
+        if not _teams_available(request) or not inbox.enabled(WOLTS_DIR):
+            return JSONResponse({"error": "unsupported"}, status_code=404, headers=headers)
+        host, _port = _split_host(request.headers.get("host", ""))
+        if host and host == _teams_owner_hostname() and not await _teams_owner(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403, headers=headers)
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            return JSONResponse({"error": "json_required"}, status_code=422, headers=headers)
+        payload = await request.json()
+        result = await run_in_threadpool(team_message.send, WOLTS_DIR, payload)
+    except ValueError:
+        return JSONResponse({"error": "invalid"}, status_code=422, headers=headers)
+    except team_message.TooMany as exc:
+        return JSONResponse({"error": "send_refused", "reason": exc.code, "members": exc.members,
+                             "limit": team_message.WAKE_MAX}, status_code=409, headers=headers)
+    except team_message.NoneQueued as exc:
+        return JSONResponse({"error": "send_refused", "reason": exc.code, "queued": 0,
+                             "members": exc.results}, status_code=409, headers=headers)
+    except inbox.Refused as exc:
+        status = 404 if exc.code == "team_missing" else 409
+        return JSONResponse({"error": "send_refused"}, status_code=status, headers=headers)
+    except inbox.Conflict:
+        return JSONResponse({"error": "conflict"}, status_code=409, headers=headers)
+    except (inbox.Unavailable, OSError, sqlite3.Error):
+        return JSONResponse({"error": "send_unavailable"}, status_code=503, headers=headers)
+    return JSONResponse(result, headers=headers)
+
+
+async def _teams_owner(request: Request) -> bool:
+    return await run_in_threadpool(
+        teams_owner.allowed, request.headers, tunnel_mgr.get_tunnel_mode(),
+        owner_host=_teams_owner_hostname(), write=request.method not in _READ_ONLY_HTTP_METHODS,
+    )
+
+
+@app.api_route("/api/teams/room", methods=["GET", "POST"])
+async def teams_room(request: Request):
+    headers = {"Cache-Control": "no-store"}
+    try:
+        if not _teams_available(request) or not inbox.enabled(WOLTS_DIR):
+            return JSONResponse({"error": "unsupported"}, status_code=404, headers=headers)
+        if not await _teams_owner(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403, headers=headers)
+        if request.method == "GET":
+            team_id = int(request.query_params.get("team_id", ""))
+            result = await run_in_threadpool(team_room.read, WOLTS_DIR, team_id)
+        else:
+            if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+                return JSONResponse({"error": "json_required"}, status_code=422, headers=headers)
+            payload = await request.json()
+            post, _created = await run_in_threadpool(team_room.send, WOLTS_DIR, payload)
+            result = {"post": post}
+    except ValueError:
+        return JSONResponse({"error": "invalid"}, status_code=422, headers=headers)
+    except inbox.Refused as exc:
+        status = 404 if exc.code in ("team_missing", "parent_missing") else 409
+        extra = {"reason": exc.code, "limit": inbox.TEAM_WAKE_MAX} if exc.code == "too_many_members" else {}
+        return JSONResponse({"error": "room_refused", **extra}, status_code=status, headers=headers)
+    except inbox.Conflict:
+        return JSONResponse({"error": "conflict"}, status_code=409, headers=headers)
+    except (inbox.Unavailable, OSError, sqlite3.Error):
+        return JSONResponse({"error": "room_unavailable"}, status_code=503, headers=headers)
+    return JSONResponse(result, headers=headers)
+
+
+async def _teams_settings(request: Request, work):
+    """Owner-only roster settings: the directory gate, then the verified owner, else no-store 403."""
+    import team_roster
+
+    headers = {"Cache-Control": "no-store"}
+    try:
+        if not _teams_available(request):
+            return JSONResponse({"error": "unsupported"}, status_code=404, headers=headers)
+        if not await _teams_owner(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403, headers=headers)
+        return JSONResponse(await work(), headers=headers)
+    except team_roster.TeamMissing:
+        return JSONResponse({"error": "team_missing"}, status_code=404, headers=headers)
+    except team_roster.RosterRefused as exc:
+        return JSONResponse({"error": "refused", "reason": str(exc)}, status_code=409, headers=headers)
+    except ValueError:
+        return JSONResponse({"error": "invalid"}, status_code=422, headers=headers)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({"error": "settings_unavailable"}, status_code=503, headers=headers)
+
+
+@app.get("/api/teams/settings")
+async def teams_settings_get(request: Request, team_id: str | None = None):
+    return await _teams_settings(request, lambda: run_in_threadpool(team_settings.read, WOLTS_DIR, team_id))
+
+
+@app.post("/api/teams/settings")
+async def teams_settings_post(request: Request):
+    async def work():
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            raise ValueError("json required")
+        return await run_in_threadpool(team_settings.save, WOLTS_DIR, await request.json())
+    return await _teams_settings(request, work)
+
+
+@app.get("/teams")
+async def teams_page(request: Request):
+    """Point to session-scoped team discovery without reading a roster."""
+    return templates.TemplateResponse(request, "teams.html", context={
+        "active_nav": "teams",
+        "cache_bust": int(time.time()),
+    })
 
 
 @app.get("/inbox")

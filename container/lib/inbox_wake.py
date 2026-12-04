@@ -49,6 +49,7 @@ from __future__ import annotations
 import itertools
 import logging
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -70,10 +71,11 @@ HINT = ("New inbox mail{sender}. Fetch your inbox (`woltspace inbox fetch`). ACK
 BUSY_RETRIES, BUSY_PAUSE = 5, 2.0
 QUIET, QUIET_CAP = 2.0, 5.0  # paste mode: seconds with no keystroke; the most one pass defers for typing
 SENDERS = 3  # names in a hint; more are counted
+TEAMS_BYTES = 8 * 1024  # the most a hint's "Your teams" block may add
 OUTCOMES = 50  # per-message outcomes kept in the wake state
 SETTLE = 120  # seconds a running reserved session the wake cannot see is waited for
 _GUARD = threading.Lock()
-_PENDING: dict[tuple[str, str], bool] = {}  # (root, wolt) -> another wake was asked for meanwhile
+_PENDING: dict[tuple[str, str], str | None] = {}  # (root, wolt) -> another wake was asked for meanwhile
 
 
 def notify_admitted(wolts_dir, status) -> None:
@@ -178,7 +180,7 @@ def _worker(root: str, wolt: str, once: bool = False) -> None:
 def _wake(root: str, wolt: str, *, once: bool = False) -> None:
     """once: hint a live session only if its current attempt has had none yet."""
     store, registry = inbox.Store(root, inbox.LIMITS), sessions.SessionRegistry(root)
-    hinted, live = None, None  # live: the session to hint, decided under the lock
+    hinted, live, record = None, None, {}  # live: the session to hint, decided under the lock
     with lifecycle.agent_lock(root, wolt):
         facts = store.wake_facts(wolt)
         if not facts or not facts["open"] or not facts["queued"]:
@@ -228,7 +230,7 @@ def _wake(root: str, wolt: str, *, once: bool = False) -> None:
         elif how:
             _answer(root, wolt, how, session=what, hinted=hinted)
         return
-    hint = HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8])
+    hint = hint_text(root, record, facts)  # of the attempt read under the lock; the fence below keeps it
     fresh = registry.get(live, wolt=wolt, check_alive=False)  # the fence: re-read just before placing
     if not fresh or any(fresh.get(k) != record.get(k) for k in ("attempt", "native", "launching", "inbox_adapter")):
         log.info("inbox hint for %s via %s: not placed, the session changed since the wake", wolt, live)
@@ -247,6 +249,7 @@ def _wake(root: str, wolt: str, *, once: bool = False) -> None:
     log.info("inbox hint for %s via %s: %s (%s)", wolt, live, status, code)
     if status == "submitted" or (status, code) == ("pending", "placed"):  # only a hint that reached the engine
         _answer(root, wolt, "hinted", session=live, hinted=hinted)
+        _teams_shown(registry, live, wolt, fresh)
     elif (status, code) == ("unavailable", "no_native") and _mark_unreachable(root, registry, wolt, live,
                                                                               facts["wake"], fresh):
         _wake(root, wolt)  # this pass brings the wolt up another way: resumes another session or starts one
@@ -297,7 +300,28 @@ def _paste(store, registry, wolt: str, record: dict) -> tuple[str | None, str]:
     facts = store.wake_facts(wolt)  # the last chance to read it, before the paste
     if not facts or not facts["open"] or not facts["queued"]:
         return "pending", "taken"
-    return sessions.hint_live_agent(registry, record, HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8]))
+    return sessions.hint_live_agent(registry, record, hint_text(registry.wolts_dir, record, facts))
+
+
+def hint_text(root, record: dict, facts: dict) -> str:
+    """The hint for this attempt. The first one to reach an attempt a bare relaunch marked
+    (sessions._teams_due) says where the wolt stands now: one current "Your teams" block first."""
+    hint = HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8])
+    due = record.get("teams_due")
+    teams = sessions._boot_teams(record, TEAMS_BYTES, root) if due and due == record.get("attempt") else ""
+    return f"{teams}\n\n{hint}" if teams else hint
+
+
+def _teams_shown(registry, live: str, wolt: str, seen: dict) -> None:
+    """The attempt's due Teams block went out with this hint: later hints are plain. Best effort,
+    after the outcome is recorded: if this write fails, the next hint shows the block again."""
+    if seen.get("teams_due"):
+        try:
+            with registry.edit(live, wolt=wolt) as current:
+                if current is not None and current.get("teams_due") == seen.get("attempt"):
+                    current.pop("teams_due")
+        except (sqlite3.Error, OSError) as exc:  # the lodge database, busy or unreachable
+            log.info("inbox hint for %s via %s: teams mark left (%s)", wolt, live, type(exc).__name__)
 
 
 def _quiet(tmux_name: str, clock=time.monotonic, now=time.time, sleep=time.sleep) -> None:

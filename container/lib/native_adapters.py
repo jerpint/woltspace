@@ -233,7 +233,9 @@ def state(record: dict) -> tuple[str, str, dict | None]:
 
 
 def deliver(record: dict, hint: str) -> tuple[str, str]:
-    """Hand one fixed, body-free hint to a live session's own engine, within BUDGET seconds.
+    """Hand one body-free hint to a live session's own engine, within BUDGET seconds. It never
+    holds mail text; the first hint after a passive relaunch may carry the wolt's bounded "Your
+    teams" block (owner-entered team names, made plain; inbox_wake.hint_text).
 
     Returns (submitted | pending | unavailable | failed | unknown, code). Never
     raises, never ACKs, never pastes and never starts anything.
