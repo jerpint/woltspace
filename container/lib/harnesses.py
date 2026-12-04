@@ -625,7 +625,7 @@ def _hermes_discover_session_id(
 
 def _antigravity_command(entry: dict, mode: str, *, session_id: str = "",
                          session_name: str = "", model: str = "", prompt: str = "",
-                         resume_id: str = "", execution_policy=None) -> str:
+                         resume_id: str = "", execution_policy=None, observe_quota=False) -> str:
     """Launch Google's interactive CLI with settings scoped to this process."""
     parts = [entry["wrapper"]]
     if mode == "login":
@@ -660,26 +660,22 @@ def _antigravity_command(entry: dict, mode: str, *, session_id: str = "",
     else:
         raise ValueError(f"unknown execution policy: {policy.mode}")
     parts += flags
-    if mode == "spawn":
-        if session_name:
-            # A process-scoped callback carries the Woltspace session name.
-            # No shared hook config or cwd-based guessing between launches.
-            settings["statusLine"] = {
-                "type": "command",
-                "enabled": True,
-                "stack_with_default": True,
-                "command": shlex.join([
-                    str(_BIN_DIR / "woltspace-python"),
-                    str(Path(__file__).with_name("antigravity_status.py")),
-                    session_name,
-                ]),
-            }
-    elif mode == "resume":
+    if mode == "resume":
         if not resume_id:
             raise ValueError("Antigravity resume requires a conversation id")
         parts += ["--conversation", resume_id]
-    else:
+    elif mode != "spawn":
         raise ValueError(f"unknown mode: {mode}")
+    if session_name and (mode == "spawn" or observe_quota):
+        # A process-scoped callback carries the Woltspace session name.
+        callback = [str(_BIN_DIR / "woltspace-python"),
+                    str(Path(__file__).with_name("antigravity_status.py")), session_name]
+        if observe_quota:
+            callback.append("--quota")
+        settings["statusLine"] = {
+            "type": "command", "enabled": True, "stack_with_default": True,
+            "command": shlex.join(callback),
+        }
     parts += ["--settings", json.dumps(settings, separators=(",", ":"))]
     if model:
         parts += ["--model", model]
@@ -1494,7 +1490,8 @@ def set_tier_defaults(harness: str, tiers: dict) -> dict:
     return {tier: tier_default_model(harness, tier) for tier, _ in PICKER_TIERS}
 
 
-def build_command(harness: str | None, mode: str, native: dict | None = None, **kwargs) -> str:
+def build_command(harness: str | None, mode: str, native: dict | None = None,
+                  claude_statusline: dict | None = None, **kwargs) -> str:
     """Build the full shell command for a harness.
 
     mode: "spawn" (fresh session), "resume", or "login".
@@ -1505,12 +1502,13 @@ def build_command(harness: str | None, mode: str, native: dict | None = None, **
     """
     entry = get_harness(harness)
     command = entry["command"](entry, mode, **kwargs)
-    if not native or mode == "login":
+    if mode == "login" or not (native or claude_statusline):
         return command
-    return _with_native(resolve_harness(harness), command, native)
+    return _with_launch_settings(resolve_harness(harness), command, native, claude_statusline)
 
 
-def _with_native(harness: str, command: str, native: dict) -> str:
+def _with_launch_settings(harness: str, command: str, native: dict | None,
+                          claude_statusline: dict | None) -> str:
     """Carry the attempt to the engine: claude's listener settings, pi's extension, an env prefix for all.
 
     codex, opencode and hermes keep their argv; their wrappers see the env and
@@ -1519,11 +1517,17 @@ def _with_native(harness: str, command: str, native: dict) -> str:
     from native_adapters import ASSETS, launch_env
     parts = shlex.split(command)
     if harness == "claude":
-        parts[1:1] = ["--settings", str(Path(native["addr"]) / "settings.json")]
+        path = Path(native["addr"]) / "settings.json" if native else None
+        if claude_statusline:
+            settings = json.loads(path.read_text()) if path else {}
+            settings["statusLine"] = claude_statusline
+            parts[1:1] = ["--settings", json.dumps(settings)]
+        elif path:
+            parts[1:1] = ["--settings", str(path)]
     elif harness == "pi":
         parts[1:1] = ["-e", str(ASSETS / "pi_hint.js")]
     env = [f"{key}={value}" for key, value in launch_env(native).items()]
-    return " ".join(shlex.quote(p) for p in ["env", *env, *parts])
+    return shlex.join(["env", *env, *parts] if env else parts)
 
 
 def _as_handle(session: str | dict | RuntimeHandle) -> RuntimeHandle:

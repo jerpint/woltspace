@@ -32,6 +32,7 @@ from typing import Optional
 from creature_types import emoji_from
 from env_compat import get_env
 import wolfcore
+import wolf_wake
 from wolfcore import CATCH_UP_WINDOW, STAMP_FORMAT, CronError, cron_matches  # noqa: F401
 
 WOLTS_DIR = Path(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"))
@@ -227,10 +228,14 @@ def fire_cron(entry: dict):
     link = dispatch_session(entry)
 
     _log_job(name, "dispatched", owner=owner, link=link)
+    notify_wake(entry, link)
 
+
+def notify_wake(entry: dict, link: str | None):
     channel = wolfcore.notify_channel(entry.get("notify"))
     if not channel:
         return
+    owner = entry.get("_owner", "?")
     emoji = _get_wolt_emoji(owner)
     lines = (entry.get("prompt") or "").strip().splitlines()
     first = lines[0] if lines else ""
@@ -278,10 +283,14 @@ def check_and_fire(crons: list[dict], now: datetime, *, catching_up: bool = Fals
             continue
         try:
             slot = wolfcore.due_slot(entry, now, get_last_run(owner, name), lookback)
+            delay = wolfcore.quota_delay_minutes(entry)
         except CronError as e:
             _skip(entry, str(e))
             continue
         if slot is None:
+            continue
+        if delay:
+            wolf_wake.enqueue(WOLTS_DIR, entry, slot, now)
             continue
 
         one_off = bool(entry.get("at"))
@@ -313,6 +322,34 @@ def catch_up(crons: list[dict], now: datetime):
     check_and_fire(crons, now, catching_up=True)
 
 
+def dispatch_pending(now: datetime):
+    """Run the quota-aware queue independently of the clock tick for other crons."""
+    for wake in wolf_wake.due(WOLTS_DIR, now):
+        owner, name = wake["wolt"], wake["cron"]
+        try:
+            result = subprocess.run(
+                ["curl", "-fsS", "-X", "POST", server_url(f"/wolf/crons/{owner}/{name}/wake"),
+                 "-H", "Content-Type: application/json",
+                 "-d", json.dumps({"session": wake["session"]})],
+                capture_output=True, text=True, timeout=35, check=True,
+            )
+            response = json.loads(result.stdout)
+            if response.get("state") == "dispatched" and response.get("notify"):
+                notify_wake({"_owner": owner, "notify": response["notify"],
+                             "prompt": response.get("prompt_preview", "")}, response.get("link"))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            print(f"[wolf] could not confirm scheduled wake {owner}/{name}", file=sys.stderr)
+
+
+async def run_pending_loop():
+    while True:
+        try:
+            await asyncio.to_thread(dispatch_pending, wolfcore.now_local())
+        except Exception as exc:
+            print(f"[wolf] pending wake error: {exc}", file=sys.stderr)
+        await asyncio.sleep(5)
+
+
 async def run_loop():
     """Main wolf loop — checks every 30 seconds."""
     print("[wolf] 🐺 wolf scheduler starting (distributed mode)")
@@ -330,15 +367,19 @@ async def run_loop():
     except Exception as e:
         print(f"[wolf] catch-up error: {e}", file=sys.stderr)
 
-    while True:
-        try:
-            crons = load_schedule()
-            if crons:
-                check_and_fire(crons, wolfcore.now_local())
-        except Exception as e:
-            print(f"[wolf] error in run loop: {e}", file=sys.stderr)
+    worker = asyncio.create_task(run_pending_loop())
+    try:
+        while True:
+            try:
+                crons = load_schedule()
+                if crons:
+                    await asyncio.to_thread(check_and_fire, crons, wolfcore.now_local())
+            except Exception as e:
+                print(f"[wolf] error in run loop: {e}", file=sys.stderr)
 
-        await asyncio.sleep(30)
+            await asyncio.sleep(30)
+    finally:
+        worker.cancel()
 
 
 # ── Fire by name ───────────────────────────────────────────────────

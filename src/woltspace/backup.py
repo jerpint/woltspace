@@ -1245,8 +1245,8 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
 # Pending mail may then run a second time: the old lodge must stay stopped.
 # Only an offline copy is supported. A layout this check cannot read, or usage
 # charged without mail, is refused before anything in the copy is touched.
-_KNOWN_SCHEMA = 11  # 7's archive, 9's roster and 11's room history are passive; 10's column is _INBOX_LATER
-_RESTORE_FLOORS = {*range(8), 10}  # 8 is outside this build's restore contract; 9 and 11 are never a floor
+_KNOWN_SCHEMA = 12  # Wolf's quota tables are additive and do not raise the restore floor.
+_RESTORE_FLOORS = {*range(8), 10}  # 8 is unknown; 9, 11 and 12 are additive.
 # The inbox tables exactly as lodge_db's migration 5 makes them, with or without
 # the column migration 10 adds (_INBOX_LATER); any other layout (a table or
 # column more or less) is one this check cannot read.

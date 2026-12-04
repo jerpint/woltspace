@@ -80,12 +80,13 @@ textarea.wolves-msg:focus { border-color: var(--green); background: #fff; outlin
   font-size: 13.5px; color: var(--ink-2); margin: 10px 0 0; padding-top: 8px;
   border-top: 1px dashed var(--border); display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
 }
-select.wolves-mini {
+select.wolves-mini, input.wolves-mini {
   font: inherit; font-size: 13.5px; color: var(--ink-2); background: transparent;
   border: 0; border-bottom: 1px dashed var(--border); padding: 0 2px; min-height: 0;
   width: auto; cursor: pointer; -webkit-appearance: none; appearance: none;
 }
 select.wolves-mini.on { color: var(--green); border-bottom-color: var(--green); }
+input.wolves-mini { width: 4.5rem; cursor: text; }
 
 .wolves-status { font-size: 13.5px; color: var(--green); margin-top: 4px; }
 .wolves-status:empty { display: none; }
