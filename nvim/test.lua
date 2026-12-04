@@ -65,8 +65,8 @@ local function switch_list(choose, cmd)
     cb(choose and items[choose] or nil)
   end
   if cmd then vim.cmd 'Wolts switch' else M.switch() end
-  wait(function() return shown ~= nil end)
   vim.ui.select = select
+  assert(shown, 'switch returned before opening the picker')
   return shown
 end
 local function wolt_wins()
@@ -97,20 +97,19 @@ wait(function() return notices[#notices] == 'sent to alpha' end)
 target = 'rest'; pick(''); assert(commands[#commands][#commands[#commands]] == 'rest')
 target = 'fresh'; pick(''); assert(commands[#commands][#commands[#commands]] == 'fresh')
 -- open sessions, last used first, current marked, then the wolt picker
-local list = switch_list(nil, true)
-assert(vim.deep_equal(list, { line('fresh', true), line('rest'), line('live'), '+ pick another wolt...' }), vim.inspect(list))
+local list = { line('fresh', true), line 'rest', line 'live', '+ pick another wolt...' }
 -- Stub the process boundary, leaving the real api() and its curl config in use.
 do
   local original_system = vim.system
   local text = 'send this team question'
   local team = { team_id = 7, name = 'alpha\n100%\27[31m', members = { { wolt = 'wolt-a' }, { wolt = 'wolt-b' } } }
-  local directory = { teams = { team, { team_id = 8, name = 'beta', members = {} } } }
+  local directory = { teams = { team, { team_id = 8, name = 'beta', members = { { wolt = 'wolt-a' } } } } }
   local status, response, directory_status =
     200, { queued = 1, members = {
       { wolt = 'wolt-a', queued = true },
       { wolt = 'wolt-b', queued = false, reason = 'pending' },
     } }, 200
-  local posts, gets = {}, 0
+  local posts, gets, reply_directory = {}, 0, nil
   vim.system = function(cmd, opts, cb)
     local path = cmd[#cmd]
     if not path:find('/api/teams/', 1, true) then return original_system(cmd, opts, cb) end
@@ -122,7 +121,11 @@ do
     if path:sub(-10) == '/directory' then
       assert(vim.tbl_contains(cmd, 'GET'))
       gets = gets + 1
-      code, payload = directory_status, directory_status == 200 and directory or { error = 'unsupported' }
+      reply_directory = function()
+        local value = directory_status == 200 and directory or { error = 'unsupported' }
+        cb { code = 0, stdout = vim.json.encode(value) .. '\n' .. directory_status }
+      end
+      return
     else
       assert(path:sub(-8) == '/message' and vim.tbl_contains(cmd, 'POST'))
       local body = vim.json.decode(vim.json.decode(assert(opts.stdin:match 'data%-binary = (.-)\n')))
@@ -137,10 +140,22 @@ do
     cb { code = 0, stdout = vim.json.encode(payload) .. '\n' .. code, stderr = 'private stderr' }
   end
   local original_buf, original_wins = vim.api.nvim_get_current_buf(), wolt_wins()
+  local count = #notices
+  assert(vim.deep_equal(switch_list(nil, true), list))
+  wait(function() return reply_directory ~= nil end)
+  assert(vim.deep_equal(switch_list(), list) and gets == 1) -- hung request stays in flight
+  local function resolve_directory()
+    local processed = false
+    reply_directory()
+    reply_directory = nil
+    vim.schedule(function() processed = true end)
+    wait(function() return processed end)
+  end
+  resolve_directory()
   local shown = switch_list(4)
   assert(shown[1] == list[1] and shown[3] == list[3])
   assert(shown[4] == 'team  alpha 100% [31m  (2 members: wolt-a, wolt-b)')
-  assert(shown[5] == 'team  beta  (0 members: )')
+  assert(shown[5] == 'team  beta  (1 member: wolt-a)')
   local function submit()
     vim.api.nvim_buf_set_lines(0, 0, -1, false, { text })
     local before = #posts
@@ -168,8 +183,9 @@ do
   vim.fn.maparg('q', 'n', false, true).callback()
   assert(#posts == 5 and vim.api.nvim_get_current_buf() == original_buf)
   directory_status = 404
-  local count = #notices
-  assert(vim.deep_equal(switch_list(), list) and #notices == count and gets == 7)
+  wait(function() return reply_directory ~= nil end)
+  resolve_directory()
+  assert(vim.deep_equal(switch_list(), list) and #notices == count + 5 and gets == 2)
   vim.system = original_system
 end
 -- switch to the first one opened: it is current and the one wolt split shows it
@@ -340,8 +356,8 @@ remote(
     local select, shown = vim.ui.select, nil
     vim.ui.select = function(items, opts, cb) shown = vim.tbl_map(opts.format_item, items) cb(nil) end
     M.switch()
-    assert(vim.wait(5000, function() return shown ~= nil end, 10))
     vim.ui.select = select
+    assert(shown, "switch returned before opening the picker")
     return { win = vim.api.nvim_get_current_win(), buf = vim.api.nvim_get_current_buf(), session = vim.b.wolt_session, open = shown }
   end
   M.setup { keys = true, lodges = { { name = 'home', url = url, key = function() return 'dummy-secret' end } } }
