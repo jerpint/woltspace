@@ -307,3 +307,13 @@ def test_a_wolts_message_is_never_sent_to_a_lodge_that_would_read_it_as_the_owne
     assert out["queued"] == out["live"] == ["failed", "accepted"]
     assert sorted(got) == [("h1", None), ("h2", None)]  # the owner's own messages still go
     assert out["left"] == []  # and the refused ones are not kept to try again
+
+
+def test_send_frame_optional_sender_session():
+    frame = dict(type="send", id="s1", method="message", route=ROUTE, text="hello")
+    def checked(**extra):
+        return wire.decode(wire.encode(dict(frame, **extra)), frozenset({"send"}))
+    assert "sender_session" not in checked()
+    assert checked(sender_session="pal-test-chat-123456")["sender_session"] == "pal-test-chat-123456"
+    with pytest.raises(wire.FrameError):
+        checked(sender_session="not an id")

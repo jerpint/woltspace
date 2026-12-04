@@ -18,7 +18,7 @@ PROTOCOL_VERSION = 1
 # What a connector can do. The lodge only asks for what a connector declares.
 CAPABILITIES = frozenset({
     "text", "files", "voice_in", "voice_out", "images", "threads", "edit",
-    "status", "read_receipts", "reply_to", "reactions",
+    "status", "read_receipts", "reply_to", "reactions", "sender_session",
 })
 # How owner commands reach the lodge through a connector.
 COMMAND_INPUTS = frozenset({"native", "text", "buttons"})
