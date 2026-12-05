@@ -77,7 +77,7 @@ def test_a_failed_cleanup_never_changes_a_delivered_hint(lodge, paste, notices, 
         return real_edit(registry, *args, **kwargs)
     monkeypatch.setattr(sessions.SessionRegistry, "edit", busy_after_the_paste)
     item = mail(lodge, human=False)
-    inbox_wake._PENDING[(str(lodge.root), "pal")] = None
+    inbox_wake._PENDING[(str(lodge.root), "pal", inbox_wake.EVERY)] = None
     inbox_wake._worker(str(lodge.root), "pal")  # the real worker: an escape here would record an error
     (_, hint, *_), = paste.pastes
     assert '"Current team"' in hint

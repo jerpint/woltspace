@@ -479,7 +479,7 @@ def test_session_mail_upgrades_a_lodge_from_the_schema_just_before_it(tmp_path, 
     monkeypatch.setattr(lodge_db, "_MIGRATIONS", newest + (between if before == "with later ones" else []))
     monkeypatch.setattr(lodge_db, "_BREAKING", {6, 10})
     with closing(lodge_db.connect(tmp_path)) as conn:
-        assert set(lodge_db.applied_migrations(conn)) == was | {10}
+        assert set(lodge_db.applied_migrations(conn)) == was | {version for version, _ in newest}
         assert [tuple(row) for row in conn.execute("SELECT key, state, session FROM inbox_messages")] == [
             ("k1", "queued", None)]
         assert conn.execute("SELECT value FROM meta WHERE key='min_schema'").fetchone()[0] == "10"

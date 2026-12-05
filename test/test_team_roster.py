@@ -60,7 +60,7 @@ def test_migration_9_layout_matches_offline_restore(roster):
             "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name LIKE 'team%'"
         ))
         assert layout == _TEAM_TABLES
-        assert lodge_db.applied_migrations(conn) == [1, 2, 3, 4, 5, 6, 7, 9]
+        assert lodge_db.applied_migrations(conn) == [1, 2, 3, 4, 5, 6, 7, 9, 10]
 
 
 @pytest.mark.parametrize("first", [8, 9])
@@ -68,8 +68,8 @@ def test_app_ports_and_roster_migrations_apply_in_either_order(roster, monkeypat
     root, store = roster
     migrations = lodge_db._MIGRATIONS
     combined = [*migrations, _APP_PORT_MIGRATION]
-    monkeypatch.setattr(lodge_db, "_MIGRATIONS", [entry for entry in combined if entry[0] in range(1, 8) or entry[0] == first])
-    monkeypatch.setattr(lodge_db, "_BREAKING", {6, 8} if first == 8 else {6})
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", [entry for entry in combined if entry[0] in range(1, 8) or entry[0] in (first, 10)])
+    monkeypatch.setattr(lodge_db, "_BREAKING", {6, 8, 10} if first == 8 else {6, 10})
     team = None
     if first == 8:
         with lodge_db.write(root) as conn:
@@ -77,10 +77,10 @@ def test_app_ports_and_roster_migrations_apply_in_either_order(roster, monkeypat
     else:
         team = store.create("Workshop", lead="alpha")
     with closing(lodge_db.connect(root, readonly=True)) as conn:
-        assert lodge_db.applied_migrations(conn) == [1, 2, 3, 4, 5, 6, 7, first]
+        assert lodge_db.applied_migrations(conn) == sorted([1, 2, 3, 4, 5, 6, 7, first, 10])
 
     monkeypatch.setattr(lodge_db, "_MIGRATIONS", combined)
-    monkeypatch.setattr(lodge_db, "_BREAKING", {6, 8})
+    monkeypatch.setattr(lodge_db, "_BREAKING", {6, 8, 10})
     if team is None:
         team = store.create("Workshop", lead="alpha")
     else:
@@ -88,8 +88,8 @@ def test_app_ports_and_roster_migrations_apply_in_either_order(roster, monkeypat
             conn.execute("INSERT INTO app_ports VALUES ('demo', 4001)")
     lead = store.add_member(team, "alpha")
     with closing(lodge_db.connect(root, readonly=True)) as conn:
-        assert lodge_db.applied_migrations(conn) == list(range(1, 10))
-        assert conn.execute("SELECT value FROM meta WHERE key = 'min_schema'").fetchone()[0] == "8"
+        assert lodge_db.applied_migrations(conn) == list(range(1, 11))
+        assert conn.execute("SELECT value FROM meta WHERE key = 'min_schema'").fetchone()[0] == "10"
         assert conn.execute("SELECT port FROM app_ports WHERE name = 'demo'").fetchone()[0] == 4001
         assert active_role(conn, team, lead) == "lead"
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
@@ -230,22 +230,23 @@ def test_archive_and_same_name_recreation(roster):
         assert not conn.execute("SELECT 1 FROM team_members WHERE team_id = ?", (team,)).fetchall()
 
 
-@pytest.mark.parametrize(("schema", "floor"), [(7, 6), (7, 7), (9, 6)])
+@pytest.mark.parametrize(("schema", "floor"), [(7, 6), (7, 7), (9, 6), (9, 10)])
 def test_backup_restore_disarms_inbox_and_keeps_passive_state(roster, tmp_path, monkeypatch, schema, floor):
     root, teams = roster
     roster_ids = None
     migrations = lodge_db._MIGRATIONS
-    if schema == 7:
-        monkeypatch.setattr(lodge_db, "_MIGRATIONS", migrations[:-1])
-        monkeypatch.setattr(lodge_db, "_BREAKING", {6, floor})
-    else:
+    # 10 (session mail) is in every build this inbox code runs on; only the roster is left out
+    kept = [m for m in migrations if m[0] <= schema or m[0] == 10]
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", kept)
+    monkeypatch.setattr(lodge_db, "_BREAKING", {6, floor})
+    if schema == 9:
         team = teams.create("Workshop", lead="alpha", members=["beta"])
         lead = teams.add_member(team, "alpha")
         member = teams.add_member(team, "beta")
         roster_ids = (team, lead, member)
     mail = inbox.Store(root, inbox.LIMITS)
     reader = running_reader(mail, "session-a", "alpha")
-    mail.admit("test", "key", "alpha", "retained", human=True, route={"session": "session-a"})
+    mail.admit("test", "key", "alpha", "retained", human=True)  # the wolt's mail: any session takes it
     delivery = mail.fetch(reader)
     assert delivery is not None and delivery.body == "retained"
     facts = mail.wake_facts("alpha")
@@ -257,7 +258,7 @@ def test_backup_restore_disarms_inbox_and_keeps_passive_state(roster, tmp_path, 
     result = restore_backup(archive, to=tmp_path / "restored")
     copy = result.wolts_dir
     with closing(lodge_db.connect(copy, readonly=True)) as conn:
-        assert lodge_db.applied_migrations(conn)[-1] == schema
+        assert lodge_db.applied_migrations(conn) == sorted(version for version, _ in kept)
         assert conn.execute("SELECT value FROM meta WHERE key = 'min_schema'").fetchone()[0] == str(floor)
         assert conn.execute("SELECT count(*) FROM inbox_readers WHERE revoked = 1").fetchone()[0] == 1
         assert conn.execute("SELECT state, reader FROM inbox_messages").fetchone()[:] == ("queued", None)
@@ -289,7 +290,7 @@ def test_backup_restore_disarms_inbox_and_keeps_passive_state(roster, tmp_path, 
 def app_ports_only(roster, monkeypatch):
     root, _ = roster
     with monkeypatch.context() as draft:
-        draft.setattr(lodge_db, "_MIGRATIONS", [*lodge_db._MIGRATIONS[:-1], _APP_PORT_MIGRATION])
+        draft.setattr(lodge_db, "_MIGRATIONS", [*(m for m in lodge_db._MIGRATIONS if m[0] != 9), _APP_PORT_MIGRATION])
         draft.setattr(lodge_db, "_BREAKING", {6, 8})
         draft.setattr(lodge_db, "_build", lambda: "8.0.0")
         with lodge_db.write(root) as conn:
