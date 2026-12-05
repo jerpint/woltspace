@@ -232,6 +232,21 @@ def _hash(token) -> bytes:
     return hashlib.sha256(token.encode("utf-8", "replace")).digest()
 
 
+def open_mailbox(conn, root, wolt) -> int:
+    """The wolt's open mailbox; a new one for a wolt the lodge knows."""
+    row = conn.execute("SELECT id, state FROM inbox_mailboxes WHERE wolt=? AND state != 'closed'",
+                       (wolt,)).fetchone()
+    if row is not None:
+        if row["state"] != "open":
+            raise Refused("mailbox_archived")
+        return row["id"]
+    if not (wolt not in ("", ".", "..") and "/" not in wolt
+            and (Path(root) / wolt / "wolt" / "wolt.json").is_file()):
+        raise Refused("no_mailbox")
+    return conn.execute("INSERT INTO inbox_mailboxes(wolt, state, created_at) VALUES (?, 'open', ?)",
+                        (wolt, time.time())).lastrowid
+
+
 class Store:
     def __init__(self, wolts_dir, limits: Limits):
         self.root = wolts_dir
@@ -251,7 +266,7 @@ class Store:
         with self._write() as conn:
             conn.execute("UPDATE inbox_readers SET revoked=1 WHERE session=?", (session,))
             try:
-                mailbox = self._mailbox(conn, wolt, create=True)
+                mailbox = open_mailbox(conn, self.root, wolt)
             except Refused as exc:
                 if exc.code != "no_mailbox":
                     raise
@@ -560,6 +575,20 @@ class Store:
             conn.execute("COMMIT")
         return page
 
+    def teams(self, token: str) -> list[dict]:
+        """The current teams of this reader's mailbox (team_roster.memberships), when the lodge
+        turns team discovery on; Refused("unsupported") otherwise. Reads only."""
+        import team_roster  # it imports this module
+        if not team_roster.discovery_enabled(self.root):
+            raise Refused("unsupported")
+        reader = _hash(token)
+        with self._read() as conn:
+            conn.execute("BEGIN")  # one snapshot: the reader is checked in the read it allows
+            mailbox, _ = self._reader(conn, reader)
+            teams = team_roster.memberships(conn, mailbox)
+            conn.execute("COMMIT")
+        return teams
+
     def events(self, after: int = 0, limit: int | None = None) -> Page:
         _count(after, "after", 0)
         limit = self.limits.page if limit is None else min(_count(limit, "limit", 1), self.limits.page)
@@ -607,7 +636,7 @@ class Store:
                 if explicit and session is not None and row["session"] != session:
                     raise DestinationConflict(self._status(conn, "m.seq=?", (row["seq"],)))
                 return self._status(conn, "m.seq=?", (row["seq"],))
-            mailbox = self._mailbox(conn, to, create=True)
+            mailbox = open_mailbox(conn, self.root, to)
             if expected is not None and mailbox != expected:  # bound to that very mailbox: its wolt was recreated
                 raise Refused("no_mailbox")
             if session is not None:
@@ -726,20 +755,6 @@ class Store:
         if priority == HUMAN:
             chats[str(seq)] = route.get("chat")
         conn.execute("UPDATE inbox_mailboxes SET wake=? WHERE id=?", (json.dumps(wake), mailbox))
-
-    def _mailbox(self, conn, wolt, *, create=False) -> int:
-        """The wolt's open mailbox; a new one for a wolt the lodge knows."""
-        row = conn.execute("SELECT id, state FROM inbox_mailboxes WHERE wolt=? AND state != 'closed'",
-                           (wolt,)).fetchone()
-        if row is not None:
-            if row["state"] != "open":
-                raise Refused("mailbox_archived")
-            return row["id"]
-        if not (create and wolt not in ("", ".", "..") and "/" not in wolt
-                and (Path(self.root) / wolt / "wolt" / "wolt.json").is_file()):
-            raise Refused("no_mailbox")
-        return conn.execute("INSERT INTO inbox_mailboxes(wolt, state, created_at) VALUES (?, 'open', ?)",
-                            (wolt, time.time())).lastrowid
 
     @staticmethod
     def _reader(conn, reader: bytes) -> tuple[int, str]:

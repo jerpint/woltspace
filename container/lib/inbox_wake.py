@@ -59,6 +59,7 @@ from __future__ import annotations
 import itertools
 import logging
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -80,6 +81,7 @@ HINT = ("New inbox mail{sender}. Fetch your inbox (`woltspace inbox fetch`). ACK
 BUSY_RETRIES, BUSY_PAUSE = 5, 2.0
 QUIET, QUIET_CAP = 2.0, 5.0  # paste mode: seconds with no keystroke; the most one pass defers for typing
 SENDERS = 3  # names in a hint; more are counted
+TEAMS_BYTES = 8 * 1024  # the most a hint's "Your teams" block may add
 OUTCOMES = 50  # per-message outcomes kept in the wake state
 SETTLE = 120  # seconds a running reserved session the wake cannot see is waited for
 EVERY = "*"  # a worker's lane: every lane of the wolt in one pass (never a session's name)
@@ -380,8 +382,10 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         # every seq at or below the mark was committed before the hint goes out: the session's
         # fetch after it sees them all, whichever lane they are in
         mine["mark"], work["effect"] = store.high_water(wolt), True
+        # the Teams block from the fence's read, inside this session's flight: a block another
+        # lane's hint already showed (and cleared) is not shown again
         status, code = (_paste(store, registry, wolt, fresh, lane) if _mode(fresh) == "paste"
-                        else _deliver(fresh, hint))
+                        else _deliver(fresh, _with_teams(root, fresh, hint)))
         if status is None or code == "taken":  # changed under the lock; or a reader took the mail meanwhile
             log.info("inbox hint for %s via %s: not placed (%s)", wolt, live, code)
             mine["mark"] = None
@@ -416,6 +420,8 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         if mine["result"] is None or mine["result"][0] != "hinted":
             mine["mark"] = None  # nothing reached the engine: no other lane's mail is covered by it
         answer(mine["result"])
+        if mine["result"] is not None and mine["result"][0] == "hinted":
+            _teams_shown(registry, live, wolt, fresh)
     finally:
         with _GUARD:
             _HINTS.pop(key, None)
@@ -543,7 +549,31 @@ def _paste(store, registry, wolt: str, record: dict, lane: str | None = None) ->
     facts = store.wake_facts(wolt, lane)  # the last chance to read it, before the paste
     if not facts or not facts["open"] or not facts["queued"]:
         return "pending", "taken"
-    return sessions.hint_live_agent(registry, record, HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8]))
+    return sessions.hint_live_agent(registry, record, hint_text(registry.wolts_dir, record, facts))
+
+
+def hint_text(root, record: dict, facts: dict) -> str:
+    """The hint for this attempt. The first one to reach an attempt a bare relaunch marked
+    (sessions._teams_due) says where the wolt stands now: one current "Your teams" block first."""
+    return _with_teams(root, record, HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8]))
+
+
+def _with_teams(root, record: dict, hint: str) -> str:
+    due = record.get("teams_due")
+    teams = sessions._boot_teams(record, TEAMS_BYTES, root) if due and due == record.get("attempt") else ""
+    return f"{teams}\n\n{hint}" if teams else hint
+
+
+def _teams_shown(registry, live: str, wolt: str, seen: dict) -> None:
+    """The attempt's due Teams block went out with this hint: later hints are plain. Best effort,
+    after the outcome is recorded: if this write fails, the next hint shows the block again."""
+    if seen.get("teams_due"):
+        try:
+            with registry.edit(live, wolt=wolt) as current:
+                if current is not None and current.get("teams_due") == seen.get("attempt"):
+                    current.pop("teams_due")
+        except (sqlite3.Error, OSError) as exc:  # the lodge database, busy or unreachable
+            log.info("inbox hint for %s via %s: teams mark left (%s)", wolt, live, type(exc).__name__)
 
 
 def _quiet(tmux_name: str, clock=time.monotonic, now=time.time, sleep=time.sleep) -> None:

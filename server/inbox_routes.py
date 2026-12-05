@@ -1,4 +1,5 @@
-"""The lodge inbox over HTTP (container/lib/inbox.py): send, fetch, ack, release, status, history.
+"""The lodge inbox over HTTP (container/lib/inbox.py): send, fetch, ack, release, status, history,
+and teams while woltspace.json turns team discovery on (team_roster.discovery_enabled).
 
 Off (404 inbox_disabled) unless woltspace.json enables the inbox. The caller is
 the reader whose token arrives in the X-Woltspace-Inbox-Token header; nothing
@@ -17,13 +18,15 @@ from starlette.concurrency import run_in_threadpool
 import inbox
 import inbox_wake
 import lifecycle
+import team_roster
 
 from .config import WOLTS_DIR
 
 router = APIRouter(prefix="/inbox")
 TOKEN_HEADER = "X-Woltspace-Inbox-Token"
 _FIELDS = {"send": {"to", "key", "text", "session"}, "fetch": set(), "ack": {"seq", "claim"},
-           "release": {"seq", "claim"}, "status": {"key"}, "history": {"before", "limit", "max_bytes"}}
+           "release": {"seq", "claim"}, "status": {"key"}, "history": {"before", "limit", "max_bytes"},
+           "teams": set()}
 _HTTP = {"inbox_disabled": 404, "unsupported": 404, "invalid": 400, "reader_invalid": 401,
          "store_busy": 503, "store_failed": 503, "lifecycle_busy": 409, "launch_unknown": 409,
          "too_large": 413, "owner_only": 403, "unknown_wolt": 404,
@@ -147,7 +150,7 @@ async def inbox_rearm(request: Request):
 
 @router.post("/{verb}")
 async def inbox_call(verb: str, request: Request):
-    if verb not in _FIELDS:
+    if verb not in _FIELDS or verb == "teams" and not team_roster.discovery_enabled(WOLTS_DIR):
         return _error("unsupported")
     if not inbox.enabled(WOLTS_DIR):
         return _error("inbox_disabled")
@@ -168,6 +171,7 @@ async def inbox_call(verb: str, request: Request):
         "status": lambda: store.status(token, body.get("key")),
         "history": lambda: store.history(token, body.get("before"), body.get("limit", 20),
                                          body.get("max_bytes", 64 * 1024)),
+        "teams": lambda: store.teams(token),
     }[verb]
     try:
         result = await run_in_threadpool(call)

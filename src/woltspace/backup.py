@@ -1245,7 +1245,8 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
 # Pending mail may then run a second time: the old lodge must stay stopped.
 # Only an offline copy is supported. A layout this check cannot read, or usage
 # charged without mail, is refused before anything in the copy is touched.
-_KNOWN_SCHEMA = 10  # lodge_db's newest migration this check understands; 7's archive is passive text
+_KNOWN_SCHEMA = 10  # 7's archive and 9's roster are passive; 10's column is _INBOX_LATER
+_RESTORE_FLOORS = {*range(8), 10}  # 8 is outside this build's restore contract; 9 is never a floor
 # The inbox tables exactly as lodge_db's migration 5 makes them, with or without
 # the column migration 10 adds (_INBOX_LATER); any other layout (a table or
 # column more or less) is one this check cannot read.
@@ -1260,14 +1261,29 @@ _INBOX_COLUMNS = {
 # 10: the session a message is for. It restores as it is: mail for a session stays that
 # session's, which comes back resting with the lodge or is reported gone by the wake.
 _INBOX_LATER = {"inbox_messages": {"session"}}
+# Exact migration 9 layout from lodge_db, which also runs under system Python.
+_TEAM_TABLES = {
+    "teams": """CREATE TABLE teams (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        lead_mailbox INTEGER NOT NULL,
+        FOREIGN KEY (id, lead_mailbox) REFERENCES team_members(team_id, mailbox_id)
+            DEFERRABLE INITIALLY DEFERRED
+    )""",
+    "team_members": """CREATE TABLE team_members (
+        team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes(id),
+        PRIMARY KEY (team_id, mailbox_id)
+    )""",
+}
 _REFUSED = {
-    "safe_state_unknown": "its lodge.db holds inbox state in a layout this restore cannot read",
+    "safe_state_unknown": "its lodge.db holds state in a layout this restore cannot read",
     "inspect_path_unsafe": "a path to inspect runs through a symlink or out of the copy",
 }
 
 
 class RestoreRefused(ValueError):
-    """The copy holds inbox state it cannot read, or could not be inspected
+    """The copy holds state it cannot read, or could not be inspected
     safely (`code`: safe_state_unknown, inspect_path_unsafe). Nothing in
     it was changed, and it is not a usable restore."""
 
@@ -1303,7 +1319,7 @@ def _inspect_root(target: Path, wolts_dir: Path) -> None:
         raise RestoreRefused("inspect_path_unsafe")
 
 
-def _refuse_inbox_state(conn: sqlite3.Connection) -> None:
+def _refuse_unknown_state(conn: sqlite3.Connection) -> None:
     """A fixed set of existence checks; no message body is ever read."""
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     inbox = {t for t in tables if t.startswith("inbox")}
@@ -1312,6 +1328,7 @@ def _refuse_inbox_state(conn: sqlite3.Connection) -> None:
     if binding or (inbox or migrated) and {
             table: _columns(conn, table) - _INBOX_LATER.get(table, set()) for table in inbox} != _INBOX_COLUMNS:
         raise RestoreRefused("safe_state_unknown")
+    _refuse_team_state(conn, tables)
     if conn.execute("PRAGMA user_version").fetchone()[0] != 0:  # lodge_db never sets it
         raise RestoreRefused("safe_state_unknown")
     if inbox and "meta" not in tables:  # the schema floor went with it
@@ -1322,12 +1339,32 @@ def _refuse_inbox_state(conn: sqlite3.Connection) -> None:
         raise RestoreRefused("safe_state_unknown")  # charges without mail: drift, not restored
     if "meta" in tables:
         floor = conn.execute("SELECT value FROM meta WHERE key='min_schema'").fetchone()
-        if floor is not None and not (str(floor[0]).isdigit() and int(floor[0]) <= _KNOWN_SCHEMA):
+        if floor is not None and not (str(floor[0]).isdigit() and int(floor[0]) in _RESTORE_FLOORS):
             raise RestoreRefused("safe_state_unknown")
 
 
+def _refuse_team_state(conn: sqlite3.Connection, tables: set[str]) -> None:
+    # Check the definitions too: the same columns without the lead constraint
+    # are a different format. Any team-linked runtime binding needs a disarmer.
+    layout = dict(conn.execute(
+        "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL"
+        " AND (name LIKE 'team%' OR tbl_name IN ('teams', 'team_members'))"
+    ))
+    migrated = "meta" in tables and conn.execute(
+        "SELECT 1 FROM meta WHERE key = 'migration:9'"
+    ).fetchone()
+    if "sessions" in tables and any(c.startswith("team") for c in _columns(conn, "sessions")):
+        raise RestoreRefused("safe_state_unknown")
+    if layout or migrated:
+        if not migrated or not _INBOX_COLUMNS.keys() <= tables or layout != _TEAM_TABLES:
+            raise RestoreRefused("safe_state_unknown")
+        for table in _TEAM_TABLES:
+            if conn.execute(f"PRAGMA foreign_key_check({table})").fetchone():
+                raise RestoreRefused("safe_state_unknown")
+
+
 def _refuse_native_state(target: Path, wolts_dir: Path) -> None:
-    """Refuse a copy with inbox state, judged on a private copy of its lodge.db
+    """Refuse a copy with unknown state, judged on a private copy of its lodge.db
     and WAL so the original's bytes (and its -shm) stay as extracted."""
     _inspect_root(target, wolts_dir)
     db = wolts_dir / LODGE_DB
@@ -1347,7 +1384,7 @@ def _refuse_native_state(target: Path, wolts_dir: Path) -> None:
         if wal.exists():
             shutil.copyfile(wal, scratch / "lodge.db-wal")
         with closing(sqlite3.connect(scratch / "lodge.db", isolation_level=None)) as conn:
-            _refuse_inbox_state(conn)
+            _refuse_unknown_state(conn)
     except (sqlite3.Error, OSError):
         raise RestoreRefused("safe_state_unknown") from None
     finally:
@@ -1376,7 +1413,7 @@ def _disarm_lodge_db(wolts_dir: Path, source: str, target: Path, report: dict) -
     with closing(sqlite3.connect(db, isolation_level=None)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            _refuse_inbox_state(conn)  # again, in the transaction that writes
+            _refuse_unknown_state(conn)  # again, in the transaction that writes
         except sqlite3.Error:
             raise RestoreRefused("safe_state_unknown") from None
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
