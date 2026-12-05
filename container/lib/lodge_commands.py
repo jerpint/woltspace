@@ -12,6 +12,7 @@ runs: every function assumes the caller is the owner.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -360,7 +361,10 @@ async def run_command(ports: Ports, chat, name: str, args=(), tips: tuple[str, .
         value = data.get("idle_timeout_seconds")
         return Reply(idle_text(value), idle_choices(value))
 
-    raise KeyError(name)
+    # A name no command has (a connector's own word, a typo): said, not raised. Raising here lost the
+    # event in the connector's worker and left the owner with no answer at all.
+    shown = f" /{name}" if re.fullmatch(r"[a-z0-9_-]{1,32}", name or "") else ""
+    return Reply(f"🪵 I don't know{shown or ' that command'}. /help lists the commands.")
 
 
 # --- selections --------------------------------------------------------------
