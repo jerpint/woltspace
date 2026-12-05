@@ -497,7 +497,7 @@ def _named(store, registry, wolt: str, name: str, facts: dict,
         return None, None, name  # an inconclusive probe is the transport's to judge, under its own gate
     if (held := _launching(str(store.root), wolt, registry.records(wolt=wolt))) is not None:
         return (None, None, None) if held else ("blocked", "launch_unknown", None)
-    if _resumable(record) or (revive == "resume" and status in ("stopped", "resting")
+    if _resumable(record) or (revive == "resume" and status in ("stopped", "resting", "orphaned")
                               and sessions.stop_seen(record) == facts["wake"].get("seen")  # no stop since
                               and sessions.stored_resume_id(record) and not record.get("resume_failed")):
         store.set_wake(wolt, {**_kept(facts["wake"]), "reserved": {"session": name, "at": int(time.time())}}, name)

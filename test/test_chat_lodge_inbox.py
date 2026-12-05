@@ -199,7 +199,10 @@ NOTIFICATION = ("🦫 pal: done?\n\n---\n↩️ reply to this message to talk to
 @pytest.mark.parametrize("status, how, more", [
     ("stopped", "resume", {"harness_session_id": "conv-1"}), ("stopped", "start", {}),  # nothing to resume
     ("stopped", "start", {"harness_session_id": "conv-1", "resume_failed": True}),
-    ("archived", "start", {"harness_session_id": "conv-1"}), ("completed", "start", {}), ("resting", "start", {})])
+    ("archived", "start", {"harness_session_id": "conv-1"}), ("completed", "start", {}), ("resting", "start", {}),
+    # lost with its runtime (a restart): nobody ended it, so it comes back like a stopped one
+    ("orphaned", "resume", {"harness_session_id": "conv-1"}), ("orphaned", "start", {}),
+    ("orphaned", "start", {"harness_session_id": "conv-1", "resume_failed": True})])
 def test_the_owners_message_brings_its_conversation_back_and_no_sibling_reads_it(lodge, status, how, more, path):
     """A session the owner stopped is to be resumed; one that cannot come back is replaced by a
     fresh one. The decision is in the admission: the mail names its one session before anything
@@ -216,7 +219,7 @@ def test_the_owners_message_brings_its_conversation_back_and_no_sibling_reads_it
     lane = json.loads(rows(lodge.root, "SELECT wake FROM inbox_mailboxes")[0][0])["lanes"][went]
     assert lane["revive"] == how and lodge.calls["pasted"] == lodge.calls["spawned"] == []
     if how == "resume":
-        assert went == target and said == [f"🪵 {target} was stopped. Resuming it for your message."]
+        assert went == target and said == [f"🪵 {target} was not running. Resuming it for your message."]
     else:
         assert went.startswith("pal-") and went not in (LIVE, OTHER)
         assert rows(lodge.root, "SELECT count(*) FROM sessions WHERE name=?", went) == [(0,)]  # the wake starts it
