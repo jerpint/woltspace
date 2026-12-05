@@ -395,3 +395,18 @@ def test_the_route_answers_400_with_the_reason(lodge, monkeypatch):
     telegram_send_document.assert_not_awaited()
     assert lodge.sent == []
     assert _left_in_the_outbox(lodge) == []
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_folder_connector_gets_writer_only_when_it_declares_capability(monkeypatch, enabled):
+    import asyncio
+    import connector_broker
+    from server.notification_types import OutboundMessage
+    broker = SimpleNamespace(send=AsyncMock())
+    monkeypatch.setattr(connector_broker, "current", lambda: broker)
+    manifest = SimpleNamespace(can=lambda cap: enabled and cap == "sender_session")
+    sender = notify._socket_sender(SimpleNamespace(name="phone", manifest=manifest))
+    message = OutboundMessage("cross-chat", sender_session="pal-test-chat-123456")
+    asyncio.run(sender.send(message, {"chat_id": "another"}, None))
+    broker.send.assert_awaited_once_with("phone", {"chat_id": "another"}, "message", "cross-chat",
+                                        **({"sender_session": message.sender_session} if enabled else {}))
