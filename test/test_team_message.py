@@ -293,6 +293,7 @@ def test_a_room_post_wakes_at_most_the_cap(fixture, owner_browser):
 def test_room_requires_verified_owner_before_storage(fixture, monkeypatch):
     root, _, _, post, payload, wakes = fixture
     monkeypatch.setattr(lodge.tunnel_mgr, "get_tunnel_mode", lambda: "named")
+    monkeypatch.setenv("WOLTSPACE_TEAMS_OWNER_HOST", "teams.owner.test")  # a lodge with an owner address
     monkeypatch.setattr(team_room, "read", Mock(side_effect=AssertionError("unauthorized read")))
     monkeypatch.setattr(team_room, "send", Mock(side_effect=AssertionError("unauthorized write")))
     client = TestClient(lodge.app, base_url="http://localhost:7777")

@@ -3330,9 +3330,16 @@ async def teams_message(request: Request):
 
 
 async def _teams_owner(request: Request) -> bool:
+    """With an owner address set (WOLTSPACE_TEAMS_OWNER_HOST), only its verified owner; a value
+    that cannot serve as one still refuses. With none set, team settings and rooms have the
+    reach of the rest of the Lodge page: the request already passed the host and origin guard,
+    like the routes that start sessions."""
+    if not os.getenv("WOLTSPACE_TEAMS_OWNER_HOST", "").strip():
+        return True
+    owner_host = _teams_owner_hostname()
     return await run_in_threadpool(
         teams_owner.allowed, request.headers, tunnel_mgr.get_tunnel_mode(),
-        owner_host=_teams_owner_hostname(), write=request.method not in _READ_ONLY_HTTP_METHODS,
+        owner_host=owner_host, write=request.method not in _READ_ONLY_HTTP_METHODS,
     )
 
 
