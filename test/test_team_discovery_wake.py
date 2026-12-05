@@ -4,6 +4,7 @@ and the relaunch itself, stay as they were. test_inbox_wake's fake tmux and tran
 import json
 import sqlite3
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import inbox_wake
@@ -13,7 +14,7 @@ import team_roster
 from test_inbox_paste import live
 from test_inbox_wake import mail, record, wake_state
 
-pytest_plugins = ["test_inbox_wake", "test_inbox_paste"]  # their lodge, notices and paste fixtures
+pytest_plugins = ["test_inbox_wake", "test_inbox_paste"]  # their lodge, wake, notices and paste fixtures
 
 TEAMS = "[Your teams"
 
@@ -83,3 +84,30 @@ def test_a_failed_cleanup_never_changes_a_delivered_hint(lodge, paste, notices, 
     assert '"Current team"' in hint
     assert wake_state(lodge)["outcomes"][-1]["how"] == "hinted" and wake_state(lodge)["outcomes"][-1]["seq"] == item.seq
     assert record(lodge, "pal-rest")["teams_due"] == row["attempt"]  # left: the next hint shows it again
+
+
+def test_a_block_another_lane_showed_meanwhile_is_not_shown_again(lodge, wake, monkeypatch):
+    """Two lanes can hint one session. One that takes the session after another lane's hint
+    showed the block (and cleared the mark) builds its hint from its own fence read."""
+    (lodge.root / "woltspace.json").write_text(json.dumps({
+        "inbox": {"enabled": True, "native_hints": True}, "teams": {"discovery": True}}))
+    team_roster.Store(lodge.root).create("Current team", lead="pal")
+    wake.live = "pal-live"
+    lodge.registry.create("pal-live", wolt="pal")
+    lodge.registry.update("pal-live", attempt="a1", teams_due="a1")
+    monkeypatch.setattr(sys.modules["native_adapters"], "deliver",
+                        lambda record, hint: lodge.calls.delivered.append((record["name"], hint)) or ("submitted", "x"))
+    real_lock = inbox_wake.lifecycle.agent_lock
+
+    @contextmanager
+    def shown_by_another_lane_meanwhile(*args, **kwargs):
+        with real_lock(*args, **kwargs) as held:
+            yield held
+        if record(lodge, "pal-live").get("teams_due"):  # the other lane's hint and cleanup, in the gap
+            with lodge.registry.edit("pal-live", wolt="pal") as current:
+                current.pop("teams_due")
+    monkeypatch.setattr(inbox_wake.lifecycle, "agent_lock", shown_by_another_lane_meanwhile)
+    mail(lodge, human=False)
+    inbox_wake._wake(str(lodge.root), "pal")
+    (_, hint), = lodge.calls.delivered
+    assert "woltspace inbox fetch" in hint and TEAMS not in hint

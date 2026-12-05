@@ -368,7 +368,7 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         return
     retry = False
     try:
-        hint = hint_text(root, record, facts)  # of the attempt read under the lock; the fence below keeps it
+        hint = HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8])
         fresh = registry.get(live, wolt=wolt, check_alive=False)  # the fence: re-read just before placing
         if not fresh or any(fresh.get(k) != record.get(k) for k in ("attempt", "native", "launching",
                                                                     "inbox_adapter")):
@@ -382,8 +382,10 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         # every seq at or below the mark was committed before the hint goes out: the session's
         # fetch after it sees them all, whichever lane they are in
         mine["mark"], work["effect"] = store.high_water(wolt), True
+        # the Teams block from the fence's read, inside this session's flight: a block another
+        # lane's hint already showed (and cleared) is not shown again
         status, code = (_paste(store, registry, wolt, fresh, lane) if _mode(fresh) == "paste"
-                        else _deliver(fresh, hint))
+                        else _deliver(fresh, _with_teams(root, fresh, hint)))
         if status is None or code == "taken":  # changed under the lock; or a reader took the mail meanwhile
             log.info("inbox hint for %s via %s: not placed (%s)", wolt, live, code)
             mine["mark"] = None
@@ -553,7 +555,10 @@ def _paste(store, registry, wolt: str, record: dict, lane: str | None = None) ->
 def hint_text(root, record: dict, facts: dict) -> str:
     """The hint for this attempt. The first one to reach an attempt a bare relaunch marked
     (sessions._teams_due) says where the wolt stands now: one current "Your teams" block first."""
-    hint = HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8])
+    return _with_teams(root, record, HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8]))
+
+
+def _with_teams(root, record: dict, hint: str) -> str:
     due = record.get("teams_due")
     teams = sessions._boot_teams(record, TEAMS_BYTES, root) if due and due == record.get("attempt") else ""
     return f"{teams}\n\n{hint}" if teams else hint
