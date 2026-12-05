@@ -315,6 +315,8 @@ def _check_send(f: dict) -> None:
     if f.get("method") not in SEND_METHODS:
         raise FrameError("send method is message, document, voice or audio")
     _text(f.get("text", ""), "send text")
+    if "sender_session" in f:
+        _id(f["sender_session"], "sender session")
     if f["method"] != "message":
         _text(f.get("path"), "send path", 4096, empty=False)
         _text(f.get("filename"), "send filename", 512, empty=False)

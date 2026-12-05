@@ -23,6 +23,7 @@ class OutboundMessage:
     text: str
     session_link: str | None = None
     attachments: tuple[Attachment, ...] = ()
+    sender_session: str | None = None
 
 
 @dataclass
