@@ -277,6 +277,8 @@ def _socket_sender(spec) -> Plugin:
             method = "voice" if attachment.kind == "voice" else "document"
             extra = dict(path=str(attachment.path), filename=attachment.filename,
                          content_type=attachment.content_type)
+        if manifest.can("sender_session") and message.sender_session:
+            extra["sender_session"] = message.sender_session
         try:
             await broker.send(spec.name, destination, method, text, **extra)
         except connector_broker.SendFailed as exc:
@@ -550,7 +552,7 @@ async def _send(
         )
     try:
         await sender.send(
-            OutboundMessage(message, session_link or None, attachments), destination, context,
+            OutboundMessage(message, session_link or None, attachments, (session_record or {}).get("name")), destination, context,
         )
         if attempt is not None:
             # The provider took it (not proof a human read it). Failing to say so leaves the
