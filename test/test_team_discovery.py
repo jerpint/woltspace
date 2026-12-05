@@ -249,7 +249,6 @@ def test_deleted_lead_stays_inactive_when_a_new_wolt_uses_the_name(lodge, live_r
 def test_the_route_is_off_by_default_and_takes_no_identity(lodge):
     from fastapi import FastAPI
 
-    import server.app as server_app
     store = inbox.Store(lodge, limits())
     pal = reader(store, "s1")
     team_roster.Store(lodge).create("Dam", lead="nunu", members=["pal"])
@@ -273,9 +272,111 @@ def test_the_route_is_off_by_default_and_takes_no_identity(lodge):
     assert post(token="") == (401, {"error": "reader_invalid"})
     session(lodge, "s9", "nunu")
     assert [t["role"] for t in post(token=store.grant("s9", "nunu"))[1]["result"]] == ["lead"]
-    # The only team-specific Lodge route is the static session guide.
-    assert [(getattr(r, "path", ""), getattr(r, "methods", None)) for r in server_app.app.routes
-            if "team" in getattr(r, "path", "")] == [("/teams", {"GET"})]
+
+
+DIRECTORY = "/api/teams/directory"
+
+
+@pytest.fixture
+def directory_client(lodge, monkeypatch):
+    from server import app as server_app
+
+    monkeypatch.setattr(server_app, "WOLTS_DIR", lodge)
+    monkeypatch.setattr(server_app.tunnel_mgr, "_tunnel_url", "")
+    monkeypatch.setattr(server_app.tunnel_mgr, "_tunnel_hostname", "")
+    monkeypatch.setattr(server_app.tunnel_mgr, "_tunnel_domain", "")
+    monkeypatch.setattr(server_app.tunnel_mgr, "TUNNEL_STATE_FILE", lodge / "tunnel.json")
+    return TestClient(server_app.app, base_url="http://localhost:7777")
+
+
+def test_lodge_directory_reads_the_roster_without_changing_it(lodge, directory_client, live_runtime):
+    roster = team_roster.Store(lodge)
+    active = roster.create("Survey\n<West>", lead="wolt-a", members=["nunu", "pal"])
+    closed = roster.create("Dispatch", lead="nunu")
+    wolt_archive.archive_wolt("nunu", wolts_dir=lodge)
+    db = lodge_db.path(lodge)
+    before = db.read_bytes()
+
+    response = directory_client.get(f"{DIRECTORY}?wolt=nunu&team_id={closed}")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {"teams": [
+        {"team_id": active, "name": "Survey <West>", "lead": "wolt-a", "members": [
+            {"wolt": "wolt-a", "role": "lead"}, {"wolt": "pal", "role": "member"},
+        ]},
+        {"team_id": closed, "name": "Dispatch", "lead": None, "members": []},
+    ]}
+    page = directory_client.get("/teams")
+    assert page.status_code == 200
+    assert "Survey" not in page.text and "Dispatch" not in page.text
+    assert "Survey" not in directory_client.get("/static/teams.css").text
+    assert db.read_bytes() == before
+
+    roster.delete(active)
+    roster.delete(closed)
+    assert directory_client.get(DIRECTORY).json() == {"teams": []}
+
+
+def test_lodge_directory_guards_the_read(lodge, directory_client, monkeypatch):
+    from server import tunnel
+
+    roster = team_roster.Store(lodge)
+    team = roster.create("Survey", lead="pal")
+    store = inbox.Store(lodge, limits())
+    token = reader(store, "s1")
+
+    def denied(response):
+        assert response.status_code == 404
+        assert response.json() == {"error": "unsupported"}
+        assert response.headers["cache-control"] == "no-store"
+
+    with monkeypatch.context() as gates:
+        def unexpected_read(*args):
+            pytest.fail("disabled directory read the roster")
+
+        gates.setattr(team_roster, "directory", unexpected_read)
+        configure(lodge, discovery=False)
+        denied(directory_client.get(DIRECTORY))
+        configure(lodge)
+        denied(directory_client.get(DIRECTORY, headers={inbox_routes.TOKEN_HEADER: token}))
+        denied(directory_client.get(DIRECTORY, headers={inbox_routes.TOKEN_HEADER: ""}))
+        assert directory_client.get(DIRECTORY, headers={"host": "untrusted.example"}).status_code == 403
+        assert directory_client.post(DIRECTORY).status_code == 405
+
+        gates.setattr(tunnel, "_tunnel_url", "https://lodge.example")
+        tunnel.TUNNEL_STATE_FILE.write_text('{"type": "quick"}')
+        denied(directory_client.get("https://lodge.example" + DIRECTORY))
+        denied(directory_client.get(DIRECTORY))
+
+    monkeypatch.setattr(tunnel, "_tunnel_url", "https://lodge.example")
+    tunnel.TUNNEL_STATE_FILE.write_text('{"type": "named"}')
+    assert directory_client.get("https://lodge.example" + DIRECTORY).json() == {
+        "teams": [{"team_id": team, "name": "Survey", "lead": "pal", "members": [
+            {"wolt": "pal", "role": "lead"},
+        ]}],
+    }
+    lookup = directory_client.post("/inbox/teams", headers={inbox_routes.TOKEN_HEADER: token}, json={})
+    assert lookup.json() == {"ok": True, "result": [
+        {"team_id": team, "name": "Survey", "lead": "pal", "role": "lead"},
+    ]}
+
+
+def test_lodge_directory_store_failure_can_be_retried(lodge, directory_client):
+    # A missing store must never be created by a read.
+    response = directory_client.get(DIRECTORY)
+    assert response.status_code == 503
+    assert response.json() == {"error": "directory_unavailable"}
+    assert response.headers["cache-control"] == "no-store"
+    assert not lodge_db.path(lodge).exists()
+
+    team = team_roster.Store(lodge).create("Survey", lead="pal")
+    assert directory_client.get(DIRECTORY).json() == {
+        "teams": [{"team_id": team, "name": "Survey", "lead": "pal", "members": [
+            {"wolt": "pal", "role": "lead"},
+        ]}],
+    }
 
 
 def test_the_cli_reads_teams_through_a_real_server(lodge):

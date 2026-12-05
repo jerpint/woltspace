@@ -5,7 +5,25 @@
 <div class="ds-page teams-page">
   <header class="ds-page-header"><h1 class="ds-page-title">Teams</h1></header>
   {% block team_directory %}
-  <section class="ds-panel teams-card" aria-labelledby="session-teams">
+  <div id="team-detail" hidden></div>
+  <section id="team-directory" aria-label="Lodge teams" hidden>
+    <p id="directory-status" class="ds-page-description" role="status"></p>
+    <ul id="directory-rows" class="directory-rows"></ul>
+    <template id="team-composer">
+      <form class="team-composer">
+        <label for="team-message-text"></label>
+        <textarea id="team-message-text" rows="3" required></textarea>
+        <p class="team-audience">Goes to the active members at send time.</p>
+        <div class="team-send-actions">
+          <button class="btn teams-link" type="submit"></button>
+          <button class="btn btn-ghost" type="button" data-new hidden>Start a new message</button>
+        </div>
+        <p class="team-send-status" role="status"></p>
+      </form>
+    </template>
+    <button id="directory-retry" class="btn teams-link" type="button" hidden>Retry</button>
+  </section>
+  <section class="ds-panel teams-card" id="teams-guide" aria-labelledby="session-teams">
     <div class="ds-panel-body">
       <h2 class="ds-panel-title" id="session-teams">Find your teams in a session</h2>
       <p class="ds-page-description">When team discovery is on, ask your wolt which teams it belongs to. Its session can look up its current memberships and each team’s lead.</p>
@@ -15,3 +33,4 @@
   {% endblock %}
 </div>
 {% endblock %}
+{% block scripts %}<script type="module" src="/static/teams.js?v={{ cache_bust }}"></script>{% endblock %}

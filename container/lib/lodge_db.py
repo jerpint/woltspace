@@ -165,7 +165,7 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
             acks       INTEGER NOT NULL DEFAULT 0
         )""",
         "CREATE INDEX IF NOT EXISTS inbox_reader_session ON inbox_readers(session)",
-        # Mail. sender is the key's namespace (mailbox:<id> or provider:<name>);
+        # Mail. sender stores the key namespace, separate from the sender name;
         # body goes at acknowledgement, while size and the SHA-256 of its UTF-8
         # bytes stay to match retries until the row is pruned.
         """CREATE TABLE IF NOT EXISTS inbox_messages (
@@ -279,6 +279,26 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
         "ALTER TABLE inbox_messages ADD COLUMN session TEXT",
         "CREATE INDEX IF NOT EXISTS inbox_queued_session"
         " ON inbox_messages(mailbox, session, priority, seq) WHERE state = 'queued'",
+    )),
+    # Keep history and receipts across team deletion. Team IDs are never reused.
+    # Match the exact passive layout recognized by offline restore.
+    (11, (
+        """CREATE TABLE team_posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        team_id INTEGER NOT NULL,
+        submission_id TEXT NOT NULL,
+        parent_id INTEGER CHECK (parent_id < id),
+        author TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        source TEXT NOT NULL,
+        text TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('quiet', 'lead', 'team', 'selected')),
+        queued INTEGER NOT NULL CHECK (queued >= 0),
+        fingerprint BLOB NOT NULL,
+        UNIQUE (team_id, source, submission_id),
+        UNIQUE (team_id, id),
+        FOREIGN KEY (team_id, parent_id) REFERENCES team_posts(team_id, id)
+    )""",
     )),
 ]
 _BREAKING: set[int] = {6, 10}

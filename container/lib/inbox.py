@@ -232,6 +232,23 @@ def _hash(token) -> bytes:
     return hashlib.sha256(token.encode("utf-8", "replace")).digest()
 
 
+def provider_key(sender: str, scope: str | None = None) -> str:
+    """Internal idempotency namespace, independent of displayed attribution."""
+    return f"provider:{sender}" if scope is None else f"provider-scope:{scope}:{sender}"
+
+
+# The Lodge Teams page's mail is agent traffic shown under its own label; its
+# receipts keep the namespace they were first written under (terminal, team).
+TEAM_SENDER, TEAM_SCOPE, TEAM_LABEL = "terminal", "team", "Lodge Teams page"
+# The most wolts one Teams press may wake (the Message team box, a room post to the team).
+# Above it the send is refused before anything is queued.
+TEAM_WAKE_MAX = 8
+
+
+def team_body(label: str, text: str) -> str:
+    return f"[message from {label}]\n{text}"
+
+
 def open_mailbox(conn, root, wolt) -> int:
     """The wolt's open mailbox; a new one for a wolt the lodge knows."""
     row = conn.execute("SELECT id, state FROM inbox_mailboxes WHERE wolt=? AND state != 'closed'",
@@ -477,17 +494,19 @@ class Store:
         same write (_revival) and carried out by the waker; Status.revive says
         which. A reader's send can never ask for this."""
         _text(sender, self.limits.name_chars, "sender")
-        return self._admit(lambda conn: (f"provider:{sender}", sender), key, to, body, HUMAN if human else AGENT,
+        return self._admit(lambda conn: (provider_key(sender), sender), key, to, body, HUMAN if human else AGENT,
                            mailbox, route, explicit=explicit, revive=revive)
 
     def admit_within(self, conn, sender: str, key: str, to: str, body: str, *, human: bool = False,
-                     route: dict | None = None, revive: str | None = None) -> Status:
+                     route: dict | None = None, revive: str | None = None,
+                     key_scope: str | None = None, name: str | None = None) -> Status:
         """admit, inside the caller's open lodge_db write: the caller's own changes commit
         with the message or not at all. Never call admit there: it opens a write of its
         own and waits on this one."""
         _text(sender, self.limits.name_chars, "sender")
+        name = sender if name is None else _text(name, self.limits.name_chars, "name")
         self._prune(conn, time.time())
-        return self._admit(lambda conn: (f"provider:{sender}", sender), key, to, body,
+        return self._admit(lambda conn: (provider_key(sender, key_scope), name), key, to, body,
                            HUMAN if human else AGENT, route=route, within=conn, revive=revive)
 
     def fetch(self, token: str) -> Delivery | None:
@@ -511,8 +530,13 @@ class Store:
                              " WHERE seq=?", (reader, row["seq"]))
                 self._event(conn, row["seq"], "claimed", None)
             claim = row["claim"] + (0 if repeated else 1)
-        return Delivery(row["seq"], row["sender_name"], row["priority"], row["body"].decode("utf-8"),
-                        claim, repeated)
+        sender, body = row["sender_name"], row["body"].decode("utf-8")
+        if row["sender"] == provider_key(TEAM_SENDER, TEAM_SCOPE) and sender == TEAM_SENDER:
+            # Queued before the label: shown under it, stored and archived as written.
+            sender, legacy = TEAM_LABEL, team_body(TEAM_SENDER, "")
+            if body.startswith(legacy):
+                body = team_body(TEAM_LABEL, body[len(legacy):])
+        return Delivery(row["seq"], sender, row["priority"], body, claim, repeated)
 
     def ack(self, token: str, seq: int, claim: int) -> Status:
         """Receipt, by the claiming reader only: the body goes, its usage is
