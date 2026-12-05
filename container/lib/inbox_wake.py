@@ -3,11 +3,21 @@ The inbox's waker: once mail has committed, see that the agent will look at it.
 
 notify_admitted(wolts_dir, status) is the one post-commit port, for Telegram and
 for the inbox's own send. Admission itself records, in the same write, the session
-the sender is talking to (tried first) and the chat that hears how a human message
+the mail is for (its destination) and the chat that hears how a human message
 was answered (Store.admit's route). It never blocks, raises, claims or acknowledges: it
 schedules one coalesced wake per agent on a background thread, so a burst is
 one wake. A wake re-reads the agent's real mailbox and sessions under its
-lifecycle lock, never the caller's seq or state:
+lifecycle lock, never the caller's seq or state.
+
+A wake works lane by lane (_wake). A lane is one destination among the wolt's mail:
+a session, or the wolt itself (mail that names none). Each lane has its own answered
+cursor, reservation and hint record (the wolt's at the top of the wake state, a
+session's under "lanes"), and only its own mail. Mail for a session is hinted to that
+session, or resumes it, or waits for it: when it can take no mail any more (a stop
+that came after the admission) the owner and the senders are told once and it stays
+queued for that session; nothing else is hinted, resumed or started in its place
+(_named). One session gets at most one hint per wake, whatever the lanes. The wolt's
+own lane is the rest of this description:
 
 - nothing queued, the mailbox not open, or the wake inhibited: nothing.
 - a live session: a body-free hint naming the senders, sent after the lock is
@@ -72,15 +82,24 @@ QUIET, QUIET_CAP = 2.0, 5.0  # paste mode: seconds with no keystroke; the most o
 SENDERS = 3  # names in a hint; more are counted
 OUTCOMES = 50  # per-message outcomes kept in the wake state
 SETTLE = 120  # seconds a running reserved session the wake cannot see is waited for
+EVERY = "*"  # a worker's lane: every lane of the wolt in one pass (never a session's name)
 _GUARD = threading.Lock()
-_PENDING: dict[tuple[str, str], bool] = {}  # (root, wolt) -> another wake was asked for meanwhile
+_PENDING: dict[tuple, str | None] = {}  # (root, wolt, lane) -> another wake was asked for meanwhile
+_RESUMING: set[tuple[str, str]] = set()  # (root, session): a resume of ours is in flight
+_DEFERRED: set[tuple[str, str]] = set()  # (root, wolt): a lane waits for such a resume to end
+_HINTS: dict[tuple[str, str], dict] = {}  # (root, session): the one hint in flight to it, whoever sends it
+FLIGHT_WAIT = 30.0  # seconds a lane waits for another's hint to the same session
+RECHECK, RECHECKS = 10.0, 6  # a lane with no callback to wait for: seconds between looks, and how many
+_RECHECKS: dict[tuple, int] = {}  # (root, wolt, lane): looks spent in a row
+_TIMERS: set[tuple] = set()  # lanes with a recheck timer running
 
 
 def notify_admitted(wolts_dir, status) -> None:
     """Called after Store admission committed. Never raises."""
     try:
         if status.state != "acknowledged" and inbox.enabled(wolts_dir):
-            _schedule(str(wolts_dir), status.to)
+            # its own lane only: mail for one session never waits behind another's resume or paste
+            _schedule(str(wolts_dir), status.to, lane=getattr(status, "session", None))
     except Exception:
         log.exception("inbox wake not scheduled")
 
@@ -111,9 +130,10 @@ def schedule_pickup(wolts_dir, wolt: str) -> None:
 
 
 def reconcile(wolts_dir) -> None:
-    """At boot: mail admitted just before a crash never got its wake."""
+    """At boot: mail admitted just before a crash never got its wake, and mail a reader
+    took before any wake answered it never got its outcome."""
     if inbox.enabled(wolts_dir):
-        for wolt in inbox.Store(wolts_dir, inbox.LIMITS).queued_wolts():
+        for wolt in inbox.Store(wolts_dir, inbox.LIMITS).wake_wolts():
             _schedule(str(wolts_dir), wolt)
 
 
@@ -136,37 +156,42 @@ def rearm(wolts_dir, wolt: str) -> dict:
         registry = sessions.SessionRegistry(wolts_dir)
         for record in registry.records(wolt=wolt):  # any unresolved launch of the agent refuses it
             sessions.refuse_unresolved(record)
-        store.set_wake(wolt, _kept(facts["wake"]))
+        store.set_wake(wolt, _kept(facts["wake"]), reset=True)
     _schedule(str(wolts_dir), wolt)
     return {"wolt": wolt, "rearmed": True}
 
 
-def _schedule(root: str, wolt: str, once: bool = False) -> None:
-    """One worker per agent; what arrives meanwhile is one more pass ("all" outranks "once")."""
-    key = (root, wolt)
+def _schedule(root: str, wolt: str, once: bool = False, lane: str | None = EVERY) -> None:
+    """One worker per lane of an agent (an admission's own), and one for a pass over all
+    of them (a pickup, a turn end, boot, rearm); what arrives meanwhile for the same one
+    is one more pass ("all" outranks "once"). Workers of different lanes never wait for
+    each other outside the agent's lifecycle lock, which no resume or paste is waited
+    for under."""
+    key = (root, wolt, lane)
     with _GUARD:
         if key in _PENDING:
             _PENDING[key] = "all" if not once or _PENDING[key] == "all" else "once"
             return
         _PENDING[key] = None
-    threading.Thread(target=_worker, args=(root, wolt, once), daemon=True, name=f"inbox-wake-{wolt}").start()
+    threading.Thread(target=_worker, args=(root, wolt, once, lane), daemon=True,
+                     name=f"inbox-wake-{wolt}").start()
 
 
-def _worker(root: str, wolt: str, once: bool = False) -> None:
-    key, busy = (root, wolt), 0
+def _worker(root: str, wolt: str, once: bool = False, lane: str | None = EVERY) -> None:
+    key, busy = (root, wolt, lane), 0
     while True:
         try:
-            _wake(root, wolt, once=once)
-        except lifecycle.LifecycleBusy:
+            _run(root, wolt, once, lane)
+        except lifecycle.LifecycleBusy as exc:
             busy += 1
             if busy < BUSY_RETRIES:
                 time.sleep(BUSY_PAUSE)
                 continue
             log.warning("inbox wake for %s skipped: lifecycle busy", wolt)
-            _failed(root, wolt, "busy")
-        except Exception:
+            _crashed(root, wolt, "busy", exc)
+        except Exception as exc:
             log.exception("inbox wake for %s failed; the mail stays queued", wolt)
-            _failed(root, wolt, "error")
+            _crashed(root, wolt, "error", exc)
         with _GUARD:
             again = _PENDING[key]
             if again is None:
@@ -175,28 +200,70 @@ def _worker(root: str, wolt: str, once: bool = False) -> None:
             _PENDING[key], busy, once = None, 0, again == "once"
 
 
+def _run(root: str, wolt: str, once: bool = False, lane: str | None = EVERY) -> None:
+    """What a worker does once: a pass over every lane, or one lane's own wake."""
+    if lane == EVERY:
+        _wake(root, wolt, once=once)
+    else:
+        _wake_lane(inbox.Store(root, inbox.LIMITS), sessions.SessionRegistry(root), root, wolt, lane, once, {})
+
+
 def _wake(root: str, wolt: str, *, once: bool = False) -> None:
-    """once: hint a live session only if its current attempt has had none yet."""
+    """One pass: every lane with work, each on its own mail. A lane is a destination: a
+    session mail was sent to, or None, the wolt itself. Lanes whose session is live now go
+    first, then a named session to resume, then the wolt's lane when it has to resume or
+    start: bringing one session up never delays the hint of another that is up.
+    once: hint a live session only if its current attempt has had none yet."""
     store, registry = inbox.Store(root, inbox.LIMITS), sessions.SessionRegistry(root)
-    hinted, live = None, None  # live: the session to hint, decided under the lock
+
+    def rank(lane):
+        if lane is None:
+            return 0 if sessions.resolve_active_session(wolt, registry) else 2
+        return 0 if _live(registry, wolt, lane) else 1
+    told: dict = {}  # the sessions tried in this pass and what was answered: one hint each, whatever the lanes
+    for lane in sorted(store.lanes(wolt), key=rank):
+        try:
+            _wake_lane(store, registry, root, wolt, lane, once, told)
+        except lifecycle.LifecycleBusy:  # the worker retries the pass; in the end only this lane failed
+            raise
+        except Exception as exc:  # failed for this lane only: the others go on
+            log.exception("inbox wake for %s failed in one lane; its mail stays queued", wolt)
+            _crashed(root, wolt, "error", exc)
+
+
+def _wake_lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, told: dict,
+               again: int = 0) -> None:
+    """One lane's wake. Its bound is fixed first: the mailbox's highest seq now. Whatever it
+    does answers mail up to that bound only; later mail has its own wake. An exception leaves
+    here marked with the lane, the bound and whether an effect (a resume, a hint) had begun:
+    before one, the failure is known and answered (_crashed); after one, nothing is."""
+    work = {"effect": False, "upto": None}
+    try:
+        work["upto"] = store.high_water(wolt)
+        _lane(store, registry, root, wolt, lane, once, told, work, again)
+    except Exception as exc:
+        exc.lane, exc.upto, exc.effect = lane, work["upto"], work["effect"]
+        raise
+
+
+def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, told: dict, work: dict,
+          again: int) -> None:
+    hinted, live, upto = None, None, work["upto"]  # live: the session to hint, decided under the lock
     with lifecycle.agent_lock(root, wolt):
-        facts = store.wake_facts(wolt)
+        facts = store.wake_facts(wolt, lane)
         if not facts or not facts["open"] or not facts["queued"]:
             taken = bool(facts and facts["unanswered"])  # a reader took them before any wake did
         else:
-            # current while its own message waits unfetched: until then every wake nudges only that
-            # session, if it is live or resumable; another may still fetch it, unnudged
             taken = False
-            prefer = (facts["wake"].get("prefer") or {}).get("session") if facts["prefer_queued"] else None
-            # the session the sender is talking to first, live or resumable; else the newest live one
-            live = _live(registry, wolt, prefer)
-            if not live and not _resumable(registry.get(prefer, wolt=wolt, check_alive=False) if prefer else None):
+            if lane is None:  # the wolt's own mail: its newest live session
                 live = sessions.resolve_active_session(wolt, registry) or _overdue(registry, wolt, facts["wake"])
-            if live and _unreachable(registry.get(live, wolt=wolt, check_alive=False)):
-                live = _reachable(registry, wolt)  # never that attempt again: the newest other live one
-            # All mail brings the wolt up (the owner's rule): with no live session it resumes or
-            # starts one; only an unresolved launch holds it (in _start). A live session is hinted.
-            how, what = (None, None) if live else _start(store, registry, wolt, facts, prefer)
+                if live and _unreachable(registry.get(live, wolt=wolt, check_alive=False)):
+                    live = _reachable(registry, wolt)  # never that attempt again: the newest other live one
+                # All mail brings the wolt up (the owner's rule): with no live session it resumes or
+                # starts one; only an unresolved launch holds it (in _start). A live session is hinted.
+                how, what = (None, None) if live else _start(store, registry, wolt, facts, work)
+            else:  # mail for one session: that session or nobody
+                how, what, live = _named(store, registry, wolt, lane, facts, work)
             if how == "started":  # its START prompt is the published attempt's hint: its pickup adds none
                 started = registry.get(what, wolt=wolt, check_alive=False) or {}
                 if started.get("attempt") and not started.get("launching"):
@@ -207,58 +274,237 @@ def _wake(root: str, wolt: str, *, once: bool = False) -> None:
                 if once and facts["wake"].get("hinted") == hinted:
                     return
     if taken or not facts or not facts["open"] or not facts["queued"]:
+        _rested(root, wolt, lane)
         if taken:
-            _answer(root, wolt)
+            _answer(root, wolt, lane=lane, upto=upto)
         return
     if how == "resume":  # outside the lock: resume relaunches under its own lock and waits after it
-        try:
-            # no prompt: nothing is pasted; the pickup hints. only_resting: an owner's stop or
-            # archive that landed after the choice wins at the relaunch itself
-            sessions.resume_session(what, "", only_resting=True)
-            how = "resumed"
-        except Exception as exc:  # the reservation lets the next wake judge it
-            log.warning("inbox wake could not resume %s: %s", what, exc)
-            _judge_failed_resume(root, registry, wolt, what)
-            _reserve(root, wolt, what, failed=True)  # not waited for: the next wake hints it or moves on
-            how, what = "error", "resume_failed"
+        name = what
+        with _GUARD:
+            if (root, name) in _RESUMING:
+                return  # another worker is resuming it now: its pickup hints for this mail too
+            _RESUMING.add((root, name))
+        try:  # everything after the marker is inside its cleanup: no failure here leaves it behind
+            # a failure of this read is still before any effect: the wake's failure, answered as one
+            before = (registry.get(name, wolt=wolt, check_alive=False) or {}).get("attempt")
+            try:
+                work["effect"] = True  # from here its outcome is the launcher's to say, not an exception's
+                # no prompt: nothing is pasted; the pickup hints. only_resting: an owner's stop or
+                # archive that landed after the choice wins at the relaunch itself. An owner's
+                # message to a session they stopped is their own resume of it, of that stop only
+                # (revived): a stop since the message is newer, and wins there too
+                sessions.resume_session(name, "", only_resting=True,
+                                        revived=facts["wake"].get("seen") if facts["wake"].get("revive") == "resume" else None)
+                how = "resumed"
+            except sessions.ResumeRefused as exc:  # turned away before any launch: nothing failed, nothing is marked
+                log.info("inbox wake did not resume %s: %s", name, exc)
+                work["effect"] = False
+                if lane is None:  # the wolt's own mail: the next wake resumes another or starts one
+                    _reserve(root, wolt, name, lane, failed=True)
+                    how, what = "error", "resume_failed"
+                else:  # mail for this session only: kept for it
+                    now = registry.get(name, wolt=wolt, check_alive=False) or {}
+                    stopped = now.get("status") in (sessions.STOPPING, "stopped", "archived") or now.get("wake_inhibit")
+                    how, what = "blocked", "session_stopped" if stopped else "launch_unknown"
+            except Exception as exc:
+                log.warning("inbox wake could not resume %s: %s", name, exc)
+                after = registry.get(name, wolt=wolt, check_alive=False) or {}
+                if after.get("launching") or after.get("attempt") != before or after.get("status") == "running":
+                    # a launch was published before it raised: whether the agent came up is the
+                    # registry's to say, not this exception's. Nothing is answered, and the
+                    # conversation is not marked failed; the reservation is due at once, so the
+                    # look after this one hints that attempt or moves on
+                    _reserve(root, wolt, name, lane, failed=True)
+                    if not _later(root, wolt, lane):
+                        _unready(root, wolt, lane, upto, name)
+                    return
+                _judge_failed_resume(root, registry, wolt, name)  # nothing was launched: failed for certain
+                _reserve(root, wolt, name, lane, failed=True)  # not waited for: the next wake hints it or moves on
+                how, what = "error", "resume_failed"
+        finally:
+            with _GUARD:
+                _RESUMING.discard((root, name))
+                waited = (root, wolt) in _DEFERRED
+                _DEFERRED.discard((root, wolt))
+            if waited:  # a lane held back by this launch gets its pass now
+                _schedule(root, wolt)
     if not live:
         if how in ("blocked", "error"):  # neither a hint nor a start: outside the lock and any Store write
-            _notice(root, wolt, what)
-            _answer(root, wolt, how, reason=what)
+            _notice(root, wolt, what, lane)
+            _answer(root, wolt, how, reason=what, lane=lane, upto=upto)
         elif how:
-            _answer(root, wolt, how, session=what, hinted=hinted)
+            _rested(root, wolt, lane)
+            _answer(root, wolt, how, session=what, hinted=hinted, lane=lane, upto=upto)
         return
-    hint = HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8])
-    fresh = registry.get(live, wolt=wolt, check_alive=False)  # the fence: re-read just before placing
-    if not fresh or any(fresh.get(k) != record.get(k) for k in ("attempt", "native", "launching", "inbox_adapter")):
-        log.info("inbox hint for %s via %s: not placed, the session changed since the wake", wolt, live)
-        return  # a wait, unanswered: its new attempt's ready pickup hints
-    if _mode(fresh) == "native" and (claim := _claim_native(registry, live, wolt, fresh)) != "accepted":
-        log.info("inbox hint for %s via %s: not placed, conversation %s", wolt, live, claim)
-        if claim == "refused":
-            _answer(root, wolt, "blocked", reason="hint_unowned")
-        return  # stale: a wait, as above
-    status, code = _paste(store, registry, wolt, fresh) if _mode(fresh) == "paste" else _deliver(fresh, hint)
-    if status is None or code == "taken":  # changed under the lock; or a reader took the mail meanwhile
-        log.info("inbox hint for %s via %s: not placed (%s)", wolt, live, code)
-        if code == "taken":
-            _answer(root, wolt)
+
+    def answer(result):
+        """An outcome for this lane's mail up to its bound: (how, said), or None for a wait."""
+        if result is not None:
+            how, said = result
+            if how in ("hinted", "busy"):
+                _rested(root, wolt, lane)
+            _answer(root, wolt, how, lane=lane, upto=upto, **said, **({"hinted": hinted} if how == "hinted" else {}))
+
+    def covers(flight):
+        """A hint already sent to this very attempt after all of this lane's mail was committed."""
+        return flight["attempt"] == record.get("attempt") and flight["mark"] is not None and upto <= flight["mark"]
+    if live in told and covers(told[live]):  # another lane of this pass hinted it: one hint, the same outcome
+        return answer(told[live]["result"])
+    key = (root, live)
+    with _GUARD:  # one operation on a session at a time, whichever workers want it
+        flight = _HINTS.get(key)
+        if flight is None:
+            mine = _HINTS[key] = {"attempt": record.get("attempt"), "mark": None, "result": None,
+                                  "done": threading.Event()}
+    if flight is not None:
+        if flight["done"].wait(FLIGHT_WAIT) and covers(flight):
+            return answer(flight["result"])
+        if again < 2 and flight["done"].is_set():  # it did not cover this mail: this lane's own wake, afresh
+            return _wake_lane(store, registry, root, wolt, lane, once, told, again + 1)
+        if not _later(root, wolt, lane):
+            _unready(root, wolt, lane, upto, live)
         return
-    log.info("inbox hint for %s via %s: %s (%s)", wolt, live, status, code)
-    if status == "submitted" or (status, code) == ("pending", "placed"):  # only a hint that reached the engine
-        _answer(root, wolt, "hinted", session=live, hinted=hinted)
-    elif (status, code) == ("unavailable", "no_native") and _mark_unreachable(root, registry, wolt, live,
-                                                                              facts["wake"], fresh):
-        _wake(root, wolt)  # this pass brings the wolt up another way: resumes another session or starts one
-    elif (status, code) == ("pending", "busy"):  # its turn end's wake hints, if mail is still queued
-        _answer(root, wolt, "busy", session=live)
-    elif (status, code) == ("pending", "not_ready") and _mode(fresh) == "native":  # no hinted: it still picks up
-        if facts["unanswered"]:  # mail already answered (a start, a resume) gets no second outcome
-            _notice(root, wolt, "queued_not_ready")
-            _answer(root, wolt, "queued_not_ready", session=live)
-    elif status != "pending":
-        _answer(root, wolt, "blocked", reason=f"hint_{status}")
-    # pending, not placed: a wait, unanswered; the hint of its ready pickup answers it
+    retry = False
+    try:
+        hint = HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8])
+        fresh = registry.get(live, wolt=wolt, check_alive=False)  # the fence: re-read just before placing
+        if not fresh or any(fresh.get(k) != record.get(k) for k in ("attempt", "native", "launching",
+                                                                    "inbox_adapter")):
+            log.info("inbox hint for %s via %s: not placed, the session changed since the wake", wolt, live)
+            return  # a wait, unanswered: its new attempt's ready pickup hints
+        if _mode(fresh) == "native" and (claim := _claim_native(registry, live, wolt, fresh)) != "accepted":
+            log.info("inbox hint for %s via %s: not placed, conversation %s", wolt, live, claim)
+            if claim == "refused":
+                answer(("blocked", {"reason": "hint_unowned"}))
+            return  # stale: a wait, as above
+        # every seq at or below the mark was committed before the hint goes out: the session's
+        # fetch after it sees them all, whichever lane they are in
+        mine["mark"], work["effect"] = store.high_water(wolt), True
+        status, code = (_paste(store, registry, wolt, fresh, lane) if _mode(fresh) == "paste"
+                        else _deliver(fresh, hint))
+        if status is None or code == "taken":  # changed under the lock; or a reader took the mail meanwhile
+            log.info("inbox hint for %s via %s: not placed (%s)", wolt, live, code)
+            mine["mark"] = None
+            if code == "taken":
+                _answer(root, wolt, lane=lane, upto=upto)
+            return
+        log.info("inbox hint for %s via %s: %s (%s)", wolt, live, status, code)
+        if status == "submitted" or (status, code) == ("pending", "placed"):  # only a hint that reached the engine
+            mine["result"] = ("hinted", {"session": live})
+        elif (status, code) == ("unavailable", "no_native") and _mark_unreachable(root, registry, wolt, live,
+                                                                                  facts["wake"], fresh):
+            if lane is None:  # this lane brings the wolt up another way: resumes another session or starts one
+                retry = True
+            else:  # mail for this session only: nobody else takes it
+                _notice(root, wolt, "session_unreachable", lane)
+                mine["result"] = ("blocked", {"reason": "session_unreachable"})
+        elif (status, code) == ("pending", "busy"):  # its turn end's wake hints, if mail is still queued
+            mine["result"] = ("busy", {"session": live})
+        elif (status, code) == ("pending", "not_ready") and _mode(fresh) == "native":
+            # no hinted: its ready call still picks up
+            if facts["unanswered"]:  # mail already answered (a start, a resume) gets no second outcome
+                _notice(root, wolt, "queued_not_ready", lane)
+                mine["result"] = ("queued_not_ready", {"session": live})
+        elif status != "pending":
+            mine["result"] = ("blocked", {"reason": f"hint_{status}"})
+        elif not _later(root, wolt, lane):
+            # pending, not placed, and no callback is promised (a paste the agent was not ready
+            # for): looked at again a few times; then said once, and the mail stays queued
+            if facts["unanswered"]:
+                _notice(root, wolt, "queued_not_ready", lane)
+                mine["result"] = ("queued_not_ready", {"session": live})
+        if mine["result"] is None or mine["result"][0] != "hinted":
+            mine["mark"] = None  # nothing reached the engine: no other lane's mail is covered by it
+        answer(mine["result"])
+    finally:
+        with _GUARD:
+            _HINTS.pop(key, None)
+        told[live] = mine
+        mine["done"].set()
+    if retry:
+        _wake_lane(store, registry, root, wolt, lane, False, told, again + 1)
+
+
+def _later(root: str, wolt: str, lane: str | None) -> bool:
+    """A lane that waits on nothing that will call back is looked at again in RECHECK
+    seconds, one timer per lane, at most RECHECKS times in a row. False: that budget is
+    spent (and starts over); the caller says so once."""
+    key = (root, wolt, lane)
+    with _GUARD:
+        tries = _RECHECKS.get(key, 0)
+        if tries >= RECHECKS:
+            _RECHECKS.pop(key, None)
+            return False
+        _RECHECKS[key] = tries + 1
+        if key in _TIMERS:
+            return True
+        _TIMERS.add(key)
+
+    def fire():
+        with _GUARD:
+            _TIMERS.discard(key)
+        _schedule(root, wolt, lane=lane)
+    _timer(RECHECK, fire)
+    return True
+
+
+def _unready(root: str, wolt: str, lane: str | None, upto: int | None, session: str | None = None) -> None:
+    """The lane's rechecks are spent with nothing confirmed: said once, to the senders and
+    the owner, and the mail stays queued. Mail a wake already answered gets no second line."""
+    _notice(root, wolt, "queued_not_ready", lane)
+    _answer(root, wolt, "queued_not_ready", session=session, reason="queued_not_ready", lane=lane, upto=upto)
+
+
+def _timer(delay: float, fire) -> None:
+    timer = threading.Timer(delay, fire)
+    timer.daemon = True
+    timer.start()
+
+
+def _rested(root: str, wolt: str, lane: str | None) -> None:
+    """The lane got somewhere: its recheck budget starts over."""
+    with _GUARD:
+        _RECHECKS.pop((root, wolt, lane), None)
+
+
+def _named(store, registry, wolt: str, name: str, facts: dict,
+           work: dict | None = None) -> tuple[str | None, str | None, str | None]:
+    """Mail for one session. Returns (how, what, live): the session to hint when it is
+    running; ("resume", name) once reserved in its own lane, when it rests and may be
+    resumed; (None, None) while its resume settles; else ("blocked", why): the mail stays
+    queued for it, and no other session is hinted, resumed or started in its place. why is
+    launch_unknown, session_unreachable, or the store's code for a session that can no
+    longer take mail (a stop that came after the admission)."""
+    with _GUARD:
+        if (str(store.root), name) in _RESUMING:
+            return None, None, None  # a worker of ours is resuming it right now
+    record = registry.get(name, wolt=wolt, check_alive=False)  # the stored status, not "orphaned"
+    revive = facts["wake"].get("revive")  # the owner's message brought this conversation back (Store._revival)
+    if not record:
+        if revive != "start":
+            return "blocked", "session_unknown", None
+        if (held := _launching(str(store.root), wolt, registry.records(wolt=wolt))) is not None:
+            return (None, None, None) if held else ("blocked", "launch_unknown", None)
+        return _fresh(store, wolt, name, facts, work)
+    status, reserved = record.get("status"), facts["wake"].get("reserved")
+    if status == "running" and not record.get("launching"):
+        if _unreachable(record):
+            return "blocked", "session_unreachable", None
+        if _gone(registry, wolt, name):
+            if reserved and not _due(reserved):
+                return None, None, None  # resumed for this mail, its agent not up yet: its ready pickup hints
+            return "blocked", "session_unreachable", None  # kept for it: its settle or a rearm tries again
+        return None, None, name  # an inconclusive probe is the transport's to judge, under its own gate
+    if (held := _launching(str(store.root), wolt, registry.records(wolt=wolt))) is not None:
+        return (None, None, None) if held else ("blocked", "launch_unknown", None)
+    if _resumable(record) or (revive == "resume" and status in ("stopped", "resting")
+                              and sessions.stop_seen(record) == facts["wake"].get("seen")  # no stop since
+                              and sessions.stored_resume_id(record) and not record.get("resume_failed")):
+        store.set_wake(wolt, {**_kept(facts["wake"]), "reserved": {"session": name, "at": int(time.time())}}, name)
+        return "resume", name, None
+    if status in (sessions.STOPPING, "stopped", "archived") or status == "resting" and record.get("wake_inhibit"):
+        return "blocked", "session_stopped", None
+    return "blocked", "session_unresumable" if status == "resting" else "session_ended", None
 
 
 def _claim_native(registry, live: str, wolt: str, fresh: dict) -> str:
@@ -287,14 +533,14 @@ def _mode(record: dict) -> str | None:
     return mode if mode in ("paste", "native") else "native" if record.get("native") else None
 
 
-def _paste(store, registry, wolt: str, record: dict) -> tuple[str | None, str]:
+def _paste(store, registry, wolt: str, record: dict, lane: str | None = None) -> tuple[str | None, str]:
     """Paste mode: wait for input and for quiet, outside every lock; then re-read who the
     mail is from and hand the hint to sessions.hint_live_agent, which checks the session
     again under the locks."""
     if sessions._await_input_ready(record, sessions.resolve_harness(record.get("harness"))) is None:
         return "pending", "not_ready"
     _quiet(sessions.RuntimeHandle.from_record(record).tmux_session_name)
-    facts = store.wake_facts(wolt)  # the last chance to read it, before the paste
+    facts = store.wake_facts(wolt, lane)  # the last chance to read it, before the paste
     if not facts or not facts["open"] or not facts["queued"]:
         return "pending", "taken"
     return sessions.hint_live_agent(registry, record, HINT.format(sender=_sender(facts), nonce=uuid.uuid4().hex[:8]))
@@ -331,31 +577,37 @@ def _resumable(record: dict | None) -> bool:
                 and not record.get("resume_failed"))  # nor one whose resume failed for certain
 
 
+def _gone(registry, wolt: str, name: str) -> bool:
+    """A running record whose agent is confirmed gone (no tmux, or no agent process in it).
+    An undetermined probe is not gone."""
+    return (registry.get(name, wolt=wolt) or {}).get("agent_alive") is False
+
+
 def _live(registry, wolt: str, name: str | None) -> str | None:
     record = registry.get(name, wolt=wolt) if name else None
     return name if record and record.get("status") == "running" and record.get("alive") else None
 
 
-def _start(store, registry, wolt: str, facts: dict, prefer: str | None) -> tuple[str | None, str | None]:
-    """No live session: wait for an unresolved launch or a reserved session still
-    settling, then reserve an unmarked resting session to resume (the preferred one,
-    else the newest), or start one, in the wolt's own mode. Returns (how, what):
+def _start(store, registry, wolt: str, facts: dict, work: dict | None = None) -> tuple[str | None, str | None]:
+    """The wolt's own mail, no live session: wait for an unresolved launch or a reserved
+    session still settling, then reserve the newest unmarked resting session to resume,
+    or start one, in the wolt's own mode. Returns (how, what):
     ("blocked", launch_unknown or not_startable), ("resume", the session to resume
     after the lock), ("started", its name), or (None, None) while it waits."""
     wake, reserved = facts["wake"], facts["wake"].get("reserved")
     records = registry.records(wolt=wolt)
-    if any(r.get("launching") for r in records):
-        return "blocked", "launch_unknown"  # an unresolved launch of this agent, whoever made it, may still start
+    if (held := _launching(str(store.root), wolt, records)) is not None:
+        # an unresolved launch of this agent, whoever made it, may still start
+        return (None, None) if held else ("blocked", "launch_unknown")
     resting = [r for r in records if _resumable(r)]
-    if reserved and prefer not in {r["name"] for r in resting}:  # the preferred one never waits
+    if reserved:
         record = registry.get(reserved["session"], wolt=wolt, check_alive=False) or {}
         status = record.get("status")
         if status == sessions.STOPPING or status == "running" and not _unreachable(record):
             return None, None  # still settling: kept as it is
     keep = _kept(wake)
     if resting:  # its own conversation, in its own mode: resumed after the lock, without a prompt
-        name = (prefer if prefer in {r["name"] for r in resting}
-                else max(resting, key=lambda r: r.get("last_activity") or 0)["name"])
+        name = max(resting, key=lambda r: r.get("last_activity") or 0)["name"]
         store.set_wake(wolt, {**keep, "reserved": {"session": name, "at": int(time.time())}})
         return "resume", name
     name = sessions.session_name(wolt)
@@ -364,10 +616,53 @@ def _start(store, registry, wolt: str, facts: dict, prefer: str | None) -> tuple
     owner = [chats[str(m["seq"])] for m in facts["unanswered"] if m["human"] and chats.get(str(m["seq"]))]
     routing = _routing(store.root, owner[-1]) if owner else None
     try:  # any mail starts the wolt in its own recorded mode, as Telegram did before the inbox
+        _effect(work)
         sessions.start_session(wolt=wolt, prompt=START.format(sender=_sender(facts)), name=name, **({"routing": routing} if routing else {}))
     except (PermissionError, ValueError, sessions.HarnessNotInstalled) as exc:
         return "blocked", _inhibit(store, wolt, {**keep, "detail": str(exc)[:200]}, "not_startable")
     return "started", name
+
+
+def _fresh(store, wolt: str, name: str, facts: dict,
+           work: dict | None = None) -> tuple[str | None, str | None, str | None]:
+    """The session an owner's message was readdressed to (revive "start") does not exist
+    yet: started under exactly that name, for this lane's mail only, on the chat it came
+    from. Its START prompt is its hint."""
+    wake = facts["wake"]
+    store.set_wake(wolt, {**_kept(wake), "reserved": {"session": name, "at": int(time.time())}}, name)
+    chats = wake.get("chats", {})
+    owner = [chats[str(m["seq"])] for m in facts["unanswered"] if m["human"] and chats.get(str(m["seq"]))]
+    routing = _routing(store.root, owner[-1]) if owner else None
+    try:
+        _effect(work)
+        sessions.start_session(wolt=wolt, prompt=START.format(sender=_sender(facts)), name=name,
+                               **({"routing": routing} if routing else {}))
+    except (PermissionError, ValueError, sessions.HarnessNotInstalled) as exc:
+        log.warning("inbox wake could not start %s: %s", name, exc)
+        return "blocked", "not_startable", None
+    return "started", name, None
+
+
+def _effect(work: dict | None) -> None:
+    """The launcher is about to be called: from here an exception no longer says that nothing
+    happened (a session may have been published before it), so the wake's failure is not
+    answered as one (_crashed): the lane is looked at again and the registry says."""
+    if work is not None:
+        work["effect"] = True
+
+
+def _launching(root: str, wolt: str, records: list[dict]) -> bool | None:
+    """None: no launch of the agent is unresolved. True: each one is a resume of ours still
+    in flight, so the lane waits and gets a pass when it ends (_DEFERRED). False: one is
+    somebody else's or lost: launch_unknown."""
+    launching = [r["name"] for r in records if r.get("launching")]
+    if not launching:
+        return None
+    with _GUARD:
+        if all((root, name) in _RESUMING for name in launching):
+            _DEFERRED.add((root, wolt))
+            return True
+    return False
 
 
 def _routing(root, chat: dict) -> dict | None:
@@ -428,14 +723,14 @@ def _mark_unreachable(root, registry, wolt: str, live: str, wake: dict, fresh: d
     return True
 
 
-def _reserve(root, wolt: str, name: str, **mark) -> None:
-    """Mark the reservation (failed: due at once), only while `name` is still the one
-    reserved. A new reservation replaces it, marks and all."""
+def _reserve(root, wolt: str, name: str, lane: str | None = None, **mark) -> None:
+    """Mark the lane's reservation (failed: due at once), only while `name` is still the
+    one reserved. A new reservation replaces it, marks and all."""
     with lifecycle.agent_lock(root, wolt):
         store = inbox.Store(root, inbox.LIMITS)
-        wake = (store.wake_facts(wolt) or {}).get("wake") or {}
+        wake = (store.wake_facts(wolt, lane) or {}).get("wake") or {}
         if (wake.get("reserved") or {}).get("session") == name:
-            store.set_wake(wolt, {**wake, "reserved": {**wake["reserved"], **mark}})
+            store.set_wake(wolt, {**wake, "reserved": {**wake["reserved"], **mark}}, lane)
 
 
 def _judge_failed_resume(root, registry, wolt: str, name: str) -> None:
@@ -457,31 +752,46 @@ def _kept(wake: dict) -> dict:
     return {k: wake[k] for k in ("answered", "outcomes") if k in wake}
 
 
-def _answer(root, wolt: str, how: str | None = None, *, session=None, reason=None, hinted=None) -> None:
-    """Every message no wake answered yet is answered now (one a reader already took: "hinted"
+def _answer(root, wolt: str, how: str | None = None, *, session=None, reason=None, hinted=None,
+            lane: str | None = None, upto: int | None = None) -> None:
+    """Every message of the lane no wake answered yet is answered now (one a reader already took: "hinted"
     to that reader's session) and recorded in the wake state's outcomes, under the lock; then
     the owner gets exactly one line per human message (inbox_notice.outcome), never retried,
     each on the chat it came from. how None: only those a reader
     already took. A human message waits until its admission's route is recorded. hinted: also
-    record the hint this attempt had. Never raises."""
+    record the hint this attempt had. upto: the last message the wake read; mail admitted
+    after it is another wake's to answer. A session's lane that is blocked also tells, once per
+    reason, the mail answered earlier that still waits for it. Never raises."""
     try:
         store = inbox.Store(root, inbox.LIMITS)
         with lifecycle.agent_lock(root, wolt):
-            facts = store.wake_facts(wolt)
+            facts = store.wake_facts(wolt, lane)
             if not facts:
                 return
             wake = {**facts["wake"], **({"hinted": hinted} if hinted else {})}
             chats = dict(wake.get("chats", {}))
+            seen = [m for m in facts["unanswered"] if upto is None or m["seq"] <= upto]
             mail = list(itertools.takewhile(lambda m: (how or m["session"]) and (
-                not m["human"] or str(m["seq"]) in chats), facts["unanswered"]))
+                not m["human"] or str(m["seq"]) in chats), seen))
             done = [("hinted", m["session"], None) if m["session"] else (how, session, reason) for m in mail]
             if mail:
                 wake["answered"] = mail[-1]["seq"]
+            if lane is not None and how == "blocked" and wake.get("stuck") != reason:
+                # mail a wake already answered (its session was hinted) that still waits for a
+                # session now unable to take it: told once more, once per reason
+                stuck = [m for m in facts["waiting"] if m["seq"] <= facts["wake"].get("answered", -1)]
+                mail, done = stuck + mail, [(how, session, reason)] * len(stuck) + done
+                wake["stuck"] = reason
+            elif how in ("hinted", "resumed", "started"):
+                wake.pop("stuck", None)
+                if wake.get("revive"):
+                    wake["revive"] = None  # done: Store.set_wake drops the order
+            if mail:
                 wake["outcomes"] = (wake.get("outcomes", []) + [  # the last OUTCOMES, for a sender who waits
                     {"seq": m["seq"], "how": h, **({"session": s} if s else {"reason": r})}
                     for m, (h, s, r) in zip(mail, done)])[-OUTCOMES:]
-            if mail or hinted:
-                store.set_wake(wolt, wake)
+            if wake != facts["wake"]:
+                store.set_wake(wolt, wake, lane)
         human = [(m["seq"], (*d, chats.get(str(m["seq"])))) for m, d in zip(mail, done) if m["human"]]
         if human:
             import inbox_notice
@@ -492,10 +802,27 @@ def _answer(root, wolt: str, how: str | None = None, *, session=None, reason=Non
         log.exception("inbox answer for %s failed", wolt)
 
 
-def _failed(root, wolt: str, reason: str) -> None:
-    """A wake that ended in an exception still answers: the senders and the owner are told."""
-    _notice(root, wolt, reason)
-    _answer(root, wolt, "error", reason=reason)
+def _crashed(root, wolt: str, reason: str, exc: Exception) -> None:
+    """A lane's wake ended in an exception. Known to have done nothing (it failed before any
+    resume or hint began): its mail up to the wake's bound is answered with the failure.
+    After an effect began, the exception says nothing about whether the session was reached:
+    nothing is answered, and the lane is looked at again, where the session's attempt, a
+    claim or an ack say what happened. One that names no lane or bound (it failed outside
+    every lane) answers nothing: boot or the next wake finds the work."""
+    lane, upto = getattr(exc, "lane", EVERY), getattr(exc, "upto", None)
+    if lane == EVERY or upto is None:
+        return
+    if getattr(exc, "effect", False):
+        if not _later(root, wolt, lane):
+            _unready(root, wolt, lane, upto)
+    else:
+        _failed(root, wolt, reason, lane, upto)
+
+
+def _failed(root, wolt: str, reason: str, lane: str | None, upto: int | None = None) -> None:
+    """The senders and the owner are told a lane's mail (up to upto) could not be woken for."""
+    _notice(root, wolt, reason, lane)
+    _answer(root, wolt, "error", reason=reason, lane=lane, upto=upto)
 
 
 def _inhibit(store, wolt: str, wake: dict, reason: str) -> str:
@@ -503,12 +830,12 @@ def _inhibit(store, wolt: str, wake: dict, reason: str) -> str:
     return reason
 
 
-def _notice(root, wolt: str, reason: str) -> None:
-    """Mail cannot wake the wolt: inbox_notice tells the agents whose mail waits (the
-    owner's line is _answer's). Never raises."""
+def _notice(root, wolt: str, reason: str, lane: str | None = None) -> None:
+    """Mail cannot wake the wolt, or the session it is for: inbox_notice tells the agents
+    whose mail in that lane waits (the owner's line is _answer's). Never raises."""
     try:
         import inbox_notice
-        inbox_notice.notice(root, wolt, reason, owner=False)
+        inbox_notice.notice(root, wolt, reason, owner=False, session=lane)
     except Exception:
         log.exception("inbox sender notice for %s failed", wolt)
 

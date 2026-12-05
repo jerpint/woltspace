@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from inbox_support import rows, wolt
+from inbox_support import rows, session, wolt
 
 ROOT = Path(__file__).resolve().parents[1]
 for part in ("container", "container/lib"):
@@ -53,7 +53,9 @@ def side(tmp_path, monkeypatch):
     (tmp_path / "woltspace.json").write_text(json.dumps({"inbox": {"enabled": True}}))
     calls: dict[str, Any] = {"spawned": [], "dog": [], "dog_on": False}
     for name, value in [
-        ("start_claude_session", lambda **kw: calls["spawned"].append(kw) or {"name": f"{kw['wolt']}-a-b-000001"}),
+        # a started session is a row in the registry, as the launcher leaves it: mail may name it
+        ("start_claude_session", lambda **kw: calls["spawned"].append(kw) or (
+            session(tmp_path, f"{kw['wolt']}-a-b-000001", kw["wolt"]), {"name": f"{kw['wolt']}-a-b-000001"})[1]),
         ("message_session", lambda *a: pytest.fail("nothing is pasted here")),
         ("dog_available", lambda: calls["dog_on"]), ("notify_admitted", lambda *a: None),
         ("get_tunnel_url", lambda: ""), ("_bot_log", lambda *a: None),

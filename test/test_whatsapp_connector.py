@@ -543,7 +543,7 @@ def test_first_message_picker_session_and_notify_over_socket(
                 assert facts["human"] == 1
                 assert "--to whatsapp:" + app.route["chat_id"] in rows(
                     root, "SELECT body FROM inbox_messages")[0][0].decode()
-                how, name = inbox_wake._start(store, sessions.SessionRegistry(root), "impa", facts, None)
+                how, name = inbox_wake._start(store, sessions.SessionRegistry(root), "impa", facts)
                 assert how == "started"
             else:
                 assert len(fake_runtime.spawns) == 1

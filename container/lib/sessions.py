@@ -69,9 +69,9 @@ from execution_policy import (
 )
 from runtime_context import RuntimeContext
 from trust import ensure_claude_dir_trusted, ensure_codex_dir_trusted
+from resume_ids import stop_seen, stored_resume_id  # noqa: F401 (re-exported: callers import it from here)
 from notify_prompt import notify_reply_instruction, session_send_reply_instruction
 
-_UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 
 WOLTS_DIR = Path(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"))
 # Resolved relative to this file so the dev clone drives its own script —
@@ -220,6 +220,12 @@ class ResumeUnavailable(Exception):
 
 class ResumeFailed(Exception):
     """Resume was attempted and the agent did not come up. Surfaces as 502."""
+
+
+class ResumeRefused(ResumeFailed):
+    """The inbox wake's resume was turned away before anything was launched: the session
+    is no longer the one the wake chose (the owner stopped it since, or again), or the
+    agent is launching. Nothing failed: the conversation stays resumable."""
 
 
 class HarnessNotInstalled(ValueError):
@@ -1669,21 +1675,6 @@ def _assemble_spawn_prompt(data: dict, prompt: str, harness: str) -> str:
     return f"{boot_context}\n\n{rest}"
 
 
-def stored_resume_id(data: dict) -> str:
-    """The harness conversation id a --resume would replay, or "".
-
-    harness_session_id is the generic field, written by us at spawn.
-    claude_session_id is the pre-harness spelling — old sessions resume through
-    the fallback, UUID-validated because some legacy sessions stored non-UUID
-    values there.
-    """
-    resume_id = data.get("harness_session_id") or ""
-    if resume_id:
-        return resume_id
-    legacy = data.get("claude_session_id") or ""
-    return legacy if _UUID_RE.match(legacy) else ""
-
-
 def taken_resume_ids(records: list[dict], exclude: str = "") -> set[str]:
     """Conversation ids already owned by some session, so recovery never shares one."""
     return {rid for d in records if d.get("name") != exclude for rid in [stored_resume_id(d)] if rid}
@@ -2392,26 +2383,34 @@ def _paste_into_live_agent(registry: "SessionRegistry", wolt: str, name: str,
 
 
 @contextmanager
-def _relaunch(registry: "SessionRegistry", name: str, wolt: str, harness: str, only_resting: bool = False):
+def _relaunch(registry: "SessionRegistry", name: str, wolt: str, harness: str, only_resting: bool = False,
+              revived: dict | None = None):
     """One resume relaunch segment, under the agent's lock: a new attempt marked
     before the external effect; the caller publishes it. Waits come after.
     only_resting (the inbox wake's resume): refuse unless the session is still
     resting, carries no owner's stop mark, and no launch of the agent is unresolved,
-    the wake's own admission checks, since the wake chose it."""
+    the wake's own admission checks, since the wake chose it. revived: the stop an
+    owner's message saw when it asked for this session back (resume_ids.stop_seen): the
+    session may then be that stopped one, and only while it is still in that very stop.
+    A stop or a relaunch since then is newer than the message, and wins."""
     with lifecycle.agent_lock(WOLTS_DIR, wolt):
         current = registry.get(name, wolt=wolt, check_alive=False)
         if current is None or unresolved_launch(current):
             raise ResumeFailed(f"session '{name}' has an unresolved launch; nothing was relaunched")
-        if only_resting and (current.get("status") != "resting" or current.get("wake_inhibit")
-                             or any(unresolved_launch(r) for r in registry.records(wolt=wolt))):
-            raise ResumeFailed(f"session '{name}' is no longer resting, was stopped by the owner, or the agent"
-                               " is launching; the wake does not revive it")
+        if only_resting:
+            resting = current.get("status") == "resting" and not current.get("wake_inhibit")
+            asked = (revived is not None and current.get("status") in ("stopped", "resting")
+                     and stop_seen(current) == revived)
+            if not (resting or asked) or any(unresolved_launch(r) for r in registry.records(wolt=wolt)):
+                raise ResumeRefused(f"session '{name}' is no longer resting, was stopped by the owner, or the"
+                                    " agent is launching; the wake does not revive it")
         mode = inbox_mode(registry.wolts_dir)  # chosen afresh, before the old locator is retired
         invalidate_native(registry, name, wolt, current)
         yield mark_launching(registry, name, wolt, harness, mode)
 
 
-def resume_session(name: str, prompt: str = "", *, only_resting: bool = False) -> dict:
+def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
+                   revived: dict | None = None) -> dict:
     """Resume an existing Claude Code session.
 
     Logic:
@@ -2553,7 +2552,7 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False) -
         if _runtime().handle_is_alive(target):
             # The exact dedicated pane survived; reuse it rather than creating
             # a new window on every ordinary agent exit.
-            with _relaunch(registry, name, wolt, harness, only_resting) as attempt:
+            with _relaunch(registry, name, wolt, harness, only_resting, revived) as attempt:
                 try:
                     with _launch_step(registry, name, wolt, attempt, target, settle=False), \
                             _paste_lock(name, registry.db_dir):
@@ -2567,7 +2566,7 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False) -
             # The session survived only because unrelated user panes/windows
             # remain. Never commandeer one: add a detached dedicated window and
             # persist the exact pane tmux returns.
-            with _relaunch(registry, name, wolt, harness, only_resting) as attempt:
+            with _relaunch(registry, name, wolt, harness, only_resting, revived) as attempt:
                 try:
                     with _launch_step(registry, name, wolt, attempt, target, settle=False):
                         target = _tmux_spawn_in_session(target, work_dir or "/workspace", resume_cmd)
@@ -2609,7 +2608,7 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False) -
 
     # Tmux is dead (or was just cleared out from under a stale, agentless
     # session) — create a fresh tmux session running the wrapper.
-    with _relaunch(registry, name, wolt, harness, only_resting) as attempt:
+    with _relaunch(registry, name, wolt, harness, only_resting, revived) as attempt:
         with _launch_step(registry, name, wolt, attempt, name, settle=True):  # a fresh new-session
             handle = _tmux_spawn(name, work_dir or "/workspace", resume_cmd)
         publish_runtime(registry, name, wolt, attempt, handle.to_record(), status="running")
@@ -2681,7 +2680,8 @@ def stop_session(name: str) -> dict:
     # record stopped while the tmux session ran on, unreachable forever.
     with _ending(registry, data) as (wolt, tmux_alive):
         # wake_inhibit: the owner ended it, so the inbox wake starts nothing until rearm
-        registry.update(name, wolt=wolt, status="stopped", finished_at=int(time.time()), wake_inhibit=True)
+        registry.update(name, wolt=wolt, status="stopped", finished_at=int(time.time()), wake_inhibit=True,
+                        stop=uuid.uuid4().hex)  # this stop, told apart from any other (resume_ids.stop_seen)
     _schedule_pickup(wolt)  # mail it was preferred for now wakes another session
     return {"name": name, "status": "stopped", "was_alive": tmux_alive}
 
@@ -2698,7 +2698,7 @@ def archive_session(name: str) -> dict:
         raise ValueError(f"session '{name}' not found in registry")
 
     with _ending(registry, data) as (wolt, _):
-        registry.update(name, wolt=wolt, status="archived", wake_inhibit=True,
+        registry.update(name, wolt=wolt, status="archived", wake_inhibit=True, stop=uuid.uuid4().hex,
                         finished_at=data.get("finished_at") or int(time.time()))
     _schedule_pickup(wolt)  # mail it was preferred for now wakes another session
     return {"name": name, "status": "archived", "wolt": wolt}

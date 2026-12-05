@@ -53,7 +53,9 @@ def flow(tmp_path, monkeypatch, store, server):
         (sessions, "_tmux_spawn", spawn), (sessions, "harness_install_problem", lambda *a, **k: None),
         (sessions, "ensure_site", lambda wolt: None), (sessions, "get_tunnel_url", lambda: ""),
         (sessions, "resolve_active_session", live), (sessions, "_tmux_alive", lambda data: False),
-        (inbox_wake, "_schedule", inbox_wake._wake),  # the wake inline, for a deterministic test
+        # the wake's own probe of a session mail is for: a published attempt has its agent
+        (inbox_wake, "_gone", lambda registry, wolt, name: False),
+        (inbox_wake, "_schedule", inbox_wake._run),  # the wake inline, for a deterministic test
         (chat_lodge, "message_session", lambda *a, **k: pytest.fail("pasted into a session")),
         (chat_lodge, "start_claude_session", lambda **k: pytest.fail("started outside the wake")),
         (chat_lodge, "dog_available", lambda: False), (chat_lodge, "_bot_log", lambda *a: None),

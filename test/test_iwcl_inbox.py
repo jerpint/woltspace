@@ -90,6 +90,7 @@ def test_a_wolt_with_no_session_gets_mail_and_its_wake(lodge):
 
 
 def test_a_session_target_is_mail_for_its_wolt_and_its_first_choice(lodge):
+    session(lodge["root"], "nunu-brave-oak-000001", "nunu")
     assert send(lodge, "nunu-brave-oak-000001").returncode == 0
     assert [r[1] for r in mail(lodge["root"])] == ["nunu"]
     assert lodge["strays"] == []
@@ -153,7 +154,6 @@ def terminal_mail(root):
 
 
 @pytest.mark.parametrize("path, prefer", [("/sessions/pal-a-b-a1b2c3/message", "pal-a-b-a1b2c3"),
-                                          ("/sessions/pal-c-d-e5f6a7/message", None),  # stopped: never the choice
                                           ("/wolts/pal/message", None)])
 def test_a_tokenless_send_is_terminal_mail_answered_with_its_own_outcome(terminal, path, prefer):
     client, root, seen = terminal
@@ -165,6 +165,28 @@ def test_a_tokenless_send_is_terminal_mail_answered_with_its_own_outcome(termina
     assert seen["prefer"] == [prefer]
     again = client.post(path, json={"text": "hi pal", "from_wolt": "nunu", "from_session": "human", "key": "k1"})
     assert again.json()["seq"] == answer.json()["seq"] and len(terminal_mail(root)) == 1  # a re-run is the same message
+
+
+def test_a_send_to_a_session_that_cannot_take_mail_is_refused_with_the_reason(terminal):
+    """The named session is the destination: a stopped one is not swapped for a live sibling."""
+    client, root, seen = terminal
+    answer = client.post("/sessions/pal-c-d-e5f6a7/message", json={"text": "hi pal", "key": "k1"})
+    assert (answer.status_code, answer.json()["status"], answer.json()["error"]) == (409, "not_queued", "session_stopped")
+    assert answer.json()["message"].startswith("pal-c-d-e5f6a7 was stopped; resume it first")
+    gone = client.post("/sessions/pal-x-y-000000/message", json={"text": "hi pal", "key": "k2"})
+    assert (gone.status_code, gone.json()["error"]) == (404, "session_unknown")
+    assert terminal_mail(root) == [] and seen["prefer"] == []
+
+
+def test_a_key_already_sent_to_one_session_is_not_resent_to_another(terminal, tmp_path):
+    client, root, _ = terminal
+    session(tmp_path, "pal-e-f-b1c2d3", "pal")
+    first = client.post("/sessions/pal-a-b-a1b2c3/message", json={"text": "hi pal", "key": "k1"})
+    other = client.post("/sessions/pal-e-f-b1c2d3/message", json={"text": "hi pal", "key": "k1"})
+    assert (other.status_code, other.json()["error"]) == (409, "destination_conflict")
+    assert (other.json()["seq"], other.json()["session"]) == (first.json()["seq"], "pal-a-b-a1b2c3")
+    assert "use a new key" in other.json()["message"] and len(terminal_mail(root)) == 1
+    assert rows(root, "SELECT session FROM inbox_messages") == [("pal-a-b-a1b2c3",)]
 
 
 @pytest.mark.parametrize("token", ["", "not-a-reader"])
