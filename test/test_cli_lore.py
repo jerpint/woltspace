@@ -25,6 +25,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+import woltspace  # noqa: E402
 from woltspace import lore  # noqa: E402
 from woltspace.cli import main as cli_main  # noqa: E402
 from woltspace.layout import RuntimeLayout  # noqa: E402
@@ -101,7 +102,19 @@ class TestStatusIsFunAndStillFactual:
             "endpoint: http://127.0.0.1:7799",
             "  🪵 tunnel: disabled",
             f"  🪵 wolts: {(tmp_path / 'wolts').resolve()}",
+            f"  🪵 version: {woltspace.__version__}",
         ]
+
+    def test_the_version_is_a_note_with_the_others(self, tmp_path, monkeypatch, capsys):
+        self._scratch(tmp_path, monkeypatch)
+        cli_main(["status"])
+        assert f"  🪵 version: {woltspace.__version__}" in capsys.readouterr().out.splitlines()
+
+    def test_version_flag_prints_the_version_and_exits_zero(self, capsys):
+        with pytest.raises(SystemExit) as raised:
+            cli_main(["--version"])
+        assert raised.value.code == 0
+        assert capsys.readouterr().out.strip() == f"woltspace {woltspace.__version__}"
 
     def test_every_fact_is_still_greppable(self, tmp_path, monkeypatch, capsys):
         """The labels did not move — asserted the way a script reads them.
@@ -173,6 +186,7 @@ class TestStatusJsonIsTheMachineContract:
         assert cli_main(["status", "--json"]) == 0
         payload = json.loads(capsys.readouterr().out)
         assert payload["state"] == "healthy"
+        assert payload["version"] == woltspace.__version__
         assert payload["endpoint"] == "http://127.0.0.1:7799"
         assert payload["wolts_dir"] == str((tmp_path / "wolts").resolve())
         assert payload["owner"]["pid"] == 4242
