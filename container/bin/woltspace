@@ -286,15 +286,15 @@ def cmd_session_send(args):
     target = args.target
     token = os.environ.get("WOLTSPACE_INBOX_TOKEN", "")
     if token:
-        # The inbox is on: mail for the target's wolt, never a paste. A session
-        # names its wolt's mailbox; the reader who reads it is the wolt's choice.
+        # The inbox is on: mail, never a paste. A wolt target is mail for the wolt, which
+        # any of its sessions may read; a session target is mail for that session only.
         wolt = target.rsplit("-", 3)[0] if _SESSION_RE.search(target) and target.count("-") >= 3 else target
         header = f"[message from {from_wolt}" + (f", session={from_session}" if from_session else "") + "]"
         key = args.key or f"iwcl-{uuid.uuid4().hex}"  # a re-run with --key is the same message:
         delimiter = "WOLTSPACE_IWCL_" + hashlib.sha256(key.encode()).hexdigest()[:16].upper()  # same body
         reply = f"\n{session_send_reply_instruction(from_session, delimiter)}" if from_session else ""
         body = {"to": wolt, "key": key, "text": f"{header}\n{message}{reply}",
-                **({"session": target} if wolt != target else {})}  # only the wake's first choice
+                **({"session": target} if wolt != target else {})}  # its destination
         # The outcome can be unknown (no answer, a lost commit reply): the key
         # tells, never a resend under a fresh one.
         check = f"; check key {key} with `woltspace inbox status --key {key}` before sending again"
@@ -303,6 +303,10 @@ def cmd_session_send(args):
             print(json.dumps(result, indent=2))
         elif result.get("ok"):
             print(f"queued → {wolt} (seq {result['result']['seq']})")
+        elif result.get("error") == "destination_conflict":  # this key is already mail for another session
+            was = result.get("queued") or {}
+            print(f"not queued again: key {key} is already mail for {was.get('session') or wolt}"
+                  f" (seq {was.get('seq')}); use a new key to send to {target}", file=sys.stderr)
         else:
             code = result.get("error", status)
             print(f"not queued ({code})" + (check if code in ("store_busy", "store_failed") else ""), file=sys.stderr)
@@ -329,7 +333,8 @@ def cmd_session_send(args):
         print(f"{result.get('wolt')} can't wake: {result.get('reason')}", file=sys.stderr)
         sys.exit(1)
     elif result.get("status") == "not_queued":
-        print(f"not queued ({result.get('error')})", file=sys.stderr)
+        said = result.get("message")
+        print(f"not queued ({result.get('error')})" + (f": {said}" if said else ""), file=sys.stderr)
         sys.exit(1)
     elif result.get("ok"):
         dest = result.get("session", target)

@@ -61,7 +61,7 @@ def paste(lodge, monkeypatch):
     monkeypatch.setattr(inbox_wake, "_quiet", quiet)
     monkeypatch.setattr(sessions, "resolve_agent_handle", agent)
     monkeypatch.setattr(sessions, "_tmux_paste", typed)
-    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False: state.schedules.append(once))
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False, lane=None: state.schedules.append(once))
     monkeypatch.setattr(sessions, "resolve_active_session", lambda wolt, registry=None: state.live)
     return state
 

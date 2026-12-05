@@ -1,6 +1,7 @@
 """Woltspace server — FastAPI replacement for server.js."""
 
 import asyncio
+from functools import partial
 import json
 import os
 import re
@@ -922,8 +923,8 @@ async def _terminal_mail(request: Request, wolt: str, session: str = ""):
     """With the inbox on, a send that carries no inbox reader (a terminal, a script) is
     mail for the target's wolt from the lodge's "terminal" provider, at agent priority:
     never a paste. A reader on this route is refused, never downgraded. The sender's
-    names are attribution text only. A named session is the wake's first choice when it
-    is that wolt's and not stopped. Answers with this message's own wake outcome, waited
+    names are attribution text only. A named session is the mail's destination; one that
+    cannot take it (stopped, ended, another wolt's) is refused with the reason. Answers with this message's own wake outcome, waited
     for off the event loop for at most OUTCOME_WAIT."""
     if inbox_routes.TOKEN_HEADER.lower() in {k.lower() for k in request.headers.keys()}:
         return JSONResponse({"ok": False, "status": "inbox", "error": "use_inbox_send"}, status_code=409)
@@ -943,16 +944,23 @@ async def _terminal_mail(request: Request, wolt: str, session: str = ""):
         reply = f"\n{session_send_reply_instruction(from_session, delimiter)}" if from_session else ""
     except ValueError:
         reply = ""
-    from sessions import SessionRegistry
-    record = SessionRegistry(WOLTS_DIR).get(session, check_alive=False) if session else None
-    route = {"session": session if record and record.get("wolt") == wolt
-             and record.get("status") not in ("stopped", "archived") else None, "chat": None}
+    # The session the sender named is the mail's destination, judged by the store in the
+    # admission's own write: one that cannot read it is refused, never swapped for another.
+    route = {"session": session or None, "chat": None}
     store = inbox.Store(WOLTS_DIR, inbox.LIMITS)
     try:
-        status = await run_in_threadpool(store.admit, "terminal", key, wolt, f"{header}\n{text}{reply}", route=route)
+        status = await run_in_threadpool(partial(
+            store.admit, "terminal", key, wolt, f"{header}\n{text}{reply}", route=route, explicit=True))
     except inbox.InboxError as exc:
-        return JSONResponse({"ok": False, "status": "not_queued", "error": exc.code, "wolt": wolt, "key": key},
-                            status_code=inbox_routes._HTTP.get(exc.code, 409))
+        refused = {"ok": False, "status": "not_queued", "error": exc.code, "wolt": wolt, "key": key}
+        if exc.code in inbox_routes.SESSION_REFUSALS:
+            refused["message"] = inbox_routes.SESSION_REFUSALS[exc.code].format(session=session, wolt=wolt)
+        queued = getattr(exc, "status", None)
+        if queued is not None:  # this key is already mail for another session
+            refused.update(seq=queued.seq, session=queued.session)
+            refused["message"] = (f"key {key} is already mail for {queued.session or wolt} (seq {queued.seq});"
+                                  f" use a new key to send to {session}")
+        return JSONResponse(refused, status_code=inbox_routes._HTTP.get(exc.code, 409))
     import inbox_wake
     await run_in_threadpool(inbox_wake.notify_admitted, WOLTS_DIR, status)
     answer = {"wolt": wolt, "key": key, "seq": status.seq}
