@@ -197,6 +197,7 @@ state: healthy
 endpoint: http://127.0.0.1:7777
   🪵 tunnel: disabled
   🪵 wolts: /Users/you/.woltspace/native-wolts
+  🪵 version: 0.6.1
   🪵 owner: your-macbook
   🐾 adoption: 0 live · 0 orphaned · 0 unchanged
 
