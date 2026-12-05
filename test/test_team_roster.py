@@ -55,7 +55,7 @@ def _role(root, team, mailbox):
 
 def test_migration_9_layout_matches_offline_restore(roster, monkeypatch):
     root, _ = roster
-    monkeypatch.setattr(lodge_db, "_MIGRATIONS", [m for m in lodge_db._MIGRATIONS if m[0] <= 9])
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", [m for m in lodge_db._MIGRATIONS if m[0] != 11])
     with closing(lodge_db.connect(root)) as conn:
         layout = dict(conn.execute(
             "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name LIKE 'team%'"
@@ -231,7 +231,7 @@ def test_archive_and_same_name_recreation(roster):
         assert not conn.execute("SELECT 1 FROM team_members WHERE team_id = ?", (team,)).fetchall()
 
 
-@pytest.mark.parametrize(("schema", "floor"), [(7, 6), (7, 7), (9, 6), (9, 10)])
+@pytest.mark.parametrize(("schema", "floor"), [(7, 6), (7, 7), (9, 6), (9, 10), (11, 10)])
 def test_backup_restore_disarms_inbox_and_keeps_passive_state(roster, tmp_path, monkeypatch, schema, floor):
     root, teams = roster
     roster_ids = None
@@ -240,7 +240,7 @@ def test_backup_restore_disarms_inbox_and_keeps_passive_state(roster, tmp_path, 
     kept = [m for m in migrations if m[0] <= schema or m[0] == 10]
     monkeypatch.setattr(lodge_db, "_MIGRATIONS", kept)
     monkeypatch.setattr(lodge_db, "_BREAKING", {6, floor})
-    if schema == 9:
+    if schema >= 9:
         team = teams.create("Workshop", lead="alpha", members=["beta"])
         lead = teams.add_member(team, "alpha")
         member = teams.add_member(team, "beta")
@@ -264,7 +264,7 @@ def test_backup_restore_disarms_inbox_and_keeps_passive_state(roster, tmp_path, 
         assert conn.execute("SELECT count(*) FROM inbox_readers WHERE revoked = 1").fetchone()[0] == 1
         assert conn.execute("SELECT state, reader FROM inbox_messages").fetchone()[:] == ("queued", None)
         assert not conn.execute("SELECT 1 FROM inbox_mailboxes WHERE wake IS NOT NULL").fetchall()
-        if schema == 9:
+        if schema >= 9:
             assert roster_ids is not None
             team, lead, member = roster_ids
             assert conn.execute("SELECT name FROM teams WHERE id = ?", (team,)).fetchone()[0] == "Workshop"
