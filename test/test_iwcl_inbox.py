@@ -113,6 +113,17 @@ def test_a_refusal_is_not_queued_and_falls_back_to_nothing(lodge):
     assert mail(lodge["root"]) == [] and lodge["woken"] == [] and lodge["strays"] == []
 
 
+def test_orphaned_reply_names_the_explicit_wolt_resend(lodge):
+    target = "nunu-brave-oak-000001"
+    session(lodge["root"], target, "nunu", status="orphaned")
+    refused = send(lodge, target)
+    assert refused.returncode == 1 and target in refused.stderr
+    assert "`woltspace session send nunu`" in refused.stderr
+    assert mail(lodge["root"]) == [] and lodge["woken"] == []
+    assert send(lodge, "nunu").returncode == 0
+    assert rows(lodge["root"], "SELECT session FROM inbox_messages") == [(None,)]
+
+
 def test_an_unknown_outcome_names_its_key_and_is_never_resent(lodge, monkeypatch):
     lose_confirmation(monkeypatch, 1)  # the send commits; its caller sees store_failed
     done = send(lodge, "nunu")
