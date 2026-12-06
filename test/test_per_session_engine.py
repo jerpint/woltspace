@@ -829,3 +829,16 @@ def test_chat_lodge_handle_releases_held_mail_for_engine_override_and_picker(
     d5 = store.fetch(tok5)
     assert d5 is not None and "deliver despite ack error" in d5.body
     store.ack(tok5, d5.seq, d5.claim)
+
+    # 7. Bare `/new` (no args) starts a fresh session while leaving pending held mail untouched.
+    side._save_chat_state(chat, {"active_wolt": "softie", "active_session": "softie-new-a00005"})
+    _hold("m-bare-new", "kept pending on bare /new")
+    out = _Out()
+    asyncio.run(side.handle(
+        {"kind": "command", "sender": "111", "route": route, "body": {"name": "new", "args": []}},
+        out,
+    ))
+    assert side._load_chat_state(chat)["active_session"] == "softie-new-a00006"
+    assert _pending() == [("m-bare-new", "kept pending on bare /new")]
+    tok6 = store.grant("softie-new-a00006", "softie")
+    assert store.fetch(tok6) is None

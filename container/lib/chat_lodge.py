@@ -214,9 +214,10 @@ class ChatLodge:
             try:
                 await out.say(reply)
             finally:
-                # /new starts its session first; release held mail to the exact (wolt, session)
-                # that spawn returned — never by rereading shared chat_state after outbound I/O.
-                if body["name"] == "new" and spawned:
+                # /new <wolt|engine> starts its session first; release held mail to the exact
+                # (wolt, session) that spawn returned — never rereading shared chat_state after
+                # outbound I/O, and preserving bare `/new` leaving held mail untouched.
+                if body["name"] == "new" and args and spawned:
                     target_wolt, target_session = spawned[-1]
                     await self._release_held(route, out, sender, target_wolt, None, session=target_session)
         elif kind == "selection":
