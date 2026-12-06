@@ -265,6 +265,11 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(inbox_wake.reconcile, WOLTS_DIR)
     except Exception as exc:
         print(f"[inbox] wake reconcile failed: {type(exc).__name__}: {exc}")
+    try:  # a folder for every team, and the folder of a team that is gone archived
+        import team_folders
+        await asyncio.to_thread(team_folders.reconcile, WOLTS_DIR)
+    except Exception as exc:
+        print(f"[teams] folder reconcile failed: {type(exc).__name__}: {exc}")
     try:
         import connector_host
         await connector_host.start(WOLTS_DIR)
