@@ -1,3 +1,7 @@
+# Unreleased
+
+- Migration 10 changes the inbox database format. Back up the lodge before updating. To return to an older build, restore the pre-migration backup.
+
 # Woltspace 0.6.1
 
 Python **0.6.1** is a patch on the 0.6 line. The separately distributed

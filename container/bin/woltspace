@@ -309,7 +309,11 @@ def cmd_session_send(args):
                   f" (seq {was.get('seq')}); use a new key to send to {target}", file=sys.stderr)
         else:
             code = result.get("error", status)
-            print(f"not queued ({code})" + (check if code in ("store_busy", "store_failed") else ""), file=sys.stderr)
+            detail = check if code in ("store_busy", "store_failed") else ""
+            if wolt != target and code in ("session_unknown", "session_stopped", "session_unresumable", "session_ended"):
+                detail = (f": {target} cannot receive this message. To send it to any session of {wolt},"
+                          f" repeat the send with `woltspace session send {wolt}` and the same message.")
+            print(f"not queued ({code})" + detail, file=sys.stderr)
         if not result.get("ok"):
             sys.exit(1)
         return
