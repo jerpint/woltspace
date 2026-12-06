@@ -45,55 +45,139 @@
     if (!menu || !pick) return;
     const eng = effective();
     const list = harnesses.harnesses || [];
-    const current = list.find(h => h.id === eng.id) || {};
-    const status = el('p', 'wolt-new-error', '');
-    status.hidden = true;
-    const onError = msg => { status.textContent = msg; status.hidden = false; };
-    const spawnWith = opts => {
-      status.hidden = true;
-      startSession(name, { ...opts, onError });
-    };
+    const iconOf = h => typeof engineIcon === 'function' ? engineIcon(h) : el('span', 'engine-emoji', h.emoji || '');
+    const defaultModelFor = h => (h && h.id === eng.id && eng.model) ? eng.model : (typeof woltDefaultModel === 'function' ? woltDefaultModel(config, h) : (h?.catalog?.[0]?.id || ''));
+    const initialHarness = list.find(h => h.id === eng.id) || list[0] || { id: eng.id };
+    let chosenHarness = initialHarness.id;
+    let chosenModel = defaultModelFor(initialHarness);
 
     menu.replaceChildren();
     const head = el('div', 'wolt-new-head');
-    head.append(el('span', 'wolt-new-title', 'One session with…'), el('span', 'wolt-new-note', `default stays ${eng.id}${eng.model ? `/${eng.model}` : ''}`));
+    head.append(el('span', 'wolt-new-title', 'New session'), el('span', 'wolt-new-note', `default stays ${eng.id}${eng.model ? `/${eng.model}` : ''}`));
     menu.appendChild(head);
 
-    const ownModels = (current.catalog || []).map(m => ({ id: m.id, label: m.label || m.id }));
-    if (ownModels.length) {
-      menu.appendChild(el('div', 'wolt-colhead', current.label || eng.id));
-      const row = el('div', 'wolt-choices');
-      ownModels.forEach(m => {
-        const isDef = m.id === eng.model;
-        const btn = el('button', `wolt-choice${isDef ? ' active' : ''}`, isDef ? `${m.label} · default` : m.label);
-        btn.type = 'button';
-        btn.onclick = () => spawnWith({ harness: eng.id, model: m.id });
-        row.appendChild(btn);
-      });
-      menu.appendChild(row);
-    }
+    // Harness picker — reuses the create-wolt .engine-menu dropdown pattern.
+    const hField = el('div', 'modal-field wolt-new-field');
+    hField.appendChild(el('label', 'modal-label', 'Harness'));
+    const hWrap = el('div', 'engine-menu');
+    const hTrigger = el('button', 'modal-input engine-menu-trigger');
+    hTrigger.type = 'button';
+    hTrigger.setAttribute('aria-haspopup', 'listbox');
+    hTrigger.setAttribute('aria-expanded', 'false');
+    const hList = el('div', 'engine-menu-list');
+    hList.setAttribute('role', 'listbox');
+    hList.setAttribute('aria-label', 'Harness');
+    hList.hidden = true;
+    hWrap.append(hTrigger, hList);
+    hField.appendChild(hWrap);
 
-    const others = list.filter(h => h.id !== eng.id);
-    if (others.length) {
-      menu.appendChild(el('div', 'wolt-colhead', 'Other engines'));
-      const row = el('div', 'wolt-choices');
-      others.forEach(h => {
-        const tierModel = typeof woltDefaultModel === 'function' ? woltDefaultModel(config, h) : '';
-        const text = `${h.icon ? '' : `${h.emoji || ''} `}${h.label || h.id}${tierModel ? ` · ${tierModel}` : ''}`.trim();
-        const btn = el('button', 'wolt-choice', text);
-        if (h.icon) {
-          const icon = el('span', 'engine-icon');
-          icon.style.setProperty('--engine-icon', `url("${h.icon}")`);
-          icon.setAttribute('aria-hidden', 'true');
-          btn.prepend(icon);
-        }
-        btn.type = 'button';
-        btn.onclick = () => spawnWith({ harness: h.id });
-        row.appendChild(btn);
+    // Model picker — select for catalog engines, input + suggestions for freeform engines.
+    const mField = el('div', 'modal-field wolt-new-field');
+    mField.appendChild(el('label', 'modal-label', 'Model'));
+    const mSlot = el('div');
+    mField.appendChild(mSlot);
+
+    const status = el('p', 'wolt-new-error', '');
+    status.hidden = true;
+    const submit = el('button', 'btn btn-primary wolt-new-submit', 'Start session');
+    submit.type = 'button';
+
+    const renderTrigger = () => {
+      const h = list.find(x => x.id === chosenHarness) || { id: chosenHarness, label: chosenHarness };
+      const parts = [iconOf(h), el('span', 'engine-menu-label', h.label || h.id)];
+      if (h.experimental) parts.push(el('small', 'engine-menu-tag', 'experimental'));
+      parts.push(el('span', 'engine-menu-chevron', '▾'));
+      hTrigger.replaceChildren(...parts);
+      hList.querySelectorAll('.engine-menu-option').forEach(opt => {
+        const sel = opt.dataset.id === chosenHarness;
+        opt.classList.toggle('selected', sel);
+        opt.setAttribute('aria-selected', sel ? 'true' : 'false');
       });
-      menu.appendChild(row);
-    }
-    menu.appendChild(status);
+    };
+
+    const renderModelControl = () => {
+      const h = list.find(x => x.id === chosenHarness) || {};
+      const catalog = h.catalog || [];
+      mSlot.replaceChildren();
+      if (!h.freeform_model && catalog.length) {
+        const sel = el('select', 'modal-input');
+        sel.setAttribute('aria-label', 'Model');
+        catalog.forEach(m => {
+          const opt = el('option', '', m.label || m.id);
+          opt.value = m.id;
+          if (m.id === chosenModel) opt.selected = true;
+          sel.appendChild(opt);
+        });
+        if (!catalog.some(m => m.id === chosenModel)) chosenModel = sel.value;
+        sel.onchange = () => { chosenModel = sel.value; };
+        mSlot.appendChild(sel);
+      } else {
+        const listId = `wolt-new-models-${name}`;
+        const input = el('input', 'modal-input');
+        input.type = 'text';
+        input.value = chosenModel;
+        input.placeholder = defaultModelFor(h) || 'provider/model';
+        input.setAttribute('aria-label', 'Model');
+        if (catalog.length) {
+          input.setAttribute('list', listId);
+          const dl = el('datalist');
+          dl.id = listId;
+          catalog.forEach(m => { const opt = el('option'); opt.value = m.id; opt.label = m.label || m.id; dl.appendChild(opt); });
+          mSlot.appendChild(dl);
+        }
+        input.oninput = () => { chosenModel = input.value.trim(); };
+        mSlot.appendChild(input);
+      }
+    };
+
+    hList.replaceChildren(...list.map(h => {
+      const opt = el('button', 'engine-menu-option');
+      opt.type = 'button';
+      opt.setAttribute('role', 'option');
+      opt.dataset.id = h.id;
+      opt.append(iconOf(h), el('span', 'engine-menu-label', h.label || h.id));
+      if (h.id === eng.id) opt.appendChild(el('small', 'engine-menu-note', 'wolt default'));
+      if (h.experimental) opt.appendChild(el('small', 'engine-menu-tag', 'experimental'));
+      opt.onclick = () => {
+        chosenHarness = h.id;
+        chosenModel = defaultModelFor(h);
+        hList.hidden = true;
+        hTrigger.setAttribute('aria-expanded', 'false');
+        renderTrigger();
+        renderModelControl();
+        hTrigger.focus();
+      };
+      return opt;
+    }));
+
+    hTrigger.onclick = event => {
+      event.stopPropagation();
+      const open = hList.hidden;
+      hList.hidden = !open;
+      hTrigger.setAttribute('aria-expanded', String(open));
+      if (open) {
+        const cur = hList.querySelector('.engine-menu-option.selected') || hList.querySelector('.engine-menu-option');
+        if (cur) cur.focus();
+      }
+    };
+    menu.onclick = event => {
+      if (!hWrap.contains(event.target) && !hList.hidden) {
+        hList.hidden = true;
+        hTrigger.setAttribute('aria-expanded', 'false');
+      }
+    };
+
+    submit.onclick = () => {
+      status.hidden = true;
+      submit.disabled = true;
+      const opts = { harness: chosenHarness, onError: msg => { status.textContent = msg; status.hidden = false; submit.disabled = false; } };
+      if (chosenModel) opts.model = chosenModel;
+      startSession(name, opts);
+    };
+
+    renderTrigger();
+    renderModelControl();
+    menu.append(hField, mField, submit, status);
   }
 
   const pickBtn = root.querySelector('[data-new-pick]');
@@ -111,7 +195,15 @@
       if (split && !split.contains(event.target)) closeNewMenu();
     });
     document.addEventListener('keydown', event => {
-      if (event.key === 'Escape') closeNewMenu();
+      if (event.key !== 'Escape') return;
+      const openList = root.querySelector('[data-new-menu] .engine-menu-list:not([hidden])');
+      if (openList) {
+        openList.hidden = true;
+        const trig = root.querySelector('[data-new-menu] .engine-menu-trigger');
+        if (trig) { trig.setAttribute('aria-expanded', 'false'); trig.focus(); }
+        return;
+      }
+      closeNewMenu();
     });
   }
 
