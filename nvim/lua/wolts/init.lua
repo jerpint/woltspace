@@ -11,6 +11,7 @@
 --                (<M-z> does the same, also while typing in the wolt)
 --   <leader>Wo   switch between the wolts open in this Neovim, last used first
 --                (<M-w> does the same, also while typing in the wolt)
+--                teams appear when the lodge enables teams.discovery: true
 --   <leader>Ws   open a wolt's site in the browser: pick a wolt from the
 --                same list; the current wolt stays as it is
 --                (<M-g> does the same, also while typing in the wolt)
@@ -91,7 +92,7 @@ local function notify(msg, level) vim.notify(msg, level or vim.log.levels.INFO, 
 
 -- HTTP --------------------------------------------------------------------
 
----Call the lodge API. cb(err, decoded_json) runs on the main loop.
+---Call the lodge API. cb(err, decoded_json, status) runs on the main loop.
 local function api(lodge, method, path, body, cb, timeout)
   local ok_key, key_value = pcall(function()
     if type(lodge.key) == 'function' then return lodge.key() end
@@ -118,12 +119,36 @@ local function api(lodge, method, path, body, cb, timeout)
       if r.code ~= 0 then return cb(lodge.name .. ': request failed (curl ' .. r.code .. ')') end
       local out, status = r.stdout:match '^(.*)\n(%d+)$'
       local code = tonumber(status) or 0
-      if code < 200 or code >= 300 then return cb(('%s: HTTP %s'):format(lodge.name, status or 'unknown')) end
       local ok, data = pcall(vim.json.decode, out or '', { luanil = { object = true, array = true } })
+      if code < 200 or code >= 300 then return cb(('%s: HTTP %s'):format(lodge.name, status or 'unknown'), ok and data or nil, code) end
       if not ok then return cb(lodge.name .. ': bad JSON from ' .. path) end
       cb(nil, data)
     end)
   end)
+end
+
+local team_cache = setmetatable({}, { __mode = 'k' })
+local team_ttl = 15000 -- milliseconds
+
+local function refresh_teams(lodge)
+  local cached = team_cache[lodge] or {}
+  team_cache[lodge] = cached
+  if not cached.pending and (not cached.updated or vim.uv.now() - cached.updated >= team_ttl) then
+    cached.pending = true
+    vim.schedule(function()
+      api(lodge, 'GET', '/api/teams/directory', nil, function(err, data, status)
+        cached.pending = false
+        cached.updated = vim.uv.now()
+        if type(data) ~= 'table' then return end
+        if not err and type(data.teams) == 'table' then
+          cached.teams = data.teams
+        elseif status == 404 and data.error == 'unsupported' then
+          cached.teams = nil
+        end
+      end, 3)
+    end)
+  end
+  return cached.teams or {}
 end
 
 local function alive(s)
@@ -253,6 +278,7 @@ local function make_current(k)
   if not m then return end
   m.used = vim.uv.hrtime()
   state.current = { lodge = m.lodge, wolt = m.wolt, session = m.session }
+  refresh_teams(m.lodge)
 end
 
 ---Show the current wolt in the right split, creating its terminal if needed.
@@ -516,27 +542,52 @@ local function wake(cur, cb)
   end, 5)
 end
 
----Switch between the wolt sessions open in this Neovim, last used first.
+-- Display server labels as single-line text in both the picker and the float.
+local function plain(value)
+  local text = type(value) == 'string' and value or ''
+  return (text:gsub('%c', ' '):gsub('\194[\128-\159]', ' '):gsub('\226\128[\168\169]', ' '))
+end
+
+local function team_label(team)
+  local members = {}
+  for _, member in ipairs(team.members) do
+    table.insert(members, plain(member.wolt))
+  end
+  local count = #members == 1 and '1 member' or (#members .. ' members')
+  return ('team  %s  (%s: %s)'):format(plain(team.name), count, table.concat(members, ', '))
+end
+
+local ask_team
+
+---Switch between open wolt sessions or message a team in the current lodge.
 function M.switch()
   local open = {}
   for k, m in pairs(state.meta) do
     local buf = state.bufs[k]
     if buf and vim.api.nvim_buf_is_valid(buf) then table.insert(open, m) end
   end
-  if #open == 0 then return M.pick() end
   table.sort(open, function(a, b) return a.used > b.used end)
+  local current = state.current
+  local lodge = current and current.lodge or config.lodges[1]
+  if not lodge then return M.pick() end
+  for _, team in ipairs(refresh_teams(lodge)) do
+    if type(team) == 'table' and type(team.team_id) == 'number' and type(team.members) == 'table' then table.insert(open, { team = team }) end
+  end
+  if #open == 0 then return M.pick() end
   table.insert(open, { other = true })
-  local cur = state.current and key(state.current.lodge, state.current.session)
+  local cur = current and key(current.lodge, current.session)
   vim.ui.select(open, {
     prompt = 'open wolts',
     format_item = function(m)
       if m.other then return '+ pick another wolt...' end
+      if m.team then return team_label(m.team) end
       local label = (m.title ~= nil and m.title ~= '') and m.title or m.session
       return ('%s  %s %s  %s%s'):format(m.lodge.name, m.emoji or ' ', m.wolt, label, m.key == cur and '  (current)' or '')
     end,
   }, function(m)
     if not m then return end
     if m.other then return M.pick() end
+    if m.team then return ask_team(lodge, m.team) end
     make_current(m.key)
     -- the chosen one, even if a BufEnter moved state.current while waking it
     local chosen = state.current
@@ -580,9 +631,7 @@ local function make_ref(lodge, file, l1, l2)
   return ('@%s#L%d-%d'):format(file, l1, l2)
 end
 
-local function open_box(file, l1, l2)
-  local cur = state.current
-  local ref = make_ref(cur.lodge, file, l1, l2)
+local function open_box(title, ref, deliver)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].filetype = 'markdown'
   vim.bo[buf].bufhidden = 'wipe'
@@ -597,7 +646,7 @@ local function open_box(file, l1, l2)
     col = math.floor((vim.o.columns - width) / 2),
     style = 'minimal',
     border = 'rounded',
-    title = (' ask %s (%s) '):format(cur.wolt, cur.lodge.name),
+    title = title,
     title_pos = 'center',
     footer = ' <C-s> or <CR> in normal: send   q / <Esc>: cancel ',
     footer_pos = 'center',
@@ -607,11 +656,12 @@ local function open_box(file, l1, l2)
     if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
   end
   local function submit()
+    if not vim.api.nvim_win_is_valid(win) then return end
     local text = vim.trim(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n'))
     vim.cmd.stopinsert()
     close()
     if text == '' or text == ref then return notify 'nothing to send' end
-    send(text)
+    deliver(text)
   end
   local o = { buffer = buf, nowait = true }
   vim.keymap.set({ 'n', 'i' }, '<C-s>', submit, o)
@@ -622,14 +672,42 @@ local function open_box(file, l1, l2)
   vim.cmd.startinsert()
 end
 
+ask_team = function(lodge, team)
+  open_box((' ask team %s '):format(plain(team.name)), '', function(text)
+    local bytes = vim.uv.random(16)
+    if not bytes then return notify('submission ID unavailable', vim.log.levels.ERROR) end
+    local id = bytes:gsub('.', function(byte) return ('%02x'):format(byte:byte()) end)
+    api(lodge, 'POST', '/api/teams/message', { team_id = team.team_id, submission_id = id, text = text }, function(err, data, status)
+      if err then
+        local reason = type(data) == 'table' and data.reason or nil
+        local message = status and status > 0 and ('HTTP %d'):format(status) or 'team request failed'
+        if reason == 'too_many_members' or reason == 'none_queued' then message = message .. ': ' .. reason end
+        if reason == 'too_many_members' and type(data.limit) == 'number' then message = message .. (' (limit %d)'):format(data.limit) end
+        return notify(message, vim.log.levels.ERROR)
+      end
+      if type(data) ~= 'table' or type(data.queued) ~= 'number' then return notify('team result unavailable', vim.log.levels.ERROR) end
+      local members = type(data.members) == 'table' and data.members or team.members
+      local message = ('sent to %d of %d'):format(data.queued, #members)
+      for _, member in ipairs(members) do
+        if type(member) == 'table' and member.queued == false then message = message .. ('; %s: %s'):format(plain(member.wolt), plain(member.reason)) end
+      end
+      notify(message)
+    end)
+  end)
+end
+
 ---Ask the current wolt about lines l1..l2 of the current file.
 function M.ask(l1, l2)
   local file = vim.api.nvim_buf_get_name(0)
   if file == '' or vim.bo.buftype ~= '' then file = nil end -- no file here: just a question
+  local function ask_current()
+    local cur = state.current
+    open_box((' ask %s (%s) '):format(cur.wolt, cur.lodge.name), make_ref(cur.lodge, file, l1, l2), send)
+  end
   if state.current then
-    open_box(file, l1, l2)
+    ask_current()
   else
-    M.pick(function() open_box(file, l1, l2) end)
+    M.pick(ask_current)
   end
 end
 

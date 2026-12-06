@@ -179,7 +179,8 @@ def _status(args) -> int:
     # state file `start` reads — one resolution, one shape in `--json` — but
     # with `wait=False`: a question about right now must never sit for eight
     # seconds hoping cloudflared turns up.
-    result["tunnel"] = tunnel_report(layout, wait=False)
+    result["tunnel"] = tunnel_report(layout, wait=False, instance=result)
+    result["version"] = __version__
     if args.json:
         print(json.dumps(result, indent=2))
     else:
@@ -201,6 +202,8 @@ def _status(args) -> int:
         lore.field("endpoint", result["endpoint"], value_style=lore.TEAL)
         lore.status_tunnel_line(result["tunnel"])
         lore.note(f"wolts: {result['wolts_dir']}")
+        # Which woltspace answered: a note with the others, `version: X.Y.Z`.
+        lore.note(f"version: {__version__}")
         owner = result.get("owner") or {}
         if owner:
             # Hostname only. A pid and a 32-character instance id are

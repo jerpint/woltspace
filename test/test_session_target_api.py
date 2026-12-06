@@ -59,10 +59,12 @@ def test_runtime_capabilities_distinguish_host_from_external(monkeypatch):
 def test_health_identifies_the_exact_control_plane(monkeypatch):
     monkeypatch.setenv("WOLTSPACE_INSTANCE_ID", "instance-abc")
     monkeypatch.setenv("WOLTSPACE_ISOLATION", "host")
+    monkeypatch.setattr(app_module.tunnel_mgr, "tunnel_watch", lambda: {"state": "up"})
     response = asyncio.run(_request("GET", "/health"))
     assert response.status_code == 200
     assert response.json()["instance_id"] == "instance-abc"
     assert response.json()["isolation"] == "host"
+    assert response.json()["tunnel"] == {"state": "up"}  # what `woltspace status` reads
 
 
 def test_wolt_list_exposes_absolute_home(tmp_path, monkeypatch):

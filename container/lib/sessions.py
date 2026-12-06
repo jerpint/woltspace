@@ -2451,7 +2451,7 @@ def _relaunch(registry: "SessionRegistry", name: str, wolt: str, harness: str, o
             raise ResumeFailed(f"session '{name}' has an unresolved launch; nothing was relaunched")
         if only_resting:
             resting = current.get("status") == "resting" and not current.get("wake_inhibit")
-            asked = (revived is not None and current.get("status") in ("stopped", "resting")
+            asked = (revived is not None and current.get("status") in ("stopped", "resting", "orphaned")
                      and stop_seen(current) == revived)
             if not (resting or asked) or any(unresolved_launch(r) for r in registry.records(wolt=wolt)):
                 raise ResumeRefused(f"session '{name}' is no longer resting, was stopped by the owner, or the"

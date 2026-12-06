@@ -25,7 +25,7 @@ local system, jobstart = vim.system, vim.fn.jobstart
 local hold, held -- hold = true: keep the next curl result in held() until the test calls it
 vim.system = function(cmd, opts, cb)
   assert(not table.concat(cmd, ' '):find('dummy-secret', 1, true))
-  if hold then
+  if hold and not cmd[#cmd]:find('/api/teams/directory', 1, true) then
     hold = false
     return system(cmd, opts, function(r) held = function() cb(r) end end)
   end
@@ -53,7 +53,9 @@ end
 -- switch with nothing open: straight to the wolt picker
 local pick_real, picked = M.pick, 0
 M.pick = function() picked = picked + 1 end
-M.switch(); assert(picked == 1)
+setup ''
+M.switch()
+wait(function() return picked == 1 end)
 M.pick = pick_real
 -- the switch picker's lines; choose = index to pick, cmd = go through :Wolts switch
 local function switch_list(choose, cmd)
@@ -64,6 +66,7 @@ local function switch_list(choose, cmd)
   end
   if cmd then vim.cmd 'Wolts switch' else M.switch() end
   vim.ui.select = select
+  assert(shown, 'switch returned before opening the picker')
   return shown
 end
 local function wolt_wins()
@@ -91,11 +94,117 @@ local function ask(expected)
 end
 ask('@~/project/sample.lua#L1-2')
 wait(function() return notices[#notices] == 'sent to alpha' end)
-target = 'rest'; pick(''); assert(commands[#commands][#commands[#commands]] == 'rest')
-target = 'fresh'; pick(''); assert(commands[#commands][#commands[#commands]] == 'fresh')
+target = 'rest'
+pick ''
+assert(commands[#commands][#commands[#commands]] == 'rest')
 -- open sessions, last used first, current marked, then the wolt picker
-local list = switch_list(nil, true)
-assert(vim.deep_equal(list, { line('fresh', true), line('rest'), line('live'), '+ pick another wolt...' }), vim.inspect(list))
+local list = { line('fresh', true), line 'rest', line 'live', '+ pick another wolt...' }
+-- Stub the process boundary, leaving the real api() and its curl config in use.
+do
+  local original_system, now = vim.system, vim.uv.now
+  local elapsed = 0
+  vim.uv.now = function() return now() + elapsed end
+  local text = 'send this team question'
+  local team = { team_id = 7, name = 'alpha\n100%\27[31m', members = { { wolt = 'wolt-a' }, { wolt = 'wolt-b' } } }
+  local directory = { teams = { team, { team_id = 8, name = 'beta', members = { { wolt = 'wolt-a' } } } } }
+  local status, response, directory_status =
+    200, { queued = 1, members = {
+      { wolt = 'wolt-a', queued = true },
+      { wolt = 'wolt-b', queued = false, reason = 'pending' },
+    } }, 200
+  local posts, gets, reply_directory = {}, 0, nil
+  vim.system = function(cmd, opts, cb)
+    local path = cmd[#cmd]
+    if not path:find('/api/teams/', 1, true) then return original_system(cmd, opts, cb) end
+    assert(cmd[1] == 'curl' and cmd[2] == '-q')
+    assert(vim.tbl_contains(cmd, '--config') and not vim.tbl_contains(cmd, '-L'))
+    assert(not table.concat(cmd, ' '):find(text, 1, true))
+    assert(opts.stdin:find('dummy-secret', 1, true))
+    local code, payload
+    if path:sub(-10) == '/directory' then
+      assert(vim.tbl_contains(cmd, 'GET'))
+      gets = gets + 1
+      reply_directory = function()
+        local value = directory_status == 200 and directory or { error = 'unsupported' }
+        cb { code = 0, stdout = vim.json.encode(value) .. '\n' .. directory_status }
+      end
+      return
+    else
+      assert(path:sub(-8) == '/message' and vim.tbl_contains(cmd, 'POST'))
+      local body = vim.json.decode(vim.json.decode(assert(opts.stdin:match 'data%-binary = (.-)\n')))
+      assert(body.team_id == 7 and body.text == text)
+      assert(#body.submission_id == 32 and body.submission_id:match '^[0-9a-f]+$')
+      for _, previous in ipairs(posts) do
+        assert(body.submission_id ~= previous)
+      end
+      table.insert(posts, body.submission_id)
+      code, payload = status, response
+    end
+    cb { code = 0, stdout = vim.json.encode(payload) .. '\n' .. code, stderr = 'private stderr' }
+  end
+  target = 'fresh'
+  pick ''
+  assert(commands[#commands][#commands[#commands]] == 'fresh')
+  wait(function() return reply_directory ~= nil end) -- becoming current prefetched teams
+  local original_buf, original_wins = vim.api.nvim_get_current_buf(), wolt_wins()
+  local count = #notices
+  assert(vim.deep_equal(switch_list(nil, true), list))
+  wait(function() return reply_directory ~= nil end)
+  assert(vim.deep_equal(switch_list(), list) and gets == 1) -- hung request stays in flight
+  local function resolve_directory()
+    local processed = false
+    reply_directory()
+    reply_directory = nil
+    vim.schedule(function() processed = true end)
+    wait(function() return processed end)
+  end
+  resolve_directory()
+  local shown = switch_list(4)
+  assert(shown[1] == list[1] and shown[3] == list[3])
+  assert(shown[4] == 'team  alpha 100% [31m  (2 members: wolt-a, wolt-b)')
+  assert(shown[5] == 'team  beta  (1 member: wolt-a)')
+  local function submit()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { text })
+    local before = #posts
+    vim.fn.maparg('<C-s>', 'n', false, true).callback()
+    assert(#posts == before + 1)
+    wait(function() return vim.api.nvim_get_current_buf() == original_buf end)
+    assert(vim.deep_equal(wolt_wins(), original_wins))
+  end
+  assert(vim.inspect(vim.api.nvim_win_get_config(0).title):find('alpha 100%', 1, true))
+  submit()
+  wait(function() return notices[#notices] == 'sent to 1 of 2; wolt-b: pending' end)
+  local expected = {
+    { 409, 'too_many_members', 'HTTP 409: too_many_members (limit 8)' },
+    { 409, 'none_queued', 'HTTP 409: none_queued' },
+    { 404, nil, 'HTTP 404' },
+    { 403, nil, 'HTTP 403' },
+  }
+  for _, row in ipairs(expected) do
+    status, response = row[1], { reason = row[2], limit = 8, error = 'private body' }
+    switch_list(4)
+    submit()
+    wait(function() return notices[#notices] == row[3] end)
+  end
+  switch_list(4)
+  vim.fn.maparg('q', 'n', false, true).callback()
+  assert(#posts == 5 and vim.api.nvim_get_current_buf() == original_buf)
+  assert(gets == 1) -- no refresh while the cache is fresh
+  elapsed = elapsed + 16000
+  assert(vim.deep_equal(switch_list(), shown))
+  wait(function() return reply_directory ~= nil end)
+  assert(vim.deep_equal(switch_list(), shown) and gets == 2)
+  directory_status = 503
+  resolve_directory()
+  assert(vim.deep_equal(switch_list(), shown)) -- keep teams after a transient failure
+  elapsed = elapsed + 16000
+  switch_list()
+  wait(function() return reply_directory ~= nil end)
+  directory_status = 404
+  resolve_directory()
+  assert(vim.deep_equal(switch_list(), list) and #notices == count + 5 and gets == 3)
+  vim.system, vim.uv.now = original_system, now
+end
 -- switch to the first one opened: it is current and the one wolt split shows it
 switch_list(3)
 wait(function() return vim.b.wolt_session == 'home/live' end)
@@ -265,6 +374,7 @@ remote(
     vim.ui.select = function(items, opts, cb) shown = vim.tbl_map(opts.format_item, items) cb(nil) end
     M.switch()
     vim.ui.select = select
+    assert(shown, "switch returned before opening the picker")
     return { win = vim.api.nvim_get_current_win(), buf = vim.api.nvim_get_current_buf(), session = vim.b.wolt_session, open = shown }
   end
   M.setup { keys = true, lodges = { { name = 'home', url = url, key = function() return 'dummy-secret' end } } }
