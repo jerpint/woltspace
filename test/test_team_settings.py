@@ -29,6 +29,7 @@ def lodge_root(tmp_path, monkeypatch):
     monkeypatch.setattr(lodge, "WOLTS_DIR", tmp_path)
     monkeypatch.setattr(lodge.tunnel_mgr, "get_tunnel_mode", lambda: "named")
     monkeypatch.setattr(lodge.tunnel_mgr, "get_tunnel_url", lambda: "")
+    monkeypatch.setenv("WOLTSPACE_TEAMS_OWNER_HOST", "teams.owner.test")  # a lodge with an owner address
     return tmp_path, store, ids
 
 
@@ -150,3 +151,17 @@ def test_legacy_roster_round_trips_and_keeps_rows_of_inactive_members(lodge_root
     assert rows(root, "SELECT name FROM teams") == [("Survey <West>",)]
     assert rows(root, "SELECT mailbox_id FROM team_members WHERE team_id = ? ORDER BY 1", team) == sorted(
         [(ids["lark"],), (ids["finch"],), (ids["wren"],)])
+
+
+def test_without_an_owner_address_settings_follow_the_lodge_page(lodge_root, monkeypatch):
+    root, _, ids = lodge_root
+    monkeypatch.delenv("WOLTSPACE_TEAMS_OWNER_HOST")
+    monkeypatch.setattr(teams_owner, "allowed", lambda headers, mode, **kwargs: pytest.fail("verifier consulted"))
+    for mode in ("off", "named"):
+        monkeypatch.setattr(lodge.tunnel_mgr, "get_tunnel_mode", lambda mode=mode: mode)
+        assert client().get(ROUTE).status_code == 200
+    created = client().post(ROUTE, json={"name": "Local", "lead": ids["lark"], "members": [ids["lark"]]})
+    assert created.status_code == 200, created.json()
+    refused = client().post(ROUTE, json={"name": "Elsewhere", "lead": ids["lark"], "members": [ids["lark"]]},
+                            headers={"Origin": "https://elsewhere.test"})
+    assert refused.status_code == 403  # the Lodge's own cross-origin guard still applies
