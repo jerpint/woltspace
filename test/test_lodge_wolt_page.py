@@ -59,3 +59,5 @@ def test_wolt_page_uses_provable_session_states():
     assert "sessionRow(s, { timeFormatter: time })" in source
     assert "sessionStateText" not in source
     assert "waiting on you" not in source.lower()
+    assert "engine-menu-trigger" in source
+    assert "engine-menu-list" in source
