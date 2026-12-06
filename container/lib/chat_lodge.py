@@ -596,7 +596,7 @@ class ChatLodge:
             _bot_log(f"{self.name}_inbox_revived", {"wolt": wolt, "key": key, "how": status.revive,
                                                      "session": status.session})
             await out.say(Reply(
-                f"🪵 {status.session} was stopped. Resuming it for your message." if status.revive == "resume"
+                f"🪵 {status.session} was not running. Resuming it for your message." if status.revive == "resume"
                 else f"🪵 that session of {self._shown(wolt)} can't take messages any more. "
                      "Starting a fresh one for your message."))
         await self._admitted(chat, wolt, text, status, author)
