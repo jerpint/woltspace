@@ -100,6 +100,7 @@ jobs:
           test/test_dig_cli.py
           test/test_lodge_grants.py
           test/test_wolf_runs.py
+          test/test_wolf_quota_delay.py
           test/test_backup.py
           test/test_session_archive.py
           test/test_antigravity_session_archive.py

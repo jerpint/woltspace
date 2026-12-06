@@ -300,6 +300,33 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
         FOREIGN KEY (team_id, parent_id) REFERENCES team_posts(team_id, id)
     )""",
     )),
+    # Wolf's pending wakes and quota samples are additive.
+    (12, (
+        """CREATE TABLE IF NOT EXISTS wolf_pending (
+            wolt          TEXT NOT NULL,
+            cron          TEXT NOT NULL,
+            revision      TEXT NOT NULL,
+            slot          TEXT NOT NULL,
+            session       TEXT NOT NULL UNIQUE,
+            next_check    REAL NOT NULL,
+            deadline      REAL NOT NULL,
+            state         TEXT NOT NULL,
+            harness       TEXT,
+            model         TEXT,
+            profile       TEXT,
+            blocked_until REAL,
+            PRIMARY KEY (wolt, cron)
+        )""",
+        """CREATE TABLE IF NOT EXISTS wolf_quota (
+            wolt          TEXT NOT NULL,
+            harness       TEXT NOT NULL,
+            model         TEXT NOT NULL,
+            profile       TEXT NOT NULL,
+            observed      REAL NOT NULL,
+            blocked_until REAL NOT NULL,
+            PRIMARY KEY (wolt, harness, model)
+        )""",
+    )),
 ]
 _BREAKING: set[int] = {6, 10}
 

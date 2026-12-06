@@ -28,6 +28,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 import lifecycle
 import lodge_db
@@ -1956,6 +1957,14 @@ def prepare_session_command(name: str, mode: str, prompt: str = "") -> str:
     # The builders add its native wiring; none = the original command.
     locator = data["launching"].get("native") if data.get("launching") else data.get("native")
     native = {"native": locator} if locator else {}
+    quota = {}
+    if wolt and model and harness in ("claude", "antigravity"):
+        import wolf_quota
+        if wolf_quota.observe_sessions(WOLTS_DIR, wolt):
+            if harness == "claude":
+                quota["claude_statusline"] = wolf_quota.claude_statusline(WOLTS_DIR, wolt, data["dir"], name)
+            else:
+                quota["observe_quota"] = True
 
     if wolt and (WOLTS_DIR / wolt / "wolt" / "wolt.json").is_file():
         from lodge_skills import sync_lodge_skills
@@ -1994,7 +2003,7 @@ def prepare_session_command(name: str, mode: str, prompt: str = "") -> str:
             harness, "spawn",
             session_id=session_id, session_name=name,
             model=model, prompt=full_prompt,
-            execution_policy=data.get("execution_policy"), **native,
+            execution_policy=data.get("execution_policy"), **native, **quota,
         )
 
     if mode == "resume":
@@ -2036,9 +2045,11 @@ def prepare_session_command(name: str, mode: str, prompt: str = "") -> str:
                 merged = f"{pending} {prompt}".strip() if pending else prompt
                 registry.update(name, wolt=wolt, pending_boot_prompt=merged)
             prompt = ""
+        if quota.get("observe_quota"):
+            quota["session_name"] = name
         return build_command(
             harness, "resume", resume_id=resume_id, model=model, prompt=prompt,
-            execution_policy=data.get("execution_policy"), **native,
+            execution_policy=data.get("execution_policy"), **native, **quota,
         )
 
     raise ValueError(f"unknown mode: {mode}")
@@ -2205,33 +2216,16 @@ def wolt_harness(wolt: str) -> str:
     return resolve_harness(pinned or get_default_harness())
 
 
-def start_session(
-    *,
-    wolt: str,
-    prompt: str = "",
-    creature: str = "",
-    routing: dict = None,
-    app: str = "",
-    harness: str = "",
-    workdir: str | Path | None = None,
-    execution_policy: str | None = None,
-    name: str = "",
-) -> dict:
-    """Start an agent session for a specific wolt.
+class SessionEngine(NamedTuple):
+    creature: str
+    harness: str
+    model: str
 
-    wolt: required — the target wolt name (e.g. "neowolt", "UXwolt").
-    prompt: opening message for the session.
-    creature: optional "raccoon"/"beaver"/"otter" to pick the model.
-    routing: adapter routing info (adapter, chat_id, etc.) for notifications.
-    app: optional app name — session runs in wolt/apps/{name}/.
-    harness: optional harness override (per-session). Falls back to the wolt's
-        wolt.json "harness" field, then the platform default (claude).
-    name: a session name reserved by the caller (the inbox wake); default a new one.
 
-    Returns dict with session info: name, url, wolt, and optionally app/creature/model.
-    Raises ValueError if the wolt directory doesn't exist.
-    """
-    wolt_home = WOLTS_DIR / wolt
+def resolve_session_engine(wolt: str, *, creature: str = "", harness: str = "",
+                           wolts_dir: Path | None = None) -> SessionEngine:
+    """Resolve the same harness/model for a wake check and its eventual launch."""
+    wolt_home = (WOLTS_DIR if wolts_dir is None else wolts_dir) / wolt
     if not wolt_home.is_dir():
         raise ValueError(f"wolt '{wolt}' not found at {wolt_home}")
 
@@ -2255,6 +2249,31 @@ def start_session(
     if not harness:
         harness = get_default_harness()
     harness = resolve_harness(harness)
+    return SessionEngine(creature, harness, resolve_model(harness, creature, pinned_model))
+
+
+def start_session(
+    *,
+    wolt: str,
+    prompt: str = "",
+    creature: str = "",
+    routing: dict = None,
+    app: str = "",
+    harness: str = "",
+    workdir: str | Path | None = None,
+    execution_policy: str | None = None,
+    name: str = "",
+    engine: SessionEngine | None = None,
+) -> dict:
+    """Start an agent and return its session name, URL and resolved target.
+
+    A caller may reserve the name (inbox or Wolf) and pass the resolved engine
+    it checked. Other callers resolve the wolt's settings and tier at launch.
+    """
+    wolt_home = WOLTS_DIR / wolt
+    if not wolt_home.is_dir():
+        raise ValueError(f"wolt '{wolt}' not found at {wolt_home}")
+    creature, harness, model = engine or resolve_session_engine(wolt, creature=creature, harness=harness)
 
     if app:
         if workdir is not None:
@@ -2285,8 +2304,6 @@ def start_session(
           file=sys.stderr)
 
     name = name or session_name(wolt)
-    # pin wins if valid for the resolved harness, else the tier default (see resolve_model)
-    model = resolve_model(harness, creature, pinned_model)
 
     tunnel_url = get_tunnel_url()
     session_url = f"{tunnel_url}/tui?session={name}" if tunnel_url else ""
