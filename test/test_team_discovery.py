@@ -200,7 +200,7 @@ def test_lookup_is_scoped_to_a_live_reader_and_reads_the_roster_each_time(lodge,
     pal = reader(store, "s1")
     dam = roster.create("Dam", lead="nunu", members=["pal"])
     roster.create("Lodge", lead="nunu", members=["wolt-a"])
-    assert store.teams(pal) == [{"team_id": dam, "name": "Dam", "lead": "nunu", "role": "member"}]
+    assert store.teams(pal) == [{"team_id": dam, "name": "Dam", "lead": "nunu", "role": "member", "slug": "dam"}]
     wolt_archive.archive_wolt("nunu", wolts_dir=lodge)
     assert store.teams(pal)[0]["lead"] is None  # an archived lead is no active lead
     wolt_archive.unarchive_wolt("nunu", wolts_dir=lodge)
@@ -239,7 +239,7 @@ def test_deleted_lead_stays_inactive_when_a_new_wolt_uses_the_name(lodge, live_r
     rejoined = roster.add_member(team, "nunu")
 
     assert store.teams(pal) == [
-        {"team_id": team, "name": "Workshop", "lead": None, "role": "member"},
+        {"team_id": team, "name": "Workshop", "lead": None, "role": "member", "slug": "workshop"},
     ]
     assert "lead: none active" in team_roster.summary(lodge, "pal", lookup=True)
     roster.set_lead(team, rejoined)
@@ -303,10 +303,10 @@ def test_lodge_directory_reads_the_roster_without_changing_it(lodge, directory_c
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["content-type"] == "application/json"
     assert response.json() == {"teams": [
-        {"team_id": active, "name": "Survey <West>", "lead": "wolt-a", "members": [
+        {"team_id": active, "name": "Survey <West>", "slug": "survey-west", "lead": "wolt-a", "members": [
             {"wolt": "wolt-a", "role": "lead"}, {"wolt": "pal", "role": "member"},
         ]},
-        {"team_id": closed, "name": "Dispatch", "lead": None, "members": []},
+        {"team_id": closed, "name": "Dispatch", "slug": "dispatch", "lead": None, "members": []},
     ]}
     page = directory_client.get("/teams")
     assert page.status_code == 200
@@ -353,13 +353,13 @@ def test_lodge_directory_guards_the_read(lodge, directory_client, monkeypatch):
     monkeypatch.setattr(tunnel, "_tunnel_url", "https://lodge.example")
     tunnel.TUNNEL_STATE_FILE.write_text('{"type": "named"}')
     assert directory_client.get("https://lodge.example" + DIRECTORY).json() == {
-        "teams": [{"team_id": team, "name": "Survey", "lead": "pal", "members": [
+        "teams": [{"team_id": team, "name": "Survey", "slug": "survey", "lead": "pal", "members": [
             {"wolt": "pal", "role": "lead"},
         ]}],
     }
     lookup = directory_client.post("/inbox/teams", headers={inbox_routes.TOKEN_HEADER: token}, json={})
     assert lookup.json() == {"ok": True, "result": [
-        {"team_id": team, "name": "Survey", "lead": "pal", "role": "lead"},
+        {"team_id": team, "name": "Survey", "lead": "pal", "role": "lead", "slug": "survey"},
     ]}
 
 
@@ -373,7 +373,7 @@ def test_lodge_directory_store_failure_can_be_retried(lodge, directory_client):
 
     team = team_roster.Store(lodge).create("Survey", lead="pal")
     assert directory_client.get(DIRECTORY).json() == {
-        "teams": [{"team_id": team, "name": "Survey", "lead": "pal", "members": [
+        "teams": [{"team_id": team, "name": "Survey", "slug": "survey", "lead": "pal", "members": [
             {"wolt": "pal", "role": "lead"},
         ]}],
     }
@@ -409,4 +409,4 @@ def test_the_cli_reads_teams_through_a_real_server(lodge):
         srv.should_exit = True
         thread.join(5)
     assert run.returncode == 0, run.stderr
-    assert json.loads(run.stdout) == [{"team_id": dam, "name": "Dam", "lead": "pal", "role": "lead"}]
+    assert json.loads(run.stdout) == [{"team_id": dam, "name": "Dam", "lead": "pal", "role": "lead", "slug": "dam"}]

@@ -37,7 +37,7 @@ ARCHIVE_DIRNAME = ".archive"
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 # The lodge's own folders beside the wolts: the apps root and its legacy name.
 # Matched in any case: a macOS volume ignores case by default.
-RESERVED_NAMES = frozenset({"apps", "projects"})
+RESERVED_NAMES = frozenset({"apps", "projects", "teams"})
 
 # Archive, unarchive and delete run one at a time.
 _LOCK = threading.Lock()
