@@ -2106,6 +2106,7 @@ def _wolt_settings_response(safe: str, cfg: dict) -> dict:
         "model": model,
         "configured": {"harness": cfg.get("harness"), "model": cfg.get("model")},
         "display_name": cfg.get("display_name") or "",
+        "look": cfg.get("look") or {},
         "applies": "next session",
         "note": "Applies from the next session.",
     }
@@ -2131,9 +2132,36 @@ def _apply_display_name(cfg: dict, safe: str, value: object) -> None:
         cfg["display_name"] = shown
 
 
+# A wolt's look: how surfaces draw it (its hat, for now). Flair only, never
+# behaviour. The value is an id the surface knows ("beret"); a surface that
+# doesn't know one draws the plain sprite, so ids can come and go freely.
+_LOOK_KEYS = {"hat"}
+_LOOK_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+
+
+def _apply_look(cfg: dict, value: object) -> None:
+    if value is None or value == {}:  # no look at all: back to the plain sprite
+        cfg.pop("look", None)
+        return
+    if not isinstance(value, dict) or not set(value).issubset(_LOOK_KEYS):
+        raise ValueError(f"look must be an object with {', '.join(sorted(_LOOK_KEYS))} only")
+    look = dict(cfg.get("look") or {})
+    for key, item in value.items():
+        if item in (None, ""):
+            look.pop(key, None)
+        elif isinstance(item, str) and _LOOK_ID.fullmatch(item):
+            look[key] = item
+        else:
+            raise ValueError(f"look.{key} must be a short lowercase id like 'beret'")
+    if look:
+        cfg["look"] = look
+    else:
+        cfg.pop("look", None)
+
+
 def _update_wolt_settings(name: str, body: dict) -> dict:
-    if not body or not set(body).issubset({"harness", "model", "display_name"}):
-        raise ValueError("body must contain harness, model and/or display_name only")
+    if not body or not set(body).issubset({"harness", "model", "display_name", "look"}):
+        raise ValueError("body must contain harness, model, display_name and/or look only")
     _safe, path = _wolt_settings_path(name)
     with settings_lock(path):
         return _update_wolt_settings_locked(name, body)
@@ -2144,10 +2172,12 @@ def _update_wolt_settings_locked(name: str, body: dict) -> dict:
     # Validate everything before the single write below.
     if "display_name" in body:
         _apply_display_name(cfg, safe, body["display_name"])
-    if set(body) == {"display_name"}:
+    if "look" in body:
+        _apply_look(cfg, body["look"])
+    if set(body) <= {"display_name", "look"}:
         _write_wolt_settings(wolt_json, cfg)
         result = _wolt_settings_response(safe, cfg)
-        result.update({"ok": True, "applies": "now", "note": "Renamed."})
+        result.update({"ok": True, "applies": "now", "note": "Renamed." if "display_name" in body else "Saved."})
         return result
     requested_harness = body.get("harness", cfg.get("harness"))
     if requested_harness in (None, ""):

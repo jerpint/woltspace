@@ -193,3 +193,46 @@ def test_wolt_settings_tab_uses_atomic_api_and_one_tap_choices():
     assert "wolt-choice" in source
     assert "applies from the next session" in source
     assert "provider/model" in source
+
+
+def test_look_sets_and_clears_a_hat_without_touching_the_engine(tmp_path, monkeypatch):
+    path = _layout(tmp_path)
+    client = _client(tmp_path, monkeypatch)
+    response = client.patch("/wolts/n00b/settings", json={"look": {"hat": "beret"}})
+    assert response.status_code == 200
+    assert response.json()["look"] == {"hat": "beret"}
+    assert response.json()["applies"] == "now"
+    saved = json.loads(path.read_text())
+    assert saved["look"] == {"hat": "beret"}
+    assert (saved["name"], saved["harness"], saved["model"]) == ("n00b", "claude", "opus")
+    # every surface reads it from the wolt list, like the creature
+    listed = next(w for w in client.get("/wolts").json() if w["name"] == "n00b")
+    assert listed["look"] == {"hat": "beret"}
+    assert client.get("/wolts/n00b/settings").json()["look"] == {"hat": "beret"}
+
+    # an empty hat (or no look at all) takes it off, and the key goes away
+    for off in ({"hat": ""}, {"hat": None}, None, {}):
+        client.patch("/wolts/n00b/settings", json={"look": {"hat": "crown"}})
+        assert client.patch("/wolts/n00b/settings", json={"look": off}).status_code == 200, off
+        assert "look" not in json.loads(path.read_text()), off
+
+
+def test_look_is_validated_before_one_write(tmp_path, monkeypatch):
+    path = _layout(tmp_path)
+    before = path.read_text()
+    client = _client(tmp_path, monkeypatch)
+    for body in (
+        {"look": "beret"},
+        {"look": {"hat": "Beret Hat"}},
+        {"look": {"hat": "x" * 33}},
+        {"look": {"hat": 3}},
+        {"look": {"cape": "red"}},
+        {"look": {"hat": "beret"}, "model": "not-a-model"},
+    ):
+        assert client.patch("/wolts/n00b/settings", json=body).status_code == 400, body
+        assert path.read_text() == before, body
+
+    both = client.patch("/wolts/n00b/settings", json={"look": {"hat": "chef-hat"}, "model": "sonnet"})
+    assert both.status_code == 200
+    saved = json.loads(path.read_text())
+    assert (saved["look"], saved["model"]) == ({"hat": "chef-hat"}, "sonnet")
