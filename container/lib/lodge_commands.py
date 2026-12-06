@@ -93,7 +93,7 @@ COMMANDS = (
                 ("/wolt — show active wolt and available wolts", "/wolt <name> — switch active wolt")),
     CommandSpec("new", "start a fresh session",
                 ("/new — start a fresh session with the active wolt",
-                 "/new <name> — start a fresh session with a specific wolt")),
+                 "/new <name> [engine|?] — fresh session with a wolt (or pick an engine)")),
     CommandSpec("apps", "list apps with public links",
                 ("/apps — list all apps with status and public links",)),
     CommandSpec("kill", "stop a session by slug", ("/kill <session> — kill a session",)),
@@ -411,7 +411,7 @@ async def run_command(ports: Ports, chat, name: str, args=(), tips: tuple[str, .
             return reply
         if len(args) == 1:
             token = args[0]
-            if token in ("?", "pick"):
+            if token == "?":
                 if not active:
                     return Reply("No active wolt. Use /wolt <name> first.")
                 return engine_picker(ports, active)
@@ -433,7 +433,7 @@ async def run_command(ports: Ports, chat, name: str, args=(), tips: tuple[str, .
             wolt, spec = args[0], args[1]
             if not ports.wolt_exists(wolt):
                 return Reply(f"No wolt named '{wolt}' found.")
-            if spec in ("?", "pick"):
+            if spec == "?":
                 return engine_picker(ports, wolt)
             try:
                 harness, model = parse_engine_spec(

@@ -593,3 +593,164 @@ def test_sibling_acceptance_spawn_reply_resume_and_ordinary_default(
     # 5. Next ordinary spawn returns to original default (claude/fable).
     ordinary = sessions.start_session(wolt="softie")
     assert (ordinary["harness"], ordinary["model"]) == ("claude", "fable")
+
+
+def test_wolt_named_pick_still_works_with_slash_new():
+    wolts = [
+        {"name": "softie", "type": "raccoon", "harness": "claude"},
+        {"name": "pick", "type": "beaver", "harness": "claude"},
+    ]
+    state = {"active_wolt": "softie", "active_session": "softie-orig-111111"}
+    calls = []
+    ports = _chat_ports(wolts, [], state, calls)
+
+    r = asyncio.run(lodge_commands.run_command(ports, 1, "new", ["pick"]))
+    assert calls[-1] == ("pick", "", "")
+    assert "new session for pick" in r.text
+
+    # `?` still opens the picker for both `/new ?` and `/new pick ?`.
+    p = asyncio.run(lodge_commands.run_command(ports, 1, "new", ["pick", "?"]))
+    assert p.choices and any(c.action.startswith("neweng:pick:") for row in p.choices for c in row)
+
+
+def test_bot_core_list_sessions_preserves_harness_and_model_for_connectors(
+    tmp_path, monkeypatch, fake_runtime
+):
+    """Production bot.core.list_sessions() must keep harness/model so /sessions
+    and switch notices actually show the engine in real connector use."""
+    import bot.core as bot_core
+
+    wolts = _make_wolt(tmp_path, monkeypatch, "softie", harness="claude", model="fable")
+    monkeypatch.setenv("WOLTSPACE_ISOLATION", "external")
+    reg = sessions.SessionRegistry(wolts)
+    monkeypatch.setattr(bot_core, "registry", reg)
+    monkeypatch.setattr(bot_core, "get_tunnel_url", lambda: "https://lodge.example")
+
+    started = sessions.start_session(wolt="softie", harness="codex", model="gpt-5.5")
+    monkeypatch.setattr(sessions, "sessions_with_agent_process", lambda *a, **kw: {started["name"]})
+    listed = bot_core.list_sessions()
+    row = next(s for s in listed if s["name"] == started["name"])
+    assert row["wolt"] == "softie"
+    assert row["harness"] == "codex"
+    assert row["model"] == "gpt-5.5"
+    assert row["alive"] is True
+
+    ports = _chat_ports(
+        [{"name": "softie", "type": "raccoon", "harness": "claude"}],
+        listed, {}, [],
+    )
+    picker = lodge_commands.sessions_picker(ports, listed, "https://lodge.example", active=None)
+    assert f"{started['name']} · codex/gpt-5.5" in picker.choices[0][0].label
+
+
+def test_chat_lodge_handle_releases_held_mail_for_engine_override_and_picker(
+    tmp_path, monkeypatch
+):
+    """ChatLodge.handle releases held mail to the actual wolt & session started
+    for both `/new <engine>` and `neweng:` picker taps, and leaves held mail
+    alone when opening `/new ?` or when spawn fails."""
+    import time
+    import chat_lodge
+    import connector_registry
+    import held_messages
+    import inbox
+    import inbox_wake
+    import lodge_db
+
+    wolts = _make_wolt(tmp_path, monkeypatch, "softie", harness="claude", model="fable")
+    _make_wolt(tmp_path, monkeypatch, "beta", harness="claude", model="sonnet")
+    (wolts / "woltspace.json").write_text(json.dumps({"inbox": {"enabled": True}}))
+    monkeypatch.setattr(chat_lodge, "list_wolts", lambda: [
+        {"name": "softie", "type": "raccoon", "harness": "claude"},
+        {"name": "beta", "type": "beaver", "harness": "claude"},
+    ])
+    monkeypatch.setattr(chat_lodge, "list_sessions", lambda: [])
+    monkeypatch.setattr(chat_lodge, "get_tunnel_url", lambda: "https://lodge.example")
+    monkeypatch.setattr(chat_lodge, "dog_available", lambda: False)
+    monkeypatch.setattr(inbox_wake, "notify_admitted", lambda *a, **kw: None)
+
+    spec = connector_registry.spec("telegram")
+    side = chat_lodge.ChatLodge(spec, owners=("111",))
+
+    class _Out:
+        def __init__(self):
+            self.said, self.acks, self.edits = [], [], []
+        async def say(self, reply): self.said.append(reply)
+        async def ack(self, ack): self.acks.append(ack)
+        async def edit(self, reply): self.edits.append(reply)
+
+    chat = side.chat({"chat_id": "42"})
+    route = {"chat_id": "42"}
+    reg = sessions.SessionRegistry(wolts)
+
+    def _hold(key: str, text: str) -> None:
+        with lodge_db.write(wolts) as conn:
+            held_messages.hold(conn, "telegram", chat, "111", key, text, time.time())
+
+    def _pending():
+        with lodge_db.write(wolts) as conn:
+            rows = conn.execute(
+                "SELECT event_id, text FROM pending_messages WHERE id=? AND state='pending' ORDER BY event_id",
+                (f"telegram:{chat}",),
+            ).fetchall()
+            return [(r["event_id"], r["text"]) for r in rows]
+
+    # 1. `/new ?` only opens the picker -> held mail stays held.
+    side._save_chat_state(chat, {"active_wolt": "softie", "active_session": "softie-old-000001"})
+    _hold("m-picker", "hold while picking")
+    out = _Out()
+    asyncio.run(side.handle(
+        {"kind": "command", "sender": "111", "route": route, "body": {"name": "new", "args": ["?"]}},
+        out,
+    ))
+    assert _pending() == [("m-picker", "hold while picking")]
+
+    # 2. Failed `neweng:` tap leaves held mail pending and active binding intact.
+    def fail_spawn(*a, **kw):
+        raise RuntimeError("engine missing")
+    monkeypatch.setattr(side, "_spawn_session", fail_spawn)
+    out = _Out()
+    asyncio.run(side.handle(
+        {"kind": "selection", "sender": "111", "route": route, "body": {"action": "neweng:softie:codex"}},
+        out,
+    ))
+    assert _pending() == [("m-picker", "hold while picking")]
+    assert side._load_chat_state(chat)["active_session"] == "softie-old-000001"
+
+    # 3. Successful `neweng:` tap spawns softie session & releases held mail to softie + that session.
+    counter = [0]
+    def ok_spawn(wolt, chat_id, prompt="", *, harness="", model=""):
+        counter[0] += 1
+        sname = f"{wolt}-new-a{counter[0]:05d}"
+        reg.create(sname, wolt=wolt, harness=harness or "claude", model=model or "fable")
+        return {"name": sname, "wolt": wolt, "harness": harness or "claude", "model": model or "fable"}
+    monkeypatch.setattr(side, "_spawn_session", ok_spawn)
+
+    out = _Out()
+    asyncio.run(side.handle(
+        {"kind": "selection", "sender": "111", "route": route, "body": {"action": "neweng:softie:claude/opus"}},
+        out,
+    ))
+    assert _pending() == []
+    s1 = side._load_chat_state(chat)["active_session"]
+    assert s1 == "softie-new-a00001"
+    store = inbox.Store(wolts, inbox.LIMITS)
+    tok1 = store.grant(s1, "softie")
+    d1 = store.fetch(tok1)
+    assert d1 is not None and "hold while picking" in d1.body
+    store.ack(tok1, d1.seq, d1.claim)
+
+    # 4. `/new opus` with softie active releases held mail to `softie` (NOT `opus`) & the new session!
+    _hold("m-shorthand", "after limit hit")
+    out = _Out()
+    asyncio.run(side.handle(
+        {"kind": "command", "sender": "111", "route": route, "body": {"name": "new", "args": ["opus"]}},
+        out,
+    ))
+    assert _pending() == []
+    s2 = side._load_chat_state(chat)["active_session"]
+    assert s2 == "softie-new-a00002"
+    tok2 = store.grant(s2, "softie")
+    d2 = store.fetch(tok2)
+    assert d2 is not None and "after limit hit" in d2.body
+    store.ack(tok2, d2.seq, d2.claim)

@@ -682,7 +682,7 @@
   "calls": [
    {
     "kind": "reply",
-    "text": "📋 Commands:\n\n/new — start a fresh session with the active wolt\n/new <name> — start a fresh session with a specific wolt\n/wolt — show active wolt and available wolts\n/wolt <name> — switch active wolt\n/sessions — list active sessions with links\n/holds — sessions kept up by a hold, with release buttons\n/idle — how long idle sessions stay up (lodge-wide)\n/kill <session> — kill a session\n/apps — list all apps with status and public links\n/help — this message\n\n💬 Messaging:\n• Send a message → goes to active session (or starts one)\n• Reply to a wolt's message → routes to that wolt\n• @dog → ask the dog for help\n\nActive wolt: pal\nActive session: pal-maple-a1b2c3"
+    "text": "📋 Commands:\n\n/new — start a fresh session with the active wolt\n/new <name> [engine|?] — fresh session with a wolt (or pick an engine)\n/wolt — show active wolt and available wolts\n/wolt <name> — switch active wolt\n/sessions — list active sessions with links\n/holds — sessions kept up by a hold, with release buttons\n/idle — how long idle sessions stay up (lodge-wide)\n/kill <session> — kill a session\n/apps — list all apps with status and public links\n/help — this message\n\n💬 Messaging:\n• Send a message → goes to active session (or starts one)\n• Reply to a wolt's message → routes to that wolt\n• @dog → ask the dog for help\n\nActive wolt: pal\nActive session: pal-maple-a1b2c3"
    }
   ],
   "chat_state": {
@@ -697,7 +697,7 @@
   "calls": [
    {
     "kind": "reply",
-    "text": "📋 Commands:\n\n/new — start a fresh session with the active wolt\n/new <name> — start a fresh session with a specific wolt\n/wolt — show active wolt and available wolts\n/wolt <name> — switch active wolt\n/sessions — list active sessions with links\n/holds — sessions kept up by a hold, with release buttons\n/idle — how long idle sessions stay up (lodge-wide)\n/kill <session> — kill a session\n/apps — list all apps with status and public links\n/help — this message\n\n💬 Messaging:\n• Send a message → goes to active session (or starts one)\n• Reply to a wolt's message → routes to that wolt\n• @dog → ask the dog for help\n\nActive wolt: none\nActive session: none"
+    "text": "📋 Commands:\n\n/new — start a fresh session with the active wolt\n/new <name> [engine|?] — fresh session with a wolt (or pick an engine)\n/wolt — show active wolt and available wolts\n/wolt <name> — switch active wolt\n/sessions — list active sessions with links\n/holds — sessions kept up by a hold, with release buttons\n/idle — how long idle sessions stay up (lodge-wide)\n/kill <session> — kill a session\n/apps — list all apps with status and public links\n/help — this message\n\n💬 Messaging:\n• Send a message → goes to active session (or starts one)\n• Reply to a wolt's message → routes to that wolt\n• @dog → ask the dog for help\n\nActive wolt: none\nActive session: none"
    }
   ],
   "chat_state": {

@@ -213,20 +213,29 @@ class ChatLodge:
                 self.ports(route), self.chat(route), body["name"], args, tips=self.help_tips,
             )
             await out.say(reply)
-            # /new <name> starts its session first; a held message then goes into that one (or stays held).
-            started = self._load_chat_state(self.chat(route)).get("active_session") if new else None
-            if new and started and started != before:
-                await self._release_held(route, out, sender, args[0], None, session=started)
+            # /new starts its session first; a held message then goes to the actual wolt & session started.
+            after_state = self._load_chat_state(self.chat(route)) if new else {}
+            started = after_state.get("active_session")
+            target_wolt = after_state.get("active_wolt")
+            if new and started and started != before and target_wolt:
+                await self._release_held(route, out, sender, target_wolt, None, session=started)
         elif kind == "selection":
+            choice, _, rest = body["action"].partition(":")
+            before = self._load_chat_state(self.chat(route)).get("active_session") if choice == "neweng" else None
             outcome = await commands.run_selection(self.ports(route), self.chat(route), body["action"])
             await out.ack(outcome.ack or Ack())
             if outcome.edit is not None:
                 await out.edit(outcome.edit)
-            choice, _, rest = body["action"].partition(":")
             wolt, _, generation = rest.partition(":")
             # Any pick of a wolt releases a held message: its own picker's (generation), or a plain one.
             if choice in ("hold", "wolt") and self._wolt_exists(wolt):
                 await self._release_held(route, out, sender, wolt, generation if choice == "hold" else None)
+            elif choice == "neweng":
+                after_state = self._load_chat_state(self.chat(route))
+                started = after_state.get("active_session")
+                target_wolt = after_state.get("active_wolt")
+                if started and started != before and target_wolt:
+                    await self._release_held(route, out, sender, target_wolt, None, session=started)
         elif kind == "message" and body.get("from_wolt"):
             await self.on_wolt_message(route, body, out, event.get("id"))
         elif kind == "message":

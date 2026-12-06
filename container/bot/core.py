@@ -451,6 +451,12 @@ def list_sessions() -> list[dict]:
             "last_activity": s.get("last_activity") or s.get("created_at"),
             "alive": s.get("alive", False),
         }
+        if s.get("wolt"):
+            entry["wolt"] = s["wolt"]
+        if s.get("harness"):
+            entry["harness"] = s["harness"]
+        if s.get("model"):
+            entry["model"] = s["model"]
         if hold_active(s, now):
             entry["hold"] = public_hold(s["hold"])
         if tunnel_url:
