@@ -70,7 +70,7 @@ from sessions import (
     resume_session, start_session, stop_session,
     deliver_message, resolve_active_session, format_attributed_message,
     format_spawned_prompt,
-    wolt_harness, ResumeUnavailable, ResumeFailed, HarnessNotInstalled,
+    wolt_harness, ResumeUnavailable, ResumeFailed, HarnessNotInstalled, InvalidEngine,
     stored_resume_id, recover_resume_id, taken_resume_ids, claim_resume_id,
 )
 from session_expiry import (
@@ -89,6 +89,7 @@ from harnesses import (
     set_default_harness,
     set_tier_defaults,
     resolve_harness,
+    normalize_harness_name,
     harness_install_problem,
     levels,
     LevelNotOffered,
@@ -1474,6 +1475,15 @@ async def session_new_create(request: Request):
         return JSONResponse({"detail": str(e)}, status_code=500)
 
 
+def _optional_spawn_str(body: dict, key: str) -> str:
+    value = body.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise InvalidEngine(f"{key} must be a string")
+    return value.strip()
+
+
 @app.post("/sessions/new/lodge")
 async def session_new_lodge(request: Request):
     """Start a session from the lodge (home page gnaw button).
@@ -1493,6 +1503,8 @@ async def session_new_lodge(request: Request):
         from_session=body.get("from_session", "") or "",
     )
     try:
+        requested_harness = _optional_spawn_str(body, "harness")
+        requested_model = _optional_spawn_str(body, "model")
         if body.get("setup") == "whatsapp":
             import connector_registry
 
@@ -1501,11 +1513,18 @@ async def session_new_lodge(request: Request):
                 return JSONResponse({"error": "WhatsApp connector is unavailable"}, status_code=404)
             if wolt not in {item["dir"] for item in _configured_wolts()}:
                 return JSONResponse({"error": "Choose an existing wolt"}, status_code=404)
+            if requested_harness:
+                try:
+                    setup_harness = normalize_harness_name(requested_harness)
+                except ValueError as exc:
+                    raise InvalidEngine(str(exc)) from exc
+            else:
+                setup_harness = wolt_harness(wolt)
             invoke = platform_skill_invoke(
-                wolt_harness(wolt), "setup-whatsapp",
+                setup_harness, "setup-whatsapp",
                 delivery=wolt_skills_delivery(WOLTS_DIR / wolt))
             prompt = f"{invoke} Help me set up WhatsApp for this lodge."
-        result = start_session(
+        spawn_kwargs = dict(
             wolt=wolt,
             prompt=prompt,
             creature=body.get("creature", ""),
@@ -1514,13 +1533,18 @@ async def session_new_lodge(request: Request):
             execution_policy=body.get("execution_policy"),
             routing={"adapter": "lodge"},
         )
+        if requested_harness:
+            spawn_kwargs["harness"] = requested_harness
+        if requested_model:
+            spawn_kwargs["model"] = requested_model
+        result = start_session(**spawn_kwargs)
         # Site auto-start + viewport URL handled by start_session()
         print(f"[sessions/lodge] spawned {result['name']} for {wolt}")
         await asyncio.to_thread(_touch_origin, body.get("from_session", "") or "")
         return result
     except PermissionError as e:
         return JSONResponse({"error": str(e)}, status_code=403)
-    except (HarnessNotInstalled, LevelNotOffered) as e:
+    except (HarnessNotInstalled, LevelNotOffered, InvalidEngine) as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
@@ -1536,7 +1560,9 @@ async def session_new_telegram(request: Request):
     if not wolt:
         return JSONResponse({"error": "wolt required"}, status_code=400)
     try:
-        result = start_session(
+        requested_harness = _optional_spawn_str(body, "harness")
+        requested_model = _optional_spawn_str(body, "model")
+        spawn_kwargs = dict(
             wolt=wolt,
             prompt=body.get("prompt", ""),
             creature=body.get("creature", ""),
@@ -1549,11 +1575,18 @@ async def session_new_telegram(request: Request):
                 "user_id": body.get("user_id", ""),
             },
         )
+        if requested_harness:
+            spawn_kwargs["harness"] = requested_harness
+        if requested_model:
+            spawn_kwargs["model"] = requested_model
+        result = start_session(**spawn_kwargs)
         # Site auto-start + viewport URL handled by start_session()
         print(f"[sessions/telegram] spawned {result['name']} for {wolt}")
         return result
     except PermissionError as e:
         return JSONResponse({"error": str(e)}, status_code=403)
+    except (HarnessNotInstalled, LevelNotOffered, InvalidEngine) as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except Exception as e:

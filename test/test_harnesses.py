@@ -746,9 +746,15 @@ class TestSessionHarnessPlumbing:
         result = self._start()
         assert result["harness"] == "claude"
 
-    def test_unknown_harness_falls_back(self):
-        result = self._start(harness="winamp")
+    def test_unknown_harness_in_wolt_json_falls_back_while_explicit_override_is_refused(self):
+        from sessions import InvalidEngine
+        self.wolt_json.write_text(json.dumps({
+            "name": "testwolt", "type": "raccoon", "harness": "winamp",
+        }))
+        result = self._start()
         assert result["harness"] == "claude"
+        with pytest.raises(InvalidEngine, match="unknown harness"):
+            self._start(harness="winamp")
 
     def test_lodge_default_applies_when_no_override(self, monkeypatch):
         """A wolt with no harness field follows the woltspace.json lodge default."""

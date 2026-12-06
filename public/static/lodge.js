@@ -719,14 +719,27 @@ function toggleSessionGroup(header) {
 }
 
 // ── Start session ──
-function startSession(woltName) {
-  fetch('/sessions/new/lodge', {
+function startSession(woltName, opts = {}) {
+  const body = { wolt: woltName };
+  if (opts && opts.harness) body.harness = opts.harness;
+  if (opts && opts.model) body.model = opts.model;
+  return fetch('/sessions/new/lodge', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ wolt: woltName }),
-  }).then(r => r.json()).then(data => {
+    body: JSON.stringify(body),
+  }).then(async r => {
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const msg = data.error || data.detail || "couldn't start session";
+      if (opts && typeof opts.onError === 'function') opts.onError(msg);
+      return null;
+    }
     if (data.name) WoltspaceNavigation.internal('/tui?session=' + encodeURIComponent(data.name));
-  }).catch(() => {});
+    return data;
+  }).catch(() => {
+    if (opts && typeof opts.onError === 'function') opts.onError("couldn't reach lodge");
+    return null;
+  });
 }
 
 // ── Open app ──
