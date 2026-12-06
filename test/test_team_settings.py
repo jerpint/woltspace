@@ -89,7 +89,7 @@ def test_owner_creates_and_edits_a_team_and_readers_see_it(lodge_root, owner):
     created = client().post(ROUTE, json={"name": "Survey", "lead": ids["lark"], "members": [ids["finch"], ids["lark"]]})
     team = created.json()["team"]["team_id"]
     assert created.headers["cache-control"] == "no-store"
-    assert created.json() == {"team": {"team_id": team, "name": "Survey", "lead": ids["lark"], "members": [
+    assert created.json() == {"team": {"team_id": team, "name": "Survey", "slug": "survey", "lead": ids["lark"], "members": [
         {"mailbox_id": ids["lark"], "wolt": "lark", "role": "lead"},
         {"mailbox_id": ids["finch"], "wolt": "finch", "role": "member"},
     ]}, "options": options}
@@ -99,6 +99,7 @@ def test_owner_creates_and_edits_a_team_and_readers_see_it(lodge_root, owner):
                                         "members": [ids["tern"], ids["finch"]]}).json()["team"]
     assert (edited["name"], edited["lead"], [m["wolt"] for m in edited["members"]]) == (
         "Survey West", ids["tern"], ["tern", "finch"])
+    assert edited["slug"] == "survey"  # a rename keeps the folder
     assert [(t["name"], t["lead"]) for t in team_roster.directory(root)] == [("Survey West", "tern")]
     with inbox.lodge_db.connect(root) as conn:
         assert team_roster.active_role(conn, team, ids["lark"]) is None
@@ -140,7 +141,7 @@ def test_legacy_roster_round_trips_and_keeps_rows_of_inactive_members(lodge_root
     team = team_roster.Store(root).create("Survey\n<West>", lead="wren", members=["lark", "finch"])
     wolt_archive.archive_wolt("wren", wolts_dir=root)  # the lead's mailbox is no longer open
     view = client().get(ROUTE, params={"team_id": team}).json()["team"]
-    assert view == {"team_id": team, "name": "Survey <West>", "lead": None, "members": [
+    assert view == {"team_id": team, "name": "Survey <West>", "slug": "survey-west", "lead": None, "members": [
         {"mailbox_id": ids["finch"], "wolt": "finch", "role": "member"},
         {"mailbox_id": ids["lark"], "wolt": "lark", "role": "member"},
     ]}

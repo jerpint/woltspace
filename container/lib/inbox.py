@@ -611,7 +611,8 @@ class Store:
             mailbox, _ = self._reader(conn, reader)
             teams = team_roster.memberships(conn, mailbox)
             conn.execute("COMMIT")
-        return teams
+        slugs = team_roster.team_folders.index(self.root)  # each team's folder: <wolts_dir>/teams/<slug>/
+        return [{**team, "slug": slugs.get(team["team_id"])} for team in teams]
 
     def events(self, after: int = 0, limit: int | None = None) -> Page:
         _count(after, "after", 0)
