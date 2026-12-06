@@ -207,35 +207,36 @@ class ChatLodge:
             if body["name"] == "wolt" and args and self._wolt_exists(args[0]) and \
                     await self._release_held(route, out, sender, args[0], None):
                 return
-            new = body["name"] == "new" and bool(args)
-            before = self._load_chat_state(self.chat(route)).get("active_session") if new else None
+            spawned: list[tuple[str, str]] = []
             reply = await commands.run_command(
-                self.ports(route), self.chat(route), body["name"], args, tips=self.help_tips,
+                self.ports(route, spawned=spawned), self.chat(route), body["name"], args, tips=self.help_tips,
             )
-            await out.say(reply)
-            # /new starts its session first; a held message then goes to the actual wolt & session started.
-            after_state = self._load_chat_state(self.chat(route)) if new else {}
-            started = after_state.get("active_session")
-            target_wolt = after_state.get("active_wolt")
-            if new and started and started != before and target_wolt:
-                await self._release_held(route, out, sender, target_wolt, None, session=started)
+            try:
+                await out.say(reply)
+            finally:
+                # /new starts its session first; release held mail to the exact (wolt, session)
+                # that spawn returned — never by rereading shared chat_state after outbound I/O.
+                if body["name"] == "new" and spawned:
+                    target_wolt, target_session = spawned[-1]
+                    await self._release_held(route, out, sender, target_wolt, None, session=target_session)
         elif kind == "selection":
+            spawned = []
+            outcome = await commands.run_selection(
+                self.ports(route, spawned=spawned), self.chat(route), body["action"],
+            )
             choice, _, rest = body["action"].partition(":")
-            before = self._load_chat_state(self.chat(route)).get("active_session") if choice == "neweng" else None
-            outcome = await commands.run_selection(self.ports(route), self.chat(route), body["action"])
-            await out.ack(outcome.ack or Ack())
-            if outcome.edit is not None:
-                await out.edit(outcome.edit)
+            try:
+                await out.ack(outcome.ack or Ack())
+                if outcome.edit is not None:
+                    await out.edit(outcome.edit)
+            finally:
+                if choice == "neweng" and spawned:
+                    target_wolt, target_session = spawned[-1]
+                    await self._release_held(route, out, sender, target_wolt, None, session=target_session)
             wolt, _, generation = rest.partition(":")
             # Any pick of a wolt releases a held message: its own picker's (generation), or a plain one.
             if choice in ("hold", "wolt") and self._wolt_exists(wolt):
                 await self._release_held(route, out, sender, wolt, generation if choice == "hold" else None)
-            elif choice == "neweng":
-                after_state = self._load_chat_state(self.chat(route))
-                started = after_state.get("active_session")
-                target_wolt = after_state.get("active_wolt")
-                if started and started != before and target_wolt:
-                    await self._release_held(route, out, sender, target_wolt, None, session=started)
         elif kind == "message" and body.get("from_wolt"):
             await self.on_wolt_message(route, body, out, event.get("id"))
         elif kind == "message":
@@ -495,8 +496,17 @@ class ChatLodge:
             data = {}
         return resp.status_code, data if isinstance(data, dict) else {}
 
-    def ports(self, route: dict) -> commands.Ports:
+    def ports(self, route: dict, *, spawned: list[tuple[str, str]] | None = None) -> commands.Ports:
         """The lodge as the commands see it. Each name resolves at call time."""
+        def _spawn(wolt, chat, harness="", model=""):
+            session = (
+                self._spawn_session(wolt, chat, harness=harness, model=model)
+                if (harness or model) else self._spawn_session(wolt, chat)
+            )
+            if spawned is not None and isinstance(session, dict) and session.get("name"):
+                spawned.append((wolt, session["name"]))
+            return session
+
         return commands.Ports(
             list_wolts=lambda: list_wolts(),
             list_sessions=lambda: list_sessions(),
@@ -508,10 +518,7 @@ class ChatLodge:
             save_chat=lambda chat, state: self._save_chat_state(chat, state),
             forget_session=lambda name: self._forget_session(name),
             kill_session=lambda name: kill_session(name),
-            spawn_session=lambda wolt, chat, harness="", model="": (
-                self._spawn_session(wolt, chat, harness=harness, model=model)
-                if (harness or model) else self._spawn_session(wolt, chat)
-            ),
+            spawn_session=_spawn,
             dog_available=lambda: dog_available(),
             dog_name=lambda: self._dog_name(),
             fetch_apps=lambda: self._fetch_apps(),

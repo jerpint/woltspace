@@ -754,3 +754,78 @@ def test_chat_lodge_handle_releases_held_mail_for_engine_override_and_picker(
     d2 = store.fetch(tok2)
     assert d2 is not None and "after limit hit" in d2.body
     store.ack(tok2, d2.seq, d2.claim)
+
+    # 5. Binding moves during out.say/ack:
+    #    - `/new ?` must STILL not release held mail even if chat binding changes mid-say.
+    #    - `/new opus` must release to the exact spawned session (not the drifted binding).
+    #    - `neweng:` tap must release to the exact spawned session (not the drifted binding).
+    class _DriftingOut(_Out):
+        def __init__(self, *, fail=False):
+            super().__init__()
+            self.fail = fail
+
+        async def say(self, reply):
+            await super().say(reply)
+            side._save_chat_state(chat, {"active_wolt": "beta", "active_session": "beta-drift-999999"})
+            if self.fail:
+                raise RuntimeError("transport hiccup on say")
+
+        async def ack(self, ack):
+            await super().ack(ack)
+            side._save_chat_state(chat, {"active_wolt": "beta", "active_session": "beta-drift-999999"})
+            if self.fail:
+                raise RuntimeError("transport hiccup on ack")
+
+    reg.create("beta-drift-999999", wolt="beta", harness="claude", model="sonnet")
+    beta_tok = store.grant("beta-drift-999999", "beta")
+
+    side._save_chat_state(chat, {"active_wolt": "softie", "active_session": s2})
+    _hold("m-drift-pick", "still waiting during picker")
+    asyncio.run(side.handle(
+        {"kind": "command", "sender": "111", "route": route, "body": {"name": "new", "args": ["?"]}},
+        _DriftingOut(),
+    ))
+    assert _pending() == [("m-drift-pick", "still waiting during picker")]
+    assert store.fetch(beta_tok) is None
+
+    side._save_chat_state(chat, {"active_wolt": "softie", "active_session": s2})
+    asyncio.run(side.handle(
+        {"kind": "command", "sender": "111", "route": route, "body": {"name": "new", "args": ["opus"]}},
+        _DriftingOut(),
+    ))
+    assert _pending() == []
+    assert store.fetch(beta_tok) is None
+    tok3 = store.grant("softie-new-a00003", "softie")
+    d3 = store.fetch(tok3)
+    assert d3 is not None and "still waiting during picker" in d3.body
+    store.ack(tok3, d3.seq, d3.claim)
+
+    # 6. Outbound failure (out.say / out.ack raising) after a successful spawn still releases held mail.
+    side._save_chat_state(chat, {"active_wolt": "softie", "active_session": "softie-new-a00003"})
+    _hold("m-fail-say", "deliver despite say error")
+    with pytest.raises(RuntimeError, match="transport hiccup on say"):
+        asyncio.run(side.handle(
+            {"kind": "command", "sender": "111", "route": route, "body": {"name": "new", "args": ["opus"]}},
+            _DriftingOut(fail=True),
+        ))
+    assert _pending() == []
+    assert store.fetch(beta_tok) is None
+    tok4 = store.grant("softie-new-a00004", "softie")
+    d4 = store.fetch(tok4)
+    assert d4 is not None and "deliver despite say error" in d4.body
+    store.ack(tok4, d4.seq, d4.claim)
+
+    side._save_chat_state(chat, {"active_wolt": "softie", "active_session": "softie-new-a00004"})
+    _hold("m-fail-ack", "deliver despite ack error")
+    with pytest.raises(RuntimeError, match="transport hiccup on ack"):
+        asyncio.run(side.handle(
+            {"kind": "selection", "sender": "111", "route": route,
+             "body": {"action": "neweng:softie:claude/opus"}},
+            _DriftingOut(fail=True),
+        ))
+    assert _pending() == []
+    assert store.fetch(beta_tok) is None
+    tok5 = store.grant("softie-new-a00005", "softie")
+    d5 = store.fetch(tok5)
+    assert d5 is not None and "deliver despite ack error" in d5.body
+    store.ack(tok5, d5.seq, d5.claim)
