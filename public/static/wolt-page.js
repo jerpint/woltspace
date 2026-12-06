@@ -28,6 +28,91 @@
     const resume = root.querySelector('[data-resume]');
     if (own[0]) { resume.hidden = false; resume.href = `/tui?session=${encodeURIComponent(own[0].name)}`; resume.title = own[0].title || own[0].name; }
     root.querySelector('[data-new]').onclick = () => startSession(name);
+    renderNewMenu();
+  }
+
+  function closeNewMenu() {
+    const menu = root.querySelector('[data-new-menu]');
+    const pick = root.querySelector('[data-new-pick]');
+    if (!menu || !pick) return;
+    menu.hidden = true;
+    pick.setAttribute('aria-expanded', 'false');
+  }
+
+  function renderNewMenu() {
+    const menu = root.querySelector('[data-new-menu]');
+    const pick = root.querySelector('[data-new-pick]');
+    if (!menu || !pick) return;
+    const eng = effective();
+    const list = harnesses.harnesses || [];
+    const current = list.find(h => h.id === eng.id) || {};
+    const status = el('p', 'wolt-new-error', '');
+    status.hidden = true;
+    const onError = msg => { status.textContent = msg; status.hidden = false; };
+    const spawnWith = opts => {
+      status.hidden = true;
+      startSession(name, { ...opts, onError });
+    };
+
+    menu.replaceChildren();
+    const head = el('div', 'wolt-new-head');
+    head.append(el('span', 'wolt-new-title', 'One session with…'), el('span', 'wolt-new-note', `default stays ${eng.id}${eng.model ? `/${eng.model}` : ''}`));
+    menu.appendChild(head);
+
+    const ownModels = (current.catalog || []).map(m => ({ id: m.id, label: m.label || m.id }));
+    if (ownModels.length) {
+      menu.appendChild(el('div', 'wolt-colhead', current.label || eng.id));
+      const row = el('div', 'wolt-choices');
+      ownModels.forEach(m => {
+        const isDef = m.id === eng.model;
+        const btn = el('button', `wolt-choice${isDef ? ' active' : ''}`, isDef ? `${m.label} · default` : m.label);
+        btn.type = 'button';
+        btn.onclick = () => spawnWith({ harness: eng.id, model: m.id });
+        row.appendChild(btn);
+      });
+      menu.appendChild(row);
+    }
+
+    const others = list.filter(h => h.id !== eng.id);
+    if (others.length) {
+      menu.appendChild(el('div', 'wolt-colhead', 'Other engines'));
+      const row = el('div', 'wolt-choices');
+      others.forEach(h => {
+        const tierModel = typeof woltDefaultModel === 'function' ? woltDefaultModel(config, h) : '';
+        const text = `${h.icon ? '' : `${h.emoji || ''} `}${h.label || h.id}${tierModel ? ` · ${tierModel}` : ''}`.trim();
+        const btn = el('button', 'wolt-choice', text);
+        if (h.icon) {
+          const icon = el('span', 'engine-icon');
+          icon.style.setProperty('--engine-icon', `url("${h.icon}")`);
+          icon.setAttribute('aria-hidden', 'true');
+          btn.prepend(icon);
+        }
+        btn.type = 'button';
+        btn.onclick = () => spawnWith({ harness: h.id });
+        row.appendChild(btn);
+      });
+      menu.appendChild(row);
+    }
+    menu.appendChild(status);
+  }
+
+  const pickBtn = root.querySelector('[data-new-pick]');
+  if (pickBtn) {
+    pickBtn.onclick = event => {
+      event.stopPropagation();
+      const menu = root.querySelector('[data-new-menu]');
+      const opening = menu.hidden;
+      if (opening) renderNewMenu();
+      menu.hidden = !opening;
+      pickBtn.setAttribute('aria-expanded', String(opening));
+    };
+    document.addEventListener('click', event => {
+      const split = root.querySelector('[data-new-split]');
+      if (split && !split.contains(event.target)) closeNewMenu();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape') closeNewMenu();
+    });
   }
 
   function panel(title) { const p = el('section', 'wolt-card-panel'); p.appendChild(el('div', 'wolt-colhead', title)); return p; }

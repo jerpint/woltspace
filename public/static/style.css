@@ -912,6 +912,21 @@ body {
 .session-confirm.yes { color: var(--terra); border-color: rgba(196, 83, 30, .35); }
 .session-confirm.no { color: var(--ink-3); border-color: var(--border); }
 /* A hold keeps the session up for a background task: a badge and a release button. */
+.session-engine {
+  display: inline-block;
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-2);
+  background: rgba(24, 16, 10, 0.05);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .session-hold { display: flex; gap: 4px; align-items: center; margin-top: 3px; min-width: 0; }
 .session-hold-badge {
   display: inline-flex;

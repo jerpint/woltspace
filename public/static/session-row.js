@@ -83,6 +83,25 @@
     return host;
   }
 
+  function engineText(session) {
+    const harness = (session.harness || '').trim();
+    const model = (session.model || '').trim();
+    if (harness && model) return `${harness}/${model}`;
+    return harness || model;
+  }
+
+  function updateEngine(row, session) {
+    const text = engineText(session);
+    const current = row.querySelector('.session-engine');
+    if (!text) { current?.remove(); return; }
+    if (current) { current.textContent = text; return; }
+    const badge = make('span', 'session-engine', text);
+    const body = row.querySelector('.session-body');
+    const hold = body.querySelector('.session-hold');
+    if (hold) body.insertBefore(badge, hold);
+    else body.appendChild(badge);
+  }
+
   function updateHold(row, session, online) {
     const current = row.querySelector('.session-hold');
     if (current?.dataset.mode) return;
@@ -199,6 +218,7 @@
     titleNode.classList.toggle('untitled', !session.title);
     row.querySelector('.session-sub').textContent = `${session.summary ? `${session.summary} · ` : ''}${state}`;
     row.querySelector('.session-date').textContent = stampFor(session) ? formatter(stampFor(session)) : '';
+    updateEngine(row, session);
     updateHold(row, session, online);
     const nextState = controlState(session);
     if (control?._state === nextState) {

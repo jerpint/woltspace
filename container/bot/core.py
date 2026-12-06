@@ -376,24 +376,38 @@ def _call_server(method: str, path: str, body: dict | None = None) -> dict:
 # CREATURE_MODELS — imported from sessions
 
 
-def start_claude_session(prompt: str, wolt: str = None, creature: str = None, routing: dict = None, app: str = None) -> dict:
-    """Start an interactive Claude Code session. Delegates to sessions.start_session.
+def start_claude_session(
+    prompt: str,
+    wolt: str = None,
+    creature: str = None,
+    routing: dict = None,
+    app: str = None,
+    harness: str = "",
+    model: str = "",
+) -> dict:
+    """Start an interactive agent session. Delegates to sessions.start_session.
 
     Wraps the shared start_session() with bot-specific logging and
     backwards-compat fallback (wolt defaults to the active-wolt env var).
     """
     target_wolt = wolt or get_env("WOLTSPACE_WOLT_NAME", "wolt")
-    result = start_session(
+    kwargs = dict(
         wolt=target_wolt,
         prompt=prompt,
         creature=creature or "",
         routing=routing,
         app=app or "",
     )
+    if harness:
+        kwargs["harness"] = harness
+    if model:
+        kwargs["model"] = model
+    result = start_session(**kwargs)
     _bot_log("session_start", {
         "session": result["name"], "wolt": target_wolt,
         "app": app, "dir": str(WOLTS_DIR / target_wolt),
-        "creature": creature, "model": result.get("model"),
+        "creature": creature, "harness": result.get("harness"),
+        "model": result.get("model"),
         "prompt": prompt[:500],
     })
     return result

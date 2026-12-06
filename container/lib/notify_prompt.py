@@ -212,10 +212,16 @@ def _validate_session_spawn_argv(argv: tuple[str, ...]) -> None:
         option = remaining.pop(0)
         if option in {"--json", "--auto"}:
             continue
-        if option in {"--from", "--workdir", "--policy"} and remaining:
+        if option in {"--from", "--workdir", "--policy", "--harness", "--model"} and remaining:
             value = remaining.pop(0)
             if option == "--policy":
                 if value in {"prompt", "auto", "bypass"}:
+                    continue
+            elif option == "--harness":
+                if _SESSION_TARGET_RE.fullmatch(value):
+                    continue
+            elif option == "--model":
+                if value and "\n" not in value and "\r" not in value:
                     continue
             elif option == "--workdir" or _SESSION_TARGET_RE.fullmatch(value):
                 continue
@@ -283,6 +289,8 @@ def session_spawn_argv(
     workdir: object = "",
     auto: bool = False,
     policy: str = "",
+    harness: str = "",
+    model: str = "",
 ) -> list[str]:
     """Return the canonical argv for spawning a wolt session."""
     argv = ["woltspace", "session", "spawn", str(wolt)]
@@ -296,5 +304,9 @@ def session_spawn_argv(
         argv.append("--auto")
     if policy:
         argv.extend(["--policy", policy])
+    if harness:
+        argv.extend(["--harness", str(harness)])
+    if model:
+        argv.extend(["--model", str(model)])
     validate_argv(argv)
     return argv

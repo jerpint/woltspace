@@ -56,6 +56,15 @@ def _place(record: dict) -> str:
     return _flat(record.get("adapter"), 20) or "lodge"
 
 
+def _engine(record: dict) -> str:
+    """Compact engine label for a session row ("harness/model" or "harness"), or ""."""
+    harness = _flat(record.get("harness"), 32)
+    model = _flat(record.get("model"), 64)
+    if harness and model:
+        return f"{harness}/{model}"
+    return harness or model
+
+
 def build(records: list[dict], me: str, now: float) -> dict:
     """The board `me` reads: its wolt's other live and recent sessions that have said what
     they are doing, running first, then most recently active. A live session with no
@@ -71,6 +80,9 @@ def build(records: list[dict], me: str, now: float) -> dict:
         "status": r["status"],
         "last_activity": r.get("last_activity") or 0,
         "place": _place(r),
+        "harness": _flat(r.get("harness"), 32),
+        "model": _flat(r.get("model"), 64),
+        "engine": _engine(r),
         "title": _flat(r.get("title"), TITLE_MAX),
         "summary": _flat(r.get("summary"), SUMMARY_MAX),
         "stale": stale(r),
@@ -93,7 +105,8 @@ def render(board: dict, now: float) -> str:
         return ""
     lines = [OPEN]
     for row in board["rows"]:
-        lines.append(f'{row["status"]} · {_ago(now - row["last_activity"])} · {row["place"]} · '
+        engine = f' · {row["engine"]}' if row.get("engine") else ""
+        lines.append(f'{row["status"]} · {_ago(now - row["last_activity"])} · {row["place"]}{engine} · '
                      f'{row["name"]} · "{row["title"]}": {row["summary"]}'
                      f'{" (stale: it has worked a long time since it wrote this)" if row["stale"] else ""}')
     if len(board["rows"]) < board["rows_total"]:

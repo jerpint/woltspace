@@ -46,7 +46,7 @@ import outbox
 from connector_contract import Ack, Reply
 from creature_types import emoji_from
 from env_compat import get_env
-from harnesses import platform_skill_invoke
+from harnesses import normalize_harness_name, platform_skill_invoke
 from sessions import session_name as fresh_session_name
 from notify_prompt import notify_reply_instruction
 from paths import space_dir, space_outbox_dir
@@ -390,19 +390,30 @@ class ChatLodge:
         types_by_wolt = {commands.wolt_name(w): w.get("type", "") for w in list_wolts()}
         return emoji_from(commands.WOLT_TYPE_EMOJI, types_by_wolt.get(wolt, ""), "🦫")
 
-    def _start_chat_prompt(self, wolt: str) -> str:
+    def _start_chat_prompt(self, wolt: str, *, harness: str = "") -> str:
         """The bare boot prompt: start-chat in this connector's mode."""
+        resolved = normalize_harness_name(harness) if harness else wolt_harness(wolt)
         invoke = platform_skill_invoke(
-            wolt_harness(wolt), "start-chat",
+            resolved, "start-chat",
             delivery=wolt_skills_delivery(self.wolts_dir / wolt))
         return f"{invoke} {self.name} {wolt}"
 
     def _routing(self, chat) -> dict:
         return {"adapter": self.name, **self.route_of(chat)}
 
-    def _spawn_session(self, wolt: str, chat, prompt: str = "") -> dict:
-        return start_claude_session(
-            prompt=prompt or self._start_chat_prompt(wolt), wolt=wolt, routing=self._routing(chat))
+    def _spawn_session(self, wolt: str, chat, prompt: str = "", *,
+                       harness: str = "", model: str = "") -> dict:
+        resolved = normalize_harness_name(harness) if harness else ""
+        kwargs = dict(
+            prompt=prompt or self._start_chat_prompt(wolt, harness=resolved),
+            wolt=wolt,
+            routing=self._routing(chat),
+        )
+        if resolved:
+            kwargs["harness"] = resolved
+        if model:
+            kwargs["model"] = model
+        return start_claude_session(**kwargs)
 
     def _session_message(self, text: str, chat, author: str | None = None) -> str:
         """A chat message as its session reads it, pasted or in the opening prompt.
@@ -488,7 +499,10 @@ class ChatLodge:
             save_chat=lambda chat, state: self._save_chat_state(chat, state),
             forget_session=lambda name: self._forget_session(name),
             kill_session=lambda name: kill_session(name),
-            spawn_session=lambda wolt, chat: self._spawn_session(wolt, chat),
+            spawn_session=lambda wolt, chat, harness="", model="": (
+                self._spawn_session(wolt, chat, harness=harness, model=model)
+                if (harness or model) else self._spawn_session(wolt, chat)
+            ),
             dog_available=lambda: dog_available(),
             dog_name=lambda: self._dog_name(),
             fetch_apps=lambda: self._fetch_apps(),

@@ -351,6 +351,8 @@ MAX_SPAWN_PROMPT = 4000
 
 
 def cmd_session_spawn(args):
+    harness = getattr(args, "harness", "") or ""
+    model = getattr(args, "model", "") or ""
     try:
         command = session_spawn_argv(
             args.wolt,
@@ -359,6 +361,8 @@ def cmd_session_spawn(args):
             workdir=args.workdir,
             auto=args.auto,
             policy=args.policy or "",
+            harness=harness,
+            model=model,
         )
         prompt = read_message_input(
             command,
@@ -386,6 +390,10 @@ def cmd_session_spawn(args):
         payload["workdir"] = args.workdir
     if args.auto or args.policy:
         payload["execution_policy"] = args.policy or "auto"
+    if harness:
+        payload["harness"] = harness
+    if model:
+        payload["model"] = model
     status, result = _req("POST", "/sessions/new/lodge", payload)
     if args.json:
         print(json.dumps(result, indent=2))
@@ -735,6 +743,10 @@ def main():
                     help="Ask, Auto or Bypass (on the host, Auto and Bypass need an exact-path"
                          " grant unless the lodge default is Auto, which covers Auto only);"
                          " default: the lodge decides")
+    sp.add_argument("--harness", default="",
+                    help="engine for this session only (does not change the wolt's default)")
+    sp.add_argument("--model", default="",
+                    help="model for this session only (does not change the wolt's default)")
     sp.set_defaults(func=cmd_session_spawn)
 
     sd = ssub.add_parser("describe", help="set this session's title and one-line summary")
