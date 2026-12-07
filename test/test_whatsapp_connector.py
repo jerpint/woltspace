@@ -179,10 +179,10 @@ def test_invalid_owner_binding_fails_closed(app, tmp_path, kind):
 @pytest.mark.parametrize("text,kind,body", [
     ("/wolt impa", "command", {"name": "wolt", "args": ["impa"]}),
     ("/new", "command", {"name": "new", "args": []}),
-    ("/compact", "message", {"text": "/compact", "mention": False}),
-    (" /wolt", "message", {"text": " /wolt", "mention": False}),
-    ("//wolt", "message", {"text": "//wolt", "mention": False}),
-    ("@dog help", "message", {"text": "@dog help", "mention": True}),
+    ("/compact", "message", {"text": "/compact", "mention": False, "private": True}),
+    (" /wolt", "message", {"text": " /wolt", "mention": False, "private": True}),
+    ("//wolt", "message", {"text": "//wolt", "mention": False, "private": True}),
+    ("@dog help", "message", {"text": "@dog help", "mention": True, "private": True}),
 ])
 def test_translates_using_lodge_menu_and_dog_flag(app, text, kind, body):
     bind(app)

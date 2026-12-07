@@ -79,7 +79,8 @@ async def test_private_bind_mirror_reply_and_restore(team, monkeypatch):
     assert broker.send.await_count == 3
     assert broker.send.await_args.args[0] == "slack"
     store = inbox.Store(root, inbox.LIMITS)
-    assert store.fetch(reader(store, "s-lark", "lark")) is None
+    woken = store.fetch(reader(store, "s-lark", "lark"))  # the owner's reply wakes the team
+    assert woken is not None and woken.body.endswith("Compass checked")
 
     archive = backup.create_backup(root, out_dir=root / "out").archive
     restored = backup.restore_backup(archive, to=root / "restored").wolts_dir
@@ -89,3 +90,55 @@ async def test_private_bind_mirror_reply_and_restore(team, monkeypatch):
     with closing(lodge_db.connect(restored, readonly=True)) as conn:
         assert conn.execute("SELECT count(*) FROM team_mirror_links").fetchone()[0] == 2
         assert conn.execute("SELECT count(*) FROM team_mirror_deliveries").fetchone()[0] == 3
+
+
+def _said(out):
+    return out.say.await_args.args[0].text
+
+
+@pytest.mark.asyncio
+async def test_team_post_from_linked_private_chat_wakes_the_team(team, monkeypatch):
+    root, team_id = team
+    chat, out = {"chat_id": "100"}, AsyncMock()
+    message = {"private": True, "text": f"Team {team_id}:  Map the river"}
+    monkeypatch.setattr(connector_broker, "current", lambda: None)
+
+    assert await team_mirrors.connector_event(root, "telegram", chat, "100", "message", message, "e1", out)
+    assert _said(out) == f"Link team {team_id} in this chat first: /team_room {team_id}"
+    await team_mirrors.connector_event(root, "telegram", chat, "100", "command",
+                                       {"name": "team_room", "args": [str(team_id)], "private": True}, "e2", out)
+    assert not await team_mirrors.connector_event(root, "telegram", chat, "100", "message",
+                                                  {"private": True, "text": "Map the river"}, "e3", out)
+    assert not await team_mirrors.connector_event(root, "telegram", chat, "100", "message",
+                                                  {**message, "private": False}, "e4", out)
+    assert not await team_mirrors.connector_event(root, "telegram", {"chat_id": "-5"}, "100", "message",
+                                                  message, "e5", out)
+    for _ in range(2):  # a redelivered event posts once
+        assert await team_mirrors.connector_event(root, "telegram", chat, "100", "message", message, "e6", out)
+    assert _said(out) == f"Sent to team {team_id}'s room; 1 wolts woken."
+    with closing(lodge_db.connect(root, readonly=True)) as conn:
+        rows = conn.execute("SELECT source, parent_id, text, mode FROM team_posts").fetchall()
+    assert [tuple(row) for row in rows] == [("telegram", None, "Map the river", "team")]
+    store = inbox.Store(root, inbox.LIMITS)
+    woken = store.fetch(reader(store, "s-lark", "lark"))
+    assert woken is not None and woken.body.endswith("Map the river")
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_posts_by_team_id_without_a_link(team, monkeypatch):
+    root, team_id = team
+    chat, out = {"chat_id": "acct.15550001"}, AsyncMock()
+    monkeypatch.setattr(connector_broker, "current", lambda: None)
+
+    assert await team_mirrors.connector_event(root, "whatsapp", chat, "15550001", "command",
+                                              {"name": "team_room", "args": [str(team_id)], "private": True}, "w1", out)
+    assert "can't be linked" in _said(out)
+    assert await team_mirrors.connector_event(root, "whatsapp", chat, "15550001", "message",
+                                              {"private": True, "text": "team 999: hello"}, "w2", out)
+    assert _said(out) == "Team 999 is unavailable."
+    assert await team_mirrors.connector_event(root, "whatsapp", chat, "15550001", "message",
+                                              {"private": True, "text": f"team {team_id}: hello"}, "w3", out)
+    assert _said(out) == f"Sent to team {team_id}'s room; 1 wolts woken."
+    with closing(lodge_db.connect(root, readonly=True)) as conn:
+        assert [tuple(r) for r in conn.execute("SELECT source, text FROM team_posts")] == [("whatsapp", "hello")]
+        assert conn.execute("SELECT count(*) FROM team_mirror_links").fetchone()[0] == 0

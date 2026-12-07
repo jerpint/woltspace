@@ -228,7 +228,7 @@ async def _send_event(update: Update, kind: str, chat_id, body: dict) -> str:
     while len(PENDING) > MAX_PENDING:
         PENDING.popitem(last=False)
     chat = update.effective_chat
-    if chat is not None and chat.type == "private" and (body.get("name") == "team_room" or body.get("reply_to")):
+    if chat is not None and chat.type == "private":
         body = {**body, "private": True}
     status = await CLIENT.event(kind, {"chat_id": str(chat_id)}, _sender(update), body, event_id)
     if status == "failed":

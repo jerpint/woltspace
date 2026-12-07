@@ -17,6 +17,7 @@ _SOURCE = "lodge"
 _KEY_SCOPE = "team-room"
 _FIELDS = "id, parent_id, author, created_at, source, text, mode, queued"
 _MODES = ("quiet", "lead", "team", "selected")
+_WAKE_SOURCES = (_SOURCE, "telegram", "slack", "whatsapp")  # the owner-verified paths (team_mirrors)
 
 
 def _is_id(value):
@@ -86,7 +87,8 @@ def submit_within(conn, store, payload, *, source, author):
     """Return (post, created, admitted) to a trusted caller holding the write lock.
 
     Connector callers commit provider receipts and reply bindings in this same
-    transaction. Only the verified browser owner may request inbox delivery.
+    transaction. Inbox delivery is for the verified owner only: the browser page,
+    or the owner's private connector chat (team_mirrors checks link and chat).
     Wake notifications belong after commit.
     """
     required = {"team_id", "submission_id", "text", "mode"}
@@ -100,7 +102,7 @@ def submit_within(conn, store, payload, *, source, author):
             or not isinstance(submission_id, str) or not SUBMISSION_ID.fullmatch(submission_id)
             or not isinstance(text, str) or not text.strip() or mode not in _MODES
             or not isinstance(selected, list) or not all(map(_is_id, selected))
-            or (source != _SOURCE and mode != "quiet")
+            or (source not in _WAKE_SOURCES and mode != "quiet")
             or bool(selected) != (mode == "selected") or len(set(selected)) != len(selected)):
         raise inbox.Invalid("invalid room post")
     body = inbox.team_body(inbox.TEAM_LABEL, text)

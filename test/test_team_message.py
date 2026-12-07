@@ -422,7 +422,8 @@ def test_trusted_connector_reply_uses_its_own_receipt_namespace(fixture, owner_b
     with lodge_db.write(root, durable=True) as conn:
         assert team_room.submit_within(conn, store, reply, source="slack", author="Guest") == (post, False, [])
         with pytest.raises(inbox.Invalid):
-            team_room.submit_within(conn, store, {**reply, "mode": "team"}, source="slack", author="Guest")
+            # only the owner-verified paths may wake wolts (team_room._WAKE_SOURCES)
+            team_room.submit_within(conn, store, {**reply, "mode": "team"}, source="email", author="Guest")
     result = owner_browser.get(ROOM, params={"team_id": payload["team_id"]})
     assert result.json()["posts"] == [parent, post]
     wakes.assert_not_called()

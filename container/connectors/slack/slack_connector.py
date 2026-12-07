@@ -214,9 +214,8 @@ async def handle_message(event: dict, body: dict) -> None:
         await _send_event(event_id, "command", channel, command_body)
         return
     if not event.get("files"):
-        message = {"text": text, "reply_to": reply_to}
-        if reply_to and reply_to.get("message_id"):
-            message["private"] = True
+        # accept() lets only the owner's DM through, so every message here is private.
+        message = {"text": text, "reply_to": reply_to, "private": True}
         await _send_event(event_id, "message", channel, message)
         return
     for i, info in enumerate(event["files"]):

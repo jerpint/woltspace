@@ -2,17 +2,24 @@
 
 import asyncio
 import hashlib
+import re
 import sqlite3
 from contextlib import closing
 
 import connector_broker
 import connector_host
 import inbox
+import inbox_wake
 import lodge_db
 import team_roster
 from connector_contract import Reply
 
-PROVIDERS = ("telegram", "slack")
+PROVIDERS = ("telegram", "slack")  # chats that can link a team and get its posts (lodge_db CHECK)
+# WhatsApp has no team links (no schema change): its one chat is the verified creator's, so
+# "team ID: text" there posts to any team without a link. Nothing is mirrored back to it.
+POST_ONLY = ("whatsapp",)
+# "team 4: text" in a linked private chat starts a new post in team 4's room.
+TEAM_POST = re.compile(r"\s*team\s+(\d{1,18})\s*:\s*(\S.*)", re.IGNORECASE | re.DOTALL | re.ASCII)
 
 
 def linked_within(conn, team_id):
@@ -107,7 +114,7 @@ async def deliver(root, team_id, post):
 
 async def connector_event(root, provider, route, sender, kind, body, event_id, out):
     """Called after ChatLodge verifies the event sender against connector owners."""
-    if provider not in PROVIDERS or not team_roster.discovery_enabled(root):
+    if provider not in PROVIDERS + POST_ONLY or not team_roster.discovery_enabled(root):
         return False
     private = body.get("private") is True
     chat = route.get("chat_id")
@@ -115,51 +122,82 @@ async def connector_event(root, provider, route, sender, kind, body, event_id, o
         return False
     if kind == "command" and body["name"] == "team_room":
         args = body.get("args") or []
-        if not private or (provider == "telegram" and chat != sender):
+        if provider in POST_ONLY:
+            await out.say(Reply("Teams can't be linked here; send \"team ID: your message\" instead."))
+        elif not private or (provider == "telegram" and chat != sender):
             await out.say(Reply("Open your private chat with the lodge bot to link a team."))
         elif len(args) != 1 or not args[0].isascii() or not args[0].isdecimal() or len(args[0]) > 18:
             await out.say(Reply("Use the team ID shown in its Teams settings."))
         elif await asyncio.to_thread(bind, root, int(args[0]), provider, chat, sender):
-            await out.say(Reply("Team linked. Reply to a mirrored post to add a room reply."))
+            await out.say(Reply(
+                "Team linked. Send \"team ID: your message\" or reply to a mirrored post to post in the room."))
         else:
             await out.say(Reply("That team is unavailable."))
         return True
-    parent = body.get("reply_to") if kind == "message" else None
-    if not private or not event_id or not parent or not parent.get("from_bot") or not parent.get("message_id"):
+    if kind != "message" or not private or not event_id or (provider == "telegram" and chat != sender):
         return False
-    try:
-        result = await asyncio.to_thread(
-            _submit_reply, root, provider, chat, sender, parent["message_id"], event_id, body["text"],
-        )
-    except (OSError, sqlite3.Error, ValueError, inbox.InboxError):
-        await out.say(Reply("The team room could not take that reply."))
-        return True
+    parent = body.get("reply_to") or {}
+    match = TEAM_POST.fullmatch(body.get("text") or "")
+    targets = []
+    if parent.get("from_bot") and parent.get("message_id") and body.get("text"):
+        targets.append((("reply", parent["message_id"]), body["text"]))
+    if match:
+        targets.append((("team", int(match.group(1))), match.group(2).strip()))
+    result = None
+    for target, text in targets:
+        try:
+            result = await asyncio.to_thread(_submit, root, provider, chat, sender, target, event_id, text)
+        except (OSError, sqlite3.Error, ValueError, inbox.InboxError):
+            await out.say(Reply("The team room could not take that message."))
+            return True
+        if result is not None:
+            break
     if result is None:
+        if match:
+            team = match.group(1)
+            await out.say(Reply(f"Team {team} is unavailable." if provider in POST_ONLY
+                                else f"Link team {team} in this chat first: /team_room {team}"))
+            return True
         return False
-    team_id, post, created = result
+    team_id, post, created, admitted = result
     if created:
+        for status in admitted:
+            inbox_wake.notify_admitted(root, status)
         await deliver(root, team_id, post)
-    await out.say(Reply("Reply saved to the team room."))
+    await out.say(Reply(f"Sent to team {team_id}'s room; {post['queued']} wolts woken."))
     return True
 
 
-def _submit_reply(root, provider, chat, owner, parent_message, event_id, text):
+def _submit(root, provider, chat, owner, target, event_id, text):
+    """Post the owner's message to a team room it is linked to; None when it is not.
+
+    target is ("reply", provider message id of a mirrored post) or ("team", team id).
+    """
     import team_room
 
     store = inbox.Store(root, inbox.LIMITS)
     with lodge_db.write(root, durable=True) as conn:
-        parent = conn.execute(
-            "SELECT l.team_id, d.post_id FROM team_mirror_links l"
-            " JOIN team_mirror_deliveries d ON d.link_id=l.id"
-            " WHERE l.provider=? AND l.chat=? AND l.owner=? AND l.active=1 AND d.message_id=?",
-            (provider, chat, owner, parent_message),
-        ).fetchone()
-        if parent is None:
+        if target[0] == "reply":
+            found = conn.execute(
+                "SELECT l.team_id, d.post_id FROM team_mirror_links l"
+                " JOIN team_mirror_deliveries d ON d.link_id=l.id"
+                " WHERE l.provider=? AND l.chat=? AND l.owner=? AND l.active=1 AND d.message_id=?",
+                (provider, chat, owner, target[1]),
+            ).fetchone()
+        elif provider in POST_ONLY:
+            found = conn.execute("SELECT id, NULL FROM teams WHERE id=?", (target[1],)).fetchone()
+        else:
+            found = conn.execute(
+                "SELECT team_id, NULL FROM team_mirror_links"
+                " WHERE team_id=? AND provider=? AND chat=? AND owner=? AND active=1",
+                (target[1], provider, chat, owner),
+            ).fetchone()
+        if found is None:
             return None
-        team_id, post_id = parent
+        team_id, parent_id = found
         submission = hashlib.sha256(f"{chat}\0{event_id}".encode()).hexdigest()[:32]
-        post, created, _ = team_room.submit_within(conn, store, {
+        post, created, admitted = team_room.submit_within(conn, store, {
             "team_id": team_id, "submission_id": submission, "text": text,
-            "mode": "quiet", "parent_id": post_id, "selected": [],
+            "mode": "team", "parent_id": parent_id, "selected": [],
         }, source=provider, author="owner")
-    return team_id, post, created
+    return team_id, post, created, admitted

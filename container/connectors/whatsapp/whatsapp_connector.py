@@ -128,7 +128,9 @@ class WhatsAppConnector:
         # Opaque provider ids can contain characters or exceed the socket id
         # limit. Hash the complete id, namespaced by the account, deterministically.
         event_id = f"wa-{self.account}-" + hashlib.sha256(item["id"].encode()).hexdigest()
-        kind, body = "message", {"text": text, "mention": text.startswith("@dog ") or text == "@dog"}
+        # One creator, one 1:1 chat (dispatch checked the sender): always private.
+        mention = text.startswith("@dog ") or text == "@dog"
+        kind, body = "message", {"text": text, "mention": mention, "private": True}
         command = parse_command(text, self.commands)
         if command:
             kind, body = "command", {"name": command.name, "args": list(command.args)}
