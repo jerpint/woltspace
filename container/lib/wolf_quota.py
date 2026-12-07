@@ -22,6 +22,7 @@ from runtime_context import RuntimeContext
 PASSIVE = {"claude", "antigravity"}
 MAX_RESET = 8 * 24 * 60 * 60
 PASSIVE_MAX_AGE = 30 * 60
+PASSIVE_REFRESH_INTERVAL = PASSIVE_MAX_AGE // 2
 
 
 def _number(value):
@@ -163,10 +164,13 @@ def sample_statusline(root, wolt, harness, model, payload, now=None):
         return
     with closing(lodge_db.connect(root)) as conn:
         previous = conn.execute(
-            "SELECT profile, blocked_until FROM wolf_quota WHERE wolt=? AND harness=? AND model=?",
+            "SELECT profile, blocked_until, observed FROM wolf_quota WHERE wolt=? AND harness=? AND model=?",
             (wolt, harness, model),
         ).fetchone()
-    if previous and (previous["profile"], previous["blocked_until"]) == (profile, reset):
+    # An absolute reset stays valid until it passes. Healthy reports need a
+    # periodically refreshed timestamp to retain their freshness.
+    if (previous and (previous["profile"], previous["blocked_until"]) == (profile, reset)
+            and (reset or now - previous["observed"] < PASSIVE_REFRESH_INTERVAL)):
         return
     with lodge_db.write(root) as conn:
         conn.execute(
@@ -175,8 +179,9 @@ def sample_statusline(root, wolt, harness, model, payload, now=None):
                  observed=excluded.observed, blocked_until=excluded.blocked_until
                WHERE excluded.observed >= wolf_quota.observed
                  AND (excluded.blocked_until != wolf_quota.blocked_until
-                      OR excluded.profile != wolf_quota.profile)""",
-            (wolt, harness, model, profile, now, reset),
+                      OR excluded.profile != wolf_quota.profile
+                      OR (excluded.blocked_until = 0 AND excluded.observed >= wolf_quota.observed + ?))""",
+            (wolt, harness, model, profile, now, reset, PASSIVE_REFRESH_INTERVAL),
         )
 
 
@@ -333,10 +338,8 @@ def _codex_rpc(env, cwd, timeout=4):
 def observe(root, wolt, harness, model, now):
     if harness in PASSIVE:
         return _passive_observation(root, wolt, harness, model, now)
-    if harness != "codex":
-        return None
-    from harnesses import get_harness
-    if model not in {row["id"] for row in get_harness("codex")["model_catalog"]}:
+    # Codex-Spark uses a separate meter from the shared Codex quota.
+    if harness != "codex" or not model or model == "gpt-5.3-codex-spark":
         return None
     try:
         env = _codex_env(root, wolt)

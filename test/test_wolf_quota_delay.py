@@ -14,6 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "src"), str(ROOT / "container")]
 
+import harnesses
 import sessions
 import wolf_quota
 import wolf_wake
@@ -41,9 +42,12 @@ class Schedule:
         self.launched.append(request)
         return {"name": request.get("name", "alpha-manual"), "url": None}
 
-    def configure(self, harness, minutes=720, recurring=False):
+    def configure(self, harness, minutes=720, recurring=False, *, model=""):
         self.harness = harness
-        (self.root / "alpha/wolt/wolt.json").write_text(json.dumps({"type": "beaver", "harness": harness}))
+        config = {"type": "beaver", "harness": harness}
+        if model:
+            config["model"] = model
+        (self.root / "alpha/wolt/wolt.json").write_text(json.dumps(config))
         self.model = sessions.resolve_session_engine("alpha").model
         self.schedule = {"schedule": "* * * * *"} if recurring else {
             "at": (self.time + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M"),
@@ -130,6 +134,26 @@ def test_fresh_passive_sample_can_release_earlier(schedule, harness):
     schedule.time += timedelta(minutes=5)
     schedule.collect(good=True)
     assert schedule.wake()["state"] == "dispatched"
+
+
+@pytest.mark.parametrize("harness", ["claude", "antigravity"])
+def test_healthy_passive_samples_stay_fresh_without_writing_every_tick(schedule, harness):
+    schedule.configure(harness)
+    first = schedule.time
+    schedule.collect(good=True)
+
+    def observe(minutes):
+        query_time = (first + timedelta(minutes=minutes)).timestamp()
+        return wolf_quota.observe(schedule.root, "alpha", harness, schedule.model, query_time)
+
+    schedule.time = first + timedelta(minutes=10)
+    schedule.collect(good=True)
+    assert observe(35) is None  # a frequent repeat does not refresh the stored timestamp
+
+    schedule.time = first + timedelta(minutes=25)
+    schedule.collect(good=True)
+    assert observe(35) == 0
+    assert observe(56) is None
 
 
 def test_repeated_recurring_slots_coalesce_and_expire(schedule):
@@ -283,6 +307,21 @@ def test_codex_waits_for_all_windows_and_rechecks_over_real_stdio(schedule):
     assert schedule.wake()["state"] == "dispatched"
     methods = (schedule.home / "methods").read_text().splitlines()
     assert methods == ["initialize", "initialized", "account/rateLimits/read", "account/read"] * 4
+
+
+@pytest.mark.parametrize(("model", "outcome"), [
+    ("gpt-next-codex", "deferred"),
+    ("gpt-5.3-codex-spark", "dispatched"),
+])
+def test_codex_discovered_model_uses_shared_quota_only_when_applicable(schedule, model, outcome):
+    harnesses._write_model_cache("codex", [{"id": model, "label": model}])
+    schedule.configure("codex", model=model)
+    assert schedule.model == model
+    _fake_codex(schedule)
+    reset = schedule.time + timedelta(minutes=15)
+    _codex_payload(schedule, allowed=False, short=reset, long=reset)
+    schedule.queue()
+    assert schedule.wake()["state"] == outcome
 
 
 def test_custom_codex_provider_does_not_probe_or_gate(schedule):
