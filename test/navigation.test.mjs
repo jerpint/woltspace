@@ -206,6 +206,13 @@ test('poll rendering preserves an active Wolts-page session control', () => {
   assert.match(source, /typeof renderWoltsPage === 'function' && !woltsViewBusy/);
 });
 
+test('session page links home to the lodge and back to its wolt page', () => {
+  assert.match(tuiSource, /<a class="tb-back tb-lodge" href="\/" title="Lodge" aria-label="Lodge">/);
+  assert.match(tuiSource, /<a class="tb-back" id="wolt-back" href="\/"[^>]*hidden>/);
+  assert.match(tuiSource, /\.then\(s => \(s && s\.wolt\) \|\| guessedWolt\)/);
+  assert.match(tuiSource, /back\.href = `\/w\/\$\{encodeURIComponent\(w\.dir \|\| w\.name\)\}`/);
+});
+
 test('terminal opening checks only its session before attach or resume', () => {
   assert.match(tuiSource, /fetch\('\/sessions\/' \+ encodeURIComponent\(session\)\)/);
   assert.match(tuiSource, /s\.agent_alive === true/);

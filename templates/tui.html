@@ -70,6 +70,8 @@
   }
   .tb-back:hover { background: var(--bg); border-color: var(--border-2); color: var(--ink); }
   .tb-back svg { flex-shrink: 0; }
+  .tb-back[hidden] { display: none; }
+  .tb-lodge { padding: 5px 7px; }
 
   .tb-wolt {
     display: flex;
@@ -263,6 +265,7 @@
       gap: 8px;
     }
     .tb-back { padding: 6px 8px; }
+    #wolt-back-name { display: none; }
     .tb-wolt-name { max-width: 100px; }
     .tb-actions {
       width: 100%;
@@ -281,9 +284,17 @@
 <body>
 
 <div id="topbar">
-  <a class="tb-back" href="/" title="Back to lodge">
+  <a class="tb-back tb-lodge" href="/" title="Lodge" aria-label="Lodge">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M2.5 11.5 12 4l9.5 7.5"/>
+      <path d="M5 10v10h14V10"/>
+      <path d="M10 20v-6h4v6"/>
+      <path d="M5 15h3M16 15h3"/>
+    </svg>
+  </a>
+  <a class="tb-back" id="wolt-back" href="/" title="Back to this wolt's sessions" hidden>
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5m0 0l7 7m-7-7l7-7"/></svg>
-    lodge
+    <span id="wolt-back-name">wolt</span>
   </a>
 
   <div class="tb-wolt">
@@ -333,14 +344,26 @@
   nameEl.textContent = session === 'main' ? nameEl.textContent : session;
   document.title = session === 'main' ? document.title : `${session} · tui`;
 
-  // Try to get wolt info for the avatar
-  const woltName = session.split('-').slice(0, -3).join('-') || session;
-  fetch('/wolts').then(r => r.json()).then(wolts => {
-    const w = wolts.find(w => (w.name || w.dir) === woltName);
-    if (w) {
+  // Resolve the session's wolt: the registry knows it; the name is a fallback.
+  const guessedWolt = session.split('-').slice(0, -3).join('-') || session;
+  const sessionWolt = fetch('/sessions/' + encodeURIComponent(session))
+    .then(r => r.ok ? r.json() : null)
+    .then(s => (s && s.wolt) || guessedWolt)
+    .catch(() => guessedWolt);
+
+  Promise.all([sessionWolt, fetch('/wolts').then(r => r.json()).catch(() => [])])
+    .then(([woltName, wolts]) => {
+      const w = wolts.find(w => w.dir === woltName || w.name === woltName);
+      if (!w) return;
       document.getElementById('wolt-avatar').textContent = woltEmoji(w);
-    }
-  }).catch(() => {});
+      // Back to the wolt's page, where its sessions are listed.
+      const back = document.getElementById('wolt-back');
+      back.href = `/w/${encodeURIComponent(w.dir || w.name)}`;
+      const label = w.display_name || w.name || w.dir;
+      document.getElementById('wolt-back-name').textContent = label;
+      back.setAttribute('aria-label', `Back to ${label}`);
+      back.hidden = false;
+    }).catch(() => {});
 
   const preview = document.getElementById('preview');
 
