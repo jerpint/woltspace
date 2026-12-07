@@ -43,10 +43,13 @@ from harnesses import (
     HARNESSES,
     DEFAULT_HARNESS,
     resolve_harness,
+    normalize_harness_name,
     creature_model,
+    is_valid_model,
     resolve_model,
     get_harness,
     get_default_harness,
+    configured_default_level,
     get_default_level,
     harness_install_problem,
     build_command,
@@ -197,7 +200,7 @@ def _lodge_record(raw: dict) -> dict:
         record["last_activity"] = raw["last_activity"]
     elif raw.get("created_at") is not None:
         record["created_at"] = raw["created_at"]
-    for field in ("title", "summary"):
+    for field in ("title", "summary", "harness", "model"):
         if raw.get(field):
             record[field] = raw[field]
     if hold_active(raw, int(time.time())):
@@ -234,6 +237,13 @@ class HarnessNotInstalled(ValueError):
 
     Raised before anything is recorded or spawned, so the caller can show the
     reason instead of a session that dies with exit 127.
+    """
+
+
+class InvalidEngine(ValueError):
+    """An explicit per-session harness or model override is not valid.
+
+    Surfaces as 400 on the API (distinct from missing wolt 404).
     """
 
 
@@ -2219,19 +2229,23 @@ def wolt_harness(wolt: str) -> str:
 class SessionEngine(NamedTuple):
     creature: str
     harness: str
-    model: str
+    model: str | None
 
 
 def resolve_session_engine(wolt: str, *, creature: str = "", harness: str = "",
-                           wolts_dir: Path | None = None) -> SessionEngine:
-    """Resolve the same harness/model for a wake check and its eventual launch."""
+                           model: str = "", wolts_dir: Path | None = None) -> SessionEngine:
+    """Resolve the engine used by a session launch or a Wolf quota check."""
     wolt_home = (WOLTS_DIR if wolts_dir is None else wolts_dir) / wolt
     if not wolt_home.is_dir():
         raise ValueError(f"wolt '{wolt}' not found at {wolt_home}")
 
+    requested_harness = (harness or "").strip()
+    requested_model = (model or "").strip()
+
     # Always derive creature from the wolt's type — never let the caller override this.
-    # The wolt.json may also carry a default harness for new sessions.
+    # The wolt.json may also carry a default harness/model for new sessions.
     wolt_json_path = wolt_home / "wolt" / "wolt.json"
+    wolt_default_harness = ""
     pinned_model = ""
     if wolt_json_path.exists():
         try:
@@ -2239,17 +2253,34 @@ def resolve_session_engine(wolt: str, *, creature: str = "", harness: str = "",
             wolt_type = wolt_data.get("type", "")
             if wolt_type in CREATURE_MODELS or is_custom(wolt_type):
                 creature = wolt_type
-            if not harness:
-                harness = wolt_data.get("harness", "")
-            # per-wolt model pin (validated against the resolved harness below)
-            pinned_model = wolt_data.get("model", "") or ""
+            wolt_default_harness = (wolt_data.get("harness", "") or "").strip()
+            # per-wolt model pin (preserved when staying on the wolt's effective harness)
+            pinned_model = (wolt_data.get("model", "") or "").strip()
         except (json.JSONDecodeError, OSError):
             pass
-    # Resolution: explicit arg > wolt.json override > lodge default > "claude".
-    if not harness:
-        harness = get_default_harness()
-    harness = resolve_harness(harness)
-    return SessionEngine(creature, harness, resolve_model(harness, creature, pinned_model))
+
+    # Effective default harness: wolt.json > lodge default > platform default.
+    effective_default_harness = resolve_harness(wolt_default_harness or get_default_harness())
+    if requested_harness:
+        try:
+            harness = normalize_harness_name(requested_harness)
+        except ValueError as exc:
+            raise InvalidEngine(str(exc)) from exc
+    else:
+        harness = effective_default_harness
+
+    # Explicit model override must be valid for the resolved harness.
+    # Without an explicit model: staying on the wolt's effective harness keeps
+    # wolt.json's model pin; switching harness drops it back to tier default.
+    if requested_model:
+        if not is_valid_model(harness, requested_model):
+            raise InvalidEngine(f"unknown model '{requested_model}' for {harness}")
+        resolved_model = requested_model
+    elif harness == effective_default_harness:
+        resolved_model = resolve_model(harness, creature, pinned_model)
+    else:
+        resolved_model = resolve_model(harness, creature, "")
+    return SessionEngine(creature, harness, resolved_model)
 
 
 def start_session(
@@ -2260,6 +2291,7 @@ def start_session(
     routing: dict = None,
     app: str = "",
     harness: str = "",
+    model: str = "",
     workdir: str | Path | None = None,
     execution_policy: str | None = None,
     name: str = "",
@@ -2267,13 +2299,16 @@ def start_session(
 ) -> dict:
     """Start an agent and return its session name, URL and resolved target.
 
-    A caller may reserve the name (inbox or Wolf) and pass the resolved engine
-    it checked. Other callers resolve the wolt's settings and tier at launch.
+    Explicit harness and model overrides are validated for this session.
+    The inbox and Wolf can reserve the session name before launching.
+    Wolf passes the resolved engine it already checked.
     """
     wolt_home = WOLTS_DIR / wolt
     if not wolt_home.is_dir():
         raise ValueError(f"wolt '{wolt}' not found at {wolt_home}")
-    creature, harness, model = engine or resolve_session_engine(wolt, creature=creature, harness=harness)
+    creature, harness, model = engine or resolve_session_engine(
+        wolt, creature=creature, harness=harness, model=model
+    )
 
     if app:
         if workdir is not None:
@@ -2289,12 +2324,20 @@ def start_session(
     problem = harness_install_problem(harness, isolation=isolation)
     if problem:
         raise HarnessNotInstalled(problem)
+    lodge_default = get_default_level(harness, isolation)
+    if not execution_policy and isolation == "host" and lodge_default is None:
+        if configured_default_level() == "auto":
+            # Configured Auto is unsupported by this engine on the host (e.g.
+            # opencode, hermes, pi). Never escalate a granted wolt from Auto to
+            # Bypass: drop to Ask where offered, or let policy_flags refuse
+            # Bypass-only engines unless Bypass is requested explicitly.
+            lodge_default = "prompt"
     policy, grant = resolve_execution_policy(
         execution_policy,
         isolation=isolation,
         target=target,
         grants=AutoGrantStore(WOLTS_DIR),
-        lodge_default=get_default_level(harness, isolation),
+        lodge_default=lodge_default,
     )
     policy_flags(harness, policy)  # a level this engine does not offer is refused here
     if not execution_policy:
@@ -2339,6 +2382,8 @@ def start_session(
         result["app"] = app
     if creature:
         result["creature"] = creature
+        result["model"] = model
+    elif model:
         result["model"] = model
 
     # Set viewport: app subdomain URL if app session, otherwise wolt site.
@@ -2468,7 +2513,7 @@ def _relaunch(registry: "SessionRegistry", name: str, wolt: str, harness: str, o
             raise ResumeFailed(f"session '{name}' has an unresolved launch; nothing was relaunched")
         if only_resting:
             resting = current.get("status") == "resting" and not current.get("wake_inhibit")
-            asked = (revived is not None and current.get("status") in ("stopped", "resting")
+            asked = (revived is not None and current.get("status") in ("stopped", "resting", "orphaned")
                      and stop_seen(current) == revived)
             if not (resting or asked) or any(unresolved_launch(r) for r in registry.records(wolt=wolt)):
                 raise ResumeRefused(f"session '{name}' is no longer resting, was stopped by the owner, or the"

@@ -70,7 +70,7 @@ from sessions import (
     resume_session, start_session, stop_session,
     deliver_message, resolve_active_session, format_attributed_message,
     format_spawned_prompt,
-    wolt_harness, ResumeUnavailable, ResumeFailed, HarnessNotInstalled,
+    wolt_harness, ResumeUnavailable, ResumeFailed, HarnessNotInstalled, InvalidEngine,
     stored_resume_id, recover_resume_id, taken_resume_ids, claim_resume_id,
     resolve_session_engine, get_tunnel_url, SessionRegistry,
 )
@@ -90,6 +90,7 @@ from harnesses import (
     set_default_harness,
     set_tier_defaults,
     resolve_harness,
+    normalize_harness_name,
     harness_install_problem,
     levels,
     LevelNotOffered,
@@ -267,6 +268,11 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(inbox_wake.reconcile, WOLTS_DIR)
     except Exception as exc:
         print(f"[inbox] wake reconcile failed: {type(exc).__name__}: {exc}")
+    try:  # a folder for every team, and the folder of a team that is gone archived
+        import team_folders
+        await asyncio.to_thread(team_folders.reconcile, WOLTS_DIR)
+    except Exception as exc:
+        print(f"[teams] folder reconcile failed: {type(exc).__name__}: {exc}")
     try:
         import connector_host
         await connector_host.start(WOLTS_DIR)
@@ -1471,6 +1477,15 @@ async def session_new_create(request: Request):
         return JSONResponse({"detail": str(e)}, status_code=500)
 
 
+def _optional_spawn_str(body: dict, key: str) -> str:
+    value = body.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise InvalidEngine(f"{key} must be a string")
+    return value.strip()
+
+
 @app.post("/sessions/new/lodge")
 async def session_new_lodge(request: Request):
     """Start a session from the lodge (home page gnaw button).
@@ -1490,6 +1505,8 @@ async def session_new_lodge(request: Request):
         from_session=body.get("from_session", "") or "",
     )
     try:
+        requested_harness = _optional_spawn_str(body, "harness")
+        requested_model = _optional_spawn_str(body, "model")
         if body.get("setup") == "whatsapp":
             import connector_registry
 
@@ -1498,11 +1515,18 @@ async def session_new_lodge(request: Request):
                 return JSONResponse({"error": "WhatsApp connector is unavailable"}, status_code=404)
             if wolt not in {item["dir"] for item in _configured_wolts()}:
                 return JSONResponse({"error": "Choose an existing wolt"}, status_code=404)
+            if requested_harness:
+                try:
+                    setup_harness = normalize_harness_name(requested_harness)
+                except ValueError as exc:
+                    raise InvalidEngine(str(exc)) from exc
+            else:
+                setup_harness = wolt_harness(wolt)
             invoke = platform_skill_invoke(
-                wolt_harness(wolt), "setup-whatsapp",
+                setup_harness, "setup-whatsapp",
                 delivery=wolt_skills_delivery(WOLTS_DIR / wolt))
             prompt = f"{invoke} Help me set up WhatsApp for this lodge."
-        result = start_session(
+        spawn_kwargs = dict(
             wolt=wolt,
             prompt=prompt,
             creature=body.get("creature", ""),
@@ -1511,13 +1535,18 @@ async def session_new_lodge(request: Request):
             execution_policy=body.get("execution_policy"),
             routing={"adapter": "lodge"},
         )
+        if requested_harness:
+            spawn_kwargs["harness"] = requested_harness
+        if requested_model:
+            spawn_kwargs["model"] = requested_model
+        result = start_session(**spawn_kwargs)
         # Site auto-start + viewport URL handled by start_session()
         print(f"[sessions/lodge] spawned {result['name']} for {wolt}")
         await asyncio.to_thread(_touch_origin, body.get("from_session", "") or "")
         return result
     except PermissionError as e:
         return JSONResponse({"error": str(e)}, status_code=403)
-    except (HarnessNotInstalled, LevelNotOffered) as e:
+    except (HarnessNotInstalled, LevelNotOffered, InvalidEngine) as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
@@ -1533,7 +1562,9 @@ async def session_new_telegram(request: Request):
     if not wolt:
         return JSONResponse({"error": "wolt required"}, status_code=400)
     try:
-        result = start_session(
+        requested_harness = _optional_spawn_str(body, "harness")
+        requested_model = _optional_spawn_str(body, "model")
+        spawn_kwargs = dict(
             wolt=wolt,
             prompt=body.get("prompt", ""),
             creature=body.get("creature", ""),
@@ -1546,11 +1577,18 @@ async def session_new_telegram(request: Request):
                 "user_id": body.get("user_id", ""),
             },
         )
+        if requested_harness:
+            spawn_kwargs["harness"] = requested_harness
+        if requested_model:
+            spawn_kwargs["model"] = requested_model
+        result = start_session(**spawn_kwargs)
         # Site auto-start + viewport URL handled by start_session()
         print(f"[sessions/telegram] spawned {result['name']} for {wolt}")
         return result
     except PermissionError as e:
         return JSONResponse({"error": str(e)}, status_code=403)
+    except (HarnessNotInstalled, LevelNotOffered, InvalidEngine) as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except Exception as e:
@@ -2137,6 +2175,7 @@ def _wolt_settings_response(safe: str, cfg: dict) -> dict:
         "model": model,
         "configured": {"harness": cfg.get("harness"), "model": cfg.get("model")},
         "display_name": cfg.get("display_name") or "",
+        "look": cfg.get("look") or {},
         "applies": "next session",
         "note": "Applies from the next session.",
     }
@@ -2162,9 +2201,36 @@ def _apply_display_name(cfg: dict, safe: str, value: object) -> None:
         cfg["display_name"] = shown
 
 
+# A wolt's look: how surfaces draw it (its hat, for now). Flair only, never
+# behaviour. The value is an id the surface knows ("beret"); a surface that
+# doesn't know one draws the plain sprite, so ids can come and go freely.
+_LOOK_KEYS = {"hat"}
+_LOOK_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+
+
+def _apply_look(cfg: dict, value: object) -> None:
+    if value is None or value == {}:  # no look at all: back to the plain sprite
+        cfg.pop("look", None)
+        return
+    if not isinstance(value, dict) or not set(value).issubset(_LOOK_KEYS):
+        raise ValueError(f"look must be an object with {', '.join(sorted(_LOOK_KEYS))} only")
+    look = dict(cfg.get("look") or {})
+    for key, item in value.items():
+        if item in (None, ""):
+            look.pop(key, None)
+        elif isinstance(item, str) and _LOOK_ID.fullmatch(item):
+            look[key] = item
+        else:
+            raise ValueError(f"look.{key} must be a short lowercase id like 'beret'")
+    if look:
+        cfg["look"] = look
+    else:
+        cfg.pop("look", None)
+
+
 def _update_wolt_settings(name: str, body: dict) -> dict:
-    if not body or not set(body).issubset({"harness", "model", "display_name"}):
-        raise ValueError("body must contain harness, model and/or display_name only")
+    if not body or not set(body).issubset({"harness", "model", "display_name", "look"}):
+        raise ValueError("body must contain harness, model, display_name and/or look only")
     _safe, path = _wolt_settings_path(name)
     with settings_lock(path):
         return _update_wolt_settings_locked(name, body)
@@ -2175,10 +2241,12 @@ def _update_wolt_settings_locked(name: str, body: dict) -> dict:
     # Validate everything before the single write below.
     if "display_name" in body:
         _apply_display_name(cfg, safe, body["display_name"])
-    if set(body) == {"display_name"}:
+    if "look" in body:
+        _apply_look(cfg, body["look"])
+    if set(body) <= {"display_name", "look"}:
         _write_wolt_settings(wolt_json, cfg)
         result = _wolt_settings_response(safe, cfg)
-        result.update({"ok": True, "applies": "now", "note": "Renamed."})
+        result.update({"ok": True, "applies": "now", "note": "Renamed." if "display_name" in body else "Saved."})
         return result
     requested_harness = body.get("harness", cfg.get("harness"))
     if requested_harness in (None, ""):

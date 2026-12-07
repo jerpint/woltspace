@@ -1637,6 +1637,33 @@ def test_the_wake_resumes_a_session_the_owner_stopped_when_their_message_revived
     assert len(resting.spawned) == 1 and notices.lines[1:] == [("blocked", [status.seq], "session_stopped", chat)]
 
 
+def test_the_wake_resumes_an_orphaned_session_for_the_owners_message_and_a_later_stop_wins(lodge, resting, notices):
+    """A session whose runtime went away under it (a restart) was ended by nobody: the owner's
+    message to it resumes its conversation. A wolt's mail does not, and a stop since wins."""
+    lodge.registry.update("pal-rest", status="orphaned", orphaned_reason="runtime_gone")
+    with pytest.raises(inbox.Refused) as refused:  # no revive without the owner's word
+        lodge.store.admit("wolt:nunu", "k0", "pal", "hello", route={"session": "pal-rest"})
+    assert refused.value.code == "session_ended"
+    chat = {"adapter": "telegram", "chat_id": "42"}
+    status = lodge.store.admit("connector:telegram", "k1", "pal", "hello", human=True,
+                               route={"session": "pal-rest", "chat": chat}, revive="pal-fresh-000009")
+    assert (status.session, status.revive) == ("pal-rest", "resume")
+    inbox_wake._wake(str(lodge.root), "pal")
+    (command,) = resting.spawned
+    assert command.endswith("pal-rest --resume") and record(lodge, "pal-rest")["status"] == "running"
+    assert notices.lines == [("resumed", [status.seq], "pal-rest", chat)]
+    lodge.registry.update("pal-rest", status="orphaned", orphaned_reason="runtime_gone")  # lost again
+    again = lodge.store.admit("connector:telegram", "k2", "pal", "hello", human=True,
+                              route={"session": "pal-rest", "chat": chat}, revive="pal-fresh-000010")
+    assert again.revive == "resume"
+    sessions.stop_session("pal-rest")  # the owner's later word
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert len(resting.spawned) == 1 and record(lodge, "pal-rest")["status"] == "stopped"
+    # nobody read the first message in this test, so both are still held for the session
+    assert notices.lines[1:] == [("blocked", [status.seq, again.seq], "session_stopped", chat)]
+    assert rows(lodge.root, "SELECT session, state FROM inbox_messages") == [("pal-rest", "queued")] * 2
+
+
 def test_the_wake_starts_the_fresh_session_an_owners_message_was_readdressed_to(lodge, wake, notices, monkeypatch):
     monkeypatch.setattr(inbox_wake, "_schedule", lambda *a, **k: None)
     lodge.registry.create("pal-old", wolt="pal")

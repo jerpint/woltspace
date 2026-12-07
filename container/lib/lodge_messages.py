@@ -135,8 +135,11 @@ async def _deliver(p: MessagePorts, session_name: str, wolt: str, text: str) -> 
 
 async def say_switch(p: MessagePorts, old_state: dict, wolt: str, session_name: str) -> None:
     if wolt != old_state.get("active_wolt") or session_name != old_state.get("active_session"):
+        record = next((s for s in p.lodge.list_sessions() if s.get("name") == session_name), None)
+        eng = commands.engine_tag(record)
+        tag = f"{session_name}, {eng}" if eng else session_name
         await p.say(Reply(
-            f"🪵 now talking to {p.creature_emoji(wolt)} {p.lodge.shown(wolt)} ({session_name})"))
+            f"🪵 now talking to {p.creature_emoji(wolt)} {p.lodge.shown(wolt)} ({tag})"))
 
 
 async def _spawn(p: MessagePorts, chat, state: dict, wolt: str, text: str, announce: str) -> bool:

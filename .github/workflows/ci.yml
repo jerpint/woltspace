@@ -54,6 +54,7 @@ jobs:
           test/test_push_view.py
           test/test_lodge_db.py
           test/test_team_roster.py
+          test/test_team_folders.py
           test/test_teams_page.py
           test/test_team_discovery.py
           test/test_team_discovery_wake.py
@@ -93,6 +94,7 @@ jobs:
           test/test_skills_sync.py
           test/test_session_target_api.py
           test/test_execution_policy.py
+          test/test_per_session_engine.py
           test/test_auto_grants_cli.py
           test/test_native_cli_shadowing.py
           test/test_cli_lore.py

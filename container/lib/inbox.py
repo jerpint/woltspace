@@ -611,7 +611,8 @@ class Store:
             mailbox, _ = self._reader(conn, reader)
             teams = team_roster.memberships(conn, mailbox)
             conn.execute("COMMIT")
-        return teams
+        slugs = team_roster.team_folders.index(self.root)  # each team's folder: <wolts_dir>/teams/<slug>/
+        return [{**team, "slug": slugs.get(team["team_id"])} for team in teams]
 
     def events(self, after: int = 0, limit: int | None = None) -> Page:
         _count(after, "after", 0)
@@ -698,16 +699,20 @@ class Store:
     def _revival(conn, session: str, fresh: str | None, refused: Refused) -> tuple[str, str, dict | None]:
         """The owner's message for a session that can take no mail (refused), when its
         caller allows a revival (fresh). Returns (plan, destination, seen):
-        ("resume", that session, the stop it saw) when the owner had stopped it and its
-        conversation can be resumed, since their message to it is their word to bring it
-        back, that stop and no later one (resume_ids.stop_seen); ("start", fresh, None) when
+        ("resume", that session, the stop it saw) when the owner had stopped it, or it was
+        orphaned (its runtime went away under it), and its conversation can be resumed,
+        since their message to it is their word to bring it back, as it stood then and
+        under no later stop (resume_ids.stop_seen); ("start", fresh, None) when
         it ended, has nothing to resume, failed to resume, is archived or is gone: a new
         session under that name, which only this mail's lane will start. Never an existing
         sibling. A session still being stopped, or another wolt's, is refused as ever."""
         if not fresh or refused.code in ("session_stopping", "session_not_wolts"):
             raise refused
         row = conn.execute("SELECT status, finished_at, record FROM sessions WHERE name=?", (session,)).fetchone()
-        if refused.code == "session_stopped" and row is not None and row["status"] != "archived":
+        stopped = refused.code == "session_stopped" and row is not None and row["status"] != "archived"
+        # lost with its runtime (a restart, a crash): nobody ended it, and its conversation is on disk
+        orphaned = refused.code == "session_ended" and row is not None and row["status"] == "orphaned"
+        if stopped or orphaned:
             try:
                 record = json.loads(row["record"] or "{}")
             except ValueError:

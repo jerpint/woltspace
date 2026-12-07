@@ -8,6 +8,7 @@ from pathlib import Path
 import inbox
 import lifecycle
 import lodge_db
+import team_folders
 
 
 class RosterRefused(ValueError):
@@ -16,6 +17,17 @@ class RosterRefused(ValueError):
 
 class TeamMissing(LookupError):
     """No team has that ID."""
+
+
+def _folder(work, root, *args):
+    """A team folder step after its roster write committed. The roster is the
+    record: a folder that could not be made or archived now is fixed by the
+    startup reconcile (team_folders.reconcile)."""
+    try:
+        return work(root, *args)
+    except OSError as exc:
+        print(f"[teams] folder step failed, startup reconcile will retry: {type(exc).__name__}: {exc}")
+        return None
 
 
 def active_role(conn, team_id: int, mailbox_id: int) -> str | None:
@@ -80,7 +92,8 @@ def settings(conn, root, team_id: int | None) -> dict:
         " WHERE m.team_id = ? AND b.state = 'open' ORDER BY b.id = ? DESC, b.wolt COLLATE NOCASE, b.wolt",
         (team_id, row[1])).fetchall()
     lead = row[1] if any(mailbox == row[1] for mailbox, _ in members) else None
-    return {"team": {"team_id": team_id, "name": _plain(row[0]), "lead": lead, "members": [
+    return {"team": {"team_id": team_id, "name": _plain(row[0]), "slug": team_folders.slug_of(root, team_id),
+                     "lead": lead, "members": [
         {"mailbox_id": mailbox, "wolt": _plain(wolt), "role": "lead" if mailbox == lead else "member"}
         for mailbox, wolt in members]}, "options": options}
 
@@ -111,10 +124,12 @@ def directory(wolts_dir) -> list[dict]:
                ) active ON active.team_id = t.id
                ORDER BY t.id, is_lead DESC, active.wolt COLLATE NOCASE, active.wolt"""
         ).fetchall()
+    slugs = team_folders.index(wolts_dir)
     teams: dict[int, dict] = {}
     for team_id, name, wolt, is_lead in rows:
         if team_id not in teams:
-            teams[team_id] = {"team_id": team_id, "name": _plain(name), "lead": None, "members": []}
+            teams[team_id] = {"team_id": team_id, "name": _plain(name), "slug": slugs.get(team_id),
+                              "lead": None, "members": []}
         if wolt is not None:
             member = _plain(wolt)
             teams[team_id]["members"].append({"wolt": member, "role": "lead" if is_lead else "member"})
@@ -190,6 +205,7 @@ class Store:
                                    (name, mailboxes[lead])).lastrowid
             conn.executemany("INSERT INTO team_members(team_id, mailbox_id) VALUES (?, ?)",
                              ((team_id, mailbox_id) for mailbox_id in mailboxes.values()))
+        _folder(team_folders.ensure, self.root, team_id, name)
         return team_id
 
     def save(self, team_id: int | None, name: str, lead: int, members: list[int]) -> int:
@@ -220,6 +236,8 @@ class Store:
                              (team_id, *members))
             conn.executemany("INSERT INTO team_members(team_id, mailbox_id) VALUES (?, ?)"
                              " ON CONFLICT(team_id, mailbox_id) DO NOTHING", ((team_id, m) for m in members))
+        # A rename keeps the folder: the slug is an address, set once.
+        _folder(team_folders.ensure, self.root, team_id, name)
         return team_id
 
     def add_member(self, team_id: int, wolt: str) -> int:
@@ -246,3 +264,4 @@ class Store:
     def delete(self, team_id: int) -> None:
         with lodge_db.write(self.root, durable=True) as conn:
             conn.execute("DELETE FROM teams WHERE id = ?", (team_id,))
+        _folder(team_folders.archive, self.root, team_id)

@@ -47,6 +47,7 @@ class Node {
   append(...nodes) { nodes.forEach(node => { node.parentNode = this; this.children.push(node); }); }
   appendChild(node) { this.append(node); return node; }
   prepend(node) { node.parentNode = this; this.children.unshift(node); }
+  insertBefore(node, ref) { const i = this.children.indexOf(ref); node.parentNode = this; if (i === -1) this.children.push(node); else this.children.splice(i, 0, node); return node; }
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   replaceWith(node) { const i = this.parentNode.children.indexOf(this); node.parentNode = this.parentNode; this.parentNode.children[i] = node; }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(n => n !== this); }
@@ -176,4 +177,20 @@ test('a long hold reason shrinks instead of widening the Sessions list', () => {
   assert.match(rule('.sessions-group-body > .sessions-group-inner'), /min-width:\s*0/);
   assert.match(rule('.session-hold-badge'), /min-width:\s*0/);
   assert.match(rule('.session-hold-reason'), /text-overflow:\s*ellipsis/);
+});
+
+test('session row shows engine badge when harness/model is present and omits it when absent', () => {
+  const api = load(async () => ({ ok: true }));
+  const bare = api.sessionRow({ name: 'plain', status: 'running', alive: true });
+  assert.equal(bare.querySelector('.session-engine'), null);
+
+  const overridden = api.sessionRow({
+    name: 'codex-one', status: 'running', alive: true, harness: 'codex', model: 'gpt-5.5',
+  });
+  assert.equal(overridden.querySelector('.session-engine').textContent, 'codex/gpt-5.5');
+
+  api.updateSessionRow(overridden, {
+    name: 'codex-one', status: 'running', alive: true, harness: 'claude', model: 'opus',
+  });
+  assert.equal(overridden.querySelector('.session-engine').textContent, 'claude/opus');
 });

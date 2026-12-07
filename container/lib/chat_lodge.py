@@ -46,7 +46,7 @@ import outbox
 from connector_contract import Ack, Reply
 from creature_types import emoji_from
 from env_compat import get_env
-from harnesses import platform_skill_invoke
+from harnesses import normalize_harness_name, platform_skill_invoke
 from sessions import session_name as fresh_session_name
 from notify_prompt import notify_reply_instruction
 from paths import space_dir, space_outbox_dir
@@ -207,22 +207,33 @@ class ChatLodge:
             if body["name"] == "wolt" and args and self._wolt_exists(args[0]) and \
                     await self._release_held(route, out, sender, args[0], None):
                 return
-            new = body["name"] == "new" and bool(args)
-            before = self._load_chat_state(self.chat(route)).get("active_session") if new else None
+            spawned: list[tuple[str, str]] = []
             reply = await commands.run_command(
-                self.ports(route), self.chat(route), body["name"], args, tips=self.help_tips,
+                self.ports(route, spawned=spawned), self.chat(route), body["name"], args, tips=self.help_tips,
             )
-            await out.say(reply)
-            # /new <name> starts its session first; a held message then goes into that one (or stays held).
-            started = self._load_chat_state(self.chat(route)).get("active_session") if new else None
-            if new and started and started != before:
-                await self._release_held(route, out, sender, args[0], None, session=started)
+            try:
+                await out.say(reply)
+            finally:
+                # /new <wolt|engine> starts its session first; release held mail to the exact
+                # (wolt, session) that spawn returned — never rereading shared chat_state after
+                # outbound I/O, and preserving bare `/new` leaving held mail untouched.
+                if body["name"] == "new" and args and spawned:
+                    target_wolt, target_session = spawned[-1]
+                    await self._release_held(route, out, sender, target_wolt, None, session=target_session)
         elif kind == "selection":
-            outcome = await commands.run_selection(self.ports(route), self.chat(route), body["action"])
-            await out.ack(outcome.ack or Ack())
-            if outcome.edit is not None:
-                await out.edit(outcome.edit)
+            spawned = []
+            outcome = await commands.run_selection(
+                self.ports(route, spawned=spawned), self.chat(route), body["action"],
+            )
             choice, _, rest = body["action"].partition(":")
+            try:
+                await out.ack(outcome.ack or Ack())
+                if outcome.edit is not None:
+                    await out.edit(outcome.edit)
+            finally:
+                if choice == "neweng" and spawned:
+                    target_wolt, target_session = spawned[-1]
+                    await self._release_held(route, out, sender, target_wolt, None, session=target_session)
             wolt, _, generation = rest.partition(":")
             # Any pick of a wolt releases a held message: its own picker's (generation), or a plain one.
             if choice in ("hold", "wolt") and self._wolt_exists(wolt):
@@ -390,19 +401,30 @@ class ChatLodge:
         types_by_wolt = {commands.wolt_name(w): w.get("type", "") for w in list_wolts()}
         return emoji_from(commands.WOLT_TYPE_EMOJI, types_by_wolt.get(wolt, ""), "🦫")
 
-    def _start_chat_prompt(self, wolt: str) -> str:
+    def _start_chat_prompt(self, wolt: str, *, harness: str = "") -> str:
         """The bare boot prompt: start-chat in this connector's mode."""
+        resolved = normalize_harness_name(harness) if harness else wolt_harness(wolt)
         invoke = platform_skill_invoke(
-            wolt_harness(wolt), "start-chat",
+            resolved, "start-chat",
             delivery=wolt_skills_delivery(self.wolts_dir / wolt))
         return f"{invoke} {self.name} {wolt}"
 
     def _routing(self, chat) -> dict:
         return {"adapter": self.name, **self.route_of(chat)}
 
-    def _spawn_session(self, wolt: str, chat, prompt: str = "") -> dict:
-        return start_claude_session(
-            prompt=prompt or self._start_chat_prompt(wolt), wolt=wolt, routing=self._routing(chat))
+    def _spawn_session(self, wolt: str, chat, prompt: str = "", *,
+                       harness: str = "", model: str = "") -> dict:
+        resolved = normalize_harness_name(harness) if harness else ""
+        kwargs = dict(
+            prompt=prompt or self._start_chat_prompt(wolt, harness=resolved),
+            wolt=wolt,
+            routing=self._routing(chat),
+        )
+        if resolved:
+            kwargs["harness"] = resolved
+        if model:
+            kwargs["model"] = model
+        return start_claude_session(**kwargs)
 
     def _session_message(self, text: str, chat, author: str | None = None) -> str:
         """A chat message as its session reads it, pasted or in the opening prompt.
@@ -475,8 +497,17 @@ class ChatLodge:
             data = {}
         return resp.status_code, data if isinstance(data, dict) else {}
 
-    def ports(self, route: dict) -> commands.Ports:
+    def ports(self, route: dict, *, spawned: list[tuple[str, str]] | None = None) -> commands.Ports:
         """The lodge as the commands see it. Each name resolves at call time."""
+        def _spawn(wolt, chat, harness="", model=""):
+            session = (
+                self._spawn_session(wolt, chat, harness=harness, model=model)
+                if (harness or model) else self._spawn_session(wolt, chat)
+            )
+            if spawned is not None and isinstance(session, dict) and session.get("name"):
+                spawned.append((wolt, session["name"]))
+            return session
+
         return commands.Ports(
             list_wolts=lambda: list_wolts(),
             list_sessions=lambda: list_sessions(),
@@ -488,7 +519,7 @@ class ChatLodge:
             save_chat=lambda chat, state: self._save_chat_state(chat, state),
             forget_session=lambda name: self._forget_session(name),
             kill_session=lambda name: kill_session(name),
-            spawn_session=lambda wolt, chat: self._spawn_session(wolt, chat),
+            spawn_session=_spawn,
             dog_available=lambda: dog_available(),
             dog_name=lambda: self._dog_name(),
             fetch_apps=lambda: self._fetch_apps(),
@@ -596,7 +627,7 @@ class ChatLodge:
             _bot_log(f"{self.name}_inbox_revived", {"wolt": wolt, "key": key, "how": status.revive,
                                                      "session": status.session})
             await out.say(Reply(
-                f"🪵 {status.session} was stopped. Resuming it for your message." if status.revive == "resume"
+                f"🪵 {status.session} was not running. Resuming it for your message." if status.revive == "resume"
                 else f"🪵 that session of {self._shown(wolt)} can't take messages any more. "
                      "Starting a fresh one for your message."))
         await self._admitted(chat, wolt, text, status, author)

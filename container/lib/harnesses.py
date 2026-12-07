@@ -1006,9 +1006,67 @@ HARNESSES: dict[str, dict] = {
 LAUNCHING_NAMES = {"run-session.sh", "run-session"}
 
 
+HARNESS_ALIASES: dict[str, str] = {
+    "agy": "antigravity",
+}
+
+
+def normalize_harness_name(name: str | None) -> str:
+    """Normalize an explicit harness name or alias, or raise ValueError if unknown."""
+    raw = (name or "").strip().lower()
+    resolved = HARNESS_ALIASES.get(raw, raw)
+    if resolved not in HARNESSES:
+        valid = ", ".join(HARNESSES)
+        raise ValueError(f"unknown harness '{name}': choose one of {valid}")
+    return resolved
+
+
+def parse_engine_spec(spec: str, *, default_harness: str = "") -> tuple[str, str]:
+    """Parse a user-facing engine token into (harness, model).
+
+    Accepts a canonical harness ("codex"), an alias ("agy"), a catalog model
+    ("opus", "gpt-5.5"), or "harness/model" (split once so freeform
+    provider/model ids like "opencode/openai/gpt-4o" survive intact).
+    Returns (harness, model) where model is "" when tier default should apply.
+    """
+    raw = (spec or "").strip()
+    if not raw:
+        raise ValueError("engine name required")
+    if "/" in raw:
+        head, tail = raw.split("/", 1)
+        harness = normalize_harness_name(head)
+        model = tail.strip()
+        if not model or not is_valid_model(harness, model):
+            raise ValueError(f"unknown model '{model}' for {harness}")
+        return harness, model
+    lowered = raw.lower()
+    if lowered in HARNESSES or lowered in HARNESS_ALIASES:
+        return normalize_harness_name(lowered), ""
+    # Model-only token: prefer the wolt's default harness if its catalog lists it.
+    if default_harness and default_harness in HARNESSES:
+        if any(m["id"] == raw for m in model_catalog(default_harness)):
+            return default_harness, raw
+    matches = [
+        hid for hid in HARNESSES
+        if any(m["id"] == raw for m in model_catalog(hid))
+    ]
+    if len(matches) == 1:
+        return matches[0], raw
+    if len(matches) > 1:
+        raise ValueError(
+            f"model '{raw}' matches multiple engines ({', '.join(matches)}); use <engine>/{raw}"
+        )
+    valid = ", ".join(HARNESSES)
+    raise ValueError(f"unknown engine or model '{raw}': choose one of {valid}")
+
+
 def resolve_harness(name: str | None) -> str:
     """Normalize a harness name — unknown/empty falls back to the default."""
-    return name if name in HARNESSES else DEFAULT_HARNESS
+    if isinstance(name, str):
+        mapped = HARNESS_ALIASES.get(name, name)
+        if mapped in HARNESSES:
+            return mapped
+    return DEFAULT_HARNESS
 
 
 def get_harness(name: str | None) -> dict:
@@ -1369,20 +1427,26 @@ def get_default_harness() -> str:
         return DEFAULT_HARNESS
 
 
+def configured_default_level() -> str | None:
+    """The lodge's configured sessions.default_execution_policy, or None."""
+    try:
+        cfg = json.loads(_woltspace_json_path().read_text())
+        level = cfg.get("sessions", {}).get("default_execution_policy")
+    except (json.JSONDecodeError, OSError, AttributeError):
+        return None
+    return level if isinstance(level, str) and level in LEVEL_NAMES else None
+
+
 def get_default_level(
     harness: str | None, isolation: str, *, warn_unsupported: bool = False
 ) -> str | None:
     """Use the lodge's level if offered, or Ask for an Ask-only engine."""
     offered = levels(isolation).get(resolve_harness(harness), {})
-    try:
-        cfg = json.loads(_woltspace_json_path().read_text())
-        level = cfg.get("sessions", {}).get("default_execution_policy")
-    except (json.JSONDecodeError, OSError, AttributeError):
-        level = None
+    level = configured_default_level()
     if isinstance(level, str):
         if level in offered:
             return level
-        if warn_unsupported and level in LEVEL_NAMES:
+        if warn_unsupported:
             logger.warning("Unsupported inherited execution policy: requested=%s", level)
     # A pre-existing grant would otherwise make the host default to Bypass.
     return "prompt" if offered.keys() == {"prompt"} else None

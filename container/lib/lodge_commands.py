@@ -12,6 +12,7 @@ runs: every function assumes the caller is the owner.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +20,15 @@ from typing import Any, Awaitable, Callable
 
 from connector_contract import Ack, Choice, Outcome, Reply
 from creature_types import base_type, emoji_from
+from harnesses import (
+    HARNESSES,
+    get_default_harness,
+    harness_install_problem,
+    model_catalog,
+    parse_engine_spec,
+    resolve_harness,
+)
+from runtime_context import RuntimeContext
 
 WOLT_TYPE_EMOJI = {
     "raccoon": "🦝",
@@ -83,7 +93,7 @@ COMMANDS = (
                 ("/wolt — show active wolt and available wolts", "/wolt <name> — switch active wolt")),
     CommandSpec("new", "start a fresh session",
                 ("/new — start a fresh session with the active wolt",
-                 "/new <name> — start a fresh session with a specific wolt")),
+                 "/new <name> [engine|?] — fresh session with a wolt (or pick an engine)")),
     CommandSpec("apps", "list apps with public links",
                 ("/apps — list all apps with status and public links",)),
     CommandSpec("kill", "stop a session by slug", ("/kill <session> — kill a session",)),
@@ -125,6 +135,88 @@ def _rows(buttons: list[Choice], per_row: int) -> tuple[tuple[Choice, ...], ...]
 
 def _session_link(tunnel_url: str | None, name: str) -> str | None:
     return f"{tunnel_url}/tui?session={name}" if tunnel_url else None
+
+
+def engine_tag(record: dict | None) -> str:
+    """Compact 'harness/model' (or 'harness') badge for a session record, or ''."""
+    if not isinstance(record, dict):
+        return ""
+    harness = (record.get("harness") or "").strip()
+    model = (record.get("model") or "").strip()
+    if harness and model:
+        return f"{harness}/{model}"
+    return harness or model
+
+
+def _wolt_default_harness(ports: Ports, wolt: str) -> str:
+    for w in ports.list_wolts():
+        if wolt_name(w) == wolt:
+            pinned = (w.get("harness") or "").strip()
+            if pinned:
+                return resolve_harness(pinned)
+            break
+    return get_default_harness()
+
+
+def engine_picker(ports: Ports, wolt: str) -> Reply:
+    """One-session engine/model picker for `wolt` (keeps the wolt's default unchanged)."""
+    default_h = _wolt_default_harness(ports, wolt)
+    isolation = RuntimeContext.from_env().isolation
+    buttons: list[Choice] = []
+    # First: models on the wolt's own harness (quick same-engine fallback, e.g. fable -> opus).
+    if not harness_install_problem(default_h, isolation=isolation):
+        entry = HARNESSES[default_h]
+        emoji = entry.get("emoji") or ""
+        prefix = f"{emoji} " if emoji else ""
+        for item in model_catalog(default_h):
+            mid = item.get("id") or ""
+            label = item.get("label") or mid
+            if not mid:
+                continue
+            action = f"neweng:{wolt}:{default_h}/{mid}"
+            if len(action.encode("utf-8")) <= 64:
+                buttons.append(Choice(f"{prefix}{label}", action=action))
+    # Then: other installed engines (spawns at the wolt's tier default model).
+    for hid, entry in HARNESSES.items():
+        if hid == default_h:
+            continue
+        if harness_install_problem(hid, isolation=isolation):
+            continue
+        emoji = entry.get("emoji") or ""
+        prefix = f"{emoji} " if emoji else ""
+        label = entry.get("label") or hid
+        action = f"neweng:{wolt}:{hid}"
+        if len(action.encode("utf-8")) <= 64:
+            buttons.append(Choice(f"{prefix}{label}", action=action))
+    if not buttons:
+        return Reply(f"no engines are installed on this lodge for {ports.shown(wolt)}.")
+    return Reply(
+        f"🪵 start one session for {ports.shown(wolt)} on…\n(default stays unchanged)",
+        _rows(buttons, 2),
+    )
+
+
+def _spawn_and_bind(
+    ports: Ports, chat, wolt: str, *, harness: str = "", model: str = ""
+) -> tuple[dict | None, Reply]:
+    """Start one session and point `chat` at it; keep existing chat state on failure."""
+    try:
+        session = (
+            ports.spawn_session(wolt, chat, harness=harness, model=model)
+            if (harness or model) else ports.spawn_session(wolt, chat)
+        )
+    except Exception as e:
+        ports.log_error(f"Failed to spawn session for {wolt}: {e}")
+        return None, Reply(f"couldn't start session for {ports.shown(wolt)}: {e}")
+    state = ports.load_chat(chat)
+    state["active_wolt"] = wolt
+    state["active_session"] = session["name"]
+    ports.save_chat(chat, state)
+    tunnel_url = ports.tunnel_url()
+    link = f"{tunnel_url}/tui?session={session['name']}" if tunnel_url else session["name"]
+    eng = engine_tag(session)
+    suffix = f" ({eng})" if eng else ""
+    return session, Reply(f"🪵 new session for {ports.shown(wolt)}{suffix}\n{link}")
 
 
 # --- reply builders ----------------------------------------------------------
@@ -174,7 +266,9 @@ def sessions_picker(ports: Ports, sessions: list, tunnel_url: str | None,
         emoji = emoji_from(WOLT_TYPE_EMOJI, types_by_wolt.get(wolt, ""), "🦫")
         counts[wolt] = counts.get(wolt, 0) + 1
         url = _session_link(tunnel_url, name)
-        label = f"{emoji} 📌 {name}" if s.get("hold") else f"{emoji} {name}"
+        eng = engine_tag(s)
+        suffix = f" · {eng}" if eng else ""
+        label = f"{emoji} 📌 {name}{suffix}" if s.get("hold") else f"{emoji} {name}{suffix}"
         if name == active:
             label = f"▶ {label}"
         opener = Choice(label, url=url) if url else Choice(label, action=f"noop:{name}")
@@ -309,24 +403,47 @@ async def run_command(ports: Ports, chat, name: str, args=(), tips: tuple[str, .
 
     if name == "new":
         state = ports.load_chat(chat)
-        if args:
-            wolt = args[0]
+        active = state.get("active_wolt")
+        if not args:
+            if not active:
+                return Reply("No active wolt. Use /wolt <name> first.")
+            _, reply = _spawn_and_bind(ports, chat, active)
+            return reply
+        if len(args) == 1:
+            token = args[0]
+            if token == "?":
+                if not active:
+                    return Reply("No active wolt. Use /wolt <name> first.")
+                return engine_picker(ports, active)
+            # Preserve `/new <wolt>` even if a wolt shares a name with an engine/model.
+            if ports.wolt_exists(token):
+                _, reply = _spawn_and_bind(ports, chat, token)
+                return reply
+            if active:
+                try:
+                    harness, model = parse_engine_spec(
+                        token, default_harness=_wolt_default_harness(ports, active)
+                    )
+                except ValueError:
+                    return Reply(f"No wolt or engine named '{token}' found. Try /new ?")
+                _, reply = _spawn_and_bind(ports, chat, active, harness=harness, model=model)
+                return reply
+            return Reply(f"No wolt named '{token}' found.")
+        if len(args) == 2:
+            wolt, spec = args[0], args[1]
             if not ports.wolt_exists(wolt):
                 return Reply(f"No wolt named '{wolt}' found.")
-            state["active_wolt"] = wolt
-        if not state.get("active_wolt"):
-            return Reply("No active wolt. Use /wolt <name> first.")
-        wolt = state["active_wolt"]
-        try:
-            session = ports.spawn_session(wolt, chat)
-            state["active_session"] = session["name"]
-            ports.save_chat(chat, state)
-            tunnel_url = ports.tunnel_url()
-            link = f"{tunnel_url}/tui?session={session['name']}" if tunnel_url else session["name"]
-            return Reply(f"🪵 new session for {ports.shown(wolt)}\n{link}")
-        except Exception as e:
-            ports.log_error(f"Failed to spawn session for {wolt}: {e}")
-            return Reply(f"couldn't start session for {ports.shown(wolt)}: {e}")
+            if spec == "?":
+                return engine_picker(ports, wolt)
+            try:
+                harness, model = parse_engine_spec(
+                    spec, default_harness=_wolt_default_harness(ports, wolt)
+                )
+            except ValueError as exc:
+                return Reply(f"{exc}. Try /new {wolt} ?")
+            _, reply = _spawn_and_bind(ports, chat, wolt, harness=harness, model=model)
+            return reply
+        return Reply("Usage: /new [wolt] [engine|?]")
 
     if name == "sessions":
         return _sessions_body(ports, chat)
@@ -360,7 +477,10 @@ async def run_command(ports: Ports, chat, name: str, args=(), tips: tuple[str, .
         value = data.get("idle_timeout_seconds")
         return Reply(idle_text(value), idle_choices(value))
 
-    raise KeyError(name)
+    # A name no command has (a connector's own word, a typo): said, not raised. Raising here lost the
+    # event in the connector's worker and left the owner with no answer at all.
+    shown = f" /{name}" if re.fullmatch(r"[a-z0-9_-]{1,32}", name or "") else ""
+    return Reply(f"🪵 I don't know{shown or ' that command'}. /help lists the commands.")
 
 
 # --- selections --------------------------------------------------------------
@@ -469,9 +589,25 @@ async def run_selection(ports: Ports, chat, action: str) -> Outcome:
         state["active_wolt"] = wolt
         state["active_session"] = name
         ports.save_chat(chat, state)
+        eng = engine_tag(record)
+        tag = f"{name}, {eng}" if eng else name
         return Outcome(Ack(f"now talking to {name}"),
-                       Reply(f"🪵 now talking to {ports.session_emoji(name)} {ports.shown(wolt)} ({name})\n"
+                       Reply(f"🪵 now talking to {ports.session_emoji(name)} {ports.shown(wolt)} ({tag})\n"
                              "your next message goes there."))
+
+    if kind == "neweng":  # neweng:<wolt>:<engine-spec>
+        wolt, _, spec = name.partition(":")
+        if not wolt or not ports.wolt_exists(wolt):
+            return Outcome(Ack("that wolt no longer exists", alert=True))
+        try:
+            harness, model = parse_engine_spec(
+                spec, default_harness=_wolt_default_harness(ports, wolt)
+            )
+        except ValueError as exc:
+            return Outcome(Ack(str(exc), alert=True))
+        session, reply = _spawn_and_bind(ports, chat, wolt, harness=harness, model=model)
+        ack = Ack(f"started {session['name']}") if session else Ack("couldn't start session", alert=True)
+        return Outcome(ack, reply)
 
     if kind == "noop":
         return Outcome(Ack())

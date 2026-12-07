@@ -32,6 +32,8 @@ def test_wolt_page_is_bookmarkable_and_unknown_wolt_is_404(tmp_path, monkeypatch
     assert page.status_code == 200
     assert 'data-wolt-name="n00b"' in page.text
     assert "/static/wolt-page.js" in page.text
+    assert "data-new-pick" in page.text
+    assert "data-new-menu" in page.text
     assert client.get("/w/missing").status_code == 404
     assert client.get("/connectors").status_code == 200
 
@@ -57,3 +59,5 @@ def test_wolt_page_uses_provable_session_states():
     assert "sessionRow(s, { timeFormatter: time })" in source
     assert "sessionStateText" not in source
     assert "waiting on you" not in source.lower()
+    assert "engine-menu-trigger" in source
+    assert "engine-menu-list" in source

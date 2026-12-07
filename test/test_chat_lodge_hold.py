@@ -155,6 +155,12 @@ def test_a_pick_after_ten_minutes_says_it_expired_and_delivers_nothing(side):
     assert rows(side.root, "SELECT state, text FROM pending_messages") == [("expired", None)]
 
 
+def test_a_command_the_lodge_does_not_have_is_answered_not_raised(side):
+    for name, shown in (("talk", "/talk"), ("Bad Name!", "that command")):
+        out = handle(side, "command", {"name": name, "args": ["x"]}, f"unknown-{len(name)}")
+        assert out.texts == [f"🪵 I don't know {shown}. /help lists the commands."]
+
+
 def test_command_release_keeps_the_newly_started_session(side):
     (side.root / "woltspace.json").write_text("{}")
     handle(side)
