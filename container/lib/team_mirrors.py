@@ -169,6 +169,11 @@ async def connector_event(root, provider, route, sender, kind, body, event_id, o
             await out.say(Reply(f"There is no team {team}; check its ID in Lodge Teams." if not exists
                                 else f"Link team {team} in this chat first: {command} {team}"))
             return True
+        team = await asyncio.to_thread(_unlinked_team, root, provider, chat, sender, target[1])
+        if team is not None:  # a reply to a copy from a link that is off now: say so, don't pass it to a wolt
+            command = "!team_room" if provider == "slack" else "/team_room"
+            await out.say(Reply(f"Team {team} isn't linked in this chat anymore; link it again with {command} {team}"))
+            return True
         return False
     team_id, post, created, admitted = result
     if created:
@@ -177,6 +182,17 @@ async def connector_event(root, provider, route, sender, kind, body, event_id, o
         await deliver(root, team_id, post)
     await out.say(Reply(f"Sent to team {team_id}'s room; {post['queued']} wolts woken."))
     return True
+
+
+def _unlinked_team(root, provider, chat, owner, message_id):
+    """The team of a copy this chat got from a link that is no longer active, else None."""
+    with closing(lodge_db.connect(root, readonly=True)) as conn:
+        row = conn.execute(
+            "SELECT l.team_id FROM team_mirror_links l JOIN team_mirror_deliveries d ON d.link_id=l.id"
+            " WHERE l.provider=? AND l.chat=? AND l.owner=? AND d.message_id=?",
+            (provider, chat, owner, message_id),
+        ).fetchone()
+    return None if row is None else row[0]
 
 
 def _team_exists(root, team_id):

@@ -86,6 +86,11 @@ async def test_private_bind_mirror_reply_and_restore(team, monkeypatch):
     woken = store.fetch(reader(store, "s-lark", "lark"))  # the owner's reply wakes the team
     assert woken is not None and woken.body.endswith("Compass checked")
 
+    team_mirrors.unlink(root, team_id, "telegram")  # a reply to an old copy is answered, not passed to a wolt
+    assert await team_mirrors.connector_event(root, "telegram", telegram, "100", "message", reply, "m3", out)
+    assert _said(out) == f"Team {team_id} isn't linked in this chat anymore; link it again with /team_room {team_id}"
+    with closing(lodge_db.connect(root, readonly=True)) as conn:
+        assert conn.execute("SELECT count(*) FROM team_posts").fetchone()[0] == 2
     archive = backup.create_backup(root, out_dir=root / "out").archive
     restored = backup.restore_backup(archive, to=root / "restored").wolts_dir
     assert team_mirrors.linked(restored, team_id) == [
