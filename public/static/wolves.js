@@ -165,8 +165,8 @@ if (root) {
         </div></div>`;
       return;
     }
-    L.innerHTML = live.map(cardHtml).join('')
-      + (entries.some((e) => e.isNew) ? '' : '<div class="wolves-add"><button class="primary" type="button" data-new>Schedule a wolf</button></div>');
+    const addButton = entries.some((e) => e.isNew) ? '' : '<div class="wolves-add"><button class="primary" type="button" data-new>Schedule a wolf</button></div>';
+    L.innerHTML = addButton + live.map(cardHtml).join('');
     L.querySelectorAll('textarea').forEach(grow);
   }
 
