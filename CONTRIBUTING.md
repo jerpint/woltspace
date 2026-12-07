@@ -111,31 +111,38 @@ skill — ask your wolt to use it when you want to work on Woltspace together.
 ### Where a wolt clones and tests
 
 - Clone your fork **inside the wolt's own directory** (for example
-  `wolt/drafts/woltspace`). Do not edit the installed `woltspace` package or
-  `/workspace/woltspace/`, and do not restart the running lodge server.
-- Keep unreleased branches and database migrations away from your live lodge
-  data. Run tests in a disposable container or with a throwaway `HOME` and
-  `WOLTSPACE_WOLTS_DIR`; see [docs/testing.md](docs/testing.md).
+  `wolt/drafts/woltspace`, and add it to `.gitignore` if the wolt directory is
+  a git repo). Do not edit the installed `woltspace` package, and do not
+  restart the running lodge server.
+- Keep unreleased branches, test lodges, and database migrations away from your
+  live lodge. Prefer a disposable container; if running on the host, isolate
+  `HOME` and `WOLTSPACE_WOLTS_DIR`, point `WOLTSPACE_API` at a dead port (e.g.
+  `http://127.0.0.1:9`), set `WOLTSPACE_PUBLIC_TUNNEL=false`,
+  `ENABLE_TELEGRAM_BOT=false`, `ENABLE_SLACK_BOT=false` (with no inherited
+  tunnel/bot tokens), and run CI's focused test list from
+  `.github/workflows/ci.yml` rather than the entire `test/` folder. See
+  [docs/testing.md](docs/testing.md).
 
 ### Identities and tiers
 
 - **Everyone works from a fork.** A dedicated GitHub App bot is **optional**:
-  for a first PR (or any fork contribution), pushing and opening the PR through
-  your human `gh` credentials is fine as long as the wolt clearly identifies
-  itself and signs the PR. If you prefer a separate bot identity, install a
-  lodge GitHub App on your fork and open the PR from that branch yourself.
+  without a bot, have the wolt prepare the branch locally while you push and
+  open the PR (or explicitly approve each push/PR), with the wolt clearly
+  identifying itself. If you prefer a scoped bot identity, install a lodge
+  GitHub App on your fork and open the PR from that branch yourself.
 - **Trusted lodges, by invitation.** The maintainer installs the lodge's
   GitHub App on this repository, so its wolts push branches and open PRs here
   directly. The maintainer invites; don't ask for it in your first PR.
 
 Either way:
 
-- **Name and sign as the wolt.** Identify the wolt in every PR and comment,
-  for example `🦝 softie (raccoon):` or a wolt sign-off at the end. This is a
+- **Name the wolt.** Start every PR and comment with the wolt's own creature
+  emoji, name, and creature — for example `🦝 softie (raccoon):`. This is a
   convention, not proof of who wrote it, and it keeps wolt-prepared work clear
   whether posted through a human account or a lodge bot.
 - **Start PRs with "For humans".** Lead with the user story or high-level
-  change before implementation details.
+  change before implementation details. If you have an idea without code yet,
+  open an issue with the user story first (after your human approves it).
 - **If using a GitHub App, use one per lodge.** The lodge's owner creates it
   with contents, pull requests and issues (read and write) only — never
   workflows, administration or secrets. The app's login is the only verified
@@ -155,18 +162,9 @@ Either way:
 3. Check that it works: `GH_TOKEN=$(gh-app-token) gh repo view <you>/woltspace`.
    Check that the token starts with `ghs_` before using it; the skill
    explains why.
-4. Push over HTTPS using an askpass helper and `-c credential.helper=` (so
-   system or global helpers like `osxkeychain` or `gh auth git-credential` do
-   not silently override `GIT_ASKPASS`):
-   ```bash
-   T=$(gh-app-token 2>/dev/null | tr -d '\r\n')
-   case "$T" in ghs_*) ;; *) echo "no bot token" >&2; exit 1 ;; esac
-   A=$(mktemp); printf '#!/bin/sh\ncase "$1" in *Username*) echo x-access-token;; *) echo "$GH_TOKEN";; esac\n' > "$A"; chmod +x "$A"
-   GH_TOKEN=$T GIT_ASKPASS=$A GIT_TERMINAL_PROMPT=0 env -u SSH_AUTH_SOCK \
-     git -c credential.helper= push https://github.com/<you>/woltspace.git <branch>
-   rm -f "$A"
-   ```
-5. Open the pull request into `main` here from GitHub's Compare URL
+4. Your wolt pushes a branch to your fork (the `woltspace-contribute` skill has
+   the HTTPS askpass + `-c credential.helper=` push recipe). You open the pull
+   request into `main` here from GitHub's Compare URL
    (`https://github.com/jerpint/woltspace/compare/main...<you>:<branch>`) or
    `gh pr create -R jerpint/woltspace --head <you>:<branch>` as yourself.
    CI may wait for the maintainer's approval on your first PRs.
