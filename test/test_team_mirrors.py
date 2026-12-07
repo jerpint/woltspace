@@ -14,9 +14,13 @@ from inbox_support import reader, wolt  # ty: ignore[import-not-found]
 
 from woltspace import backup
 
+OWNERS = [{"name": "telegram", "owners": ["100"]}, {"name": "slack", "owners": ["U1"]},
+          {"name": "whatsapp", "owners": ["15550001"]}]
+
 
 @pytest.fixture
-def team(tmp_path):
+def team(tmp_path, monkeypatch):
+    monkeypatch.setattr(connector_host, "read_lodge_file", lambda _: OWNERS)
     (tmp_path / "woltspace.json").write_text(json.dumps({"teams": {"discovery": True}, "inbox": {"enabled": True}}))
     wolt(tmp_path, "lark")
     return tmp_path, team_roster.Store(tmp_path).create("Survey", lead="lark")
@@ -52,9 +56,6 @@ async def test_private_bind_mirror_reply_and_restore(team, monkeypatch):
     broker = AsyncMock()
     broker.send.side_effect = send
     monkeypatch.setattr(connector_broker, "current", lambda: broker)
-    monkeypatch.setattr(connector_host, "read_lodge_file", lambda _: [
-        {"name": "telegram", "owners": ["100"]}, {"name": "slack", "owners": ["U1"]},
-    ])
     post, created = team_room.send(root, payload)
     assert created
     await team_mirrors.deliver(root, team_id, post)
@@ -67,9 +68,12 @@ async def test_private_bind_mirror_reply_and_restore(team, monkeypatch):
         "from_bot": True, "message_id": f"telegram-{telegram_delivery}",
     }}
     assert not await team_mirrors.connector_event(root, "telegram", telegram, "999", "message", reply, "m1", out)
-    assert not await team_mirrors.connector_event(root, "telegram", telegram, "100", "message",
-                                                   {**reply, "private": False}, "m1", out)
-    assert await team_mirrors.connector_event(root, "telegram", telegram, "100", "message", reply, "m1", out)
+    assert await team_mirrors.connector_event(root, "telegram", telegram, "100", "message",
+                                               {**reply, "private": False}, "m1", out)  # the flag is a hint
+    # "team N:" in a reply goes to team N, not the replied-to post's team; an unknown N is answered.
+    assert await team_mirrors.connector_event(root, "telegram", telegram, "100", "message",
+                                              {**reply, "text": "team 999: elsewhere"}, "m2", out)
+    assert _said(out) == "There is no team 999; check its ID in Lodge Teams."
     assert await team_mirrors.connector_event(root, "telegram", telegram, "100", "message", reply, "m1", out)
     with closing(lodge_db.connect(root, readonly=True)) as conn:
         rows = conn.execute("SELECT source, parent_id, text FROM team_posts ORDER BY id").fetchall()
@@ -109,8 +113,6 @@ async def test_team_post_from_linked_private_chat_wakes_the_team(team, monkeypat
                                        {"name": "team_room", "args": [str(team_id)], "private": True}, "e2", out)
     assert not await team_mirrors.connector_event(root, "telegram", chat, "100", "message",
                                                   {"private": True, "text": "Map the river"}, "e3", out)
-    assert not await team_mirrors.connector_event(root, "telegram", chat, "100", "message",
-                                                  {**message, "private": False}, "e4", out)
     assert not await team_mirrors.connector_event(root, "telegram", {"chat_id": "-5"}, "100", "message",
                                                   message, "e5", out)
     for _ in range(2):  # a redelivered event posts once
@@ -135,10 +137,57 @@ async def test_whatsapp_posts_by_team_id_without_a_link(team, monkeypatch):
     assert "can't be linked" in _said(out)
     assert await team_mirrors.connector_event(root, "whatsapp", chat, "15550001", "message",
                                               {"private": True, "text": "team 999: hello"}, "w2", out)
-    assert _said(out) == "Team 999 is unavailable."
+    assert _said(out) == "There is no team 999; check its ID in Lodge Teams."
     assert await team_mirrors.connector_event(root, "whatsapp", chat, "15550001", "message",
                                               {"private": True, "text": f"team {team_id}: hello"}, "w3", out)
     assert _said(out) == f"Sent to team {team_id}'s room; 1 wolts woken."
     with closing(lodge_db.connect(root, readonly=True)) as conn:
         assert [tuple(r) for r in conn.execute("SELECT source, text FROM team_posts")] == [("whatsapp", "hello")]
         assert conn.execute("SELECT count(*) FROM team_mirror_links").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_only_the_connectors_owner_can_post_to_a_team(team, monkeypatch):
+    # A bot added to a channel, or a guest's DM, can mark a message private: the sender ID decides.
+    root, team_id = team
+    slack, out = {"chat_id": "D1"}, AsyncMock()
+    monkeypatch.setattr(connector_broker, "current", lambda: None)
+    link = {"name": "team_room", "args": [str(team_id)], "private": True}
+    assert not await team_mirrors.connector_event(root, "slack", slack, "U2", "command", link, "s1", out)
+    assert await team_mirrors.connector_event(root, "slack", slack, "U1", "command", link, "s2", out)
+    post = {"private": True, "text": f"team {team_id}: hello"}
+    assert not await team_mirrors.connector_event(root, "slack", slack, "U2", "message", post, "s3", out)
+    assert not await team_mirrors.connector_event(root, "whatsapp", {"chat_id": "acct.15550002"}, "15550002",
+                                                  "message", post, "s4", out)
+    out.say.reset_mock()
+    with closing(lodge_db.connect(root, readonly=True)) as conn:
+        assert conn.execute("SELECT count(*) FROM team_posts").fetchone()[0] == 0
+    store = inbox.Store(root, inbox.LIMITS)
+    assert store.fetch(reader(store, "s-lark", "lark")) is None
+    assert await team_mirrors.connector_event(root, "slack", slack, "U1", "message",
+                                              {"text": f"team {team_id}: hello"}, "s5", out)  # no flag needed
+    assert _said(out) == f"Sent to team {team_id}'s room; 1 wolts woken."
+
+
+@pytest.mark.asyncio
+async def test_team_prefix_counts_only_at_the_start_and_an_unknown_team_is_answered(team, monkeypatch):
+    root, team_id = team
+    chat, out = {"chat_id": "100"}, AsyncMock()
+    monkeypatch.setattr(connector_broker, "current", lambda: None)
+    await team_mirrors.connector_event(root, "telegram", chat, "100", "command",
+                                       {"name": "team_room", "args": [str(team_id)], "private": True}, "t1", out)
+    out.say.reset_mock()
+    for text in (f"note for team {team_id}: later", f"Re team {team_id}: hi"):
+        assert not await team_mirrors.connector_event(root, "telegram", chat, "100", "message",
+                                                      {"text": text}, "t2", out)  # goes to the wolt as before
+    assert not await team_mirrors.connector_event(root, "telegram", chat, "100", "message",
+                                                  {"text": f"team {team_id}: hi", "mention": True}, "t2", out)
+    out.say.assert_not_called()  # a bot mention was stripped from the front: not "team N:" as typed
+    assert await team_mirrors.connector_event(root, "slack", {"chat_id": "D1"}, "U1", "message",
+                                              {"text": f"team {team_id}: hi"}, "t4", out)
+    assert _said(out) == f"Link team {team_id} in this chat first: !team_room {team_id}"
+    assert await team_mirrors.connector_event(root, "telegram", chat, "100", "message",
+                                              {"text": "team 999: hi"}, "t3", out)
+    assert _said(out) == "There is no team 999; check its ID in Lodge Teams."
+    with closing(lodge_db.connect(root, readonly=True)) as conn:
+        assert conn.execute("SELECT count(*) FROM team_posts").fetchone()[0] == 0

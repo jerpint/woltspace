@@ -359,21 +359,3 @@ def test_the_lodge_checks_the_owner_itself(world, monkeypatch):
         await client.close()
         await broker.stop()
     asyncio.run(main())
-
-
-def test_private_chat_messages_carry_the_private_flag(world, monkeypatch):
-    # team_mirrors acts only on private events: "team N: ..." needs the flag on plain messages too.
-    seen = []
-
-    class Client:
-        async def event(self, kind, route, sender, body, event_id):
-            seen.append(body)
-            return "ok"
-
-    assert tg is not None  # set by the world fixture
-    monkeypatch.setattr(tg, "CLIENT", Client())
-    group = _update(2, text="hi")
-    group.effective_chat.type = "group"
-    asyncio.run(tg._send_event(_update(1, text="team 1: hi"), "message", CHAT, {"text": "team 1: hi"}))
-    asyncio.run(tg._send_event(group, "message", CHAT, {"text": "hi"}))
-    assert [body.get("private") for body in seen] == [True, None]

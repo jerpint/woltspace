@@ -18,8 +18,8 @@ PROVIDERS = ("telegram", "slack")  # chats that can link a team and get its post
 # WhatsApp has no team links (no schema change): its one chat is the verified creator's, so
 # "team ID: text" there posts to any team without a link. Nothing is mirrored back to it.
 POST_ONLY = ("whatsapp",)
-# "team 4: text" in a linked private chat starts a new post in team 4's room.
-TEAM_POST = re.compile(r"\s*team\s+(\d{1,18})\s*:\s*(\S.*)", re.IGNORECASE | re.DOTALL | re.ASCII)
+# "team 4: text" at the very start of a message starts a new post in team 4's room.
+TEAM_POST = re.compile(r"team\s+(\d{1,18})\s*:\s*(\S.*)", re.IGNORECASE | re.DOTALL | re.ASCII)
 
 
 def linked_within(conn, team_id):
@@ -64,9 +64,13 @@ def unlink(root, team_id, provider):
     return linked(root, team_id)
 
 
+def _owners(root):
+    return {entry["name"]: set(map(str, entry.get("owners") or []))
+            for entry in connector_host.read_lodge_file(root)}
+
+
 def _reserve(root, team_id, post_id, source):
-    owners = {entry["name"]: set(map(str, entry.get("owners") or []))
-              for entry in connector_host.read_lodge_file(root)}
+    owners = _owners(root)
     with lodge_db.write(root, durable=True) as conn:
         links = conn.execute(
             "SELECT id, provider, chat, owner FROM team_mirror_links WHERE team_id=? AND active=1 AND provider<>?",
@@ -113,8 +117,15 @@ async def deliver(root, team_id, post):
 
 
 async def connector_event(root, provider, route, sender, kind, body, event_id, out):
-    """Called after ChatLodge verifies the event sender against connector owners."""
+    """Team links and posts, for the connector's owner only.
+
+    The sender's ID must be one of the owners this connector is set up with. A
+    connector's "private" flag is a hint about the chat, never who sent it: it
+    only keeps /team_room links in a private chat.
+    """
     if provider not in PROVIDERS + POST_ONLY or not team_roster.discovery_enabled(root):
+        return False
+    if str(sender) not in (await asyncio.to_thread(_owners, root)).get(provider, set()):
         return False
     private = body.get("private") is True
     chat = route.get("chat_id")
@@ -134,29 +145,29 @@ async def connector_event(root, provider, route, sender, kind, body, event_id, o
         else:
             await out.say(Reply("That team is unavailable."))
         return True
-    if kind != "message" or not private or not event_id or (provider == "telegram" and chat != sender):
+    if kind != "message" or not event_id or (provider == "telegram" and chat != sender):
         return False
     parent = body.get("reply_to") or {}
-    match = TEAM_POST.fullmatch(body.get("text") or "")
-    targets = []
-    if parent.get("from_bot") and parent.get("message_id") and body.get("text"):
-        targets.append((("reply", parent["message_id"]), body["text"]))
-    if match:
-        targets.append((("team", int(match.group(1))), match.group(2).strip()))
-    result = None
-    for target, text in targets:
-        try:
-            result = await asyncio.to_thread(_submit, root, provider, chat, sender, target, event_id, text)
-        except (OSError, sqlite3.Error, ValueError, inbox.InboxError):
-            await out.say(Reply("The team room could not take that message."))
-            return True
-        if result is not None:
-            break
+    # The connector strips a bot mention from the text, so a mentioned message never counts as "team N:".
+    match = None if body.get("mention") else TEAM_POST.fullmatch(body.get("text") or "")
+    if match:  # an explicit "team N:" wins over the post it replies to
+        target, text = ("team", int(match.group(1))), match.group(2).strip()
+    elif parent.get("from_bot") and parent.get("message_id") and body.get("text"):
+        target, text = ("reply", parent["message_id"]), body["text"]
+    else:
+        return False
+    try:
+        result = await asyncio.to_thread(_submit, root, provider, chat, sender, target, event_id, text)
+    except (OSError, sqlite3.Error, ValueError, inbox.InboxError):
+        await out.say(Reply("The team room could not take that message."))
+        return True
     if result is None:
         if match:
             team = match.group(1)
-            await out.say(Reply(f"Team {team} is unavailable." if provider in POST_ONLY
-                                else f"Link team {team} in this chat first: /team_room {team}"))
+            exists = await asyncio.to_thread(_team_exists, root, int(team))
+            command = "!team_room" if provider == "slack" else "/team_room"
+            await out.say(Reply(f"There is no team {team}; check its ID in Lodge Teams." if not exists
+                                else f"Link team {team} in this chat first: {command} {team}"))
             return True
         return False
     team_id, post, created, admitted = result
@@ -166,6 +177,11 @@ async def connector_event(root, provider, route, sender, kind, body, event_id, o
         await deliver(root, team_id, post)
     await out.say(Reply(f"Sent to team {team_id}'s room; {post['queued']} wolts woken."))
     return True
+
+
+def _team_exists(root, team_id):
+    with closing(lodge_db.connect(root, readonly=True)) as conn:
+        return conn.execute("SELECT 1 FROM teams WHERE id=?", (team_id,)).fetchone() is not None
 
 
 def _submit(root, provider, chat, owner, target, event_id, text):
