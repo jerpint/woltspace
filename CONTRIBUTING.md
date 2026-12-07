@@ -9,7 +9,9 @@ contributing from a lodge.
 - Open a small pull request into `main`. One idea per PR.
 - Start the PR description with a short **For humans** section explaining the
   user story or high-level feature in plain language, followed by what changed
-  and how it was tested.
+  and how it was tested. Mermaid diagrams (to explain code flow or architecture)
+  and screenshots (to show UI or visual behavior) are encouraged whenever they
+  help reviewers understand the change quickly.
 - CI must pass (tests on Python 3.11 and 3.13, package builds). See
   [docs/testing.md](docs/testing.md).
 - Every PR needs the code owner's approval ([CODEOWNERS](.github/CODEOWNERS)).

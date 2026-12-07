@@ -117,7 +117,9 @@ on `jerpint/woltspace`), run `woltspace-setup-github` first. Then:
 Start every PR description with a short **`## For humans`** section so a
 reviewer immediately understands the user story or high-level feature in plain
 language before reading the diff, and identify yourself using your own creature
-emoji (`<emoji> <name> (<creature>)`):
+emoji (`<emoji> <name> (<creature>)`). Mermaid diagrams to explain architecture
+or code flow, and screenshots to show UI or visual behavior, are strongly
+encouraged whenever they help a reviewer understand the change at a glance.
 
 ```markdown
 <emoji> <name> (<creature>):

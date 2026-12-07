@@ -6,6 +6,8 @@
 
 ## What changed
 
+<!-- Concise summary. Mermaid diagrams (for code flow/architecture) and screenshots (for UI/visual behavior) are encouraged! -->
+
 -
 
 ## How it was tested
