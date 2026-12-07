@@ -56,7 +56,7 @@ def lodge(tmp_path, monkeypatch):
     monkeypatch.setattr(sessions, "ensure_site", lambda wolt: None)
     monkeypatch.setattr(sessions, "get_tunnel_url", lambda: "")
     native = types.SimpleNamespace(
-        prepare=lambda root, name, harness, attempt: calls.prepared.append(attempt) or {
+        prepare=lambda root, name, harness, attempt, workdir=None: None if harness == "antigravity" else calls.prepared.append(attempt) or {
             "kind": harness, "addr": str(root / ".space" / name / attempt), "attempt": attempt},
         retire=lambda locator: calls.retired.append(locator["attempt"]),
         deliver=lambda record, hint: calls.delivered.append((record.get("name"), hint, held(tmp_path)))
@@ -133,6 +133,19 @@ def test_publication_needs_the_exact_attempt(lodge):
     assert sessions.publish_runtime(lodge.registry, "pal-a-b-c", "pal", attempt, {"x": 1})
     assert not sessions.publish_runtime(lodge.registry, "pal-a-b-c", "pal", attempt, {"y": 2})
     assert record(lodge, "pal-a-b-c")["runtime"] == {"x": 1}
+
+
+def test_native_mode_launches_an_engine_with_no_native_path_in_paste_mode(lodge):
+    """Antigravity has no native adapter: in native mode it is still hinted, by paste, never
+    left with a native mode and no locator (no hint at all)."""
+    lodge.registry.create("pal-agy", wolt="pal")
+    lodge.registry.create("pal-cc", wolt="pal")
+    attempt = sessions.mark_launching(lodge.registry, "pal-agy", "pal", "antigravity", "native")
+    marker = record(lodge, "pal-agy")["launching"]
+    assert attempt and marker["inbox_adapter"] == "paste" and marker["native"] is None
+    assert not lodge.calls.prepared
+    sessions.mark_launching(lodge.registry, "pal-cc", "pal", "claude", "native")
+    assert record(lodge, "pal-cc")["launching"]["inbox_adapter"] == "native" and lodge.calls.prepared
 
 
 def test_with_the_inbox_off_there_is_no_locator_and_the_command_is_unchanged(lodge, monkeypatch):

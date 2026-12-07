@@ -249,6 +249,17 @@ def test_mail_a_reader_took_during_the_wait_is_answered_and_nothing_is_pasted(lo
     assert not paste.pastes and outcomes(lodge) == [("hinted", None)]
 
 
+def test_a_native_session_that_answers_paste_is_pasted_into(lodge, paste):
+    """An idle Antigravity in native mode: deliver says ("pending", "paste"), and the wake pastes
+    its hint as in paste mode."""
+    config(lodge, native_hints=True)
+    live(lodge, paste)
+    mail(lodge)
+    sys.modules["native_adapters"].deliver = lambda record, hint: lodge.calls.delivered.append(1) or ("pending", "paste")
+    inbox_wake._wake(str(lodge.root), "pal")
+    assert lodge.calls.delivered == [1] and len(paste.pastes) == 1 and outcomes(lodge) == [("hinted", None)]
+
+
 def test_a_native_or_unknown_mode_session_is_never_pasted_into(lodge, paste):
     config(lodge, native_hints=True)
     live(lodge, paste)

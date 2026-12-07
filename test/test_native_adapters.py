@@ -1000,3 +1000,92 @@ def test_a_native_id_another_session_owns_is_refused_and_never_rollout_recovered
     assert sessions.recover_resume_id(seen, set()) == ""  # no ready data yet
     na.write_ready(seen["native"]["addr"], {"kind": "codex-app-server", "attempt": "a1", "session_id": "t2"})
     assert sessions.recover_resume_id(seen, set()) == "t2"
+
+
+# -- Antigravity: workspace hooks, busy by its own PreInvocation, idle by paste --
+
+AGY = ROOT / "container" / "lib" / "native" / "antigravity_hint.py"
+
+
+def _agy_hook(native, event, extra_env=None):
+    env = {**os.environ, "WOLTSPACE_NATIVE_DIR": native["addr"], "WOLTSPACE_NATIVE_ATTEMPT": native["attempt"],
+           "WOLTSPACE_NATIVE_KIND": native["kind"], "WOLTSPACE_API": "http://127.0.0.1:9", **(extra_env or {})}
+    run = subprocess.run([sys.executable, str(AGY), event], input='{"hookEventName": "x"}', env=env,
+                         capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def test_antigravity_gets_one_named_entry_in_its_workspace_hooks_and_others_are_kept(lodge, tmp_path):
+    work = tmp_path / "wolt"
+    (work / ".agents").mkdir(parents=True)
+    (work / ".agents" / "hooks.json").write_text(json.dumps({"lint": {"Stop": [{"command": "./lint.sh"}]}}))
+    native = na.prepare(lodge[0], "pal-x", "antigravity", "a1", workdir=work)
+    assert native["kind"] == "antigravity-hooks"
+    hooks = json.loads((work / ".agents" / "hooks.json").read_text())
+    assert hooks["lint"] == {"Stop": [{"command": "./lint.sh"}]}  # the wolt's own hooks untouched
+    ours = hooks[na.AGY_HOOK]
+    assert set(ours) == {"PreInvocation", "Stop"} and "antigravity_hint.py" in ours["PreInvocation"][0]["command"]
+    assert na.prepare(lodge[0], "pal-x", "antigravity", "a2", workdir=work)  # again: same entry, no dupes
+    assert list(json.loads((work / ".agents" / "hooks.json").read_text())) == ["lint", na.AGY_HOOK]
+
+
+@pytest.mark.parametrize("content", ["[]", "{not json", None])
+def test_antigravity_without_a_usable_workspace_hooks_file_has_no_native_path(lodge, tmp_path, content):
+    work = tmp_path / "wolt"
+    (work / ".agents").mkdir(parents=True)
+    if content is not None:
+        (work / ".agents" / "hooks.json").write_text(content)
+        assert na.prepare(lodge[0], "pal-x", "antigravity", "a1", workdir=work) is None
+        assert (work / ".agents" / "hooks.json").read_text() == content  # never overwritten
+    else:
+        assert na.prepare(lodge[0], "pal-x", "antigravity", "a1") is None  # no workdir
+
+
+def test_an_idle_or_unconfirmed_antigravity_is_pasted_into_and_a_busy_one_gets_a_file_hint(lodge, tmp_path):
+    native = na.prepare(lodge[0], "pal-x", "antigravity", "a1", workdir=tmp_path)
+    record = {"status": "running", "attempt": "a1", "native": native}
+    assert na.deliver(record, HINT) == ("pending", "paste")  # no hook has run: never assumed busy
+    assert _agy_hook(native, "pre") == {}  # a model call starts: busy, nothing waiting
+    assert na.deliver(record, HINT) == ("pending", "placed")  # left for its next model call
+    out = _agy_hook(native, "pre")
+    assert out == {"injectSteps": [{"systemMessage": {"systemMessage": HINT}}]}
+    assert not (Path(native["addr"]) / na.HINT).exists()
+    assert _agy_hook(native, "stop") == {}
+    assert na.engine_state(native["addr"]) == "idle" and na.deliver(record, HINT) == ("pending", "paste")
+    assert na.deliver({**record, "attempt": "a2"}, HINT) == ("unavailable", "stale_attempt")
+    assert na.deliver({**record, "status": "resting"}, HINT) == ("unavailable", "not_running")
+
+
+def test_antigravity_stop_drops_an_unclaimed_hint_and_announces_the_turn_end(lodge, tmp_path):
+    native = na.prepare(lodge[0], "pal-x", "antigravity", "a1", workdir=tmp_path)
+    _agy_hook(native, "pre")
+    na._drop(Path(native["addr"]), HINT, time.monotonic())
+    heard = []
+
+    class Lodge(BaseHTTPRequestHandler):
+        def do_POST(self):
+            heard.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Lodge)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        _agy_hook(native, "stop", {"WOLTSPACE_API": f"http://127.0.0.1:{server.server_port}",
+                                   "WOLTSPACE_INBOX_TOKEN": "t", "WOLTSPACE_WOLT_SESSION": "pal-x"})
+    finally:
+        server.shutdown()
+    assert not (Path(native["addr"]) / na.HINT).exists()  # the wake pastes it again if mail is still queued
+    assert heard == [("/inbox/ready", {"session": "pal-x", "attempt": "a1", "kind": "turn_end"})]
+
+
+def test_antigravity_hooks_do_nothing_outside_a_woltspace_launch_or_after_retirement(lodge, tmp_path):
+    native = na.prepare(lodge[0], "pal-x", "antigravity", "a1", workdir=tmp_path)
+    run = subprocess.run([sys.executable, str(AGY), "pre"], input="{}", capture_output=True, text=True, timeout=30,
+                         env={k: v for k, v in os.environ.items() if not k.startswith("WOLTSPACE_NATIVE")})
+    assert json.loads(run.stdout) == {} and na.engine_state(native["addr"]) == "unknown"
+    na.retire(native)
+    assert _agy_hook(native, "pre") == {} and na.engine_state(native["addr"]) == "unknown"

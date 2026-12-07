@@ -62,7 +62,7 @@ def flow(tmp_path, monkeypatch, store, server):
     ]:
         monkeypatch.setattr(module, name, value)
     monkeypatch.setitem(sys.modules, "native_adapters", types.SimpleNamespace(
-        prepare=lambda root, name, harness, attempt: {
+        prepare=lambda root, name, harness, attempt, workdir=None: {
             "kind": harness, "addr": str(root / ".space" / name / attempt), "attempt": attempt},
         retire=lambda locator: None, deliver=deliver))
     side = chat_lodge.ChatLodge(connector_registry.spec("telegram"), [OWNER])

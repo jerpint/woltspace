@@ -32,6 +32,7 @@ KINDS = {
     "opencode": "opencode-http",
     "pi": "pi-extension",
     "hermes": "hermes-gateway",
+    "antigravity": "antigravity-hooks",
 }
 ASSETS = Path(__file__).resolve().parent / "native"
 READY, HINT, RETIRED, LISTENER, STATE = "ready.json", "hint", "retired", "listener.json", "state.json"
@@ -41,6 +42,8 @@ CLAIM_WAIT = 1.0      # how long a file hint waits to be taken before it counts 
 HOOK_TIMEOUT = 86400  # Claude's asyncRewake listener lifetime, in seconds
 CLAUDE_BUSY_TTL = 300  # an Esc interrupt fires no hook: a Claude busy this old no longer counts
 REWAKE_BACKOFF = (30, 900)  # after a turn ends on an API error: first wait, then doubling up to the cap (seconds)
+AGY_BUSY_TTL = 3600   # a busy Antigravity no hook confirmed for this long (a crash, one very long step) is unknown
+AGY_HOOK = "woltspace-inbox"  # our one named entry in a workspace's .agents/hooks.json
 _SOCKET_MAX = 100     # AF_UNIX paths stop at 107 bytes on Linux, 103 on macOS
 
 
@@ -55,14 +58,19 @@ def attempt_dir(wolts_dir: str | Path, session: str, attempt: str) -> Path:
     return Path(wolts_dir) / ".space" / "native" / digest
 
 
-def prepare(wolts_dir: str | Path, session: str, harness: str | None, attempt: str) -> dict | None:
+def prepare(wolts_dir: str | Path, session: str, harness: str | None, attempt: str,
+            workdir: str | Path | None = None) -> dict | None:
     """Create this attempt's private directory and return its locator (None: no native path).
 
     Called once per launch attempt, before exec. Never reuses a directory: a
     new attempt is a new locator, so a stale child can only write its old one.
+    Antigravity reads hooks only from its workspace: `workdir`'s .agents/hooks.json gets
+    our one named entry; without it (no workdir, a file we can't read) there is no native path.
     """
     kind = KINDS.get(harness or "")
     if not kind or not attempt:
+        return None
+    if harness == "antigravity" and not (workdir and install_antigravity_hooks(workdir)):
         return None
     directory = attempt_dir(wolts_dir, session, attempt)
     if harness == "codex" and len(str(directory / "app.sock")) > _SOCKET_MAX:
@@ -79,6 +87,31 @@ def prepare(wolts_dir: str | Path, session: str, harness: str | None, attempt: s
             "UserPromptSubmit": [{"hooks": [busy]}], "PostToolUse": [{"hooks": [tool]}],
             "StopFailure": [{"hooks": [hook]}]}})  # an API error ends a turn with no Stop: arm as a Stop does
     return {"kind": kind, "addr": str(directory), "attempt": attempt}
+
+
+def install_antigravity_hooks(workdir: str | Path) -> bool:
+    """Put our PreInvocation and Stop hooks, as one named entry, in the workspace's
+    .agents/hooks.json, leaving every other entry as it is. The commands do nothing unless
+    the session's own launch env names an attempt (launch_env), so the entry is harmless to
+    any other agy run in that folder. False when the file can't be read as a JSON object or
+    written: that launch has no native path and is hinted by paste."""
+    path = Path(workdir) / ".agents" / "hooks.json"
+    try:
+        hooks = json.loads(path.read_text()) if path.exists() else {}
+        if not isinstance(hooks, dict):
+            return False
+        command = [sys.executable, str(ASSETS / "antigravity_hint.py")]
+        entry = {"PreInvocation": [{"type": "command", "timeout": 10, "command": shlex.join([*command, "pre"])}],
+                 "Stop": [{"type": "command", "timeout": 10, "command": shlex.join([*command, "stop"])}]}
+        if hooks.get(AGY_HOOK) != entry:
+            hooks[AGY_HOOK] = entry
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(hooks, indent=2) + "\n")
+            os.replace(tmp, path)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def launch_env(native: dict | None) -> dict:
@@ -242,6 +275,9 @@ def deliver(record: dict, hint: str) -> tuple[str, str]:
     """
     deadline = time.monotonic() + BUDGET
     try:
+        native = record.get("native")
+        if isinstance(native, dict) and native.get("kind") == KINDS["antigravity"]:
+            return _antigravity(record, hint, deadline)
         status, code, ready = state(record)
         if status != "ready":  # unavailable, launching, not ready or a listener gone: nothing placed
             return status, code
@@ -262,6 +298,26 @@ def deliver(record: dict, hint: str) -> tuple[str, str]:
         return _drop(Path(native["addr"]), hint, deadline)
     except Exception as exc:  # a transport fact, never an exception for the wake thread
         return "failed", type(exc).__name__
+
+
+def _antigravity(record: dict, hint: str, deadline: float) -> tuple[str, str]:
+    """Antigravity: busy (its PreInvocation hook said so) gets a file hint its next model call
+    injects; anything else is ("pending", "paste"): idle, its input box is there, so the wake
+    pastes as in paste mode. Busy is only ever written by the hook, so hooks that never run
+    leave every hint to the paste."""
+    native = record["native"]
+    if record.get("launching"):
+        return "pending", "launching"
+    if record.get("status") != "running":
+        return "unavailable", "not_running"
+    if not native.get("attempt") or native.get("attempt") != record.get("attempt"):
+        return "unavailable", "stale_attempt"
+    directory = Path(native.get("addr", ""))
+    if (directory / RETIRED).exists() or not directory.is_dir():
+        return "unavailable", "retired"
+    if engine_state(directory) == "busy":
+        return _drop(directory, hint, deadline)
+    return "pending", "paste"
 
 
 def _drop(directory: Path, hint: str, deadline: float) -> tuple[str, str]:

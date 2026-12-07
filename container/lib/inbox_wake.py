@@ -33,7 +33,9 @@ own lane is the rest of this description:
     queues it. Not ready in time: looked at again (_later), quickly and then slowly, so a paste
     engine that sends no turn-end (Antigravity) still gets it once its input box is back.
   - native: native_adapters.deliver. A busy Claude or Codex engine gets the hint inside
-    its running turn (a tool step's hook, a steer); any other busy engine (deliver says
+    its running turn (a tool step's hook, a steer), a busy Antigravity at its next model call
+    (a PreInvocation hook); an idle Antigravity answers ("pending", "paste") and is pasted
+    into as in paste mode; any other busy engine (deliver says
     pending/busy) gets none: the owner hears it is busy. Either way the end of its turn
     (ready kind=turn_end) is a wake that hints once if mail is still queued.
   submitted, pending, unknown, unavailable and failed are transport facts; none changes
@@ -390,6 +392,8 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         # lane's hint already showed (and cleared) is not shown again
         status, code = (_paste(store, registry, wolt, fresh, lane) if _mode(fresh) == "paste"
                         else _deliver(fresh, _with_teams(root, fresh, hint)))
+        if (status, code) == ("pending", "paste"):  # a native engine that takes an idle hint by paste (Antigravity)
+            status, code = _paste(store, registry, wolt, fresh, lane)
         if status is None or code == "taken":  # changed under the lock; or a reader took the mail meanwhile
             log.info("inbox hint for %s via %s: not placed (%s)", wolt, live, code)
             mine["mark"] = None
