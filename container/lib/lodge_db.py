@@ -300,6 +300,23 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
         FOREIGN KEY (team_id, parent_id) REFERENCES team_posts(team_id, id)
     )""",
     )),
+    (12, (
+        """CREATE TABLE team_mirror_links (
+        id INTEGER PRIMARY KEY,
+        team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL CHECK (provider IN ('telegram', 'slack')),
+        chat TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        active INTEGER NOT NULL CHECK (active IN (0, 1))
+    )""",
+        "CREATE UNIQUE INDEX team_mirror_active ON team_mirror_links(team_id, provider) WHERE active=1",
+        """CREATE TABLE team_mirror_deliveries (
+        link_id INTEGER NOT NULL REFERENCES team_mirror_links(id) ON DELETE CASCADE,
+        post_id INTEGER NOT NULL REFERENCES team_posts(id) ON DELETE CASCADE,
+        message_id TEXT,
+        PRIMARY KEY (link_id, post_id)
+    )""",
+    )),
 ]
 _BREAKING: set[int] = {6, 10}
 

@@ -55,7 +55,7 @@ def _role(root, team, mailbox):
 
 def test_migration_9_layout_matches_offline_restore(roster, monkeypatch):
     root, _ = roster
-    monkeypatch.setattr(lodge_db, "_MIGRATIONS", [m for m in lodge_db._MIGRATIONS if m[0] != 11])
+    monkeypatch.setattr(lodge_db, "_MIGRATIONS", [m for m in lodge_db._MIGRATIONS if m[0] not in (11, 12)])
     with closing(lodge_db.connect(root)) as conn:
         layout = dict(conn.execute(
             "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name LIKE 'team%'"

@@ -1,5 +1,5 @@
 import {attachComposer} from './teams-composer.js';
-import {api, button, element, landscape, link, roster, unavailable} from './teams-view.js';
+import {api, button, element, landscape, link, mirrorList, roster, unavailable} from './teams-view.js';
 import {renderRoom} from './teams-room.js';
 import {renderSettings} from './teams-settings.js';
 
@@ -103,6 +103,18 @@ async function render(team, view, signal) {
       panel.classList.add('room-columns');
       renderRoom(panel, team, data, signal, readOnly, reload);
       panel.append(side);
+      try {
+        const settings = await api('settings' + query, signal);
+        if (!signal.aborted) {
+          const mirrors = mirrorList(settings.mirrors, id);
+          mirrors.append(link('Manage links →', '#settings/' + id));
+          side.append(mirrors);
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        if ([401, 403].includes(error.status)) readOnly();
+        else side.append(element('p', 'team-hint', 'Mirror status unavailable.'));
+      }
     }
   } catch (error) {
     if (signal.aborted) return;

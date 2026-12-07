@@ -202,6 +202,8 @@ def _reply_to(reply_to, context) -> dict | None:
     found = {"from_bot": _from_this_bot(reply_to, context), "text": body[:wire.MAX_TEXT], "voice": voice}
     if file_name:
         found["file_name"] = file_name
+    if found["from_bot"] and type(message_id := getattr(reply_to, "message_id", None)) is int:
+        found["message_id"] = str(message_id)
     return found
 
 
@@ -225,6 +227,9 @@ async def _send_event(update: Update, kind: str, chat_id, body: dict) -> str:
     PENDING.setdefault(event_id, update)
     while len(PENDING) > MAX_PENDING:
         PENDING.popitem(last=False)
+    chat = update.effective_chat
+    if chat is not None and chat.type == "private" and (body.get("name") == "team_room" or body.get("reply_to")):
+        body = {**body, "private": True}
     status = await CLIENT.event(kind, {"chat_id": str(chat_id)}, _sender(update), body, event_id)
     if status == "failed":
         try:

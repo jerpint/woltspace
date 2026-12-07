@@ -75,7 +75,10 @@ async def start(wolts_dir) -> connector_broker.Broker | None:
             continue
         owners = [str(o) for o in entry.get("owners") or []]
         lodge = chat_lodge.ChatLodge(spec, owners, help_tips=spec.help)
-        broker.add(spec.name, lodge.handle, menu)
+        connector_menu = menu
+        if spec.name in ("telegram", "slack"):
+            connector_menu = [*menu, ("team_room", "link a team room to this private chat")]
+        broker.add(spec.name, lodge.handle, connector_menu)
     await broker.start()
     connector_broker.install(broker)
     return broker

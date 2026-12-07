@@ -73,3 +73,31 @@ export function landscape(node, id) {
   node.style.setProperty('--scene-position', ['0%', '50%', '100%'][(id - 1) % 3]);
 }
 
+export function mirrorList(mirrors, teamId, unlink) {
+  const box = element('section', 'team-box mirrors');
+  box.append(element('h3', '', 'Private mirrors'));
+  for (const provider of ['telegram', 'slack']) {
+    const binding = mirrors.find(item => item.provider === provider);
+    const name = provider === 'telegram' ? 'Telegram' : 'Slack';
+    const row = element('div', 'mirror-row');
+    const info = element('div');
+    info.append(element('strong', '', name), element('small', '', binding?.linked === true
+      ? (provider === 'telegram' ? 'Linked · Private bot chat' : 'Linked · Owner DM')
+      : binding?.linked === false ? 'Unlinked' : 'Unavailable'));
+    row.append(info);
+    if (binding?.linked === true && unlink) {
+      const control = button('Unlink', 'btn team-action', () => unlink(provider, control));
+      control.setAttribute('aria-label', 'Unlink ' + name);
+      row.append(control);
+    }
+    if (unlink && binding?.linked === false) {
+      const command = (provider === 'telegram' ? '/team_room ' : '!team_room ') + teamId;
+      const hint = element('p', 'team-hint', provider === 'telegram' ? 'In your private bot chat, send ' : 'In your owner DM, send ');
+      hint.append(element('code', '', command));
+      info.append(hint);
+    }
+    box.append(row);
+  }
+  if (unlink) box.append(element('p', 'team-hint', 'Reply to a mirrored post in its private chat to continue the room thread.'));
+  return box;
+}

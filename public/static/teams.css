@@ -84,7 +84,7 @@
 .directory-rows .ds-panel-title a:hover, .team-tabs a:hover { text-decoration: underline; }
 .teams-page :is(a,button,input,select,textarea):focus-visible { outline: 2px solid #f2bd78; outline-offset: 2px; }
 .team-roster { margin: var(--space-3) 0; }
-.roster-title, .room h2 { margin: 0 0 10px; }
+.roster-title, .mirrors h3, .room h2 { margin: 0 0 10px; }
 .roster-title { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .team-count, .role-lead { padding: 2px 7px; border-radius: 6px; font-size: 12px; }
 .team-count { color: var(--ink-2); background: #34372e; }
@@ -101,7 +101,7 @@
 .member-row strong { min-width: 0; flex: 1; overflow-wrap: anywhere; font-size: 14px; }
 .team-avatar { display: inline-grid; place-items: center; flex: none; width: 25px; height: 25px; border-radius: 6px; background: #353c30; color: #c9dbb9; font-weight: bold; font-size: 12px; }
 .role-lead { color: #cbe1b8; background: #344032; }
-.role-member, .team-hint, .post-meta { color: var(--ink-2); font-size: 13px; }
+.role-member, .team-hint, .mirror-row small, .post-meta { color: var(--ink-2); font-size: 13px; }
 .teams-warning { color: #f2bd78; }
 .team-shortcuts { padding: 14px 16px 0; }
 .team-shortcuts .sidebar-section-label { margin: 0 8px 6px; color: #b5aa9f; }
@@ -145,7 +145,9 @@
 .settings-fields { margin: 0; }
 .setting-field { display: block; margin-bottom: 12px; }
 .setting-field :is(input,select) { margin-top: 5px; }
-.settings-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.mirror-row,.settings-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.mirror-row { justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--border); }
+.mirror-row small { display: block; }
 .settings-actions { grid-column: 1/-1; }
 #team-detail > .team-content { margin-top: 12px; }
 .team-content { overflow-wrap: anywhere; }

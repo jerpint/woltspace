@@ -41,6 +41,7 @@ import held_messages
 import inbox
 import lodge_db
 import lodge_commands as commands
+import team_mirrors
 import lodge_messages as messages
 import outbox
 from connector_contract import Ack, Reply
@@ -201,6 +202,8 @@ class ChatLodge:
         body = event["body"]
         kind = event["kind"]
         sender = str(event["sender"])
+        if await team_mirrors.connector_event(self.wolts_dir, self.name, route, sender, kind, body, event.get("id"), out):
+            return
         if kind == "command":
             args = list(body.get("args") or [])
             # /wolt <name> releases a held message, which then makes the switch; else as ever.

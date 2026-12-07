@@ -99,7 +99,7 @@ def test_every_owner_write_requires_host_origin_and_dedicated_audience(surfaces,
     client, sign = surfaces
     headers = {"Cf-Access-Jwt-Assertion": sign()["Cf-Access-Jwt-Assertion"],
                "Origin": "https://teams.owner.test", "Sec-Fetch-Site": "same-origin"}
-    writes = ("/api/teams/room", "/api/teams/settings")
+    writes = ("/api/teams/room", "/api/teams/settings", "/api/teams/mirror/unlink")
     for route in writes:
         assert client.post(route, json={}, headers=headers).status_code == 422
         assert client.post("https://lodge.owner.test" + route, json={}, headers={

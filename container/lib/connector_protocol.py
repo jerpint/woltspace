@@ -206,6 +206,8 @@ def _check_reply_to(value) -> None:
         _text(value["file_name"], "reply_to file_name", 512)
     if not isinstance(value.get("voice", False), bool):
         raise FrameError("reply_to.voice must be a boolean")
+    if value.get("message_id") is not None:
+        _text(value["message_id"], "reply_to message id", 128, empty=False)
 
 
 def _check_event(f: dict) -> None:
@@ -218,7 +220,7 @@ def _check_event(f: dict) -> None:
     body = f.get("body")
     if not isinstance(body, dict):
         raise FrameError("event body is an object")
-    for flag in ("group", "addressed", "mention"):
+    for flag in ("group", "addressed", "mention", "private"):
         if not isinstance(body.get(flag, False), bool):
             raise FrameError(f"body.{flag} must be a boolean")
     if "from_wolt" in body:

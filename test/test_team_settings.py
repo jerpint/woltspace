@@ -16,6 +16,7 @@ from server import teams_owner
 ROUTE = "/api/teams/settings"
 TABLES = "SELECT 'team', id, name, lead_mailbox FROM teams UNION ALL SELECT 'member', team_id, mailbox_id, NULL" \
          " FROM team_members ORDER BY 1, 2, 3"
+MIRRORS = [{"provider": "telegram", "linked": False}, {"provider": "slack", "linked": False}]
 
 
 @pytest.fixture
@@ -84,7 +85,7 @@ def test_owner_creates_and_edits_a_team_and_readers_see_it(lodge_root, owner):
         stale = conn.execute("INSERT INTO inbox_mailboxes(wolt, state, created_at) VALUES ('gone', 'open', 0)").lastrowid
     store.set_state("wren", "archived")  # its wolt.json stays: only the mailbox state refuses it
     options = [{"mailbox_id": ids[n], "wolt": n} for n in ("finch", "lark", "tern")]
-    assert client().get(ROUTE).json() == {"team": None, "options": options}
+    assert client().get(ROUTE).json() == {"team": None, "options": options, "mirrors": MIRRORS}
 
     created = client().post(ROUTE, json={"name": "Survey", "lead": ids["lark"], "members": [ids["finch"], ids["lark"]]})
     team = created.json()["team"]["team_id"]
@@ -92,7 +93,7 @@ def test_owner_creates_and_edits_a_team_and_readers_see_it(lodge_root, owner):
     assert created.json() == {"team": {"team_id": team, "name": "Survey", "slug": "survey", "lead": ids["lark"], "members": [
         {"mailbox_id": ids["lark"], "wolt": "lark", "role": "lead"},
         {"mailbox_id": ids["finch"], "wolt": "finch", "role": "member"},
-    ]}, "options": options}
+    ]}, "options": options, "mirrors": MIRRORS}
     assert client().get(ROUTE, params={"team_id": team}).json() == created.json()
 
     edited = client().post(ROUTE, json={"team_id": team, "name": "Survey West", "lead": ids["tern"],

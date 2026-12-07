@@ -3,6 +3,7 @@
 from contextlib import closing
 
 import lodge_db
+import team_mirrors
 import team_roster
 
 
@@ -15,7 +16,8 @@ def _id(value) -> int:
 def _view(root, team_id) -> dict:
     with closing(lodge_db.connect(root, readonly=True)) as conn:
         conn.execute("BEGIN")
-        return team_roster.settings(conn, root, team_id)
+        view = team_roster.settings(conn, root, team_id)
+        return {**view, "mirrors": team_mirrors.linked_within(conn, team_id)}
 
 
 def read(root, team_id: str | None) -> dict:

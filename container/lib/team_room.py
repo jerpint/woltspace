@@ -85,6 +85,8 @@ def _recipients(conn, team_id, mode, selected):
 def submit_within(conn, store, payload, *, source, author):
     """Return (post, created, admitted) to a trusted caller holding the write lock.
 
+    Connector callers commit provider receipts and reply bindings in this same
+    transaction. Only the verified browser owner may request inbox delivery.
     Wake notifications belong after commit.
     """
     required = {"team_id", "submission_id", "text", "mode"}

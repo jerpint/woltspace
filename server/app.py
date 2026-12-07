@@ -127,6 +127,7 @@ from site_shell import inject_shell, load_site_config, memory_payload, shell_man
 from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
 from . import team_message, team_settings, teams_owner
+import team_mirrors
 import team_room
 from notify_prompt import session_send_reply_instruction
 from starlette.concurrency import run_in_threadpool
@@ -580,6 +581,7 @@ _OWNER_TEAMS_API_METHODS = {
     "/api/teams/directory": {"GET"},
     "/api/teams/room": {"GET", "POST"},
     "/api/teams/settings": {"GET", "POST"},
+    "/api/teams/mirror/unlink": {"POST"},
     "/api/teams/message": {"POST"},
 }
 
@@ -3427,7 +3429,9 @@ async def teams_room(request: Request):
             if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
                 return JSONResponse({"error": "json_required"}, status_code=422, headers=headers)
             payload = await request.json()
-            post, _created = await run_in_threadpool(team_room.send, WOLTS_DIR, payload)
+            post, created = await run_in_threadpool(team_room.send, WOLTS_DIR, payload)
+            if created:
+                await team_mirrors.deliver(WOLTS_DIR, payload["team_id"], post)
             result = {"post": post}
     except ValueError:
         return JSONResponse({"error": "invalid"}, status_code=422, headers=headers)
@@ -3440,6 +3444,30 @@ async def teams_room(request: Request):
     except (inbox.Unavailable, OSError, sqlite3.Error):
         return JSONResponse({"error": "room_unavailable"}, status_code=503, headers=headers)
     return JSONResponse(result, headers=headers)
+
+
+@app.post("/api/teams/mirror/unlink")
+async def teams_mirror_unlink(request: Request):
+    headers = {"Cache-Control": "no-store"}
+    if not _teams_available(request):
+        return JSONResponse({"error": "unsupported"}, status_code=404, headers=headers)
+    if not await _teams_owner(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403, headers=headers)
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        return JSONResponse({"error": "json_required"}, status_code=422, headers=headers)
+    try:
+        data = await request.json()
+        if not isinstance(data, dict) or data.keys() != {"team_id", "provider"}:
+            raise ValueError
+        team_id, provider = data["team_id"], data["provider"]
+        if type(team_id) is not int or not 0 < team_id < 2**63 or provider not in team_mirrors.PROVIDERS:
+            raise ValueError
+        return JSONResponse({"mirrors": await run_in_threadpool(team_mirrors.unlink, WOLTS_DIR, team_id, provider)},
+                            headers=headers)
+    except ValueError:
+        return JSONResponse({"error": "invalid"}, status_code=422, headers=headers)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({"error": "mirror_unavailable"}, status_code=503, headers=headers)
 
 
 async def _teams_settings(request: Request, work):

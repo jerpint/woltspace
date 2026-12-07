@@ -410,6 +410,24 @@ def test_concurrent_room_retries_commit_once(fixture):
     assert wakes.call_count == 3
 
 
+def test_trusted_connector_reply_uses_its_own_receipt_namespace(fixture, owner_browser):
+    root, _, store, _, payload, wakes = fixture
+    parent = room_post(owner_browser, payload, "quiet")
+    reply = {**payload, "mode": "quiet", "parent_id": parent["id"]}
+    with lodge_db.write(root, durable=True) as conn:
+        post, created, admitted = team_room.submit_within(conn, store, reply, source="slack", author="Guest")
+        assert created and not admitted
+        assert post["parent_id"] == parent["id"]
+        assert (post["author"], post["source"], post["queued"]) == ("Guest", "slack", 0)
+    with lodge_db.write(root, durable=True) as conn:
+        assert team_room.submit_within(conn, store, reply, source="slack", author="Guest") == (post, False, [])
+        with pytest.raises(inbox.Invalid):
+            team_room.submit_within(conn, store, {**reply, "mode": "team"}, source="slack", author="Guest")
+    result = owner_browser.get(ROOM, params={"team_id": payload["team_id"]})
+    assert result.json()["posts"] == [parent, post]
+    wakes.assert_not_called()
+
+
 @pytest.mark.skipif(not (shutil.which("age") and shutil.which("age-keygen")), reason="age is not installed")
 def test_encrypted_room_restore_keeps_lineage_receipts_and_inbox_custody(
     fixture, owner_browser, tmp_path, monkeypatch,
