@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import Body, FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -124,7 +124,7 @@ import team_roster
 import wolfcore
 import wolt_archive
 from site_shell import inject_shell, load_site_config, memory_payload, shell_manifest, shell_tags, shell_wanted
-from . import inbox_routes
+from . import inbox_routes, page_media, page_media_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
 from . import team_message, team_settings, teams_owner
 import team_room
@@ -282,7 +282,10 @@ async def lifespan(app: FastAPI):
   browser terminal: embedded Python PTY bridge
   tunnel: {tunnel_mgr.get_tunnel_url() or 'disabled'}
     """)
+    media_maintenance = asyncio.create_task(_maintain_page_media())
     yield
+    media_maintenance.cancel()
+    await asyncio.gather(media_maintenance, return_exceptions=True)
     # Watchers first: they are what used to outlive the shutdown window.
     stop_file_watchers()
     try:
@@ -295,6 +298,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(inbox_router)  # off unless woltspace.json enables the inbox
+
+
+async def _maintain_page_media():
+    while True:
+        try:
+            await asyncio.to_thread(page_media.sweep, WOLTS_DIR.resolve())
+        except Exception:  # noqa: BLE001 - run the next sweep after an unexpected error
+            print("[page media] maintenance deferred")
+        await asyncio.sleep(60)
 
 
 @app.get("/health")
@@ -607,6 +619,30 @@ async def request_origin_guard(request: Request, call_next):
             return JSONResponse({"error": "cross-origin request rejected"}, status_code=403)
 
     return await call_next(request)
+
+
+# Device policy. Wolt site pages and
+# the /w/ page may ask for the microphone and camera for this origin only;
+# every other Lodge page denies both, framed documents included.
+_SITE_PAGE = re.compile(r"/wolt/[^/]+/site(?:/.*)?")
+_WOLT_PAGE = re.compile(r"/w/[^/]+/?")
+
+
+@app.middleware("http")
+async def device_policy_headers(request: Request, call_next):
+    response = await call_next(request)
+    if _extract_app_subdomain(request.headers.get("host") or ""):
+        return response  # an app's own host: its proxied headers stay as the app sent them
+    path = request.url.path
+    if _SITE_PAGE.fullmatch(path):
+        response.headers["Permissions-Policy"] = "microphone=(self), camera=(self)"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+    elif _WOLT_PAGE.fullmatch(path):
+        response.headers["Permissions-Policy"] = "microphone=(self), camera=(self)"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+    else:
+        response.headers["Permissions-Policy"] = "microphone=(), camera=()"
+    return response
 
 
 @app.options("/{path:path}")
@@ -996,6 +1032,8 @@ async def _terminal_mail(request: Request, wolt: str, session: str = ""):
         assert isinstance(body, dict)
     except Exception:
         return JSONResponse({"error": "JSON object body required"}, status_code=400)
+    if "page_question" in body:
+        return await _page_answer(request, wolt, session, body)
     text, key = body.get("text"), body.get("key") or f"terminal-{uuid.uuid4().hex}"
     if not isinstance(text, str) or not text or not isinstance(key, str):
         return JSONResponse({"error": "text required"}, status_code=400)
@@ -1040,6 +1078,39 @@ async def _terminal_mail(request: Request, wolt: str, session: str = ""):
                                  **answer}, status_code=409)
         await asyncio.sleep(OUTCOME_POLL)
     return {"ok": True, "status": "pending", **answer}
+
+
+async def _page_answer(request: Request, wolt: str, session: str, body: dict):
+    """A text-only answer from the page feedback helper.
+
+    The Lodge writes the envelope: page path, question ID and answer are client
+    claims and are labelled so. No sender attribution or reply instruction is added.
+    """
+    origin = _page_origin(request)
+    page_media_routes.require_origin(request, origin)
+    question, key, answer = body.get("page_question"), body.get("key"), body.get("page_answer")
+    if (session or not isinstance(question, str) or not page_media_routes.QUESTION_ID.fullmatch(question)
+            or not isinstance(key, str) or not page_media.PAGE_TEXT_KEY.fullmatch(key)
+            or not isinstance(answer, str) or not answer.strip()
+            or len(answer.encode("utf-8")) > page_media_routes.ANSWER_BYTES):
+        return JSONResponse({"ok": False, "error": "invalid page answer"}, status_code=400)
+    envelope = page_media.page_text(page_media_routes.page_path(request, origin), question, answer)
+    store = inbox.Store(WOLTS_DIR, inbox.LIMITS)
+    admit = partial(store.admit, page_media.SENDER, key, wolt, envelope, name=page_media.LABEL)
+    try:
+        status = await run_in_threadpool(page_media.admit_page_text, WOLTS_DIR.resolve(), wolt, key, question,
+                                         len(answer.encode("utf-8")), admit)
+    except page_media.RateLimited:
+        return JSONResponse({"ok": False, "status": "rate_limited", "wolt": wolt, "key": key}, status_code=429,
+                            headers={"Retry-After": str(page_media.RATE_WINDOW)})
+    except inbox.InboxError as exc:
+        return JSONResponse({"ok": False, "status": "not_queued", "error": exc.code, "wolt": wolt, "key": key},
+                            status_code=inbox_routes._HTTP.get(exc.code, 409))
+    except OSError:
+        return JSONResponse({"ok": False, "status": "unavailable"}, status_code=503)
+    import inbox_wake
+    await run_in_threadpool(inbox_wake.notify_admitted, WOLTS_DIR, status)
+    return {"ok": True, "status": "queued", "wolt": wolt, "key": key, "seq": status.seq}
 
 
 async def _deliver_or_resume(safe: str, text: str, body: dict):
@@ -1340,6 +1411,15 @@ async def wolt_message(name: str, request: Request):
     safe_wolt = "".join(c for c in name if c.isalnum() or c in "-_")
     if inbox.enabled(WOLTS_DIR):
         return await _terminal_mail(request, safe_wolt)
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "JSON object required"}, status_code=400)
+    if body.get("page_question") is not None:
+        # Page answers need the inbox: its keyed admission is what the rate and audit count.
+        return JSONResponse({"ok": False, "status": "unavailable"}, status_code=503)
     session_id = await asyncio.to_thread(_wolt_message_target, safe_wolt)
     if not session_id:
         return JSONResponse(
@@ -1347,7 +1427,6 @@ async def wolt_message(name: str, request: Request):
              "error": f"no live session for wolt '{safe_wolt}'"},
             status_code=404,
         )
-    body = await request.json()
     text = body.get("text")
     if not text:
         return JSONResponse({"error": "text required"}, status_code=400)
@@ -1355,6 +1434,68 @@ async def wolt_message(name: str, request: Request):
     if isinstance(result, dict):
         result["wolt"] = safe_wolt
     return result
+
+
+_PAGE_MEDIA_SLOTS = asyncio.Semaphore(4)
+_PAGE_MEDIA_BODY_TIMEOUT = 110  # Leave time to answer within the browser's 120-second budget.
+
+
+def _page_origin(request: Request) -> str:
+    authority = request.headers.get("host", "")
+    hostname, _ = _split_host(authority)
+    local = hostname in {"localhost", "127.0.0.1", "::1"}
+    # Cloudflare terminates HTTPS before the Lodge's loopback connection.
+    scheme = request.url.scheme if local else "https"
+    return f"{scheme}://{authority}"
+
+
+def _page_media_submission(name: str, submission_id: str, request: Request):
+    origin = _page_origin(request)
+    page_media_routes.require_origin(request, origin)
+    page_media_routes.require_id(submission_id)
+    if not _WOLT_NAME_RE.fullmatch(name) or not (WOLTS_DIR / name / "wolt" / "wolt.json").is_file():
+        raise HTTPException(404, "recipient unavailable")
+    if not inbox.enabled(WOLTS_DIR):
+        raise HTTPException(503, "page media unavailable")
+    return page_media.Submission(WOLTS_DIR.resolve(), name, submission_id), origin
+
+
+@app.post("/wolts/{name}/media/{submission_id}/{action}")
+async def wolt_page_media(name: str, submission_id: str, action: str, request: Request):
+    submission, origin = _page_media_submission(name, submission_id, request)
+    try:
+        if action == "status":
+            state = await run_in_threadpool(submission.status)
+        elif action == "retry":
+            async with _PAGE_MEDIA_SLOTS:
+                state = await run_in_threadpool(submission.retry)
+        else:
+            note = page_media_routes.read_note(request)
+            context = page_media_routes.read_context(request, origin)
+            async with _PAGE_MEDIA_SLOTS:
+                try:
+                    body = await asyncio.wait_for(
+                        page_media_routes.read_media(request, action), timeout=_PAGE_MEDIA_BODY_TIMEOUT,
+                    )
+                except TimeoutError:
+                    return JSONResponse({"state": "upload_timeout"}, status_code=408)
+                state = await run_in_threadpool(submission.upload, action, body, note, context)
+    except page_media.RateLimited:
+        return JSONResponse({"state": "rate_limited"}, status_code=429,
+                            headers={"Retry-After": str(page_media.RATE_WINDOW)})
+    except page_media.StorageFull:
+        return JSONResponse({"state": "storage_full"}, status_code=507)
+    except page_media.InvalidMedia:
+        return JSONResponse({"state": "rejected"}, status_code=422)
+    except page_media.MediaConflict:
+        if action in {"status", "retry"}:
+            return {"state": "missing"}
+        return JSONResponse({"state": "conflict"}, status_code=409)
+    except inbox.Conflict:
+        return JSONResponse({"state": "conflict"}, status_code=409)
+    except (OSError, inbox.InboxError):
+        return JSONResponse({"state": "unavailable"}, status_code=503)
+    return {"state": state}
 
 
 # --- Session spawning ---
