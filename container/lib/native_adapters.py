@@ -321,8 +321,8 @@ def _opencode(ready: dict, hint: str, deadline: float) -> tuple[str, str]:
     """OpenCode's prompt API on the session's own password-protected loopback server."""
     auth = base64.b64encode(f"opencode:{ready['password']}".encode()).decode()
     request = urllib.request.Request(
-        f"http://127.0.0.1:{int(ready['port'])}/session/{ready['session_id']}/prompt_async",
-        data=json.dumps({"parts": [{"type": "text", "text": hint}]}).encode(), method="POST",
+        f"http://127.0.0.1:{int(ready['port'])}/api/session/{ready['session_id']}/prompt",
+        data=json.dumps({"text": hint}).encode(), method="POST",
         headers={"Authorization": f"Basic {auth}", "Content-Type": "application/json"},
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

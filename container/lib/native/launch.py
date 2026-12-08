@@ -97,11 +97,11 @@ def plan_codex(argv: list[str], directory: Path) -> dict:
 
 
 def plan_opencode(argv: list[str], directory: Path, cwd: str) -> dict:
-    """`opencode serve` on an explicit free port with its own password; the TUI attaches to it.
+    """`opencode serve` on an explicit free port with its own password; the TUI connects with --server.
 
-    attach has no --model or --auto, so both move to the server's config: the
-    model as its default and --auto as {"*": "allow"}, merged over the user's
-    config so a rule that explicitly denies stays a deny, as --auto keeps it.
+    OpenCode 2 has no --model flag, so the model is the server's config
+    default, and --auto becomes {"*": "allow"}, merged over the user's config
+    so a rule that explicitly denies stays a deny, as --auto keeps it.
     """
     port, password = free_port(), secrets.token_urlsafe(24)
     config = {}
@@ -112,8 +112,9 @@ def plan_opencode(argv: list[str], directory: Path, cwd: str) -> dict:
     env = {"OPENCODE_SERVER_PASSWORD": password}
     if config:
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+    url = f"http://127.0.0.1:{port}"
     return {"backend": ["opencode", "serve", "--hostname", "127.0.0.1", "--port", str(port)], "backend_env": env,
-            "tui": ["opencode", "attach", f"http://127.0.0.1:{port}", "--dir", cwd], "tui_env": env,
+            "tui": ["opencode", "--server", url], "tui_env": env, "cwd": cwd,
             "port": port, "password": password, "resume_id": _value(argv, "-s", "--session")}
 
 
@@ -333,9 +334,9 @@ def main(argv: list[str]) -> int:
         if harness == "codex":
             ok = _wait(lambda: Path(plan["sock"]).exists(), 15)
         elif harness == "opencode":
-            ok = _wait(lambda: _opencode_api(plan, "GET", "/config") is not None, 20)
-            session = plan["resume_id"] or (ok and _opencode_api(plan, "POST", "/session", {}).get("id"))
-            plan["tui"] += ["--session", session] if session else []
+            ok = _wait(lambda: _opencode_api(plan, "GET", "/api/info") is not None, 20)
+            session = plan["resume_id"] or (ok and _opencode_api(plan, "POST", "/api/session", {})["data"]["id"])
+            plan["tui"] += [*(["--session", session] if session else []), plan["cwd"]]
         else:
             ok = _wait(lambda: socket.create_connection(("127.0.0.1", plan["port"]), 1).close() or True, 20)
         if not ok:
