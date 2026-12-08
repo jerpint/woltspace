@@ -103,27 +103,28 @@ any page on the origin could use the devices without a prompt.
   camera and microphone are allowed for the Lodge origin, behind the browser's
   prompt.
 - The page in the wolt page's Site tab (`/w/<you>?tab=site`): also allowed.
-- The page inside the terminal split view's viewport (`/tui`): blocked. That
-  page denies camera and microphone to everything it frames. Text and choices
-  still work there; send the owner the page link for photo, video or voice.
+- For camera or microphone capture, open the site's direct URL or use the Site
+  tab. Send the owner the direct link. The terminal split view opened with
+  `push-view` denies camera and microphone to framed pages. Text and choices
+  still work in the split view.
 
 ## Attachment availability
 
-Text and choice answers work with the inbox enabled on a stock Lodge. Photo,
-video and voice attachments require Linux with Bubblewrap available to the Lodge
-process and working user namespaces. If the sandbox cannot start, attachment
-uploads fail without invoking the decoder or transcription provider. Voice
-also uses the Lodge's configured transcription adapter after validation.
+On the stock Woltspace Docker image, photo, voice and video uploads are off.
+Only text and choice answers work, with the inbox enabled. Attachment
+validation requires Linux with Bubblewrap and user namespaces available to
+the Lodge process. Voice uses the configured transcription adapter after
+validation.
 
 ## Limits the helper and the Lodge enforce
 
 | Input | Limit |
 |---|---|
-| Photo | 15 MB, about 40 megapixels; JPEG, PNG, HEIC/HEIF or WebP; stored as JPEG or PNG |
+| Photo | 15 MB input and normalized output, about 40 megapixels; JPEG, PNG, HEIC/HEIF or WebP; stored as JPEG or PNG |
 | Voice | live: 2 minutes or 19 MB; file: 20 MB and 10 minutes; M4A/AAC, WebM/Opus, Ogg/Opus or MP3 |
 | Video | 20 MB and 60 seconds of packet time (live recording stops at 58 s); MOV or MP4 with H.264 or HEVC and optional AAC; remuxed with container and stream metadata removed |
 | Answer | 4 KB of text with an attachment |
-| Rate | up to 10 answers or voice failure notices a minute per wolt (`429`, try again after a minute) |
+| Rate | Up to 10 answers, voice failure notices or failed uploads with receipts a minute per wolt (`429`, try again after a minute). |
 | Transcription | up to 10 attempts per minute across the Lodge and three attempts per recording |
 | Storage | About 2 GB of page media and temporary receipts in the Lodge. In-flight and failed receipts share a cap of 4,096. New uploads receive `507` when either limit is reached. |
 

@@ -25,6 +25,7 @@ import inbox_wake
 import transcription_settings as stt
 
 from .config import dotenv_env
+from .page_media_decode import PHOTO_OUTPUT_BYTES
 
 SENDER = "page-media"
 LABEL = "Lodge wolt page"
@@ -51,13 +52,14 @@ TEXT_UNSETTLED_TTL = 60 * 60  # An obligation whose admission never happened, af
 # holding that line; then it holds LOGGED, the durable proof the line was written.
 UNSETTLED = ".space/page-media-audit-unsettled"
 LOGGED = b"logged\n"
-RATE_LIMIT = 10  # Accepted submissions per recipient in RATE_WINDOW seconds.
+RATE_LIMIT = 10  # Charged submissions per recipient in RATE_WINDOW seconds.
 RATE_WINDOW = 60
 VOICE_RATE_LIMIT = 10  # Transcription attempts per lodge in RATE_WINDOW seconds.
 VOICE_ATTEMPTS = 3  # Initial attempt and owner retries for one receipt.
 STORAGE_BYTES = 2_000_000_000  # Spooled, pending and retained page media, all wolts.
 # The most a worker may write for one submission (its RLIMIT_FSIZE); voice keeps the upload itself.
-OUTPUT_CEILING = {"photo": 256 * 1024**2, "video": 24 * 1024**2, "voice": 0}
+OUTPUT_CEILING = {"photo": PHOTO_OUTPUT_BYTES, "video": 24 * 1024**2, "voice": 0}
+USAGE_CACHE_TTL = 5
 PAGE_TEXT_KEY = re.compile(r"page-[0-9a-f]{32}")
 VIDEO_SECONDS = 60
 _ID = re.compile(r"[0-9a-f]{32}")
@@ -72,6 +74,7 @@ _TEXT_LOCK = threading.Lock()
 _accepted: dict[tuple[str, str], deque] = {}
 _active: dict[tuple[str, str], int] = {}
 _pending_receipts: dict[Path, int] = {}
+_usage_cache: dict[Path, tuple[float, int]] = {}
 _reserved = 0
 log = logging.getLogger(__name__)
 
@@ -280,36 +283,60 @@ def _recent(root: Path, wolt: str) -> deque:
     return recent
 
 
+def _runtime_receipt_count(root: Path) -> int:
+    return sum(bool(_ID.fullmatch(path.name)) for path in (root / RUNTIME).glob("*"))
+
+
 def _receipt_count(root: Path) -> int:
-    runtime = sum(bool(_ID.fullmatch(path.name)) for path in (root / RUNTIME).glob("*"))
     failed = sum(bool(_ID.fullmatch(path.stem)) for path in (root / FAILED_RECEIPTS).glob("*.json"))
-    return runtime + failed
+    return _runtime_receipt_count(root) + failed
+
+
+def _quota_usage(root: Path) -> int:
+    # Called under _ADMISSION. Active uploads have separate reservations.
+    # Existing runtime receipts can still grow during a retry or the sweep.
+    checked, used = _usage_cache.get(root, (0, 0))
+    now = time.monotonic()
+    if root not in _usage_cache or (now - checked >= USAGE_CACHE_TTL and root not in _pending_receipts):
+        used = _usage(root) + RECEIPT_RESERVE * _runtime_receipt_count(root)
+        _usage_cache[root] = now, used
+    return used
+
+
+def _add_usage(root: Path, size: int) -> None:
+    cached = _usage_cache.get(root)
+    if cached is not None:
+        checked, used = cached
+        _usage_cache[root] = checked, used + size
+
+
+def _reservation_size(kind: str, body_size: int) -> int:
+    return body_size + OUTPUT_CEILING.get(kind, 0) + (RECEIPT_RESERVE if kind in _KINDS else 0)
 
 
 @contextmanager
 def _admission(root: Path, wolt: str, kind: str, body_size: int):
     """Admit one new submission: the recipient's rate and the shared disk quota.
 
-    Only a submission the inbox actually admitted counts toward the rate; while
-    it runs it holds a slot, so concurrent sends cannot overshoot. The disk
-    reservation covers the spooled upload and the most the worker may write. A
-    rejected or unavailable submission releases both and counts for nothing.
+    An admitted inbox item or a failed upload with a terminal receipt spends
+    one slot. In-flight submissions reserve their slots and maximum storage
+    growth before any worker runs.
     """
     global _reserved
     media = kind in _KINDS
-    size = body_size + OUTPUT_CEILING.get(kind, 0) + (RECEIPT_RESERVE if media else 0)
+    size = _reservation_size(kind, body_size)
     slot = (str(root), wolt)
     with _ADMISSION:
         if len(_recent(root, wolt)) + _active.get(slot, 0) >= RATE_LIMIT:
             raise RateLimited("too many page submissions")
         if media:
             pending = _pending_receipts.get(root, 0)
-            if _receipt_count(root) + pending >= RECEIPT_LIMIT or _usage(root) + _reserved + size > STORAGE_BYTES:
+            if _receipt_count(root) + pending >= RECEIPT_LIMIT or _quota_usage(root) + _reserved + size > STORAGE_BYTES:
                 raise StorageFull("page media storage is full")
             _pending_receipts[root] = pending + 1
         _active[slot] = _active.get(slot, 0) + 1
         _reserved += size
-    ticket = {"accepted": False}  # set only by an actual inbox admission
+    ticket = {"charged": False, "retained": 0, "media_bytes": 0}
     try:
         yield ticket
     finally:
@@ -317,12 +344,13 @@ def _admission(root: Path, wolt: str, kind: str, body_size: int):
             _reserved -= size
             _active[slot] -= 1
             if media:
+                _add_usage(root, ticket["retained"])
                 pending = _pending_receipts[root] - 1
                 if pending:
                     _pending_receipts[root] = pending
                 else:
                     _pending_receipts.pop(root)
-            if ticket["accepted"]:
+            if ticket["charged"]:
                 _recent(root, wolt).append(time.monotonic())
 
 
@@ -373,7 +401,7 @@ def _reserve_voice_attempt(root: Path) -> None:
         _write(path, json.dumps([*recent, now]).encode())
 
 
-def _prune_runtime(directory: Path) -> None:
+def _prune_empty_directory(directory: Path) -> None:
     try:
         directory.rmdir()
     except FileNotFoundError:
@@ -573,7 +601,7 @@ def admit_page_text(root: Path, wolt: str, key: str, question: str, size: int, a
             try:
                 with _admission(root, wolt, "text", 0) as ticket:
                     status = admit()
-                    ticket["accepted"] = True
+                    ticket["charged"] = True
             except (inbox.Refused, inbox.Invalid, inbox.Conflict):
                 path.unlink(missing_ok=True)  # nothing was admitted: no audit is owed
                 raise
@@ -683,13 +711,13 @@ class Submission:
         return state
 
     def _admit_message(self, sender: str, message: str, *, name: str | None = None):
-        if self._ticket is not None and not self._ticket["accepted"]:
+        if self._ticket is not None and not self._ticket["charged"]:
             status = self.store.admit(sender, self.key, self.wolt, message, name=name)
-            self._ticket["accepted"] = True
+            self._ticket["charged"] = True
         else:
             with _admission(self.root, self.wolt, "delivery", 0) as ticket:
                 status = self.store.admit(sender, self.key, self.wolt, message, name=name)
-                ticket["accepted"] = True
+                ticket["charged"] = True
         return status
 
     def _deliver(self, record: dict) -> str:
@@ -726,16 +754,26 @@ class Submission:
         terminal = {key: record[key] for key in ("wolt", "kind", "digest", "created")}
         if record.get("audited"):
             terminal["audited"] = True  # its one audit line is written; replays never add another
+        failed_bytes = 0
         if state == "delivered":
             _write(self.receipt, json.dumps(terminal | {"state": state}).encode())
         elif time.time() < record["created"] + AUDIO_TTL:
-            _write(self.failed_receipt, json.dumps(terminal | {"state": state}).encode())
+            if self._ticket is not None:
+                self._ticket["charged"] = True
+            data = json.dumps(terminal | {"state": state}).encode()
+            _write(self.failed_receipt, data)
+            failed_bytes = len(data)
         self._clear_runtime_receipt()
+        if self._ticket is not None:
+            self._ticket["retained"] = self._ticket["media_bytes"] + failed_bytes
+            if record["kind"] == "voice":
+                # A provider-attempt ledger can grow even when audio is removed.
+                self._ticket["retained"] += 4096
 
     def _clear_runtime_receipt(self) -> None:
         (self.runtime / "receipt.json").unlink(missing_ok=True)
         _sync_dir(self.runtime)
-        _prune_runtime(self.runtime)
+        _prune_empty_directory(self.runtime)
 
     def _failure_notice(self, record: dict) -> None:
         if record.get("notified"):
@@ -805,6 +843,7 @@ class Submission:
                     return self._existing(record)
                 if self._ticket is None:
                     return "missing"
+                self._ticket["retained"] = _reservation_size(kind, len(body))
                 return self._accept(kind, body, note, context, digest)
         finally:
             self._ticket = None
@@ -862,12 +901,15 @@ class Submission:
             except OSError:
                 self._finish(record, "undeliverable")
                 raise
-            if not os.fstat(fd).st_size:
+            size = os.fstat(fd).st_size
+            if not size:
                 self._finish(record, "undeliverable")
                 raise OSError("attachment decoder produced no output")
             os.fsync(fd)
             final = folder / f"{self.key}.{extension}"
             os.replace(temporary, final)
+            if self._ticket is not None:
+                self._ticket["media_bytes"] = size
             _sync_dir(folder)
         finally:
             os.close(fd)
@@ -946,7 +988,7 @@ def sweep(root: Path) -> None:
                     continue
                 record = _read(runtime_receipt)
                 if not record:
-                    _prune_runtime(directory)
+                    _prune_empty_directory(directory)
                     continue
                 submission = Submission(root, record["wolt"], directory.name)
                 state = record["state"]
@@ -970,7 +1012,17 @@ def sweep(root: Path) -> None:
             if not _ID.fullmatch(receipt.stem) or receipt.is_symlink():
                 continue
             with Submission(root, "", receipt.stem).lock(create=True) as idle:
-                if idle and (record := _read(receipt)) and now >= record["created"] + AUDIO_TTL:
+                if not idle:
+                    continue
+                try:
+                    record = _read(receipt)
+                except OSError:
+                    created = receipt.stat(follow_symlinks=False).st_mtime
+                else:
+                    if record is None:
+                        continue
+                    created = record["created"]
+                if now >= created + AUDIO_TTL:
                     receipt.unlink()
                     _sync_dir(receipt.parent)
         except OSError:
@@ -988,6 +1040,9 @@ def sweep(root: Path) -> None:
                         photo.unlink(missing_ok=True)
                 except FileNotFoundError:
                     continue
+            with _ADMISSION:
+                if root not in _pending_receipts:
+                    _prune_empty_directory(folder)
         except Exception:  # noqa: BLE001 - keep sweeping after a failed photo folder
             deferred += 1
     try:

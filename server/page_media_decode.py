@@ -7,6 +7,8 @@ import sys
 import warnings
 from io import BytesIO
 
+PHOTO_OUTPUT_BYTES = 15_000_000
+
 
 def normalize_photo(source, destination):
     import pillow_heif
@@ -169,8 +171,7 @@ if __name__ == "__main__":
         if sys.argv[1] == "photo":
             resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))
             resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
-            output_limit = 256 * 1024**2
-            resource.setrlimit(resource.RLIMIT_FSIZE, (output_limit, output_limit))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (PHOTO_OUTPUT_BYTES, PHOTO_OUTPUT_BYTES))
             verdict = {"extension": normalize_photo(sys.stdin.buffer, sys.argv[2])}
         elif sys.argv[1] == "video":
             resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))

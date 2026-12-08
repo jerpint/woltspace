@@ -303,7 +303,10 @@ app.include_router(inbox_router)  # off unless woltspace.json enables the inbox
 async def _maintain_page_media():
     while True:
         try:
-            await asyncio.to_thread(page_media.sweep, WOLTS_DIR.resolve())
+            # Retention still applies to existing feedback after the inbox is disabled.
+            existing = (page_media.RUNTIME, page_media.RECEIPTS, page_media.TEXT_AUDIT, page_media.UNSETTLED)
+            if inbox.enabled(WOLTS_DIR) or any((WOLTS_DIR / path).exists() for path in existing):
+                await asyncio.to_thread(page_media.sweep, WOLTS_DIR.resolve())
         except Exception:  # noqa: BLE001 - run the next sweep after an unexpected error
             print("[page media] maintenance deferred")
         await asyncio.sleep(60)
@@ -1440,12 +1443,23 @@ _PAGE_MEDIA_SLOTS = asyncio.Semaphore(4)
 _PAGE_MEDIA_BODY_TIMEOUT = 110  # Leave time to answer within the browser's 120-second budget.
 
 
+def _is_lodge_tunnel_host(hostname: str) -> bool:
+    if not hostname:
+        return False
+    configured = tunnel_mgr.get_tunnel_hostname().lower().rstrip(".")
+    if configured and hostname == configured:
+        return True
+    try:
+        return hostname == (urlsplit(tunnel_mgr.get_tunnel_url()).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+
+
 def _page_origin(request: Request) -> str:
     authority = request.headers.get("host", "")
     hostname, _ = _split_host(authority)
-    local = hostname in {"localhost", "127.0.0.1", "::1"}
-    # Cloudflare terminates HTTPS before the Lodge's loopback connection.
-    scheme = request.url.scheme if local else "https"
+    # Only the configured tunnel host needs the TLS termination override.
+    scheme = "https" if _is_lodge_tunnel_host(hostname) else request.url.scheme
     return f"{scheme}://{authority}"
 
 

@@ -417,7 +417,7 @@ import sys
 
 sys.argv = [sys.argv[1], "photo", sys.argv[2]]
 runpy.run_path(sys.argv[0], run_name="__main__")
-assert resource.getrlimit(resource.RLIMIT_FSIZE) == (256 * 1024**2,) * 2
+assert resource.getrlimit(resource.RLIMIT_FSIZE) == (15_000_000,) * 2
 """
     result = page_media._worker_verdict(
         [sys.executable, "-I", "-c", probe, str(worker), str(destination)], picture(), 25,
@@ -974,6 +974,7 @@ def test_rate_limit_and_quota_count_only_new_submissions(lodge, monkeypatch):
 
     stored = list(root.glob("*/.state/uploads/page-media/*/*"))
     monkeypatch.setattr(page_media, "RATE_LIMIT", 10)
+    monkeypatch.setattr(page_media, "USAGE_CACHE_TTL", 0)
     monkeypatch.setitem(page_media.OUTPUT_CEILING, "photo", 160)
     # The upload fits, its worst-case output does not: refused before any byte is written.
     monkeypatch.setattr(page_media, "STORAGE_BYTES", page_media._usage(root) + page_media.RECEIPT_RESERVE + 163)
@@ -1043,16 +1044,20 @@ def test_helper_text_answers_get_lodge_envelope_rate_and_audit(lodge, monkeypatc
     assert answer_text(page[2]).status_code == 503
 
 
-def test_rate_counts_only_accepted_and_audit_survives_interruption(lodge, monkeypatch):
+def test_rate_counts_outcomes_and_audit_survives_interruption(lodge, monkeypatch):
     client, root, wake = lodge
     monkeypatch.setattr(page_media, "RATE_LIMIT", 2)
     for key in ("0a" * 16, "0b" * 16):
         assert send(client, "photo", key=key, headers=HEADERS, content=b"<html>").status_code == 422
+    assert len(page_media._recent(root, "pal")) == 2
+    page_media._accepted.clear()  # the window passes
     with monkeypatch.context() as patch:
         patch.setattr(page_media, "_sandbox_command", SANDBOX_COMMAND)
         patch.setattr(page_media.shutil, "which", lambda *args, **kwargs: None)
         (root / "woltspace.json").write_text('{"inbox":{"enabled":true}}')
         assert send(client, "photo", key="0c" * 16, headers=HEADERS, content=picture()).status_code == 503
+    assert len(page_media._recent(root, "pal")) == 1
+    page_media._accepted.clear()  # the window passes
     with monkeypatch.context() as patch:
         patch.setattr(page_media, "_audit", failing_audit)
         assert send(client, "photo", headers=HEADERS, content=picture()).status_code == 503
@@ -1211,7 +1216,7 @@ def test_audit_replay_after_both_log_generations_rotated(lodge, monkeypatch):
     assert json.loads((root / page_media.RECEIPTS / f"{ID}.json").read_text())["audited"] is True
 
 
-def test_permanent_refusal_consumes_no_rate_and_replay_is_free(lodge, monkeypatch):
+def test_terminal_media_refusal_charges_but_text_refusal_and_replay_are_free(lodge, monkeypatch):
     client, root, _ = lodge
     monkeypatch.setattr(server_app, "OUTCOME_WAIT", 0)
     monkeypatch.setattr(page_media, "RATE_LIMIT", 1)
@@ -1226,10 +1231,13 @@ def test_permanent_refusal_consumes_no_rate_and_replay_is_free(lodge, monkeypatc
 
     with monkeypatch.context() as patch:
         patch.setattr(page_media.inbox.Store, "admit", refuse)
-        assert send(client, "photo", headers=HEADERS, content=picture()).json() == {"state": "undeliverable"}
         refused = text("page-" + "01" * 16)
         assert (refused.status_code, refused.json()["status"]) != (200, "queued") and not refused.json()["ok"]
-    assert not page_media._recent(root, "pal")
+        assert not page_media._recent(root, "pal")
+        assert send(client, "photo", headers=HEADERS, content=picture()).json() == {"state": "undeliverable"}
+    assert len(page_media._recent(root, "pal")) == 1
+    assert text("page-" + "03" * 16).status_code == 429
+    page_media._accepted.clear()  # the window passes
     assert not list((root / page_media.TEXT_AUDIT).glob("*.json"))
     # The obligation of an admission that never happened is dropped after its window.
     with monkeypatch.context() as patch:
@@ -1600,3 +1608,132 @@ def test_transcription_budget_recovers_after_invalid_or_future_ledger(tmp_path, 
     assert len(stamps) == 1 and 0 <= time.time() - stamps[0] < page_media.RATE_WINDOW
     with pytest.raises(page_media.RateLimited):
         page_media._reserve_voice_attempt(tmp_path)
+
+
+@pytest.mark.parametrize(("problem", "status", "state"), [
+    (page_media.InvalidMedia, 422, "rejected"),
+    (OSError, 503, "undeliverable"),
+])
+def test_failed_uploads_charge_recipient_before_another_decode(lodge, monkeypatch, problem, status, state):
+    client, root, _ = lodge
+    monkeypatch.setattr(page_media, "RATE_LIMIT", 2)
+    calls = []
+
+    def fail(_kind, body, _destination, **_kwargs):
+        calls.append(body)
+        raise problem("synthetic validation failure")
+
+    monkeypatch.setattr(page_media, "_decode", fail)
+    for key in ("a1" * 16, "a2" * 16):
+        response = send(client, "photo", key=key, headers=HEADERS, content=b"fixture")
+        assert response.status_code == status
+    blocked = send(client, "photo", key="a3" * 16, headers=HEADERS, content=b"fixture")
+    assert blocked.status_code == 429
+    assert blocked.headers["Retry-After"] == str(page_media.RATE_WINDOW)
+    assert calls == [b"fixture", b"fixture"]
+    assert page_media._receipt_count(root) == 2
+    assert send(client, "photo", key="a1" * 16, headers=HEADERS, content=b"fixture").json() == {"state": state}
+    assert calls == [b"fixture", b"fixture"]
+    assert send(client, "photo", name="nunu", key="a4" * 16, headers=HEADERS, content=b"other recipient").status_code == status
+
+
+def test_sweep_expires_unreadable_failed_receipts_only_after_retention(lodge):
+    client, root, _ = lodge
+    assert send(client, "photo", headers=HEADERS, content=picture()).json() == {"state": "delivered"}
+    delivered = page_media.Submission(root, "pal", ID).receipt
+    data = delivered.read_bytes()
+    old = page_media.Submission(root, "pal", "a1" * 16).failed_receipt
+    fresh = page_media.Submission(root, "pal", "a2" * 16).failed_receipt
+    old.parent.mkdir(parents=True)
+    for path in (old, fresh):
+        path.write_bytes(b"invalid JSON")
+    expired = time.time() - page_media.AUDIO_TTL - 1
+    os.utime(old, (expired, expired))
+    page_media.sweep(root)
+    assert not old.exists()
+    assert fresh.exists()
+    assert delivered.read_bytes() == data
+
+
+
+def test_already_admitted_non_tunnel_host_uses_request_scheme(monkeypatch):
+    monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_hostname", lambda: "")
+    monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_url", lambda: "")
+    host = "tool.localhost"
+    assert server_app._allowed_http_hostname(host)
+    request = server_app.Request({"type": "http", "scheme": "http", "path": "/",
+                                  "headers": [(b"host", b"tool.localhost:8878")]})
+    assert server_app._page_origin(request) == "http://tool.localhost:8878"
+
+
+def test_direct_authority_cannot_be_supplied_through_an_unrelated_listener(lodge):
+    client, root, _ = lodge
+    host = "100.64.65.10:8878"
+    response = send(client, "photo", headers={
+        "Host": host, "Origin": f"http://{host}", "X-Forwarded-Host": host,
+    }, content=picture())
+    assert response.status_code == 403
+    assert not (root / page_media.RUNTIME).exists()
+
+
+def test_smaller_photo_reservation_allows_upload_with_twenty_megabytes_free(lodge, monkeypatch):
+    client, root, _ = lodge
+    monkeypatch.setattr(page_media, "STORAGE_BYTES", page_media.RECEIPT_RESERVE + 20_000_000)
+    response = send(client, "photo", headers=HEADERS, content=picture())
+    assert response.json() == {"state": "delivered"}
+    assert len(rows(root)) == 1
+
+
+def test_lodge_usage_scan_is_cached_across_submissions(lodge, monkeypatch):
+    client, root, _ = lodge
+    scan = page_media._usage
+    monkeypatch.setattr(page_media, "STORAGE_BYTES", page_media.RECEIPT_RESERVE + 15_010_000)
+    calls = []
+
+    def record_scan(directory):
+        calls.append(directory)
+        return scan(directory)
+
+    monkeypatch.setattr(page_media, "_usage", record_scan)
+    for key in ("33" * 16, "34" * 16):
+        assert send(client, "photo", key=key, headers=HEADERS, content=picture()).json() == {"state": "delivered"}
+    assert calls == [root]
+
+
+
+def test_configured_tunnel_uses_https_origin_after_tls_termination(lodge, monkeypatch):
+    monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_hostname", lambda: "")
+    monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_url", lambda: "https://lodge.example")
+    tunnel = TestClient(server_app.app, base_url="http://lodge.example")
+    assert send(tunnel, "photo", headers={"Origin": "http://lodge.example"}, content=picture()).status_code == 403
+    accepted = send(tunnel, "photo", headers={"Origin": "https://lodge.example"}, content=picture())
+    assert accepted.json() == {"state": "delivered"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [False, True])
+async def test_disabled_inbox_sweep_only_runs_when_feedback_exists(lodge, monkeypatch, stored):
+    _, root, _ = lodge
+    (root / "woltspace.json").write_text('{"inbox":{"enabled":false}}')
+    if stored:
+        (root / page_media.RUNTIME).mkdir(parents=True)
+    calls = []
+
+    async def wait(seconds):
+        assert seconds == 60
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(page_media, "sweep", calls.append)
+    monkeypatch.setattr(server_app.asyncio, "sleep", wait)
+    with pytest.raises(asyncio.CancelledError):
+        await server_app._maintain_page_media()
+    assert calls == ([root] if stored else [])
+
+
+
+@pytest.mark.parametrize("address", ["192.168.42.5", "100.64.65.10", "[fd00::5]"])
+def test_matching_lan_listener_does_not_admit_control_plane_host(lodge, address):
+    direct = TestClient(server_app.app, base_url=f"http://{address}:8878")
+    response = direct.get("/settings/session-expiry")
+    assert response.status_code == 403
+    assert response.json() == {"error": "untrusted request host"}
