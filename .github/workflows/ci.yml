@@ -104,6 +104,8 @@ jobs:
           test/test_wolf_runs.py
           test/test_backup.py
           test/test_session_archive.py
+          test/test_flag_registry.py
+          test/test_flag_read_guard.py
           test/test_antigravity_session_archive.py
           test/test_session_upload.py
           test/test_session_delete.py

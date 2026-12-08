@@ -16,6 +16,7 @@
       <p class="settings-index-label">Configuration</p>
       {{ tab_link('#harnesses', 'Harnesses', 'lodge default', active=true) }}
       {{ tab_link('#sessions', 'Sessions', 'idle policy') }}
+      {{ tab_link('#flags', 'Flags', 'read-only') }}
       {{ tab_link('', 'Notifications', 'coming down the trail', disabled=true) }}
       {{ tab_link('', 'Desktop', 'after the Mac build', disabled=true) }}
     </nav>
@@ -79,6 +80,26 @@
             </select>
           </div>
         {% endcall %}
+      {% endcall %}
+      </div>
+
+      <div id="flags">
+      {% call panel('Lodge flags', flags.coverage, 'read-only') %}
+        <ul class="settings-flags">
+          {% for row in flags.rows %}
+          <li class="settings-flag">
+            <div>
+              <p class="ds-label">{{ row.title }}</p>
+              <p class="ds-help"><code>{{ row.flag }}</code>{% if row.note %} · {{ row.note }}{% endif %}</p>
+            </div>
+            <div class="settings-flag-state">
+              <span class="ds-pill">{{ row.state }}</span>
+              <span class="ds-help">{{ row.source }}{% if row.informational %} · informational{% endif %}</span>
+            </div>
+          </li>
+          {% endfor %}
+        </ul>
+        <p class="ds-help">Read-only here. A flag changes in woltspace.json or in the lodge's environment; <code>woltspace flags</code> prints this same report.</p>
       {% endcall %}
       </div>
     </div>

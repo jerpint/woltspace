@@ -3291,7 +3291,38 @@ async def settings_page(request: Request):
         "harnesses": harnesses,
         "harness_labels": {harness["id"]: harness["label"] for harness in harnesses},
         "idle_timeout": get_idle_timeout(),
+        "flags": await run_in_threadpool(_flags_report),
     })
+
+
+# Flags read once at start are reported as the server saw them then. Only those keys
+# are kept (an absent key stays absent): never the rest of the environment.
+_BOOT_FLAG_KEYS = ("WOLTSPACE_SHARING_ENABLED", "WOLTSPACE_PUBLIC_TUNNEL")
+
+
+def _boot_flag_env(environ) -> dict[str, str]:
+    return {key: environ[key] for key in _BOOT_FLAG_KEYS if key in environ}
+
+
+_ENV_AT_BOOT = _boot_flag_env(os.environ)
+
+
+def _flags_report() -> dict:
+    """This server's own view of the lodge flags: its environment (read at boot or per
+    use, as each row says) and woltspace.json now. Settings and `woltspace flags` share it.
+    Lodge scope only: the route sits behind the same host guard as the Settings page."""
+    import flag_registry
+
+    environ = flag_registry.sampled(_ENV_AT_BOOT, os.environ)
+    return flag_registry.build_report(
+        flag_registry.load_config(WOLTS_DIR), environ,
+        environment="server environment", observed=flag_registry.LIVE, scopes=("lodge",))
+
+
+@app.get("/api/flags")
+async def flags_report():
+    """Read-only: there is no route that changes a flag."""
+    return JSONResponse(await run_in_threadpool(_flags_report), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/w/{wolt_name}")
