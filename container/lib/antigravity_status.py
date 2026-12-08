@@ -46,6 +46,10 @@ def capture_id(name: str, payload: object) -> None:
 
 if __name__ == "__main__":
     try:
-        capture_id(sys.argv[1], json.load(sys.stdin))
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        payload = json.load(sys.stdin)
+        capture_id(sys.argv[1], payload)
+        if "--quota" in sys.argv[2:]:
+            from wolf_quota_status import record
+            record(sys.argv[1], payload)
+    except (ValueError, OSError, sqlite3.Error):
         pass

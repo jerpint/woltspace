@@ -1309,6 +1309,9 @@ def _wolf_line(cron: dict) -> None:
     )
     if cron.get("error"):
         lore.plain(f"{lore.SUBINDENT}{cron['error']}", lore.TERRA)
+    if (wait := cron.get("quota_wait")) and wait["state"] == "deferred":
+        lore.plain(f"{lore.SUBINDENT}Waiting for {wait['harness']} quota"
+                   f" · next check {_wolf_time(wait['next_check'])}", lore.TERRA)
     prompt = " ".join((cron.get("prompt") or "").split())
     lore.plain(f"{lore.SUBINDENT}{prompt[:72]}{'…' if len(prompt) > 72 else ''}", lore.BARK)
 
@@ -1352,6 +1355,8 @@ def _wolf_add(args) -> int:
                        ("name", args.name), ("notify", args.notify)):
         if value:
             body[key] = value
+    if args.quota_delay_minutes is not None:
+        body["quota_delay_minutes"] = args.quota_delay_minutes
     path = "/wolf/crons?dry_run=1" if args.dry_run else "/wolf/crons"
     status, result = _wolf_request("POST", path, body)
     if _wolf_done(status, result, args.json):
@@ -1371,14 +1376,15 @@ def _wolf_add(args) -> int:
 def _wolf_set(args) -> int:
     body = {}
     for key, value in (("schedule", args.cron), ("at", args.at),
-                       ("notify", args.notify), ("wolt", args.move_to)):
+                       ("notify", args.notify), ("wolt", args.move_to),
+                       ("quota_delay_minutes", args.quota_delay_minutes)):
         if value is not None:
             body[key] = value
     prompt = _wolf_message(args, required=False)
     if prompt is not None:
         body["prompt"] = prompt
     if not body:
-        lore.failure("nothing to change: --cron, --at, --message, --notify or --move-to",
+        lore.failure("nothing to change: --cron, --at, --message, --notify, --quota-delay-minutes or --move-to",
                      subtitle_text="")
         return 2
     status, result = _wolf_request("PUT", f"/wolf/crons/{args.wolt}/{args.name}", body)
@@ -1436,6 +1442,8 @@ def _wolf_runs(args) -> int:
     lore.headline(WOLF, f"last {len(fires)} wolf events")
     for fire in fires:
         extra = fire.get("session") or fire.get("missed") or fire.get("error") or ""
+        if fire.get("event") == "deferred":
+            extra = f"{fire.get('harness')} quota · next check {_wolf_time(fire.get('next_check'))}"
         lore.plain(
             f"{lore.INDENT}{_wolf_time(fire.get('ts'))}  "
             f"{fire.get('owner', '?')}/{fire.get('cron', '?'):<24} "
@@ -1838,6 +1846,8 @@ def build_parser() -> argparse.ArgumentParser:
     wolf_add.add_argument("--notify", default="", choices=["telegram", "slack"],
                           help="also ping you on this channel when it runs (default: no ping)")
     wolf_add.add_argument("--message", default=None, help="the prompt, instead of stdin")
+    wolf_add.add_argument("--quota-delay-minutes", type=int,
+                          help="maximum wait for a known usage reset (1–10080 minutes, 0 disables)")
     wolf_add.add_argument("--dry-run", action="store_true", help="show it, write nothing")
     wolf_add.add_argument("--json", action="store_true")
     wolf_add.set_defaults(func=_wolf_add)
@@ -1852,6 +1862,8 @@ def build_parser() -> argparse.ArgumentParser:
     wolf_set.add_argument("--notify", default=None, choices=["telegram", "slack", ""],
                           help="ping channel when it runs; '' turns the ping off")
     wolf_set.add_argument("--move-to", metavar="WOLT", default=None)
+    wolf_set.add_argument("--quota-delay-minutes", type=int,
+                          help="maximum wait for a known usage reset (1–10080 minutes, 0 disables)")
     wolf_set.add_argument("--json", action="store_true")
     wolf_set.set_defaults(func=_wolf_set)
 

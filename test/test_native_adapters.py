@@ -380,17 +380,32 @@ def test_the_claude_listener_publishes_itself_claims_one_hint_and_wakes_with_exi
 
 def test_a_newer_listener_or_a_retired_attempt_ends_a_waiting_one_quietly(lodge):
     wolts, _ = lodge
-    directory = Path(na.prepare(wolts, "pal-x", "claude", "a1")["addr"])
+    native = na.prepare(wolts, "pal-x", "claude", "a1")
+    directory = Path(native["addr"])
+
+    def arm(listener):
+        listener.stdin.write("{}")
+        listener.stdin.close()
+        deadline = time.monotonic() + 5
+        while (listener.poll() is None and time.monotonic() < deadline
+               and not _ready_names(directory, listener.pid)):
+            time.sleep(0.05)
+        assert _ready_names(directory, listener.pid), "listener did not publish readiness"
+
     older = _listener(directory)
-    older.stdin.write("{}")
-    older.stdin.close()
-    time.sleep(0.5)
-    newer = _listener(directory)
-    newer.stdin.write("{}")
-    newer.stdin.close()
-    assert older.wait(5) == 0
-    (directory / "retired").touch()
-    assert newer.wait(5) == 0
+    newer = None
+    try:
+        arm(older)
+        newer = _listener(directory)
+        arm(newer)
+        assert older.wait(5) == 0
+        na.retire(native)
+        assert newer.wait(5) == 0
+    finally:
+        for listener in (older, newer):
+            if listener is not None and listener.poll() is None:
+                listener.kill()
+                listener.wait(5)
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")

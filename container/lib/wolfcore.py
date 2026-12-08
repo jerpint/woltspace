@@ -330,7 +330,15 @@ def notify_channel(value) -> str | None:
     return value if value in NOTIFY_CHANNELS else "telegram"
 
 
-def validate_entry(entry: dict, now: datetime) -> dict:
+def quota_delay_minutes(entry: dict) -> int:
+    delay = entry.get("quota_delay_minutes", 0)
+    if type(delay) is not int or not 0 <= delay <= 7 * 24 * 60:
+        raise CronError("quota_delay_minutes must be a whole number from 0 to 10080",
+                        "quota_delay_minutes")
+    return delay
+
+
+def validate_entry(entry: dict, now: datetime, *, existing_at: str | None = None) -> dict:
     """Strict check of a cron about to be written. Returns it, or raises CronError.
 
     Only what the API and CLI write goes through this. The scheduler reads
@@ -346,7 +354,7 @@ def validate_entry(entry: dict, now: datetime) -> dict:
         if next_run(cron, now) is None:
             raise CronError(f"schedule '{entry['schedule']}' never fires within a year", "schedule")
     else:
-        if parse_at(entry["at"]) <= now:
+        if parse_at(entry["at"]) <= now and entry["at"] != existing_at:
             raise CronError(f"at '{entry['at']}' is not in the future (lodge time)", "at")
     prompt = entry.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
@@ -357,6 +365,7 @@ def validate_entry(entry: dict, now: datetime) -> dict:
                         "notify")
     if "catch_up" in entry and not isinstance(entry["catch_up"], bool):
         raise CronError("catch_up must be true or false", "catch_up")
+    quota_delay_minutes(entry)
     return entry
 
 
@@ -595,6 +604,17 @@ def describe(entry: dict, wolt: str, wolts_dir: Path, now: datetime) -> dict:
         "next_run": None,
         "last_run": stamp_to_iso(read_last_run(wolts_dir, wolt, name)),
     })
+    out["quota_delay_minutes"] = entry.get("quota_delay_minutes", 0)
+    if out["quota_delay_minutes"]:
+        import wolf_wake
+        pending = wolf_wake.pending_for(wolts_dir, wolt, name)
+        if pending and pending["state"] != "settled" and pending["revision"] == wolf_wake.revision(entry):
+            out["quota_wait"] = {
+                "state": pending["state"],
+                "next_check": datetime.fromtimestamp(pending["next_check"]).astimezone().isoformat(),
+                "deadline": datetime.fromtimestamp(pending["deadline"]).astimezone().isoformat(),
+                "harness": pending["harness"],
+            }
     try:
         when = parse_at(entry["at"]) if kind == "at" else next_run(entry.get("schedule", ""), now)
         out["next_run"] = when.isoformat() if when else None

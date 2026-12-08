@@ -48,6 +48,23 @@ woltspace wolf run W NAME          # run now; schedule untouched, journaled "man
 woltspace wolf runs [--wolt W] [--limit N]
 ```
 
+Set `--quota-delay-minutes 720` on `wolf add` or `wolf set` to let a scheduled
+wake wait up to 12 hours for subscription usage to reset. The Wolves page
+takes hours, including decimals, and rounds to the nearest minute. Zero
+disables it. The timer starts at the scheduled time,
+and there is at most one pending occurrence per recurring cron. The journal
+shows both delays and expiries. **Run now** is a separate manual wake.
+
+Wolf checks the shared ChatGPT Codex quota through App Server without sending
+a prompt. Codex-Spark uses a separate quota and follows the normal launch
+path. Claude Code and Antigravity report usage from running Woltspace sessions
+on a wolt with an opted-in cron. Start or resume a session after opting in to
+activate that observation. Existing custom Claude status lines take priority.
+When no usable quota observation exists, the first scheduled attempt follows
+the normal launch path. After a confirmed passive block, Wolf can make one
+attempt shortly after its reported reset. A confirmed Codex block uses a fresh
+account read before release.
+
 `add --dry-run` shows the entry and the resulting file without writing. Inside a
 wolt session `--wolt` defaults to that wolt.
 

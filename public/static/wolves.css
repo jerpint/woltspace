@@ -2,6 +2,8 @@
 
 .wolves-page { max-width: 680px; }
 .wolves-page .ds-page-header { margin-bottom: var(--space-5); }
+.wolves-page .ds-page-actions { flex: 0 0 11.5rem; min-width: 0; justify-content: flex-end; }
+.wolves-page .ds-save-state { white-space: nowrap; }
 
 .wolves-card {
   background: var(--surface);
@@ -80,12 +82,13 @@ textarea.wolves-msg:focus { border-color: var(--green); background: #fff; outlin
   font-size: 13.5px; color: var(--ink-2); margin: 10px 0 0; padding-top: 8px;
   border-top: 1px dashed var(--border); display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
 }
-select.wolves-mini {
+select.wolves-mini, input.wolves-mini {
   font: inherit; font-size: 13.5px; color: var(--ink-2); background: transparent;
   border: 0; border-bottom: 1px dashed var(--border); padding: 0 2px; min-height: 0;
   width: auto; cursor: pointer; -webkit-appearance: none; appearance: none;
 }
 select.wolves-mini.on { color: var(--green); border-bottom-color: var(--green); }
+input.wolves-mini { width: 4.5rem; cursor: text; }
 
 .wolves-status { font-size: 13.5px; color: var(--green); margin-top: 4px; }
 .wolves-status:empty { display: none; }
@@ -111,5 +114,5 @@ details.wolves-runs summary:hover { color: var(--green); }
 .wolves-page .wolves-ideas button { display: block; width: 100%; margin: 8px 0 0; font-size: 15px; text-align: left; }
 
 @media (max-width: 620px) {
-  .wolves-page .ds-page-header { flex-direction: column; gap: var(--space-3); }
+  .wolves-page .ds-page-actions { justify-content: flex-start; }
 }

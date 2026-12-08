@@ -16,6 +16,8 @@ if (root) {
   const EMOJI = Object.fromEntries(WOLTS.map((w) => [w.name, EMOJI_BY_TYPE[w.type] || w.emoji || '🐾']));
   const CHAN_LABEL = { telegram: 'Telegram', slack: 'Slack' };
   const DAYN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const MINUTES_PER_HOUR = 60;
+  const MAX_QUOTA_WAIT_HOURS = 168;
   let TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
   let CHANNELS = [];
 
@@ -95,7 +97,7 @@ if (root) {
   let seq = 0;
   let entries = [];
   const byId = (id) => entries.find((e) => e.id === +id);
-  const fromCron = (c) => ({ id: ++seq, wolt: c.wolt, c, pills: { ...toPills(c), wolt: c.wolt, notify: c.notify || '' }, msg: c.prompt || '', status: c.error || '', err: !!c.error });
+  const fromCron = (c) => ({ id: ++seq, wolt: c.wolt, c, pills: { ...toPills(c), wolt: c.wolt, notify: c.notify || '', quotaDelay: c.quota_delay_minutes || 0 }, msg: c.prompt || '', status: c.error || '', err: !!c.error });
 
   const wOpts = (sel) => (sel ? '' : '<option value="" selected>choose a wolt</option>')
     + WOLTS.map((w) => `<option value="${esc(w.name)}"${w.name === sel ? ' selected' : ''}>${esc(EMOJI[w.name])} ${esc(w.name)}</option>`).join('')
@@ -119,7 +121,18 @@ if (root) {
       <select class="wolves-mini${s.notify ? ' on' : ''}" data-f="notify" aria-label="optional ping when it runs">
       <option value=""${s.notify ? '' : ' selected'}>Off</option>${chans.map((c) => `<option value="${esc(c)}"${s.notify === c ? ' selected' : ''}>On ${esc(CHAN_LABEL[c] || c)}</option>`).join('')}</select></div>`;
   }
-  const nextLine = (e) => (e.c.next_run ? 'Next: ' + friendly(Date.parse(e.c.next_run)) : e.c.at ? 'Already ran' : '');
+  function quotaLine(e) {
+    const hours = Number(((e.pills.quotaDelay || 0) / MINUTES_PER_HOUR).toFixed(2));
+    return `<label class="wolves-ping">Wait for quota up to
+      <input class="wolves-mini" type="number" inputmode="decimal" min="0" max="${MAX_QUOTA_WAIT_HOURS}" step="any"
+        data-f="quotaDelay" aria-label="maximum quota delay in hours" value="${esc(hours)}">
+      hours (0 is off)</label>`;
+  }
+  function nextLine(e) {
+    const wait = e.c.quota_wait;
+    if (wait?.state === 'deferred') return 'Waiting for quota · next check ' + friendly(Date.parse(wait.next_check));
+    return e.c.next_run ? 'Next: ' + friendly(Date.parse(e.c.next_run)) : e.c.at ? 'Already ran' : '';
+  }
   const TRASH = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';
   function cardHtml(e) {
     if (e.removed) return `<div class="wolves-card gone" data-id="${e.id}">Removed ${esc(e.wolt)}'s wolf. <button class="link" type="button" data-undo>Undo</button>
@@ -127,6 +140,7 @@ if (root) {
     return `<div class="wolves-card${e.isNew ? ' new' : ''}${e.c.error ? ' error' : ''}" data-id="${e.id}">
       <div class="wolves-sentence">${sentence(e)}</div>
       <textarea class="wolves-msg" data-f="msg" rows="1" aria-label="what to tell it" placeholder="and tell it... (e.g. write my morning digest)">${esc(e.msg)}</textarea>
+      ${quotaLine(e)}
       ${e.isNew
         ? `${pingLine(e)}<div class="wolves-newfoot"><button class="primary" type="button" data-add>Add</button><button type="button" data-cancel>Cancel</button></div>`
         : `<div class="wolves-foot"><span class="meta">${esc(nextLine(e))}</span><span class="wolves-acts"><button class="run" type="button" data-run>▶ Run now</button><button class="icon" type="button" data-remove aria-label="Remove this wolf" title="Remove">${TRASH}</button></span></div>`}
@@ -179,7 +193,7 @@ if (root) {
     const rows = mine.slice(0, 5).map((r) => {
       const when = r.fresh ? 'just now' : isNaN(r.t) ? 'earlier' : friendly(r.t);
       return `<div class="r${r.fresh ? ' fresh' : ''}"><span>${esc(when)}${r.manual ? ' <small>by hand</small>' : ''}</span>
-        ${r.link ? `<a href="${esc(r.link)}" target="_blank" rel="noopener">open session</a>` : '<span class="wolves-quiet">no session</span>'}</div>`;
+        ${r.link ? `<a href="${esc(r.link)}" target="_blank" rel="noopener">open session</a>` : `<span class="wolves-quiet">${esc(r.outcome || 'no session')}</span>`}</div>`;
     }).join('');
     return `<details class="wolves-runs"${e.runsOpen ? ' open' : ''}><summary>Recent runs · ${mine.length}</summary>${rows}</details>`;
   }
@@ -190,7 +204,8 @@ if (root) {
     return e.chain;
   }
   function body(e) {
-    return { ...fromPills(e.pills), prompt: e.msg.trim(), notify: e.pills.notify || '' };
+    return { ...fromPills(e.pills), prompt: e.msg.trim(), notify: e.pills.notify || '',
+      quota_delay_minutes: Number(e.pills.quotaDelay || 0) };
   }
   function commit(e, soft) {
     const draw = soft ? patch : paint;
@@ -237,7 +252,18 @@ if (root) {
   L.addEventListener('change', (ev) => {
     const t = ev.target, card = t.closest('[data-id]');
     if (!card || !t.dataset.f) return;
-    onChange(byId(card.dataset.id), t.dataset.f, t.value);
+    const e = byId(card.dataset.id);
+    if (t.dataset.f === 'quotaDelay') {
+      if (!t.validity.valid) {
+        e.status = `Pick a quota wait from 0 to ${MAX_QUOTA_WAIT_HOURS} hours.`;
+        e.err = true;
+        return patch(e);
+      }
+      const minutes = Number(t.value) * MINUTES_PER_HOUR;
+      // Compensate for float error at half-minute boundaries such as 1.025 hours.
+      return onChange(e, t.dataset.f, Math.round(minutes + minutes * Number.EPSILON));
+    }
+    onChange(e, t.dataset.f, t.value);
   });
   L.addEventListener('toggle', (ev) => {
     const card = ev.target.closest && ev.target.closest('[data-id]');
@@ -293,6 +319,7 @@ if (root) {
         if (c.at) restore.at = c.at; else restore.schedule = c.schedule;
         if (c.notify) restore.notify = c.notify;
         if (c.catch_up === false) restore.catch_up = false;
+        if (c.quota_delay_minutes) restore.quota_delay_minutes = c.quota_delay_minutes;
         try {
           e.c = await api('POST', '/wolf/crons', restore);
           e.removed = false; e.status = '✓ Back on the schedule'; e.err = false;
@@ -310,6 +337,7 @@ if (root) {
       return queue(e, async () => {
         const payload = { wolt: e.pills.wolt, ...body(e) };
         if (!payload.notify) delete payload.notify;
+        if (!payload.quota_delay_minutes) delete payload.quota_delay_minutes;
         try {
           const saved = await api('POST', '/wolf/crons', payload);
           Object.assign(e, { isNew: false, wolt: saved.wolt, c: saved, status: '✓ Scheduled', err: false });
@@ -333,9 +361,12 @@ if (root) {
       for (const bad of data.errors || []) {
         L.insertAdjacentHTML('beforebegin', `<div class="wolves-card error"><div class="wolves-status err">${esc(bad.wolt)}'s wolf.json can't be read, so its wolves are hidden: ${esc(bad.error)}</div></div>`);
       }
+      const outcomes = { 'quota-expired': 'quota wait expired', 'dispatch-failed': 'launch failed',
+        'launch-uncertain': 'launch could not be confirmed' };
       runs = (fires.fires || [])
-        .filter((f) => f.event === 'dispatched' || (f.event === 'manual' && !f.error))
-        .map((f) => ({ wolt: f.owner, name: f.cron, t: localEpoch(f.ts), link: f.link, manual: f.event === 'manual' }));
+        .filter((f) => f.event === 'dispatched' || (f.event === 'manual' && !f.error) || outcomes[f.event])
+        .map((f) => ({ wolt: f.owner, name: f.cron, t: localEpoch(f.ts), link: f.link,
+          manual: f.event === 'manual', outcome: outcomes[f.event] }));
       render();
     } catch (error) {
       L.innerHTML = `<div class="wolves-card"><div class="wolves-status err">Could not reach the wolves: ${esc(error.message)}</div></div>`;

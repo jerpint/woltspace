@@ -55,6 +55,16 @@ def run(*argv):
     return cli.main(["wolf", *argv])
 
 
+def test_quota_delay_is_sent_on_add_and_can_be_disabled_on_update(api):
+    calls, replies = api
+    replies.extend([(201, CRON), (200, CRON)])
+    assert run("add", "--wolt", "alpha", "--cron", "0 6 * * *", "--message", "/digest",
+               "--quota-delay-minutes", "90") == 0
+    assert run("set", "alpha", "digest", "--quota-delay-minutes", "0") == 0
+    assert calls[0][2]["quota_delay_minutes"] == 90
+    assert calls[1] == ("PUT", "/wolf/crons/alpha/digest", {"quota_delay_minutes": 0})
+
+
 class TestList:
 
     def test_json_filters_by_wolt(self, api, capsys):

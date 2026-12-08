@@ -72,6 +72,7 @@ from sessions import (
     format_spawned_prompt,
     wolt_harness, ResumeUnavailable, ResumeFailed, HarnessNotInstalled, InvalidEngine,
     stored_resume_id, recover_resume_id, taken_resume_ids, claim_resume_id,
+    resolve_session_engine, get_tunnel_url, SessionRegistry,
 )
 from session_expiry import (
     HOLD_MAX_SECONDS, get_idle_timeout, hold_active, last_use, public_hold, set_idle_timeout,
@@ -122,6 +123,7 @@ from sites import ensure_site, site_dir
 import inbox
 import team_roster
 import wolfcore
+import wolf_wake
 import wolt_archive
 from site_shell import inject_shell, load_site_config, memory_payload, shell_manifest, shell_tags, shell_wanted
 from . import inbox_routes
@@ -1802,7 +1804,7 @@ def wolf_fires(limit: int = 50, cron: str = "", wolt: str = ""):
 # stays the only thing that fires on schedule; `/fire` is a manual run that
 # leaves the schedule and the last-run stamp alone.
 
-_WOLF_ENTRY_KEYS = ("name", "schedule", "at", "prompt", "notify", "catch_up")
+_WOLF_ENTRY_KEYS = ("name", "schedule", "at", "prompt", "notify", "catch_up", "quota_delay_minutes")
 
 
 def _wolf_error(status: int, message: str, field: str | None = None) -> JSONResponse:
@@ -1958,20 +1960,25 @@ def wolf_cron_update(wolt: str, name: str, payload: dict | None = Body(None)):
                 entry.pop(other, None)
         if "prompt" in payload:
             entry["prompt"] = payload["prompt"]
-        for optional in ("notify", "catch_up"):
+        for optional in ("notify", "catch_up", "quota_delay_minutes"):
             if optional in payload:
                 if payload[optional] is None or payload[optional] == "":
                     entry.pop(optional, None)
                 else:
                     entry[optional] = payload[optional]
         try:
-            wolfcore.validate_entry(entry, wolfcore.now_local())
+            wolfcore.validate_entry(entry, wolfcore.now_local(), existing_at=data["crons"][index].get("at"))
         except wolfcore.CronError as exc:
             return _wolf_error(400, str(exc), exc.field)
+        if entry.get("quota_delay_minutes") == 0:
+            entry.pop("quota_delay_minutes", None)
 
         if target == wolt:
+            changed = entry != data["crons"][index]
             data["crons"][index] = entry
             wolfcore.atomic_write(path, wolfcore.dump_wolf_json(data))
+            if changed:
+                wolf_wake.cancel(WOLTS_DIR, wolt, name)
         else:
             target_path, target_data, _before = _wolf_read(target)
             if target_path is None:
@@ -1982,6 +1989,7 @@ def wolf_cron_update(wolt: str, name: str, payload: dict | None = Body(None)):
             wolfcore.atomic_write(target_path, wolfcore.dump_wolf_json(target_data))
             del data["crons"][index]
             wolfcore.atomic_write(path, wolfcore.dump_wolf_json(data))
+            wolf_wake.cancel(WOLTS_DIR, wolt, name)
             wolfcore.move_last_run(WOLTS_DIR, wolt, name, target, name)
     print(f"[wolf] updated {wolt}/{name}" + (f" → {target}" if target != wolt else ""))
     return wolfcore.describe(entry, target, WOLTS_DIR, wolfcore.now_local())
@@ -1998,9 +2006,32 @@ def wolf_cron_delete(wolt: str, name: str):
             return data
         del data["crons"][index]
         wolfcore.atomic_write(path, wolfcore.dump_wolf_json(data))
+        wolf_wake.cancel(WOLTS_DIR, wolt, name)
     wolfcore.forget_last_run(WOLTS_DIR, wolt, name)
     print(f"[wolf] deleted {wolt}/{name}")
     return {"deleted": True, "wolt": wolt, "name": name}
+
+
+@app.post("/wolf/crons/{wolt}/{name}/wake")
+def wolf_cron_wake(wolt: str, name: str, payload: dict | None = Body(None)):
+    """Only a due reservation in the lodge DB can launch through this route."""
+    if not wolfcore.NAME_RE.fullmatch(wolt) or not wolfcore.NAME_RE.fullmatch(name):
+        return _wolf_error(400, "invalid wolt or cron name")
+    reserved = (payload or {}).get("session")
+    if not isinstance(reserved, str) or not reserved:
+        return _wolf_error(400, "a Wolf reservation is required")
+
+    def link_for(session):
+        tunnel = get_tunnel_url(WOLTS_DIR)
+        return f"{tunnel}/tui?session={session}" if tunnel else None
+
+    return wolf_wake.wake(
+        WOLTS_DIR, wolt, name, reserved, wolfcore.now_local(),
+        resolve=lambda owner: resolve_session_engine(owner, wolts_dir=WOLTS_DIR),
+        start=start_session,
+        lookup=lambda session, owner: SessionRegistry(WOLTS_DIR).get(session, wolt=owner, check_alive=False),
+        link_for=link_for,
+    )
 
 
 @app.post("/wolf/crons/{wolt}/{name}/fire")
