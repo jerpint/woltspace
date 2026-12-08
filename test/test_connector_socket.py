@@ -68,7 +68,7 @@ def test_hello_welcome_event_receipt_and_say(run_dir):
         client = _client(run_dir, broker_mod.new_token(run_dir, "echo"), on_say=on_say)
         welcome = await client.connect()
         assert welcome["commands"] == [["wolt", "pick a wolt"]]
-        assert welcome["features"] == ["from_wolt"]  # what a connector may rely on
+        assert set(welcome["features"]) == {"from_wolt", "fresh_chat", "session_follow_guard"}  # what a connector may rely on
         assert await client.event("message", ROUTE, "1", {"text": "hi"}, "e1") == "accepted"
         await broker.drain("echo")
         await client.ping()
@@ -317,3 +317,51 @@ def test_send_frame_optional_sender_session():
     assert checked(sender_session="pal-test-chat-123456")["sender_session"] == "pal-test-chat-123456"
     with pytest.raises(wire.FrameError):
         checked(sender_session="not an id")
+
+
+def test_fresh_chat_is_not_sent_to_a_lodge_without_the_feature(run_dir, monkeypatch):
+    monkeypatch.setattr(wire, "FEATURES", ("from_wolt",))
+    seen = []
+    async def handler(event, out):
+        seen.append(event)
+    async def main():
+        broker = _broker(run_dir, handler)
+        await broker.start()
+        client = _client(run_dir, broker_mod.new_token(run_dir, "echo"))
+        await client.connect()
+        assert await client.event("message", ROUTE, "1", {"text": "hello", "fresh_wolt": "pal"}, "fresh") == "failed"
+        await broker.drain("echo")
+        assert seen == []
+        await client.close()
+        await broker.stop()
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("body", [
+    {"text": "hi", "fresh_wolt": "pal", "group": True},
+    {"text": "hi", "fresh_wolt": "pal", "from_wolt": "nunu"},
+    {"text": "hi", "fresh_wolt": "pal", "reply_to": {"from_bot": True, "text": "reply"}},
+    {"text": "hi", "fresh_wolt": "../pal"},
+])
+def test_fresh_chat_requires_an_owner_direct_message(body):
+    frame = {"type": "event", "id": "e", "kind": "message", "route": ROUTE, "sender": "1", "body": body}
+    with pytest.raises(wire.FrameError):
+        wire.decode(wire.encode(frame), wire.FROM_CONNECTOR)
+
+
+def test_guarded_message_is_not_sent_to_a_lodge_without_guard_support(run_dir, monkeypatch):
+    monkeypatch.setattr(wire, "FEATURES", ("from_wolt", "fresh_chat"))
+    seen = []
+    async def handler(event, out):
+        seen.append(event)
+    async def main():
+        broker = _broker(run_dir, handler)
+        await broker.start()
+        client = _client(run_dir, broker_mod.new_token(run_dir, "echo"))
+        await client.connect()
+        assert await client.event("message", ROUTE, "1", {"text": "hello", "guard_session": True}, "guarded") == "failed"
+        await broker.drain("echo")
+        assert seen == []
+        await client.close()
+        await broker.stop()
+    asyncio.run(main())

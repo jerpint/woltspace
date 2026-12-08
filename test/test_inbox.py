@@ -724,3 +724,13 @@ def test_a_released_claim_stays_with_the_session_it_is_for(tmp_path):
     store.release(a, got.seq, got.claim)
     assert store.fetch(b) is None
     assert store.fetch(a).body == "for a"
+
+
+def test_fresh_owner_mail_cannot_join_an_existing_session(tmp_path, store):
+    session(tmp_path, "pal-live-grove-000001")
+    with pytest.raises(inbox.Invalid):
+        store.admit("ops", "fresh-chat:collision", "pal", "hello", human=True,
+                    route={"session": "pal-live-grove-000001"}, start_fresh=True)
+    with pytest.raises(inbox.Invalid):
+        store.admit("ops", "fresh-chat:agent", "pal", "hello", human=False,
+                    route={"session": "pal-new-grove-000002"}, start_fresh=True)

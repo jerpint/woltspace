@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.request
 
 import inbox
@@ -61,6 +62,9 @@ def outcome(wolts_dir, wolt: str, *, seqs, how: str, session: str | None = None,
                     if how == "busy" else f"🪵 {session} notified\n{_link(session)}")
             if chat:
                 _follow(wolts_dir, wolt, chat, session)
+                was = chat.get("was")
+                if chat.get("guard_session") and chat.get("adapter") == "phone" and isinstance(was, str) and re.fullmatch(r"[A-Za-z0-9_.-]{0,128}", was):
+                    line += f"\n[phone-was:{was}]"
         elif how == "queued_not_ready":  # not reached: no chat follow
             line = f"🪵 {NOT_READY}"
         else:
