@@ -343,3 +343,15 @@ def test_concurrent_retry_workers_claim_once(lodge):
         release.set()
         first.result(timeout=2)
     assert len(sent) == 1
+
+
+def test_retry_timeout_after_possible_acceptance_is_not_retried(lodge):
+    import inbox_outcome_retry
+    inbox_outcome_retry.enqueue(lodge.root, 50, "blocked", None, "session_ended", "notice", None)
+    attempts = []
+    def ambiguous(*args):
+        attempts.append(args)
+        raise TimeoutError("result lost after possible delivery")
+    inbox_outcome_retry.retry_once(lodge.root, ambiguous, inbox_notice._definitely_unsent)
+    inbox_outcome_retry.retry_once(lodge.root, ambiguous, inbox_notice._definitely_unsent)
+    assert len(attempts) == 1
