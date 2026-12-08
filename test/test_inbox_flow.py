@@ -133,3 +133,30 @@ def test_with_the_real_adapters_only_the_current_attempt_gets_the_hint(flow, mon
     assert native_adapters.deliver({**old, "name": name, "status": "running", "attempt": old["attempt"],
                                     "native": old}, "x") == ("unavailable", "retired")
     assert [s for s, in rows(flow.root, "SELECT state FROM inbox_messages")] == ["queued", "queued"]
+
+
+def test_fresh_chat_opener_is_waiting_before_its_new_session_starts(flow, monkeypatch):
+    import inbox_notice
+    calls = []
+    monkeypatch.setattr(inbox_notice, "_call", lambda method, path, body=None: calls.append(body) if method == "POST" else None)
+    # There is already an active session for this wolt; the fresh chat must not use it.
+    say(flow, "existing", "earlier")
+    old = flow.seen.spawned[0]
+    flow.side._save_chat_state(CHAT, {})
+    class Out:
+        async def say(self, reply, photo=None):
+            pass
+    event = {"id": "opener", "sender": OWNER, "kind": "message", "route": {"chat_id": CHAT},
+             "body": {"text": "first question", "fresh_wolt": "pal"}}
+    asyncio.run(flow.side.handle(event, Out()))
+    assert len(flow.seen.spawned) == 2
+    new = flow.seen.spawned[-1]
+    assert new != old
+    row, = rows(flow.root, "SELECT session, state FROM inbox_messages WHERE key=?", "fresh-chat:" + __import__("hashlib").sha256(b"opener").hexdigest()[:28])
+    assert row == (new, "queued")
+    record = sessions.SessionRegistry(flow.root).get(new, check_alive=False)
+    assert "woltspace inbox fetch" in record["prompt"]
+    token = inbox.Store(flow.root, limits(name_chars=64)).grant(new, "pal")
+    got = json.loads(_cli(flow.api, "fetch", token=token).stdout)
+    assert "first question" in got["body"]
+    assert _cli(flow.api, "ack", str(got["seq"]), str(got["claim"]), token=token).returncode == 0

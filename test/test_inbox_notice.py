@@ -355,3 +355,13 @@ def test_retry_timeout_after_possible_acceptance_is_not_retried(lodge):
     inbox_outcome_retry.retry_once(lodge.root, ambiguous, inbox_notice._definitely_unsent)
     inbox_outcome_retry.retry_once(lodge.root, ambiguous, inbox_notice._definitely_unsent)
     assert len(attempts) == 1
+
+
+def test_opted_in_phone_notice_includes_previous_session_for_safe_follow(lodge):
+    import chat_state
+    chat = {"adapter": "phone", "chat": "c_123_pal", "was": "pal-old-den-000001", "guard_session": True}
+    chat_state.put(lodge.root, "phone", "c_123_pal", {"active_wolt": "pal", "active_session": "pal-other-den-000009"})
+    inbox_notice.outcome(lodge.root, "pal", seqs=[9], how="hinted", session="pal-old-den-000001", chat=chat)
+    [(path, body)] = lodge.sent
+    assert body["message"].endswith("\n[phone-was:pal-old-den-000001]")
+    assert chat_state.get(lodge.root, "phone", "c_123_pal")["active_session"] == "pal-other-den-000009"

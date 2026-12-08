@@ -238,6 +238,15 @@ class ChatLodge:
             # Any pick of a wolt releases a held message: its own picker's (generation), or a plain one.
             if choice in ("hold", "wolt") and self._wolt_exists(wolt):
                 await self._release_held(route, out, sender, wolt, generation if choice == "hold" else None)
+        elif kind == "message" and body.get("fresh_wolt"):
+            wolt = body["fresh_wolt"]
+            if not self._wolt_exists(wolt):
+                await out.say(Reply("🪵 not sent: that wolt is no longer available."))
+                return
+            if inbox.enabled(self.wolts_dir):
+                await self._admit(route, out, event["id"], wolt, body["text"], fresh=True, guarded=bool(body.get("guard_session")))
+            else:
+                await messages.route_message(self._message_ports(route, out), self.chat(route), body["text"], target=wolt)
         elif kind == "message" and body.get("from_wolt"):
             await self.on_wolt_message(route, body, out, event.get("id"))
         elif kind == "message":
@@ -277,7 +286,8 @@ class ChatLodge:
         if body.get("mention") and dog_available():
             await self._handle_dog(route, out, text)
             return
-        await self._route(route, out, text, body.get("reply_to"), event_id=event_id, sender=sender)
+        await self._route(route, out, text, body.get("reply_to"), event_id=event_id, sender=sender,
+                          guarded=bool(body.get("guard_session")))
 
     async def on_attachment(self, route: dict, body: dict, out, event_id: str | None = None,
                             sender: str | None = None) -> None:
@@ -532,7 +542,7 @@ class ChatLodge:
     # --- routing ----------------------------------------------------------------------
 
     def _message_ports(self, route: dict, out, wrapped: bool = True, event_id: str | None = None,
-                       sender: str | None = None, author: str | None = None) -> messages.MessagePorts:
+                       sender: str | None = None, author: str | None = None, guarded: bool = False) -> messages.MessagePorts:
         chat = self.chat(route)
         # With the inbox on, an owner's event is queued for its wolt instead of pasted.
         queue = event_id is not None and inbox.enabled(self.wolts_dir)
@@ -552,7 +562,7 @@ class ChatLodge:
                 "role": "assistant", "content": f"[delivered to session {name}]"}),
             deliver=(lambda name, wolt, text: self._route_to_session(route, out, name, wolt, text, author))
             if wrapped else None,
-            admit=(lambda wolt, text, session: self._admit(route, out, event_id, wolt, text, session, author))
+            admit=(lambda wolt, text, session: self._admit(route, out, event_id, wolt, text, session, author, guarded=guarded))
             if queue else None,
             hold=(lambda text: self._hold(route, out, sender, event_id, text))
             if event_id and sender and not author else None,
@@ -583,7 +593,7 @@ class ChatLodge:
         return session, quote_reply(body, file_name, text, bool(reply_to.get("voice")))
 
     async def _admit(self, route: dict, out, event_id: str, wolt: str, text: str,
-                     session: str | None = None, author: str | None = None) -> None:
+                     session: str | None = None, author: str | None = None, fresh: bool = False, guarded: bool = False) -> None:
         """Queue an owner message in the wolt's inbox at human priority.
 
         `author`: another wolt wrote it in the owner's chat. It is queued as
@@ -608,13 +618,18 @@ class ChatLodge:
         the reason, as is anything while the session is still being stopped.
         """
         chat = self.chat(route)
-        key = f"{self.name}:{event_id}"
+        # Keep the fresh marker and a stable event digest within the inbox's key limit.
+        key = "fresh-chat:" + hashlib.sha256(event_id.encode()).hexdigest()[:28] if fresh else f"{self.name}:{event_id}"
         store = inbox.Store(self.wolts_dir, inbox.LIMITS)
         try:
-            body, where = self._inbox_body(chat, key, wolt, text, session, author)
+            requested = fresh_session_name(wolt) if fresh else session
+            body, where = self._inbox_body(chat, key, wolt, text, requested, author)
+            if guarded:
+                where["chat"]["guard_session"] = True
             status = await asyncio.to_thread(partial(
                 store.admit, f"connector:{self.name}", key, wolt, body, human=not author, route=where,
-                revive=None if author or not where.get("session") else fresh_session_name(wolt)))
+                revive=None if fresh or author or not where.get("session") else fresh_session_name(wolt),
+                start_fresh=fresh))
         except inbox.InboxError as e:
             code = getattr(e, "code", "invalid")
             _bot_log(f"{self.name}_inbox_refused", {"wolt": wolt, "key": key, "code": code})
@@ -623,13 +638,20 @@ class ChatLodge:
             else:
                 await out.say(Reply(f"🪵 not queued for {self._shown(wolt)}: {code}"))
             return
-        if status.revive:  # said once it is queued; the wake's own line names the session when it is up
+        if status.revive and not fresh:  # said once it is queued; the wake's own line names the session when it is up
             _bot_log(f"{self.name}_inbox_revived", {"wolt": wolt, "key": key, "how": status.revive,
                                                      "session": status.session})
             await out.say(Reply(
                 f"🪵 {status.session} was not running. Resuming it for your message." if status.revive == "resume"
                 else f"🪵 that session of {self._shown(wolt)} can't take messages any more. "
                      "Starting a fresh one for your message."))
+        if fresh:
+            try:
+                await out.say(Reply(f"🪵 opener queued for {status.session}"))
+            finally:
+                # Mail is already in custody; even a disconnected connector must not suppress its wake.
+                await self._admitted(chat, wolt, text, status, author)
+            return
         await self._admitted(chat, wolt, text, status, author)
 
     def _inbox_body(self, chat, key: str, wolt: str, text: str, session: str | None,
@@ -666,10 +688,11 @@ class ChatLodge:
             logger.error(f"{self.name}: wake for {wolt} failed: {type(e).__name__}")
 
     async def _route(self, route: dict, out, text: str, reply_to: dict | None = None,
-                     dog_content=None, event_id: str | None = None, sender: str | None = None) -> None:
+                     dog_content=None, event_id: str | None = None, sender: str | None = None,
+                     guarded: bool = False) -> None:
         reply_session, reply_text = self._reply_target(reply_to, text)
         await messages.route_message(
-            self._message_ports(route, out, event_id=event_id, sender=sender), self.chat(route), text,
+            self._message_ports(route, out, event_id=event_id, sender=sender, guarded=guarded), self.chat(route), text,
             reply_session=reply_session, reply_text=reply_text, dog_content=dog_content,
         )
 

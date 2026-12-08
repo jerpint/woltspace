@@ -251,3 +251,57 @@ def test_a_revival_never_takes_an_existing_sessions_name_or_another_wolts_sessio
         store.admit("connector:telegram", "k2", "pal", "hello", human=True, route={"session": "nunu-s1"},
                     revive="pal-fresh-reed-000009")
     assert refused.value.code == "session_not_wolts" and destinations(lodge) == []
+
+
+def test_fresh_chat_opener_is_queued_for_its_own_new_session_before_wake(lodge):
+    lodge._save_chat_state(CHAT, {})
+    sent = handle(lodge, event_id="fresh-e1", body={"text": "my first question", "fresh_wolt": "pal"})
+    [(status, committed)] = lodge.calls["woken"]
+    assert committed == [("queued",)]
+    assert status.revive == "start" and status.session not in (LIVE, "pal-other-marsh-abc123")
+    assert rows(lodge.root, "SELECT session FROM inbox_messages WHERE key=?", "fresh-chat:" + __import__("hashlib").sha256(b"fresh-e1").hexdigest()[:28]) == [(status.session,)]
+    assert "my first question" in queued(lodge)[0][3].decode()
+    assert lodge.calls["spawned"] == lodge.calls["pasted"] == []
+    assert sent == [f"🪵 opener queued for {status.session}"]
+
+
+def test_fresh_chat_retry_keeps_the_same_mail_and_session(lodge):
+    lodge._save_chat_state(CHAT, {})
+    handle(lodge, event_id="fresh-retry", body={"text": "hello", "fresh_wolt": "pal"})
+    first = lodge.calls["woken"][-1][0]
+    handle(lodge, event_id="fresh-retry", body={"text": "hello", "fresh_wolt": "pal"})
+    second = lodge.calls["woken"][-1][0]
+    assert (second.seq, second.session) == (first.seq, first.session)
+    assert len(queued(lodge)) == 1
+
+
+def test_fresh_chat_wakes_even_if_the_queued_notice_cannot_be_sent(lodge):
+    lodge._save_chat_state(CHAT, {})
+    class BrokenOut:
+        async def say(self, reply, photo=None):
+            raise OSError("connector disconnected")
+    event = {"id": "fresh-broken-out", "sender": OWNER, "kind": "message", "route": {"chat_id": CHAT},
+             "body": {"text": "hello", "fresh_wolt": "pal"}}
+    with pytest.raises(OSError):
+        asyncio.run(lodge.handle(event, BrokenOut()))
+    [(status, committed)] = lodge.calls["woken"]
+    assert committed == [("queued",)] and status.session
+
+
+def test_fresh_chat_with_inbox_off_includes_the_opener_in_boot(lodge):
+    (lodge.root / "woltspace.json").write_text('{"inbox":{"enabled":false}}')
+    lodge._save_chat_state(CHAT, {})
+    handle(lodge, event_id="fresh-no-inbox", body={"text": "first question", "fresh_wolt": "pal"})
+    assert len(lodge.calls["spawned"]) == 1
+    assert "]: first question" in lodge.calls["spawned"][0]["prompt"]
+    assert not queued(lodge)
+
+
+def test_two_fresh_chat_openers_reserve_different_sessions(lodge):
+    lodge._save_chat_state(CHAT, {})
+    handle(lodge, event_id="fresh-a", body={"text": "one", "fresh_wolt": "pal"})
+    handle(lodge, event_id="fresh-b", body={"text": "two", "fresh_wolt": "pal"})
+    first, second = (call[0] for call in lodge.calls["woken"])
+    assert first.session != second.session
+    assert first.revive == second.revive == "start"
+    assert rows(lodge.root, "SELECT session FROM inbox_messages ORDER BY seq") == [(first.session,), (second.session,)]

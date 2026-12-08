@@ -18,8 +18,10 @@ is running and its mailbox is open, checked inside every transaction. Every
 agent and app here runs as the same OS user: readers stop mistakes and stale
 sessions, not a misbehaving local program, which can open lodge.db directly.
 
-fetch claims the next queued message, verified human mail first, then oldest,
-and returns it; until that claim is acknowledged or released, fetch returns it
+fetch claims the next queued message, verified human mail first, then oldest.
+A fresh chat's session-bound opener is first among that session's human mail,
+so older wolt-wide mail cannot make it greet past the message that started it.
+It returns the message; until that claim is acknowledged or released, fetch returns it
 again, marked repeated. ack means "received", not "done": it drops the body in
 the same commit. A claim whose reader is no longer valid is held: it is never
 reassigned, and other mail keeps moving. Acknowledged metadata stays 30 days
@@ -481,7 +483,7 @@ class Store:
 
     def admit(self, sender: str, key: str, to: str, body: str, *, human: bool = False,
               mailbox: int | None = None, route: dict | None = None, explicit: bool = False,
-              revive: str | None = None) -> Status:
+              revive: str | None = None, start_fresh: bool = False) -> Status:
         """Library admission for a trusted provider that has verified its
         sender itself; only it may say human. route: {"session", "chat"}, the
         session the message is for (its destination) and the chat its answer
@@ -492,10 +494,13 @@ class Store:
         no session has yet. When the named session can take no mail, the message
         brings its conversation back instead of being refused, decided in this
         same write (_revival) and carried out by the waker; Status.revive says
-        which. A reader's send can never ask for this."""
+        which. start_fresh is reserved for an owner-verified direct chat opener:
+        its new, unused session name and the queued message commit together, and
+        the wake starts that session only after admission. A reader's send can
+        never ask for either."""
         _text(sender, self.limits.name_chars, "sender")
         return self._admit(lambda conn: (provider_key(sender), sender), key, to, body, HUMAN if human else AGENT,
-                           mailbox, route, explicit=explicit, revive=revive)
+                           mailbox, route, explicit=explicit, revive=revive, start_fresh=start_fresh)
 
     def admit_within(self, conn, sender: str, key: str, to: str, body: str, *, human: bool = False,
                      route: dict | None = None, revive: str | None = None,
@@ -521,9 +526,13 @@ class Store:
                                (reader,)).fetchone()
             repeated = row is not None
             if row is None:
+                # The reserved fresh-chat key is session-bound; put that opener first
+                # without changing ordinary FIFO or human-before-agent priority.
                 row = conn.execute("SELECT * FROM inbox_messages WHERE mailbox=? AND state='queued'"
                                    " AND (session IS NULL OR session = ?)"
-                                   " ORDER BY priority, seq LIMIT 1", (mailbox, session)).fetchone()
+                                   " ORDER BY priority, CASE WHEN session = ? AND priority = 0"
+                                   " AND sender LIKE 'provider:connector:%' AND key LIKE 'fresh-chat:%'"
+                                   " THEN 0 ELSE 1 END, seq LIMIT 1", (mailbox, session, session)).fetchone()
                 if row is None:
                     return None
                 conn.execute("UPDATE inbox_messages SET state='claimed', reader=?, claim=claim+1"
@@ -632,7 +641,7 @@ class Store:
     # -- inside a write ---------------------------------------------------------
 
     def _admit(self, sender_of, key, to, body, priority, expected=None, route=None, within=None,
-               explicit=False, revive=None) -> Status:
+               explicit=False, revive=None, start_fresh=False) -> Status:
         _text(key, self.limits.key_chars, "key")
         _text(to, self.limits.name_chars, "to")
         payload = _text(body, MAX_PAYLOAD_BYTES, "body", 0).encode("utf-8")
@@ -644,6 +653,8 @@ class Store:
             raise Invalid("session must be a non-empty string")  # its length is the registry's: it must be a row there
         if revive is not None and (type(revive) is not str or not revive):
             raise Invalid("revive must be a non-empty string")  # a session's name, as the launcher makes them
+        if start_fresh and (priority != HUMAN or not key.startswith("fresh-chat:") or not session or not session.startswith(to + "-") or revive is not None):
+            raise Invalid("fresh session requires human mail and a new session name")
         plan = seen = None
         with nullcontext(within) if within is not None else self._write() as conn:
             sender, name = sender_of(conn)
@@ -664,7 +675,11 @@ class Store:
             mailbox = open_mailbox(conn, self.root, to)
             if expected is not None and mailbox != expected:  # bound to that very mailbox: its wolt was recreated
                 raise Refused("no_mailbox")
-            if session is not None:
+            if start_fresh:
+                if conn.execute("SELECT 1 FROM sessions WHERE name=?", (session,)).fetchone():
+                    raise Invalid("fresh session name is already in use")
+                plan = "start"
+            elif session is not None:
                 try:
                     self._destination(conn, to, session)
                 except Refused as refused:
