@@ -16,13 +16,39 @@
 # on how opencode resolves defaults.
 
 # A launch with a native inbox attempt runs opencode against the session's own backend
-# (native/launch.py); any other launch runs opencode itself, as before.
+# (native/launch.py); any other launch runs opencode itself.
 run_engine() {
     if [ -n "${WOLTSPACE_NATIVE_DIR:-}" ]; then
         BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
         exec "$BIN_DIR/woltspace-python" "$BIN_DIR/../lib/native/launch.py" opencode "$@"
     fi
-    exec opencode "$@"
+    run_tui "$@"
+}
+
+# OpenCode 2 has no --model flag: Woltspace's `--model provider/model` becomes the
+# config's default model (OPENCODE_CONFIG_CONTENT, layered over opencode.json).
+# A session runs --standalone, on a private server of its own, as each session did
+# in 1.x; without it the TUI joins a background service shared by the whole HOME.
+# A subcommand (`auth login`) passes through untouched.
+run_tui() {
+    case "${1:-}" in
+        ""|-*) ;;
+        *) exec opencode "$@" ;;
+    esac
+    local args=() model=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -m|--model) model="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+            *) args+=("$1"); shift ;;
+        esac
+    done
+    if [ -n "$model" ]; then
+        case "$model" in
+            *'"'*|*'\'*) echo "wopencode: a model id cannot contain quotes or backslashes" >&2; exit 2 ;;
+        esac
+        export OPENCODE_CONFIG_CONTENT="{\"model\":\"$model\"}"
+    fi
+    exec opencode --standalone ${args[@]+"${args[@]}"}
 }
 
 if [ "${WOLTSPACE_ISOLATION:-external}" = "host" ]; then
@@ -93,24 +119,8 @@ EOF
         python3 -c "import json,sys; p='$CONFIG_JSON'; d=json.load(open(p)); d['snapshot']=False; json.dump(d,open(p,'w'),indent=2)" 2>/dev/null || true
     fi
 
-    # Warm the models.dev catalog cache. opencode resolves --model (and the
-    # config "model" pin) ONCE at startup against $HOME/.cache/opencode/
-    # models.json. On a fresh wolt HOME the cache is cold, resolution fails
-    # SILENTLY and the session falls back to the first env-auto-detected
-    # provider — e.g. a tunnel-scoped CLOUDFLARE_API_TOKEN registers Workers
-    # AI, whose default model then 401s. `opencode models` fetches and writes
-    # the cache (~0.7s, benched 1.18.3); with it warm, --model resolves
-    # correctly from first paint.
-    #
-    # Gated on a missing/empty cache so this runs only on a wolt's FIRST spawn
-    # (no prior session to resume, so the brief window where this `opencode`
-    # process looks like a live agent to session_has_agent_process can't
-    # collide with a resume). If the fetch fails (network down) nothing is
-    # written and the next spawn retries — costing up to the timeout each time
-    # until it lands; acceptable for a one-time first-boot step.
-    if [ ! -s "$HOME/.cache/opencode/models.json" ]; then
-        timeout 20 opencode models > /dev/null 2>&1 || true
-    fi
+    # No catalog warm-up: OpenCode 2 resolves the config's model pin on a cold
+    # HOME (benched 2.4.5, with a decoy provider token in the environment).
 fi
 
 # NOTE on login-shell PATH: if opencode runs model bash commands via `bash -lc`
