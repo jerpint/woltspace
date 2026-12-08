@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.error
 import urllib.request
 
 import inbox
@@ -49,6 +50,35 @@ def plain(reason: str) -> str:
     return REASONS.get(reason, f"its wake is held ({reason})")
 
 
+def _definitely_unsent(exc: Exception) -> bool:
+    # A refusal to connect occurs before an HTTP request can be written. A
+    # timeout or a reset, including one after delivery, is deliberately not retried.
+    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, ConnectionRefusedError)
+
+
+def _route_ready(wolts_dir, chat: dict | None) -> bool:
+    adapter = (chat or {}).get("adapter")
+    if not adapter:
+        return True
+    import connector_broker
+    import connector_host
+    planned = {entry["name"] for entry in connector_host.read_lodge_file(wolts_dir)}
+    if adapter not in planned:
+        return True  # includes built-in routes
+    broker = connector_broker.current()
+    return broker is not None and broker.connected(adapter)
+
+
+def start_retry(wolts_dir) -> None:
+    import inbox_outcome_retry
+    inbox_outcome_retry.start(wolts_dir, _post, _definitely_unsent, _route_ready)
+
+
+def stop_retry(wolts_dir) -> None:
+    import inbox_outcome_retry
+    inbox_outcome_retry.stop(wolts_dir)
+
+
 def outcome(wolts_dir, wolt: str, *, seqs, how: str, session: str | None = None,
             reason: str | None = None, chat: dict | None = None) -> None:
     """The waker's port for what one wake did with the owner's messages: exactly one line for each
@@ -68,11 +98,22 @@ def outcome(wolts_dir, wolt: str, *, seqs, how: str, session: str | None = None,
     except Exception as exc:
         log.warning("owner outcome for %s not built: %s", wolt, type(exc).__name__)
         return
-    for _ in seqs:  # each message its own line: one lost send never silences the others
+    for seq in seqs:  # each message its own line: one lost send never silences the others
         try:
+            if not _route_ready(wolts_dir, chat):
+                import inbox_outcome_retry
+                inbox_outcome_retry.enqueue(wolts_dir, seq, how, session, reason, line, chat)
+                continue
             _post(line, chat)
         except Exception as exc:
-            log.warning("owner outcome for %s not sent: %s", wolt, type(exc).__name__)
+            if _definitely_unsent(exc):
+                try:
+                    import inbox_outcome_retry
+                    inbox_outcome_retry.enqueue(wolts_dir, seq, how, session, reason, line, chat)
+                    continue
+                except Exception:
+                    log.exception("owner outcome for %s could not be saved", wolt)
+            log.warning("owner outcome for %s not sent or ambiguous: %s", wolt, type(exc).__name__)
 
 
 def _post(message: str, chat: dict | None) -> None:
