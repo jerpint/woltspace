@@ -434,18 +434,43 @@ _native_cli() {
   return 1
 }
 
-# The container's tunnel decision, as its control plane makes it: the env file
-# docker passes (its last line for the key wins), "true" in any case is on,
-# "false" or empty is off, anything else is off with a warning (value not
-# echoed). No line at all: the container default, on. Prints true or false.
+# The container's tunnel decision, as its control plane makes it. The env file
+# is read the way `docker run --env-file` reads it (docker/cli pkg/kvfile):
+# leading whitespace is dropped, blank and `#` lines are skipped, a bare key
+# takes its value from this shell's environment (and is not set when that has
+# none), and the last line for the key wins. Then the one rule: "true" in any
+# case is on, "false" or empty is off, anything else is off with a warning
+# (value not echoed). Key not set at all: the container default, on.
+# Prints true or false.
 _tunnel_enabled() {
-  local line value
-  line=$(grep '^WOLTSPACE_PUBLIC_TUNNEL=' "$1" 2>/dev/null | tail -n 1)
-  if [ -z "$line" ]; then
+  local line value="" found="" first=1
+  if [ -r "$1" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      if [ "$first" = 1 ]; then
+        line="${line#$'\xef\xbb\xbf'}"
+        first=0
+      fi
+      line="${line#"${line%%[![:space:]]*}"}"
+      case "$line" in
+        WOLTSPACE_PUBLIC_TUNNEL=*)
+          found=1
+          value="${line#*=}"
+          ;;
+        WOLTSPACE_PUBLIC_TUNNEL)
+          if [ -n "${WOLTSPACE_PUBLIC_TUNNEL+set}" ]; then
+            found=1
+            value="$WOLTSPACE_PUBLIC_TUNNEL"
+          fi
+          ;;
+      esac
+    done < "$1"
+  fi
+  if [ -z "$found" ]; then
     echo true
     return 0
   fi
-  value=$(printf '%s' "${line#*=}" | tr '[:upper:]' '[:lower:]')
+  value=$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')
   case "$value" in
     true) echo true ;;
     false|"") echo false ;;

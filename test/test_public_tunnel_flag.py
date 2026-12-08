@@ -81,17 +81,41 @@ def _server_starts_tunnel(monkeypatch, tmp_path: Path) -> bool:
     return bool(launched)
 
 
-def _bash_launcher(env_file: Path) -> tuple[str, str]:
-    """Run the launcher's own _tunnel_enabled function, cut from the script."""
+def _bash_launcher(env_file: Path, host: str | None = None) -> tuple[str, str]:
+    """Run the launcher's own _tunnel_enabled function, cut from the script.
+
+    `host` is the key's value in the launcher's own environment (None: unset),
+    which docker consults for a bare key in the env file.
+    """
     script = (ROOT / "woltspace").read_text()
     match = re.search(r"^_tunnel_enabled\(\) \{\n.*?^\}\n", script, re.MULTILINE | re.DOTALL)
     assert match is not None, "the launcher lost _tunnel_enabled"
     result = subprocess.run(
         ["bash", "-c", match.group(0) + '_tunnel_enabled "$1"', "_", str(env_file)],
-        capture_output=True, text=True, timeout=10, env={"PATH": os.defpath}, check=False,
+        capture_output=True, text=True, timeout=10, check=False,
+        env={"PATH": os.defpath} | ({KEY: host} if host is not None else {}),
     )
     assert result.returncode == 0, result.stderr
     return result.stdout.strip(), result.stderr
+
+
+def _docker_env_file(text: str, host: str | None) -> dict[str, str]:
+    """What `docker run --env-file` exports, after docker/cli pkg/kvfile:
+    a BOM on the first line and leading whitespace are dropped, blank and `#`
+    lines are skipped, KEY=value is taken as written (trailing text kept), a
+    bare KEY is looked up in the caller's environment and left unset when it
+    has none, and a later line wins."""
+    env = {}
+    for number, raw in enumerate(text.splitlines()):
+        entry = (raw.removeprefix("\ufeff") if number == 0 else raw).lstrip()
+        if not entry or entry.startswith("#"):
+            continue
+        key, assigned, value = entry.partition("=")
+        if assigned:
+            env[key] = value
+        elif key == KEY and host is not None:
+            env[key] = host
+    return env
 
 
 def _quiet_report(monkeypatch):
@@ -232,6 +256,52 @@ def test_container_readers_report_the_servers_decision(tmp_path, monkeypatch, in
     assert reported is server
     assert (launcher == "true") is server
     assert server is (in_file is ABSENT or in_file.lower() == "true")
+
+
+@pytest.mark.parametrize("text, host", [
+    (f"  {KEY}=false\n", None),
+    (f"\t{KEY}=false\n", None),
+    (f"   {KEY}=True\n", None),
+    (f"  {KEY}=maybe\n", None),
+    (f"# {KEY}=false\n", None),
+    (f"#{KEY}=false\n  # {KEY}=false\n", None),
+    (f"{KEY}\n", "false"),
+    (f"  {KEY}\n", "false"),
+    (f"{KEY}\n", "TRUE"),
+    (f"{KEY}\n", ""),
+    (f"{KEY}\n", "yes"),
+    (f"{KEY}\n", None),
+    (f"{KEY}=false\r\n", None),
+    (f"\ufeff{KEY}=false\n", None),
+    (f"{KEY}=false ", None),
+    (f"{KEY}=true\n\n  {KEY}=false\n", None),
+    (f"{KEY}=false\n{KEY}\n", "true"),
+    (f"{KEY}=false\n{KEY}\n", None),
+])
+def test_container_readers_follow_dockers_env_file_parsing(tmp_path, monkeypatch, text, host):
+    """The launcher reads the env file the way docker does, so its status
+    matches the value the container (and so the server) actually gets."""
+    wolts = tmp_path / "wolts"
+    wolts.mkdir()
+    (wolts / ".env").write_bytes(text.encode())
+    launcher, warned = _bash_launcher(wolts / ".env", host)
+    exported = _docker_env_file(text, host)
+    os.environ.update(exported)
+    os.environ["WOLTSPACE_ENTRYPOINT"] = "1"
+    _quiet_report(monkeypatch)
+    reported = boot.start_tunnel_report(wolts, dict(os.environ)) is not None
+
+    Supervisor(RuntimeLayout(wolts, ROOT, isolation="external")).prepare()
+
+    server = _server_starts_tunnel(monkeypatch, tmp_path)
+    assert reported is server
+    assert (launcher == "true") is server
+    if KEY in exported:
+        assert server is (exported[KEY].lower() == "true")
+        unrecognised = not tunnel_flag.parse(exported[KEY])[1]
+        assert ("not true, false or empty" in warned) is unrecognised
+    else:
+        assert server is True and warned == ""
 
 
 def test_container_default_with_the_key_in_neither_source_is_on(tmp_path, monkeypatch):
