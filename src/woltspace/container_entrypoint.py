@@ -36,6 +36,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+from . import tunnel_flag
 from .envvars import export_both, get_env, warn_legacy_once
 from .layout import resolve_install_root
 from .platform_docs import sync_claude_md_platform_section
@@ -503,7 +504,11 @@ def report_tunnel_url(wolts_dir: Path) -> None:
 
 
 def start_tunnel_report(wolts_dir: Path, env: dict[str, str]) -> threading.Thread | None:
-    if (env.get("WOLTSPACE_PUBLIC_TUNNEL") or "true") != "true":
+    # The decision the supervisor will make for this container (default on).
+    enabled, recognised = tunnel_flag.resolve(env, wolts_dir / ".env", default=True)
+    if not recognised:
+        print(tunnel_flag.WARNING)
+    if not enabled:
         print("tunnel disabled — access via http://localhost:7777")
         return None
     thread = threading.Thread(

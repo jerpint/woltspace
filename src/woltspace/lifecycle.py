@@ -22,6 +22,7 @@ from .instance import (
     read_owner,
 )
 from .layout import RuntimeLayout
+from . import tunnel_flag
 from .platform_docs import sync_claude_md_platform_section
 from .skills import sync_platform_skills
 
@@ -53,8 +54,8 @@ def tunnel_settings(layout: RuntimeLayout) -> dict:
                     values[key] = value
         except (OSError, ImportError):  # a broken .env must not break start
             pass
-    default = "false" if layout.isolation == "host" else "true"
-    enabled = (values.get("WOLTSPACE_PUBLIC_TUNNEL") or default).lower() == "true"
+    # The supervisor's own decision (tunnel_flag), so status says what the server does.
+    enabled, _ = tunnel_flag.resolve(values, env_file, default=layout.isolation != "host")
     named = (values.get("CLOUDFLARE_TUNNEL_URL") or "").strip()
     token = (values.get("CLOUDFLARE_TUNNEL_TOKEN") or "").strip()
     return {

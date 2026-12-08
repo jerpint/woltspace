@@ -110,7 +110,7 @@ lists in the host `woltspace` launcher.
 
 | name | purpose | consumed where | default |
 |---|---|---|---|
-| `WOLTSPACE_PUBLIC_TUNNEL` | Whether to run a tunnel at all. With a Cloudflare token and URL it runs the named, Access-gated tunnel; with neither it runs a throwaway public URL. | `server/tunnel.py`, `supervisor.py`, `container_entrypoint.py` | `true` in the container, `false` natively |
+| `WOLTSPACE_PUBLIC_TUNNEL` | Whether to run a tunnel at all. With a Cloudflare token and URL it runs the named, Access-gated tunnel; with neither it runs a throwaway public URL. `true` in any case turns it on; `false` or empty turns it off; any other value is off, with a startup warning. An exported value, even empty, beats the data root's `.env`. The launcher decides once and hands the server an explicit `true` or `false`. | `tunnel_flag.py` (the rule), `server/tunnel.py`, `supervisor.py`, `lifecycle.py`, `container_entrypoint.py`, the `woltspace` launcher | `true` in the container, `false` natively |
 | `WOLTSPACE_TUI_BIN` | Path to the terminal cockpit binary. | `src/woltspace/tui.py` | resolved from `PATH` |
 | `WOLTSPACE_WOLF` | Enable or disable the cron scheduler connector. | `channels.py` | enabled for the entrypoint |
 | `WOLTSPACE_VULTURE` | Enable or disable the session reaper connector (closes idle sessions, cleans up dead ones). | `channels.py` | enabled for the entrypoint |

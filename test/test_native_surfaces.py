@@ -289,7 +289,7 @@ class TestTunnelPolicy:
         layout = RuntimeLayout(tmp_path / "wolts", ROOT, isolation="external")
         layout.wolts_dir.mkdir(parents=True)  # a container always has the mount
         Supervisor(layout).prepare()
-        assert "WOLTSPACE_PUBLIC_TUNNEL" not in os.environ
+        assert os.environ["WOLTSPACE_PUBLIC_TUNNEL"] == "true"  # explicit, for the server
 
     def test_a_guest_in_the_container_never_publishes(self, tmp_path, monkeypatch):
         """The container exports WOLTSPACE_PUBLIC_TUNNEL=true to everything.

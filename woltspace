@@ -434,19 +434,35 @@ _native_cli() {
   return 1
 }
 
+# The container's tunnel decision, as its control plane makes it: the env file
+# docker passes (its last line for the key wins), "true" in any case is on,
+# "false" or empty is off, anything else is off with a warning (value not
+# echoed). No line at all: the container default, on. Prints true or false.
+_tunnel_enabled() {
+  local line value
+  line=$(grep '^WOLTSPACE_PUBLIC_TUNNEL=' "$1" 2>/dev/null | tail -n 1)
+  if [ -z "$line" ]; then
+    echo true
+    return 0
+  fi
+  value=$(printf '%s' "${line#*=}" | tr '[:upper:]' '[:lower:]')
+  case "$value" in
+    true) echo true ;;
+    false|"") echo false ;;
+    *)
+      echo "  warning: WOLTSPACE_PUBLIC_TUNNEL is not true, false or empty; the tunnel stays off" >&2
+      echo false
+      ;;
+  esac
+}
+
 _show_url() {
   echo ""
   printf "  ${_D}🦫 ${_R}%bhttp://localhost:${WOLTSPACE_PORT:-7777}%b\n" "${_C}" "${_R}"
   echo "  ${_L}   the lodge is open${_R}"
   echo ""
 
-  # Check if tunnel is enabled
-  local env_file="$ENV_FILE"
-  local tunnel_enabled
-  tunnel_enabled=$(grep '^WOLTSPACE_PUBLIC_TUNNEL=' "$env_file" 2>/dev/null | cut -d= -f2-)
-  tunnel_enabled="${tunnel_enabled:-true}"
-
-  if [ "$tunnel_enabled" = "true" ]; then
+  if [ "$(_tunnel_enabled "$ENV_FILE")" = "true" ]; then
     TUNNEL_URL=""
     TUNNEL_STATE="$WOLTS_DIR/.space/platform/tunnel.json"
     echo "  ${_D}🌲 starting tunnel${_R}"
