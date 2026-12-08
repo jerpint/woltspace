@@ -734,3 +734,14 @@ def test_fresh_owner_mail_cannot_join_an_existing_session(tmp_path, store):
     with pytest.raises(inbox.Invalid):
         store.admit("ops", "fresh-chat:agent", "pal", "hello", human=False,
                     route={"session": "pal-new-grove-000002"}, start_fresh=True)
+
+
+def test_fresh_opener_precedes_older_unaddressed_human_mail_only_for_its_session(tmp_path, store):
+    store.admit("connector:phone", "older", "pal", "older human", human=True)
+    store.admit("connector:phone", "fresh-chat:opener", "pal", "new chat opener", human=True,
+                route={"session": "pal-new-grove-000002"}, start_fresh=True)
+    token = reader(store, "pal-new-grove-000002")
+    first = store.fetch(token)
+    assert first.body == "new chat opener"
+    store.ack(token, first.seq, first.claim)
+    assert store.fetch(token).body == "older human"
