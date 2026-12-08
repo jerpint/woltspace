@@ -215,21 +215,25 @@ def test_the_boot_snapshot_keeps_only_the_boot_time_flags():
     assert set(app_module._ENV_AT_BOOT) <= at_start
 
 
-def test_a_row_that_fails_its_check_is_unknown_even_under_dash_o(tmp_path):
+def test_a_row_that_fails_its_check_is_unknown_even_under_dash_o():
     script = """
 import json, flag_registry as fr
-flags = list(fr.FLAGS)
-flags[0] = fr.Flag("inbox.enabled", "Lodge inbox", "config", "each use", "x", lambda c: ("on", "env", "unlisted"))
-flags[1] = fr.Flag("inbox.native_hints", "Hints", "config", "each use", "x", lambda c: 1 / 0)
-fr.FLAGS = tuple(flags)
+def boom(_):
+    raise RuntimeError
+bad = [lambda _: ("on", "env", "unlisted"), boom, lambda _: ("on", "default", ["a list"]),
+       lambda _: ("on", "default", {"a": "dict"}), lambda _: (["on"], "default", ""),
+       lambda _: ("on", {"a set"}, ""), lambda _: ("on", "default")]
+real = fr.FLAGS[-1]
+fr.FLAGS = (*(fr.Flag(f"k{i}", "t", "config", "each use", "x", parse) for i, parse in enumerate(bad)), real)
 print(json.dumps(fr.build_report({}, {}, environment="server environment", observed=fr.LIVE)))
 """
     result = subprocess.run([sys.executable, "-O", "-c", script], capture_output=True, text=True, check=True,
                             env={"PYTHONPATH": str(ROOT / "container" / "lib"), "PATH": "/usr/bin:/bin"})
-    rows = json.loads(result.stdout)["rows"]
-    for row in rows[:2]:
+    rows = json.loads(result.stdout)["rows"]  # unhashable or non-text parts, a raise, a short tuple
+    assert len(rows) == 8
+    for row in rows[:7]:
         assert (row["state"], row["source"], row["note"]) == ("unknown", "report error", fr.REPORT_ERROR)
-    assert rows[2]["state"] == "off" and len(rows) == len(fr.FLAGS)
+    assert (rows[7]["flag"], rows[7]["state"]) == ("WOLTSPACE_PUBLIC_TUNNEL", "on")
 
 
 def test_settings_stays_up_when_the_flag_report_fails(lodge, monkeypatch):

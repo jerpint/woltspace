@@ -213,6 +213,22 @@ def sampled(at_start, now) -> dict:
     return out
 
 
+def _checked(flag: Flag, config, environ, environment: str) -> Reading:
+    """One flag's reading, or the fixed report-error reading when its parser raises
+    or returns anything but three strings from the fixed lists. A real check, so it
+    holds under python -O; every step sits inside the one boundary."""
+    error = ("unknown", "report error", REPORT_ERROR)
+    try:
+        state, source, note = flag.parse(config if flag.kind == "config" else environ)
+        source = environment if source == "env" else source
+        if all(isinstance(part, str) for part in (state, source, note)) and (
+                state in STATES and source in SOURCES and note in NOTES):
+            return (state, source, note)
+        return error
+    except Exception:  # noqa: BLE001 - one bad row must not take the report down
+        return error
+
+
 def build_report(config, environ, *, environment: str, observed: str, scopes=("lodge",)) -> dict:
     """The rows a viewer with these scopes may see; filtered before anything is serialized.
 
@@ -226,13 +242,7 @@ def build_report(config, environ, *, environment: str, observed: str, scopes=("l
         if observed == SHELL and flag.kind == "env" and flag.read == "at start":
             state, source, note = ("unknown", "server unavailable", AT_START_UNKNOWN)
         else:
-            try:
-                state, source, note = flag.parse(config if flag.kind == "config" else environ)
-            except Exception:  # noqa: BLE001 - one bad row must not take the report down
-                state, source, note = ("", "", "")
-        source = environment if source == "env" else source
-        if not (state in STATES and source in SOURCES and note in NOTES):  # a real check, -O or not
-            state, source, note = ("unknown", "report error", REPORT_ERROR)
+            state, source, note = _checked(flag, config, environ, environment)
         rows.append({"scope": flag.scope, "flag": flag.key, "title": flag.title, "state": state,
                      "source": source, "note": note, "read": flag.read,
                      "informational": flag.security})
