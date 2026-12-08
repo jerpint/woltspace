@@ -364,10 +364,13 @@ def _codex_recover_session_id(data: dict, taken: set[str]) -> str | None:
 def _opencode_command(entry: dict, mode: str, *, session_id: str = "",
                       session_name: str = "", model: str = "", prompt: str = "",
                       resume_id: str = "", execution_policy=None) -> str:
-    """Build an opencode CLI command line (verified against opencode 1.18.3).
+    """Build an opencode CLI command line (verified against opencode 2.4.5).
 
-      - The interactive TUI (root command, attachable in tmux) accepts -m/--model
-        (format provider/model), -s/--session, -c/--continue, and --prompt.
+      - The interactive TUI (root command, attachable in tmux) accepts
+        -s/--session, -c/--continue, --auto and --prompt. OpenCode 2 dropped
+        -m/--model: the line still carries `--model provider/model`, and
+        wopencode turns it into the config's default model (and adds
+        --standalone, a private server per session).
         We deliberately do NOT pass --prompt: the TUI dispatches it before model
         resolution finishes, so the opening message goes to the fallback default
         model (first env-detected provider) instead of the pin — and a prompt
@@ -381,7 +384,7 @@ def _opencode_command(entry: dict, mode: str, *, session_id: str = "",
         restores the full conversation thread).
       - `--auto` auto-approves permissions (the root command's YOLO flag, the
         opencode equivalent of claude's --dangerously-skip-permissions and
-        codex's --dangerously-bypass...). VERIFIED live: without it opencode 1.18.3
+        codex's --dangerously-bypass...). VERIFIED live: without it opencode
         DOES prompt (e.g. to access the platform skills dir on boot), so it is
         NOT allow-all by default — every session launches with --auto so wolts
         run unattended like every other harness.
@@ -411,7 +414,7 @@ def _opencode_discover_session_id(
 ) -> str | None:
     """Find the ses_ id opencode assigned to a just-spawned session.
 
-    Verified live against opencode 1.18.3: sessions live in a SQLite db
+    Verified live against opencode 2.4.5 (and 1.18.3): sessions live in a SQLite db
     (<wolt>/.local/share/opencode/opencode.db), NOT in per-session JSON files —
     so we ask opencode itself via `session list --format json`, run with the
     wolt's HOME/XDG (mirroring wopencode) so it reads that wolt's db. Each entry
@@ -437,7 +440,7 @@ def _opencode_discover_session_id(
     run_cwd = data.get("dir") or str(wolt_home)
     try:
         proc = subprocess.run(
-            ["opencode", "session", "list", "--format", "json"],
+            ["opencode", "session", "list", "--standalone", "--format", "json"],
             env=env, cwd=run_cwd, capture_output=True, text=True, timeout=20,
         )
     except (OSError, subprocess.SubprocessError):
@@ -478,7 +481,7 @@ def _opencode_discover_session_id(
 def _pi_command(entry: dict, mode: str, *, session_id: str = "",
                 session_name: str = "", model: str = "", prompt: str = "",
                 resume_id: str = "", execution_policy=None) -> str:
-    """Build a Pi CLI command line (benched live on Pi 1.1.0).
+    """Build a Pi CLI command line (benched live on Pi 1.8.0, first on 1.1.0).
 
     Pi accepts a caller-supplied UUID, so Woltspace owns the session identity
     from first spawn and never has to discover it from Pi's JSONL store.
@@ -490,8 +493,10 @@ def _pi_command(entry: dict, mode: str, *, session_id: str = "",
     wolt's own skills with `--skill` instead. Pi has no tool approval system;
     isolation remains the launcher's responsibility.
 
-    Benched on 1.1.0: spawn with --session-id and an opening prompt, a
-    bracketed multi-line paste, and --session resume of the same conversation.
+    Benched on 1.1.0 and again on 1.8.0: spawn with --session-id and an
+    opening prompt, a bracketed multi-line paste, --skill skills reached
+    through the platform symlink, the inbox-hint extension, and --session
+    resume of the same conversation.
     """
     wrapper = entry["wrapper"]
     if mode == "login":
@@ -812,7 +817,7 @@ HARNESSES: dict[str, dict] = {
         # Model ids are provider/model strings from opencode's models.dev catalog
         # (`opencode session`/`opencode models` list them). Defaulting to the
         # OpenAI provider — VERIFIED live end-to-end (opencode 1.18.3, spawn +
-        # resume + skills) using OPENAI_API_KEY from the environment, which the
+        # resume + skills; 2.4.5 benched with openrouter/qwen/qwen4-35b-a3b) using OPENAI_API_KEY from the environment, which the
         # container passes through to sessions. Swapping provider is a one-line
         # change per tier: anthropic/* (needs Claude Max OAuth — untested here),
         # openrouter/<vendor>/<model> (one key, 341 models — needs a valid key),
@@ -836,7 +841,7 @@ HARNESSES: dict[str, dict] = {
         # "/" open the TUI command palette ("No matching items") and never
         # submit, which is one of the two reasons boot prompts go via paste.
         "skill_invoke": "/{name}",
-        # opencode is the odd one out. Benched live on 1.18.29: it discovers the
+        # opencode is the odd one out. Benched live on 1.18.29 and 2.4.5: it discovers the
         # whole platform tree through the symlink chain, but it does NOT
         # namespace it — a platform skill answers to its bare frontmatter name
         # (`/notify`), not `woltspace:notify` the way claude and codex spell it.
@@ -857,11 +862,8 @@ HARNESSES: dict[str, dict] = {
         # A pasted message starting with "/" opens the command palette instead
         # of submitting; _guard_paste_text prepends a space to defuse it.
         "leading_slash_opens_palette": True,
-        # opencode's TUI drops newlines from a pasted message (joins lines with
-        # no separator → run-on text). Flatten \n → space so a multi-line
-        # message (IWCL attribution) stays readable. claude/codex are
-        # paste-aware and keep pasted newlines, so they leave this unset.
-        "flatten_paste_newlines": True,
+        # OpenCode 2 keeps the newlines of a bracketed paste (benched 2.4.5), so
+        # a multi-line message goes in as is, as it does for claude and codex.
         # opencode reads AGENTS.md as primary, CLAUDE.md as a documented
         # fallback. wopencode symlinks AGENTS.md -> CLAUDE.md for parity with
         # codex; the fallback means it would work even without the symlink.
@@ -896,8 +898,8 @@ HARNESSES: dict[str, dict] = {
         "model_catalog": OPENROUTER_MODEL_CATALOG,
         # Pi implements Agent Skills and explicitly invokes them as
         # `/skill:<frontmatter-name>`. wpi hands it <wolt>/.claude/skills with
-        # --skill (folder skills are trust-gated, see _pi_command). UNVERIFIED:
-        # plugin delivery through the platform symlink in that folder.
+        # --skill (folder skills are trust-gated, see _pi_command). Benched on
+        # 1.8.0: a skill reached through the platform symlink answers too.
         "skill_invoke": "/skill:{name}",
         # Like opencode, Pi does not namespace the platform symlink tree.
         "platform_skill_invoke": "/skill:{name}",
@@ -905,7 +907,7 @@ HARNESSES: dict[str, dict] = {
         "auth_file": ".pi/agent/auth.json",
         "preset_session_id": True,
         "discover_session_id": None,
-        # Benched on Pi 1.1.0: a bracketed multi-line paste arrives as one
+        # Benched on Pi 1.1.0 and 1.8.0: a bracketed multi-line paste arrives as one
         # message; the settle is kept as a margin.
         "paste_settle": 0.5,
         "session_files": (".pi/agent/sessions",),
@@ -935,9 +937,14 @@ HARNESSES: dict[str, dict] = {
         "skill_invoke": "/{name}",
         "platform_skill_invoke": "/{name}",
         # `hermes chat` cannot take an opening message, so the boot prompt is
-        # pasted once the composer is painted (its welcome line).
+        # pasted once the composer is painted. Benched on 0.19.0: the classic
+        # chat prints "Type your message" in its welcome line; the --tui front
+        # end the native gateway path runs has no fixed composer text (its
+        # placeholder rotates suggestions) but its status bar reads
+        # "ready │ <model>" once the gateway answers. With only the old marker
+        # the --tui boot prompt was never delivered.
         "prompt_via_paste": True,
-        "tui_ready_marker": "Type your message",
+        "tui_ready_marker": ("Type your message", " ready │ "),
         "instructions_file": "AGENTS.md",
         "auth_file": ".hermes/auth.json",
         # Every wolt runs on its own Hermes home, so a host login never reaches

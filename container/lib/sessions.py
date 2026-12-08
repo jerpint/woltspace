@@ -1203,21 +1203,14 @@ def _guard_paste_text(harness: str | None, text: str) -> str:
     opts in via a flag, so shared paste paths (IWCL, resume) are unchanged
     for claude/codex.
 
-      - flatten_paste_newlines (opencode): opencode's TUI drops newlines from a
-        pasted message entirely — it joins the lines with NO separator, so a
-        multi-line attributed IWCL message renders as jammed-together run-on
-        text ("...session=X]body..."). Flatten \\n → space so word boundaries
-        survive. claude/codex TUIs are paste-aware (a pasted \\n stays a literal
-        newline), so they must NOT flatten — the message renders multi-line.
       - leading_slash_opens_palette (opencode): a message starting with "/"
         opens the command palette and never submits. A leading space makes the
         composer treat it as literal text (benched live 2026-08-08).
     """
     entry = get_harness(harness)
-    t = text.replace("\n", " ") if entry.get("flatten_paste_newlines") else text
-    if entry.get("leading_slash_opens_palette") and t.startswith("/"):
-        t = " " + t
-    return t
+    if entry.get("leading_slash_opens_palette") and text.startswith("/"):
+        return " " + text
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -2109,7 +2102,7 @@ def deliver_boot_prompt(name: str, timeout: int = 90) -> bool:
     finishes, so the first message goes to the fallback default model instead
     of the pin — and a prompt starting with "/" opens the command palette and
     never submits. A tmux paste after the TUI has painted does neither (both
-    benched live on opencode 1.18.3) — same delivery as resume/IWCL.
+    benched live on opencode 1.18.3, rechecked on 2.4.5) — same delivery as resume/IWCL.
 
     prepare_session_command stamps pending_boot_prompt; this waits for the
     pane to be ready, then pastes and clears the stamp. Readiness = the
@@ -2139,6 +2132,9 @@ def deliver_boot_prompt(name: str, timeout: int = 90) -> bool:
     harness = resolve_harness(data.get("harness"))
     entry = get_harness(harness)
     marker = entry.get("tui_ready_marker") or entry.get("input_ready_marker") or ""
+    # A harness with two front ends (hermes: classic chat and --tui) names one
+    # marker per front end; any of them means the composer is painted.
+    markers = (marker,) if isinstance(marker, str) else tuple(marker)
 
     deadline = time.time() + timeout
     ready = False
@@ -2158,7 +2154,7 @@ def deliver_boot_prompt(name: str, timeout: int = 90) -> bool:
             pane = _tmux_capture(name, start=None)
         except (subprocess.SubprocessError, OSError, RuntimeError):
             pane = ""
-        present = marker in pane
+        present = any(m in pane for m in markers)
         if not present:
             seen_absent = True
         elif seen_absent:

@@ -208,19 +208,16 @@ class TestGuardPasteText:
         from sessions import _guard_paste_text
         assert _guard_paste_text("codex", "a\nb") == "a\nb"
 
-    def test_opencode_flattens_and_space_guards(self):
+    def test_opencode_keeps_newlines_and_space_guards(self):
         from sessions import _guard_paste_text
-        # newlines → spaces so the attributed message doesn't jam together
-        assert _guard_paste_text("opencode", "[from x]\nbody") == "[from x] body"
-        # leading slash gets a space (applied after flatten)
+        # OpenCode 2 keeps the newlines of a bracketed paste
+        assert _guard_paste_text("opencode", "[from x]\nbody") == "[from x]\nbody"
+        # a leading slash gets a space so it doesn't open the command palette
         assert _guard_paste_text("opencode", "/woltspace:create-wolt") == " /woltspace:create-wolt"
-        # a leading newline flattens to a leading space, which already defuses
-        # the palette — no second space added
-        assert _guard_paste_text("opencode", "\n/skill") == " /skill"
 
 
 class TestBuildCommandOpencode:
-    """Verified against opencode 1.18.3."""
+    """Verified against opencode 2.4.5."""
 
     def test_spawn_has_auto_and_model_but_never_prompt(self):
         """The TUI dispatches --prompt before model resolution (wrong model)
@@ -602,7 +599,7 @@ class TestTableShape:
     def test_plugin_delivery_is_spelled_per_harness(self):
         """claude and codex namespace platform skills under `woltspace:` — one
         via the plugin, one via the .claude-plugin-rooted tree. opencode
-        (benched live, 1.18.29) namespaces nothing: bare frontmatter names,
+        (benched live, 1.18.29 and 2.4.5) namespaces nothing: bare frontmatter names,
         with the leading space that keeps "/" out of the command palette."""
         from harnesses import platform_skill_invoke
         for harness, expected in (("claude", "/woltspace:start-chat"),
@@ -1004,6 +1001,28 @@ class TestBootPromptViaPaste:
         assert pasted == ["hello world /woltspace-start-chat lodge testwolt"]
         # Three visible-pane reads: stale frame, repaint, real marker.
         assert [start for _, start in self.runtime.captures] == [None, None, None]
+
+    def test_deliver_accepts_any_of_several_markers(self, monkeypatch):
+        """hermes has two front ends with different screens: classic chat
+        ("Type your message") and --tui (status bar " ready │ "). Either one,
+        after an absent frame, means the boot prompt can be pasted."""
+        import sessions
+        from harnesses import HARNESSES
+        from sessions import deliver_boot_prompt, prepare_session_command
+        assert set(HARNESSES["hermes"]["tui_ready_marker"]) == {"Type your message", " ready │ "}
+        result = self._start()
+        name = result["name"]
+        prepare_session_command(name, "spawn", "hello world")
+
+        monkeypatch.setitem(HARNESSES["opencode"], "tui_ready_marker", HARNESSES["hermes"]["tui_ready_marker"])
+        pasted = []
+        monkeypatch.setattr(sessions, "_tmux_paste",
+                            lambda target, text, settle=0.0: pasted.append(text))
+        self.runtime.feed_capture([" ─ starting │ qwen", " ─ ready │ qwen │ 1s\n ❯ Try something"])
+        monkeypatch.setattr(sessions.time, "sleep", lambda s: None)
+
+        assert deliver_boot_prompt(name, timeout=5) is True
+        assert pasted == ["hello world /woltspace-start-chat lodge testwolt"]
 
     def test_deliver_without_marker_falls_back_to_settle(self, monkeypatch):
         """A prompt_via_paste harness with no tui_ready_marker must still

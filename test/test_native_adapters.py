@@ -190,8 +190,8 @@ def test_opencode_hints_use_the_prompt_api_with_the_sessions_own_password(lodge,
         assert na.deliver(record, HINT) == expected
     finally:
         server.shutdown()
-    assert seen == [("/session/ses_1/prompt_async", "Basic " + base64.b64encode(b"opencode:pw").decode(),
-                     {"parts": [{"type": "text", "text": HINT}]})]
+    assert seen == [("/api/session/ses_1/prompt", "Basic " + base64.b64encode(b"opencode:pw").decode(),
+                     {"text": HINT})]
 
 
 def test_an_unreachable_backend_or_a_broken_record_is_a_failure_not_an_exception(lodge):
@@ -299,7 +299,8 @@ def test_opencode_plan_moves_model_and_auto_to_the_server_and_keeps_its_password
     assert json.loads(plan["backend_env"]["OPENCODE_CONFIG_CONTENT"]) == {"model": "p/m", "permission": {"*": "allow"}}
     assert plan["backend_env"]["OPENCODE_SERVER_PASSWORD"] == plan["password"] == plan["tui_env"]["OPENCODE_SERVER_PASSWORD"]
     assert plan["password"] not in " ".join(plan["backend"] + plan["tui"])
-    assert plan["tui"] == ["opencode", "attach", f"http://127.0.0.1:{plan['port']}", "--dir", "/work"]
+    assert plan["tui"] == ["opencode", "--server", f"http://127.0.0.1:{plan['port']}"]
+    assert plan["cwd"] == "/work"
     assert plan["resume_id"] == "ses_1"
     assert "OPENCODE_CONFIG_CONTENT" not in launch.plan_opencode([], tmp_path, "/work")["backend_env"]
 

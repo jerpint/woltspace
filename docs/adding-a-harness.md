@@ -41,7 +41,6 @@ Each `HARNESSES` entry is a dict. Fields, with what they mean and how `claude` v
 | `input_ready_marker` | Optional text in the visible composer before a session accepts pasted input. Also used for boot-paste readiness when no `tui_ready_marker` is set. Antigravity uses its shortcut footer, which is absent during workspace trust, sign-in and command confirmation. |
 | `preserve_boot_prompt_newlines` | Set when the boot-paste path should pass multiline text through unchanged. Check that the CLI accepts bracketed paste as one message. |
 | `leading_slash_opens_palette` | `True` if a pasted message starting with `/` opens the TUI's command palette instead of submitting. When set, `_guard_paste_text` prepends a space so the message sends as literal text (our skills are invoked as `/name`). `opencode`: `True`. |
-| `flatten_paste_newlines` | `True` if the TUI drops newlines from a pasted message (joining lines with no separator → run-on text). When set, `_guard_paste_text` flattens `\n` → space so a multi-line message (e.g. an attributed IWCL message) stays readable. Leave unset for paste-aware TUIs (`claude`, `codex`) that keep pasted newlines as literal line breaks. `opencode`: `True`. |
 
 `build_command(harness, mode, **kwargs)` dispatches to your `command` builder; `creature_model(harness, tier)` reads `models`; `session_has_agent_process(...)` reads `process_names`. Study `_claude_command` (preset id, simple flags) and `_codex_command` (discovered id, approval-bypass flag) as the two shapes to copy from.
 
