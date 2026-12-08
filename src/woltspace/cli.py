@@ -1740,8 +1740,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Show the lodge's on/off flags, read-only, as the running lodge reports them. "
         "Covers lodge-wide woltspace.json settings and the flags the server reads from its "
         "environment; not yet per-wolt, per-app or per-schedule settings, chat channels, "
-        "launcher forwarding or image build state. When the lodge is not running, the report "
-        "is read from this shell instead and labelled \"configured in this shell\"; flags the "
+        "launcher forwarding or image build state. When the lodge can't be reached (not running, "
+        "or not answering in time), the report is read from this shell instead and labelled \"configured in this shell\"; flags the "
         "server reads only at start are then unknown.")
     flags.add_argument("--json", action="store_true")
     flags.set_defaults(func=_flags)

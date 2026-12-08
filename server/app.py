@@ -3291,8 +3291,19 @@ async def settings_page(request: Request):
         "harnesses": harnesses,
         "harness_labels": {harness["id"]: harness["label"] for harness in harnesses},
         "idle_timeout": get_idle_timeout(),
-        "flags": await run_in_threadpool(_flags_report),
+        "flags": await run_in_threadpool(_flags_report_or_none),
     })
+
+
+def _flags_report_or_none() -> dict | None:
+    """The Settings page shows everything else even when the flag report fails."""
+    try:
+        return _flags_report()
+    except Exception:  # the panel says so; the page stays up
+        import logging
+
+        logging.getLogger(__name__).exception("flag report failed")
+        return None
 
 
 # Flags read once at start are reported as the server saw them then. Only those keys

@@ -24,13 +24,17 @@ from pathlib import Path
 COVERAGE = ("Covers lodge-wide woltspace.json settings and the flags the server reads from its "
             "environment. Not covered yet: per-wolt, per-app and per-schedule settings, chat "
             "channels, launcher forwarding and image build state.")
-SOURCES = ("woltspace.json", "default", "server environment", "shell environment", "server unavailable")
+SOURCES = ("woltspace.json", "default", "server environment", "shell environment", "server unavailable",
+           "report error", "not recognised")
 STATES = ("on", "off", "error", "unknown")
 LIVE, SHELL = "from the running lodge", "configured in this shell"
 UNREADABLE = object()  # woltspace.json exists but could not be read or parsed
 
 HEALTH = "setting, not tunnel health"
 AT_START_UNKNOWN = "the server reads this at start; unknown without it"
+REPORT_ERROR = "could not be read here; the rest of the report stands"
+UNRECOGNISED = "sent by a lodge on another version; not shown"
+OTHER_COVERAGE = "This lodge runs another version; its coverage note is not shown."
 # Every note a row may carry: the report builder and the CLI both hold rows to it.
 NOTES = frozenset({
     "", "woltspace.json unreadable: treated as off",
@@ -42,7 +46,7 @@ NOTES = frozenset({
     "on through the older keep_days setting",
     "ambiguous: not an on/off word; treated as on",
     "invalid: not a usable owner address; every owner check refuses",
-    HEALTH, f"server default; {HEALTH}", AT_START_UNKNOWN,
+    HEALTH, f"server default; {HEALTH}", AT_START_UNKNOWN, REPORT_ERROR, UNRECOGNISED,
     *(f"ambiguous: {reading}; the server reads {state}, other readers may differ"
       for reading in ("empty", "not exactly true or false") for state in ("on", "off")),
 })
@@ -222,53 +226,77 @@ def build_report(config, environ, *, environment: str, observed: str, scopes=("l
         if observed == SHELL and flag.kind == "env" and flag.read == "at start":
             state, source, note = ("unknown", "server unavailable", AT_START_UNKNOWN)
         else:
-            state, source, note = flag.parse(config if flag.kind == "config" else environ)
+            try:
+                state, source, note = flag.parse(config if flag.kind == "config" else environ)
+            except Exception:  # noqa: BLE001 - one bad row must not take the report down
+                state, source, note = ("", "", "")
         source = environment if source == "env" else source
-        assert state in STATES and source in SOURCES and note in NOTES
+        if not (state in STATES and source in SOURCES and note in NOTES):  # a real check, -O or not
+            state, source, note = ("unknown", "report error", REPORT_ERROR)
         rows.append({"scope": flag.scope, "flag": flag.key, "title": flag.title, "state": state,
                      "source": source, "note": note, "read": flag.read,
                      "informational": flag.security})
     return {"observed": observed, "coverage": COVERAGE, "rows": rows}
 
 
-def is_valid(report) -> bool:
-    """Whether a server's report keeps to the registry's schema: the report and row
-    fields, known flags (each at most once) with their fixed title, scope, read time
-    and informational mark, and states, sources and notes from the fixed lists.
-    It bounds what can be printed; a subset of rows, or a state and note no parser
-    would pair, still passes."""
-    try:
-        if set(report) != {"observed", "coverage", "rows"} or report["observed"] != LIVE:
-            return False
-        if report["coverage"] != COVERAGE or not isinstance(report["rows"], list):
-            return False
-        known, seen = {flag.key: flag for flag in FLAGS}, set()
-        for row in report["rows"]:
-            flag = known.get(row["flag"])
-            if set(row) != ROW_FIELDS or flag is None or flag.key in seen:
-                return False
-            seen.add(flag.key)
-            fixed = (row["scope"], row["title"], row["read"], row["informational"])
-            if fixed != (flag.scope, flag.title, flag.read, flag.security):
-                return False
-            if type(row["informational"]) is not bool or row["state"] not in STATES:
-                return False
-            if row["source"] not in SOURCES or row["note"] not in NOTES:
-                return False
-        return True
-    except (TypeError, KeyError, AttributeError):
+def _shape_ok(report) -> bool:
+    """The closed part of a server's reply: the report's fields, its label, and rows
+    that each have exactly the row fields, as strings (informational a bool)."""
+    if not isinstance(report, dict) or set(report) != {"observed", "coverage", "rows"}:
         return False
+    if report["observed"] != LIVE or not isinstance(report["coverage"], str):
+        return False
+    rows = report["rows"]
+    return isinstance(rows, list) and len(rows) <= 200 and all(
+        isinstance(row, dict) and set(row) == ROW_FIELDS and type(row["informational"]) is bool
+        and all(isinstance(row[k], str) for k in ROW_FIELDS - {"informational"}) for row in rows)
+
+
+def _recognised(row, seen) -> bool:
+    """A row this registry could have written: a known flag (once), its fixed title,
+    scope, read time and informational mark, and a state, source and note from the
+    fixed lists. It bounds what is printed; it does not prove the row true."""
+    flag = {f.key: f for f in FLAGS}.get(row["flag"])
+    if flag is None or flag.key in seen:
+        return False
+    seen.add(flag.key)
+    return ((row["scope"], row["title"], row["read"], row["informational"])
+            == (flag.scope, flag.title, flag.read, flag.security)
+            and row["state"] in STATES and row["source"] in SOURCES and row["note"] in NOTES)
+
+
+def _unrecognised_row() -> dict:
+    """Fixed text in place of a row from another version: nothing received is echoed."""
+    return {"scope": "lodge", "flag": "(not recognised)", "title": "Not recognised", "state": "unknown",
+            "source": "not recognised", "note": UNRECOGNISED, "read": "unknown", "informational": False}
+
+
+def is_valid(report) -> bool:
+    """Whether a reply has the closed shape and every row is recognised."""
+    seen: set = set()
+    return _shape_ok(report) and report["coverage"] == COVERAGE and all(
+        _recognised(row, seen) for row in report["rows"])
 
 
 MAX_REPLY = 1 << 20  # a real report is a few kilobytes
 
 
 def parse_live(body: bytes) -> dict | None:
-    """A server's reply as a report, or None for anything this registry could not
-    have produced. Untrusted input: every failure, decoding included, is None."""
+    """A server's reply as a report to print, or None when its shape is not a report's.
+
+    Untrusted input: any failure, decoding included, is None. A lodge on another
+    version may know other flags or notes: such a row becomes a fixed "not
+    recognised" row and other coverage text a fixed line, so the rest still shows
+    and nothing received outside the fixed lists is printed.
+    """
     try:
         report = json.loads(body.decode()) if len(body) <= MAX_REPLY else None
-        return report if isinstance(report, dict) and is_valid(report) else None
+        if not isinstance(report, dict) or not _shape_ok(report):
+            return None
+        seen: set = set()
+        rows = [row if _recognised(row, seen) else _unrecognised_row() for row in report["rows"]]
+        coverage = COVERAGE if report["coverage"] == COVERAGE else OTHER_COVERAGE
+        return {"observed": LIVE, "coverage": coverage, "rows": rows}
     except Exception:  # noqa: BLE001 - RecursionError, UnicodeDecodeError, anything: one refusal
         return None
 

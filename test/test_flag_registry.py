@@ -8,8 +8,10 @@ import http.client
 import importlib
 import io
 import json
+import os
 import re
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -213,6 +215,74 @@ def test_the_boot_snapshot_keeps_only_the_boot_time_flags():
     assert set(app_module._ENV_AT_BOOT) <= at_start
 
 
+def test_a_row_that_fails_its_check_is_unknown_even_under_dash_o(tmp_path):
+    script = """
+import json, flag_registry as fr
+flags = list(fr.FLAGS)
+flags[0] = fr.Flag("inbox.enabled", "Lodge inbox", "config", "each use", "x", lambda c: ("on", "env", "unlisted"))
+flags[1] = fr.Flag("inbox.native_hints", "Hints", "config", "each use", "x", lambda c: 1 / 0)
+fr.FLAGS = tuple(flags)
+print(json.dumps(fr.build_report({}, {}, environment="server environment", observed=fr.LIVE)))
+"""
+    result = subprocess.run([sys.executable, "-O", "-c", script], capture_output=True, text=True, check=True,
+                            env={"PYTHONPATH": str(ROOT / "container" / "lib"), "PATH": "/usr/bin:/bin"})
+    rows = json.loads(result.stdout)["rows"]
+    for row in rows[:2]:
+        assert (row["state"], row["source"], row["note"]) == ("unknown", "report error", fr.REPORT_ERROR)
+    assert rows[2]["state"] == "off" and len(rows) == len(fr.FLAGS)
+
+
+def test_settings_stays_up_when_the_flag_report_fails(lodge, monkeypatch):
+    monkeypatch.setattr(app_module, "_flags_report", lambda: 1 / 0)
+    page = _get("/settings")
+    assert page.status_code == 200
+    assert "The flag report could not be built" in page.text and 'id="sessions"' in page.text
+
+
+BOOT = """
+import json, os, sys
+from woltspace.layout import RuntimeLayout
+from woltspace.supervisor import Supervisor
+Supervisor(RuntimeLayout.from_env()).prepare()   # what serve does before it imports the app
+from server import app, tunnel
+import apps
+started = []
+tunnel._read_state = lambda: started.append(1) or {}
+tunnel.SPACE_PLATFORM_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    tunnel.start_tunnel()
+except Exception:
+    pass
+rows = {r["flag"]: r["state"] for r in app._flags_report()["rows"]}
+keys = ("WOLTSPACE_SHARING_ENABLED", "WOLTSPACE_PUBLIC_TUNNEL")
+print(json.dumps({"snapshot": app._ENV_AT_BOOT, "env": {k: os.environ[k] for k in keys if k in os.environ},
+                  "tunnel": bool(started), "sharing": apps.SHARING_ENABLED, "rows": rows}))
+"""
+
+
+@pytest.mark.parametrize("isolation, exported, dotenv", [
+    ("host", None, None), ("host", "True", None), ("host", None, "true"), ("external", "true", None)])
+def test_the_snapshot_matches_what_the_readers_saw_after_supervisor_boot(tmp_path, isolation, exported, dotenv):
+    """Supervisor.prepare writes the tunnel flag; the app is imported after it, as serve does."""
+    wolts, home = tmp_path / "wolts", tmp_path / "home"
+    wolts.mkdir()
+    home.mkdir()
+    if dotenv is not None:
+        (wolts / ".env").write_text(f"WOLTSPACE_PUBLIC_TUNNEL={dotenv}\nWOLTSPACE_SHARING_ENABLED=0\n")
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "WOLTSPACE_WOLTS_DIR": str(wolts),
+           "WOLTSPACE_DIR": str(ROOT), "WOLTSPACE_ISOLATION": isolation, "TMUX_TMPDIR": str(tmp_path),
+           "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(ROOT), str(ROOT / "container" / "lib")])}
+    if exported is not None:
+        env["WOLTSPACE_PUBLIC_TUNNEL"] = exported
+    out = subprocess.run([sys.executable, "-c", BOOT], capture_output=True, text=True, env=env, timeout=120,
+                         check=False)
+    assert out.returncode == 0, out.stderr[-2000:]
+    seen = json.loads(out.stdout.strip().splitlines()[-1])
+    assert seen["snapshot"] == seen["env"]
+    assert (seen["rows"]["WOLTSPACE_PUBLIC_TUNNEL"] == "on") == seen["tunnel"]
+    assert (seen["rows"]["WOLTSPACE_SHARING_ENABLED"] == "on") == seen["sharing"]
+
+
 def test_boot_time_flags_use_the_start_sample_and_per_use_flags_now():
     at_start = {"WOLTSPACE_PUBLIC_TUNNEL": "false", "WOLTSPACE_TEAMS_OWNER_HOST": "old.owner.test"}
     now = {"WOLTSPACE_PUBLIC_TUNNEL": "true", "WOLTSPACE_SHARING_ENABLED": "0", "OTHER": "x"}
@@ -323,14 +393,11 @@ def _tampered(change):
     return report
 
 
-BAD_REPLIES = {
+BAD_REPLIES = {  # not a report's shape: refused whole
     "extra row field": _tampered(lambda r: r["rows"][0].update(value=SECRET)),
     "extra top field": _tampered(lambda r: r.update(env={"K": SECRET})),
-    "free note": _tampered(lambda r: r["rows"][0].update(note=SECRET)),
-    "unknown flag": _tampered(lambda r: r["rows"][0].update(flag=SECRET)),
-    "wrong source": _tampered(lambda r: r["rows"][5].update(source=SECRET)),
-    "toggle claimed": _tampered(lambda r: r["rows"][5].update(informational=False)),
-    "duplicate row": _tampered(lambda r: r["rows"].append(r["rows"][0])),
+    "row value not text": _tampered(lambda r: r["rows"][0].update(state=[SECRET])),
+    "too many rows": _tampered(lambda r: r.update(rows=r["rows"] * 30)),
     "shell label": _tampered(lambda r: r.update(observed=fr.SHELL)),
     "not a report": [SECRET],
     "not json": SECRET.encode(),
@@ -338,6 +405,27 @@ BAD_REPLIES = {
     "oversized": json.dumps(_tampered(lambda r: None)).encode() + b" " * (1 << 20),
 }
 UNRECOGNISED = "the lodge sent a flag report this CLI does not recognise\n"
+SKEWED = {  # a lodge on another version: that row (or the coverage) shown as fixed text
+    "free note": _tampered(lambda r: r["rows"][0].update(note=SECRET)),
+    "unknown flag": _tampered(lambda r: r["rows"][0].update(flag=SECRET)),
+    "wrong source": _tampered(lambda r: r["rows"][5].update(source=SECRET)),
+    "toggle claimed": _tampered(lambda r: r["rows"][5].update(informational=False)),
+    "duplicate row": _tampered(lambda r: r["rows"].append(r["rows"][0])),
+    "other coverage": _tampered(lambda r: r.update(coverage=SECRET)),
+}
+
+
+@pytest.mark.parametrize("reply", SKEWED.values(), ids=SKEWED.keys())
+def test_cli_shows_another_versions_report_without_echoing_it(tmp_path, monkeypatch, capsys, reply):
+    assert not fr.is_valid(reply)
+    assert _cli(monkeypatch, tmp_path, reply, "--json") == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert SECRET not in json.dumps(shown)
+    odd = [row for row in shown["rows"] if row["flag"] == "(not recognised)"]
+    assert len(odd) == (0 if reply["coverage"] == SECRET else 1) and len(shown["rows"]) == len(reply["rows"])
+    assert all(row["note"] == fr.UNRECOGNISED and row["state"] == "unknown" for row in odd)
+    assert shown["coverage"] in (fr.COVERAGE, fr.OTHER_COVERAGE)
+    assert _cli(monkeypatch, tmp_path, reply) == 0 and SECRET not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("reply", BAD_REPLIES.values(), ids=BAD_REPLIES.keys())
