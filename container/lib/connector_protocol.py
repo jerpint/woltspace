@@ -46,7 +46,7 @@ MAX_ROUTE_FIELDS = 4
 EVENT_KINDS = frozenset({"message", "command", "selection", "attachment"})
 # What this lodge does beyond version 1's first frames, said in its welcome. A connector
 # checks before it relies on one: a lodge without "from_wolt" reads every message as the owner's.
-FEATURES = ("from_wolt",)
+FEATURES = ("from_wolt", "fresh_chat", "session_follow_guard")
 WOLT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
@@ -57,6 +57,10 @@ def needs(frame: dict) -> str | None:
     so the client never sends such a frame there (connector_client).
     """
     body = frame.get("body")
+    if frame.get("type") == "event" and isinstance(body, dict) and "fresh_wolt" in body:
+        return "fresh_chat"
+    if frame.get("type") == "event" and isinstance(body, dict) and body.get("guard_session"):
+        return "session_follow_guard"
     if frame.get("type") == "event" and isinstance(body, dict) and "from_wolt" in body:
         return "from_wolt"
     return None
@@ -229,6 +233,13 @@ def _check_event(f: dict) -> None:
             raise FrameError("body.from_wolt is a wolt's name")
         if body.get("reply_to") is not None or body.get("mention"):
             raise FrameError("a wolt's message has no reply_to and no mention")
+    if "guard_session" in body and (body["guard_session"] is not True or kind != "message" or body.get("from_wolt") or body.get("group")):
+        raise FrameError("session guard is only for a human direct message")
+    if "fresh_wolt" in body:
+        if kind != "message" or not isinstance(body["fresh_wolt"], str) or not WOLT_NAME.fullmatch(body["fresh_wolt"]):
+            raise FrameError("body.fresh_wolt is a wolt's name on a message")
+        if body.get("from_wolt") or body.get("group") or body.get("reply_to") is not None:
+            raise FrameError("a fresh chat starts with an owner's direct message")
     if kind == "message":
         _text(body.get("text"), "message text")
         _check_reply_to(body.get("reply_to"))
