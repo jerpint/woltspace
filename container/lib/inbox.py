@@ -481,7 +481,7 @@ class Store:
 
     def admit(self, sender: str, key: str, to: str, body: str, *, human: bool = False,
               mailbox: int | None = None, route: dict | None = None, explicit: bool = False,
-              revive: str | None = None) -> Status:
+              revive: str | None = None, name: str | None = None) -> Status:
         """Library admission for a trusted provider that has verified its
         sender itself; only it may say human. route: {"session", "chat"}, the
         session the message is for (its destination) and the chat its answer
@@ -494,8 +494,17 @@ class Store:
         same write (_revival) and carried out by the waker; Status.revive says
         which. A reader's send can never ask for this."""
         _text(sender, self.limits.name_chars, "sender")
-        return self._admit(lambda conn: (provider_key(sender), sender), key, to, body, HUMAN if human else AGENT,
+        name = sender if name is None else _text(name, self.limits.name_chars, "name")
+        return self._admit(lambda conn: (provider_key(sender), name), key, to, body, HUMAN if human else AGENT,
                            mailbox, route, explicit=explicit, revive=revive)
+
+    def provider_recipient(self, sender: str, key: str) -> str | None:
+        """Trusted provider reconciliation, including acknowledged receipts."""
+        if not lodge_db.path(self.root).exists():
+            return None
+        with self._read() as conn:
+            status = self._status(conn, "m.sender=? AND m.key=?", (provider_key(sender), key))
+            return status.to if status else None
 
     def admit_within(self, conn, sender: str, key: str, to: str, body: str, *, human: bool = False,
                      route: dict | None = None, revive: str | None = None,

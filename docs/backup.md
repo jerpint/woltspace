@@ -152,6 +152,11 @@ exists the same way; a dig re-checks its host, user and port with `ssh -G`
 before every connection. `restore` says to review them (`woltspace auto
 list`, `woltspace dig list`) and revoke what the new machine should not have.
 
+**Page videos** — `*.mp4` and `*.mov` under a wolt's
+`.state/uploads/page-media/` stay out of every backup, `--full` included. Their
+receipts (`.space/page-media-receipts`) and inbox entries are kept, and
+`restore` lists each clip it lost by receipt id.
+
 **By file** — `.DS_Store`, `*.pyc`, `*.sock`, and anything that is not a
 regular file, a directory, or a symlink (sockets, fifos, devices): noise, or
 meaningless once restored.
