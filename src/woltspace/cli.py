@@ -1272,6 +1272,41 @@ def _wolf_request(method: str, path: str, body: dict | None = None) -> tuple[int
         raise SystemExit(2)
 
 
+def _flags(args: argparse.Namespace) -> int:
+    """The lodge's flag report: the running server's, else this shell's, labelled as such."""
+    import http.client
+    import urllib.error
+    import urllib.request
+
+    layout = _graft_runtime_lib()
+    import flag_registry
+
+    url = f"{_wolf_api()}/api/flags"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # lodge-internal
+    try:
+        with opener.open(url, timeout=10) as response:
+            body = response.read(flag_registry.MAX_REPLY + 1)
+    except urllib.error.HTTPError as exc:
+        # An answer that is a refusal stays an error: never swap in a local guess.
+        print(f"the lodge refused the flag report (HTTP {exc.code})", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError):
+        report = flag_registry.build_report(
+            flag_registry.load_config(layout.wolts_dir), os.environ,
+            environment="shell environment", observed=flag_registry.SHELL)
+    except (http.client.HTTPException, ValueError):  # not HTTP, or not an address
+        print("could not read a flag report from the lodge", file=sys.stderr)
+        return 1
+    else:
+        report = flag_registry.parse_live(body)
+        if report is None:
+            # Neither echoed nor replaced by a local guess.
+            print("the lodge sent a flag report this CLI does not recognise", file=sys.stderr)
+            return 1
+    print(json.dumps(report, indent=2) if args.json else flag_registry.render(report))
+    return 0
+
+
 def _wolf_time(iso: str | None) -> str:
     """`2026-03-22T06:00:00-04:00` → `2026-03-22 06:00`, the lodge's wall clock."""
     if not iso:
@@ -1699,6 +1734,17 @@ def build_parser() -> argparse.ArgumentParser:
     auto_list = auto_sub.add_parser("list", help="show every standing Auto grant")
     auto_list.add_argument("--json", action="store_true")
     auto_list.set_defaults(func=_auto_list)
+
+    flags = sub.add_parser(
+        "flags", help="show the lodge's on/off flags, read-only",
+        description="Show the lodge's on/off flags, read-only, as the running lodge reports them. "
+        "Covers lodge-wide woltspace.json settings and the flags the server reads from its "
+        "environment; not yet per-wolt, per-app or per-schedule settings, chat channels, "
+        "launcher forwarding or image build state. When the lodge can't be reached (not running, "
+        "or not answering in time), the report is read from this shell instead and labelled \"configured in this shell\"; flags the "
+        "server reads only at start are then unknown.")
+    flags.add_argument("--json", action="store_true")
+    flags.set_defaults(func=_flags)
 
     transcription = sub.add_parser(
         "transcription", help="show or choose the service that transcribes voice notes"
