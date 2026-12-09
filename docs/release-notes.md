@@ -78,6 +78,15 @@ a 1.x conversation under 2.4.5 was not tested.
   report what the server actually does. Before, `True` opened a tunnel that
   the container reported as disabled. The defaults are unchanged: off for a
   native lodge, on in a container (#738).
+- **See the lodge's on/off flags in one place.** Settings has a read-only
+  **Flags** tab, and `woltspace flags` (`--json` for machines) prints the same
+  report. It lists eight lodge-wide flags (inbox, native hints, teams
+  discovery, conversation log, session archive, public app sharing, the Teams
+  owner gate and the public tunnel) with each one's state, where it came from
+  and a short note when a value is not understood. It never shows a raw value.
+  Nothing can be changed from it, and how the lodge reads each flag is
+  unchanged. When the lodge is not running, `woltspace flags` reads this shell
+  instead and says so (#739).
 
 ## Upgrade notes
 
