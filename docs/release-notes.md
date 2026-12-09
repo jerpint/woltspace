@@ -25,8 +25,9 @@ opencode --version   # opencode v2.4.5
 Installing `@opencode/cli` while `opencode-ai` is still there fails with a
 file-exists error and leaves OpenCode 1 in place. 2.4.5 is the version this
 release was checked against; OpenCode 2 has changed its server API between
-releases, so prefer that exact version. Existing OpenCode conversations and
-logins carry over.
+releases, so prefer that exact version. In a container check, OpenCode 2.4.5
+listed the sessions made with 1.x and picked up its stored login; resuming
+a 1.x conversation under 2.4.5 was not tested.
 
 - **Claude and Codex wolts:** nothing to do.
 - **Pi wolts:** nothing to do. Every flag and extension hook Woltspace uses is
@@ -64,7 +65,7 @@ logins carry over.
   inbox is on. Retries live in a small file of their own,
   `.space/inbox-outcome-retry.sqlite3`, which never holds message text (#736).
 
-## The lodge
+## Lodge settings
 
 - **Teams work without an owner address.** With no
   `WOLTSPACE_TEAMS_OWNER_HOST` set, **Create team**, **Team settings** and
