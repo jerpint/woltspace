@@ -563,8 +563,13 @@ class TmuxSessionRuntime:
             check=False,
             timeout=_TMUX_TIMEOUT,
         )
+        # The text goes in on stdin, never as an argument: tmux refuses a
+        # command over its message size ("command too long", ~16 KB), so a
+        # large opening prompt passed to set-buffer was never pasted.
         self._run(
-            [self.tmux, "set-buffer", "-b", buffer_name, text],
+            [self.tmux, "load-buffer", "-b", buffer_name, "-"],
+            input=text,
+            text=True,
             check=True,
             timeout=_TMUX_TIMEOUT,
         )

@@ -90,8 +90,8 @@ class TestResumeSessionClaudeRunning:
 
         assert result["status"] == "delivered"
         assert result["name"] == "testwolt-chompy-dam-abc123"
-        # Should have used set-buffer + paste-buffer (two calls)
-        buf_calls = [c for c in mock_run.call_args_list if "set-buffer" in str(c) or "paste-buffer" in str(c)]
+        # Should have used load-buffer + paste-buffer (two calls)
+        buf_calls = [c for c in mock_run.call_args_list if "load-buffer" in str(c) or "paste-buffer" in str(c)]
         assert len(buf_calls) == 2
         # ...and aimed at the pane the agent was actually found in, not the
         # session's active pane (which may be a window the human opened).
@@ -107,7 +107,7 @@ class TestResumeSessionClaudeRunning:
 
         assert result["status"] == "delivered"
         # No tmux buffer calls when prompt is empty
-        buf_calls = [c for c in mock_run.call_args_list if "set-buffer" in str(c) or "paste-buffer" in str(c)]
+        buf_calls = [c for c in mock_run.call_args_list if "load-buffer" in str(c) or "paste-buffer" in str(c)]
         assert len(buf_calls) == 0
 
     @patch("sessions.subprocess.run")
