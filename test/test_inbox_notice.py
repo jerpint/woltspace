@@ -224,6 +224,139 @@ def test_a_switch_made_while_the_outcome_is_being_applied_stands(lodge, monkeypa
     assert chat_state.get(lodge.root, "chat", "4242")["active_session"] == "pal-other-den-000009"
 
 
+def test_refused_local_connection_is_saved_and_sent_once_after_recovery(lodge, monkeypatch):
+    import urllib.error
+    import inbox_outcome_retry
+    def down(*args):
+        raise urllib.error.URLError(ConnectionRefusedError(111, "refused"))
+    monkeypatch.setattr(inbox_notice, "_post", down)
+    chat = {"adapter": "phone", "chat": "c_test_pal"}
+    inbox_notice.outcome(lodge.root, "pal", seqs=[41], how="blocked", reason="session_ended", chat=chat)
+    sent = []
+    inbox_outcome_retry.retry_once(lodge.root, lambda line, route: sent.append((line, route)), inbox_notice._definitely_unsent)
+    inbox_outcome_retry.retry_once(lodge.root, lambda line, route: sent.append((line, route)), inbox_notice._definitely_unsent)
+    assert len(sent) == 1
+    assert "has ended" in sent[0][0] and sent[0][1] == chat
+
+
+def test_ambiguous_timeout_is_not_queued_or_retried(lodge, monkeypatch):
+    import inbox_outcome_retry
+    def timeout(*args):
+        raise TimeoutError("reply was lost")
+    monkeypatch.setattr(inbox_notice, "_post", timeout)
+    inbox_notice.outcome(lodge.root, "pal", seqs=[42], how="blocked", reason="session_ended")
+    sent = []
+    inbox_outcome_retry.retry_once(lodge.root, lambda *args: sent.append(args), inbox_notice._definitely_unsent)
+    assert sent == []
+
+
+def test_retry_waits_for_its_route_without_holding_other_routes(lodge):
+    import inbox_outcome_retry
+    a = {"adapter": "phone", "chat": "c_a_pal"}
+    b = {"adapter": "other", "chat": "c_b_pal"}
+    inbox_outcome_retry.enqueue(lodge.root, 43, "blocked", None, "session_ended", "notice a", a)
+    inbox_outcome_retry.enqueue(lodge.root, 44, "blocked", None, "session_ended", "notice b", b)
+    sent = []
+    post = lambda line, route: sent.append((line, route))
+    inbox_outcome_retry.retry_once(lodge.root, post, inbox_notice._definitely_unsent, lambda root, route: route != a)
+    assert sent == [("notice b", b)]
+    inbox_outcome_retry.retry_once(lodge.root, post, inbox_notice._definitely_unsent)
+    assert sent == [("notice b", b), ("notice a", a)]
+
+
+def test_inflight_after_process_restart_is_ambiguous_and_not_retried(lodge):
+    import inbox_outcome_retry
+    inbox_outcome_retry.enqueue(lodge.root, 45, "blocked", None, "session_ended", "notice", None)
+    with inbox_outcome_retry._db(lodge.root) as conn:
+        conn.execute("update pending set state='sending'")
+    sent = []
+    inbox_outcome_retry.start(lodge.root, lambda *args: sent.append(args), inbox_notice._definitely_unsent)
+    try:
+        inbox_outcome_retry.retry_once(lodge.root, lambda *args: sent.append(args), inbox_notice._definitely_unsent)
+        assert sent == []
+    finally:
+        inbox_outcome_retry.stop(lodge.root)
+
+
+def test_planned_connector_not_connected_at_reconcile_is_retried_when_connected(lodge, monkeypatch):
+    import connector_broker
+    import connector_host
+    import inbox_outcome_retry
+    connector_host.write_lodge_file(lodge.root, [{"name": "phone", "owners": ["owner"]}])
+    class Broker:
+        up = False
+        def connected(self, name):
+            return name == "phone" and self.up
+    broker = Broker()
+    monkeypatch.setattr(connector_broker, "current", lambda: broker)
+    sent = []
+    monkeypatch.setattr(inbox_notice, "_post", lambda line, route: sent.append((line, route)))
+    chat = {"adapter": "phone", "chat": "c_test_pal"}
+    inbox_notice.outcome(lodge.root, "pal", seqs=[46], how="blocked", reason="session_ended", chat=chat)
+    assert sent == []
+    inbox_outcome_retry.retry_once(lodge.root, inbox_notice._post, inbox_notice._definitely_unsent, inbox_notice._route_ready)
+    assert sent == []
+    broker.up = True
+    inbox_outcome_retry.retry_once(lodge.root, inbox_notice._post, inbox_notice._definitely_unsent, inbox_notice._route_ready)
+    inbox_outcome_retry.retry_once(lodge.root, inbox_notice._post, inbox_notice._definitely_unsent, inbox_notice._route_ready)
+    assert len(sent) == 1 and sent[0][1] == chat
+
+
+def test_connection_reset_after_request_is_ambiguous(lodge, monkeypatch):
+    import inbox_outcome_retry
+    import urllib.error
+    def reset(*args):
+        raise urllib.error.URLError(ConnectionResetError(104, "reset"))
+    monkeypatch.setattr(inbox_notice, "_post", reset)
+    inbox_notice.outcome(lodge.root, "pal", seqs=[47], how="blocked", reason="session_ended")
+    sent = []
+    inbox_outcome_retry.retry_once(lodge.root, lambda *args: sent.append(args), inbox_notice._definitely_unsent)
+    assert not sent
+
+
+def test_disconnected_route_is_expired_after_bounded_wait(lodge, monkeypatch):
+    import inbox_outcome_retry
+    inbox_outcome_retry.enqueue(lodge.root, 48, "blocked", None, "session_ended", "notice", {"adapter": "phone"})
+    with inbox_outcome_retry._db(lodge.root) as conn:
+        conn.execute("update pending set created=0")
+    sent = []
+    inbox_outcome_retry.retry_once(lodge.root, lambda *args: sent.append(args), inbox_notice._definitely_unsent, lambda *args: False)
+    with inbox_outcome_retry._db(lodge.root) as conn:
+        assert conn.execute("select count(*) from pending").fetchone()[0] == 0
+    assert not sent
+
+
+def test_concurrent_retry_workers_claim_once(lodge):
+    import inbox_outcome_retry
+    from concurrent.futures import ThreadPoolExecutor
+    inbox_outcome_retry.enqueue(lodge.root, 49, "blocked", None, "session_ended", "notice", None)
+    entered, release, sent = threading.Event(), threading.Event(), []
+    def post(*args):
+        sent.append(args)
+        entered.set()
+        assert release.wait(2)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(inbox_outcome_retry.retry_once, lodge.root, post, inbox_notice._definitely_unsent)
+        assert entered.wait(2)
+        second = pool.submit(inbox_outcome_retry.retry_once, lodge.root, post, inbox_notice._definitely_unsent)
+        second.result(timeout=2)
+        release.set()
+        first.result(timeout=2)
+    assert len(sent) == 1
+
+
+def test_retry_timeout_after_possible_acceptance_is_not_retried(lodge):
+    import inbox_outcome_retry
+    inbox_outcome_retry.enqueue(lodge.root, 50, "blocked", None, "session_ended", "notice", None)
+    attempts = []
+    def ambiguous(*args):
+        attempts.append(args)
+        raise TimeoutError("result lost after possible delivery")
+    inbox_outcome_retry.retry_once(lodge.root, ambiguous, inbox_notice._definitely_unsent)
+    inbox_outcome_retry.retry_once(lodge.root, ambiguous, inbox_notice._definitely_unsent)
+    assert len(attempts) == 1
+
+
 def test_opted_in_phone_notice_includes_previous_session_for_safe_follow(lodge):
     import chat_state
     chat = {"adapter": "phone", "chat": "c_123_pal", "was": "pal-old-den-000001", "guard_session": True}

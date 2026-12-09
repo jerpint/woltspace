@@ -261,6 +261,12 @@ async def lifespan(app: FastAPI):
     _start_file_watcher()
     _start_tool_gc()
     tunnel_mgr.start_tunnel()
+    try:
+        import inbox_notice
+        if inbox.enabled(WOLTS_DIR):
+            inbox_notice.start_retry(WOLTS_DIR)
+    except Exception as exc:
+        print(f"[inbox] outcome retry failed to start: {type(exc).__name__}: {exc}")
     try:  # mail admitted just before a crash still gets its wake
         import inbox_wake
         await asyncio.to_thread(inbox_wake.reconcile, WOLTS_DIR)
@@ -283,6 +289,12 @@ async def lifespan(app: FastAPI):
   tunnel: {tunnel_mgr.get_tunnel_url() or 'disabled'}
     """)
     yield
+    # Stop retries before the connector host goes away.
+    try:
+        import inbox_notice
+        await asyncio.to_thread(inbox_notice.stop_retry, WOLTS_DIR)
+    except Exception as exc:
+        print(f"[inbox] outcome retry did not stop cleanly: {type(exc).__name__}: {exc}")
     # Watchers first: they are what used to outlive the shutdown window.
     stop_file_watchers()
     try:
