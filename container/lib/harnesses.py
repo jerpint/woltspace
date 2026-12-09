@@ -683,6 +683,8 @@ def _antigravity_command(entry: dict, mode: str, *, session_id: str = "",
         if not resume_id:
             raise ValueError("Antigravity resume requires a conversation id")
         parts += ["--conversation", resume_id]
+        if prompt:
+            parts += ["-i", prompt]
     else:
         raise ValueError(f"unknown mode: {mode}")
     parts += ["--settings", json.dumps(settings, separators=(",", ":"))]

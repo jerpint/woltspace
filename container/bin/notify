@@ -168,6 +168,15 @@ def _safe_transport_detail(stderr: str, secrets: tuple[str, ...]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if (os.environ.get("WOLTSPACE_NATIVE_KIND") == "antigravity-agentapi"
+            and os.environ.get("WOLTSPACE_NATIVE_DIR") and os.environ.get("WOLTSPACE_NATIVE_ATTEMPT")
+            and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
+            and os.environ.get("ANTIGRAVITY_CONVERSATION_ID")):
+        try:
+            import native_adapters
+            native_adapters.register_antigravity_from_env()
+        except Exception:
+            pass
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         argv, kind, path_arg = _take_extra(argv)

@@ -1799,7 +1799,8 @@ def inbox_mode(root) -> str | None:
     return "native" if inbox.native_hints(root) else "paste"
 
 
-def mark_launching(registry: "SessionRegistry", name: str, wolt: str, harness: str, mode: str | None) -> str:
+def mark_launching(registry: "SessionRegistry", name: str, wolt: str, harness: str, mode: str | None,
+                   *, workdir: str | Path | None = None, ag_wake_resume: bool = False) -> str:
     """Commit a new launch attempt (its inbox mode, and in native mode its locator)
     before the external launch. Call under the agent's lifecycle lock. With the inbox
     off (mode None) nothing is written and the attempt is "": the launch runs as it did
@@ -1808,11 +1809,22 @@ def mark_launching(registry: "SessionRegistry", name: str, wolt: str, harness: s
         return ""
     attempt = lifecycle.new_attempt()
     native = _native_adapters() if mode == "native" else None
-    registry.update(name, wolt=wolt, launching={
-        "attempt": attempt, "at": int(time.time()), "inbox_adapter": mode,
-        # {kind, addr: a new private attempt dir, attempt}, or None: no native input
-        "native": native.prepare(registry.wolts_dir, name, resolve_harness(harness), attempt)
-        if native else None})
+    resolved = resolve_harness(harness)
+    if native:
+        locator = (native.prepare(registry.wolts_dir, name, resolved, attempt, workdir=workdir)
+                   if resolved == "antigravity"
+                   else native.prepare(registry.wolts_dir, name, resolved, attempt))
+    else:
+        locator = None
+    updates: dict = {
+        "launching": {
+            "attempt": attempt, "at": int(time.time()), "inbox_adapter": mode,
+            # {kind, addr: a new private attempt dir, attempt}, or None: no native input
+            "native": locator,
+        },
+        "ag_wake_attempt": attempt if (ag_wake_resume and mode == "native" and resolved == "antigravity") else None,
+    }
+    registry.update(name, wolt=wolt, **updates)
     return attempt
 
 
@@ -1829,7 +1841,8 @@ def publish_runtime(registry: "SessionRegistry", name: str, wolt: str, attempt: 
         marker = (current or {}).get("launching") or {}
         if marker.get("attempt") != attempt:
             return False
-        current.update(fields, runtime=runtime, attempt=attempt, last_activity=int(time.time()))
+        current.update(fields, runtime=runtime, attempt=attempt, at=marker.get("at") or int(time.time()),
+                       last_activity=int(time.time()))
         current.pop("launching")
         for key in ("native", "inbox_adapter"):
             if marker.get(key):
@@ -2020,6 +2033,13 @@ def prepare_session_command(name: str, mode: str, prompt: str = "") -> str:
                 f"there is no transcript to resume) — {guidance}"
             )
         paste_in = get_harness(harness).get("prompt_via_paste")
+        cur_attempt = (data.get("launching") or {}).get("attempt") or data.get("attempt")
+        if (harness == "antigravity" and not prompt and cur_attempt
+                and data.get("ag_wake_attempt") == cur_attempt
+                and not (data.get("pending_boot_prompt") or "").strip()):
+            import inbox_wake
+            prompt = inbox_wake.START.format(sender="")
+            paste_in = False
         if prompt and not paste_in and not _slash_first(prompt):  # a message says where the wolt stands now
             teams = _boot_teams(data, BOOT_PROMPT_MAX_BYTES - len(prompt.encode()) - 2)
             prompt = f"{teams}\n\n{prompt}" if teams else prompt
@@ -2040,7 +2060,7 @@ def prepare_session_command(name: str, mode: str, prompt: str = "") -> str:
                 registry.update(name, wolt=wolt, pending_boot_prompt=merged)
             prompt = ""
         return build_command(
-            harness, "resume", resume_id=resume_id, model=model, prompt=prompt,
+            harness, "resume", resume_id=resume_id, session_name=name, model=model, prompt=prompt,
             execution_policy=data.get("execution_policy"), **native,
         )
 
@@ -2393,7 +2413,7 @@ def _create_and_launch(registry, name, wolt, harness, target, prompt, fields) ->
     mode = inbox_mode(registry.wolts_dir)  # before the row: a malformed switch starts nothing
     registry.create(name, wolt=wolt, harness=harness, dir=str(target.canonical_workdir),
                     target=target, prompt=prompt, **fields)
-    attempt = mark_launching(registry, name, wolt, harness, mode)
+    attempt = mark_launching(registry, name, wolt, harness, mode, workdir=target.canonical_workdir)
     with _launch_step(registry, name, wolt, attempt, name, settle=True):
         handle = _tmux_spawn(name, str(target.canonical_workdir), build_session_command(name, prompt))
     publish_runtime(registry, name, wolt, attempt, handle.to_record())
@@ -2476,7 +2496,8 @@ def _paste_into_live_agent(registry: "SessionRegistry", wolt: str, name: str,
 
 @contextmanager
 def _relaunch(registry: "SessionRegistry", name: str, wolt: str, harness: str, only_resting: bool = False,
-              revived: dict | None = None):
+              revived: dict | None = None, *, workdir: str | Path | None = None,
+              ag_wake_resume: bool = False):
     """One resume relaunch segment, under the agent's lock: a new attempt marked
     before the external effect; the caller publishes it. Waits come after.
     only_resting (the inbox wake's resume): refuse unless the session is still
@@ -2498,11 +2519,12 @@ def _relaunch(registry: "SessionRegistry", name: str, wolt: str, harness: str, o
                                     " agent is launching; the wake does not revive it")
         mode = inbox_mode(registry.wolts_dir)  # chosen afresh, before the old locator is retired
         invalidate_native(registry, name, wolt, current)
-        yield mark_launching(registry, name, wolt, harness, mode)
+        yield mark_launching(registry, name, wolt, harness, mode, workdir=workdir,
+                             ag_wake_resume=ag_wake_resume)
 
 
 def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
-                   revived: dict | None = None) -> dict:
+                   revived: dict | None = None, inbox_wake: bool = False) -> dict:
     """Resume an existing Claude Code session.
 
     Logic:
@@ -2535,10 +2557,13 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
     # Resume with the harness the session was born on — old sessions have no
     # harness field, which resolves to claude.
     harness = resolve_harness(data.get("harness"))
+    ag_wake = (inbox_wake and harness == "antigravity" and not prompt
+               and inbox_mode(registry.wolts_dir) == "native"
+               and not (data.get("pending_boot_prompt") or "").strip())
     # A relaunch that hands the agent nothing (no prompt, and no pending boot prompt to paste):
     # its first inbox hint says where the wolt stands now (_teams_due).
-    passive = not prompt and not (get_harness(harness).get("prompt_via_paste")
-                                  and (data.get("pending_boot_prompt") or "").strip())
+    passive = not prompt and not ag_wake and not (get_harness(harness).get("prompt_via_paste")
+                                                  and (data.get("pending_boot_prompt") or "").strip())
     tunnel_url = get_tunnel_url()
     session_url = f"{tunnel_url}/tui?session={name}" if tunnel_url else ""
 
@@ -2648,7 +2673,8 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
         if _runtime().handle_is_alive(target):
             # The exact dedicated pane survived; reuse it rather than creating
             # a new window on every ordinary agent exit.
-            with _relaunch(registry, name, wolt, harness, only_resting, revived) as attempt:
+            with _relaunch(registry, name, wolt, harness, only_resting, revived,
+                           workdir=work_dir, ag_wake_resume=ag_wake) as attempt:
                 try:
                     with _launch_step(registry, name, wolt, attempt, target, settle=False), \
                             _paste_lock(name, registry.db_dir):
@@ -2663,7 +2689,8 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
             # The session survived only because unrelated user panes/windows
             # remain. Never commandeer one: add a detached dedicated window and
             # persist the exact pane tmux returns.
-            with _relaunch(registry, name, wolt, harness, only_resting, revived) as attempt:
+            with _relaunch(registry, name, wolt, harness, only_resting, revived,
+                           workdir=work_dir, ag_wake_resume=ag_wake) as attempt:
                 try:
                     with _launch_step(registry, name, wolt, attempt, target, settle=False):
                         target = _tmux_spawn_in_session(target, work_dir or "/workspace", resume_cmd)
@@ -2706,7 +2733,8 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
 
     # Tmux is dead (or was just cleared out from under a stale, agentless
     # session) — create a fresh tmux session running the wrapper.
-    with _relaunch(registry, name, wolt, harness, only_resting, revived) as attempt:
+    with _relaunch(registry, name, wolt, harness, only_resting, revived,
+                           workdir=work_dir, ag_wake_resume=ag_wake) as attempt:
         with _launch_step(registry, name, wolt, attempt, name, settle=True):  # a fresh new-session
             handle = _tmux_spawn(name, work_dir or "/workspace", resume_cmd)
         publish_runtime(registry, name, wolt, attempt, handle.to_record(), status="running",
