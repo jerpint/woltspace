@@ -246,7 +246,8 @@ def test_entrypoint_supervisor_does_not_override_tunnel_default(tmp_path, monkey
     layout = _layout(tmp_path, isolation="external")
     layout.wolts_dir.mkdir(parents=True)  # a container always has the mount
     Supervisor(layout).prepare()
-    assert "WOLTSPACE_PUBLIC_TUNNEL" not in os.environ
+    # The container default (on), handed to the server explicitly.
+    assert os.environ["WOLTSPACE_PUBLIC_TUNNEL"] == "true"
 
 
 def test_supervisor_adopts_registry_before_serving(tmp_path, monkeypatch):
