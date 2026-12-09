@@ -1,6 +1,6 @@
 """CI guard: a flag the registry lists is read only by the registry or a declared adapter.
 
-A literal scan. It catches `os.environ.get("KEY")`, `os.getenv` (positional or
+A literal scan, with a module's own string constants resolved. It catches `os.environ.get("KEY")`, `os.getenv` (positional or
 `key=`), `get_env`,
 `environ["KEY"]`, `"KEY" in environ`, a woltspace.json section and leaf read
 as literals in one file, and the launcher's `$KEY` / `grep '^KEY='` forms. It
@@ -31,11 +31,12 @@ ADAPTERS = {
     ("server/app.py", "_teams_owner", "WOLTSPACE_TEAMS_OWNER_HOST"),
     ("server/teams_owner.py", "configured_host", "WOLTSPACE_TEAMS_OWNER_HOST"),
     ("server/tunnel.py", "start_tunnel", "WOLTSPACE_PUBLIC_TUNNEL"),
-    ("src/woltspace/container_entrypoint.py", "start_tunnel_report", "WOLTSPACE_PUBLIC_TUNNEL"),
-    ("src/woltspace/lifecycle.py", "tunnel_settings", "WOLTSPACE_PUBLIC_TUNNEL"),
     ("src/woltspace/session_archive.py", "enabled", "sessions.archive"),
     ("src/woltspace/session_archive.py", "keep_days_notice", "sessions.archive"),
-    ("woltspace", "_show_url", "WOLTSPACE_PUBLIC_TUNNEL"),
+    # the one tunnel parser the supervisor, status and container report share (via KEY)
+    ("src/woltspace/tunnel_flag.py", "file_value", "WOLTSPACE_PUBLIC_TUNNEL"),
+    ("src/woltspace/tunnel_flag.py", "resolve", "WOLTSPACE_PUBLIC_TUNNEL"),
+    ("woltspace", "_tunnel_enabled", "WOLTSPACE_PUBLIC_TUNNEL"),
 }
 REGISTRY = "container/lib/flag_registry.py"
 ENV_KEYS = {flag.key for flag in fr.FLAGS if flag.kind == "env"}
@@ -45,7 +46,16 @@ _ACCESSORS = {"get", "getenv", "get_env", "pop"}
 
 
 def _literal_reads(tree: ast.AST):
-    """(scope, literal) for every string read through an accessor, subscript or `in`."""
+    """(scope, literal) for every string read through an accessor, subscript or `in`.
+
+    A bare name bound at module level to a string (`KEY = "..."`) counts as that
+    string, so `environ[KEY]` in the same file is a read of the key.
+    """
+    constants = {target.id: node.value.value for node in getattr(tree, "body", [])
+                 if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                 and isinstance(node.value.value, str)
+                 for target in node.targets if isinstance(target, ast.Name)}
+
     def walk(node, scope):
         for child in ast.iter_child_nodes(node):
             inner = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else scope
@@ -62,6 +72,8 @@ def _literal_reads(tree: ast.AST):
             for key in keys:
                 if isinstance(key, ast.Constant) and isinstance(key.value, str):
                     yield scope, key.value
+                elif isinstance(key, ast.Name) and key.id in constants:
+                    yield scope, constants[key.id]
             yield from walk(child, inner)
     yield from walk(tree, "<module>")
 
@@ -133,6 +145,9 @@ def owner():
     return "WOLTSPACE_TEAMS_OWNER_HOST" in os.environ and os.environ["WOLTSPACE_TEAMS_OWNER_HOST"]
 def hints(config):
     return config.get("inbox", {}).get("native_hints")
+KEY = "WOLTSPACE_PUBLIC_TUNNEL"
+def through_a_constant(environ):
+    return environ[KEY] if KEY in environ else None
 def _sessions(config):
     return config.get("sessions", {})
 def legacy(config):
@@ -140,6 +155,7 @@ def legacy(config):
 '''
     assert python_reads("x.py", source) == {
         ("x.py", "tunnel_ok", "WOLTSPACE_PUBLIC_TUNNEL"), ("x.py", "sharing", "WOLTSPACE_SHARING_ENABLED"),
+        ("x.py", "through_a_constant", "WOLTSPACE_PUBLIC_TUNNEL"),
         ("x.py", "owner", "WOLTSPACE_TEAMS_OWNER_HOST"),
         ("x.py", "hints", "inbox.native_hints"), ("x.py", "legacy", "sessions.archive")}
     shell = 'start() {\n  if [ "${WOLTSPACE_SHARING_ENABLED:-1}" = 1 ]; then :; fi\n}\n'

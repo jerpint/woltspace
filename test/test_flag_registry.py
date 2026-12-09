@@ -16,7 +16,6 @@ import urllib.error
 import urllib.request
 from email.message import Message
 from pathlib import Path
-from types import SimpleNamespace
 
 import apps
 import conversation_log
@@ -29,8 +28,7 @@ import team_roster
 from server import app as app_module
 from server import teams_owner
 from server import tunnel as server_tunnel
-from woltspace import cli, container_entrypoint, lifecycle, session_archive
-from woltspace.layout import RuntimeLayout
+from woltspace import cli, session_archive, tunnel_flag
 
 ROOT = Path(__file__).resolve().parents[1]
 ODD = [True, False, None, 0, 1, "true", "yes", [], {}]
@@ -150,34 +148,28 @@ def _server_starts_tunnel(monkeypatch, tmp_path, value):
 
 
 def _launcher_says_on(tmp_path, value):
-    """The bash launcher's own two lines, cut from the script and run."""
-    text = (ROOT / "woltspace").read_text()
-    lines = re.search(r"\n(\s*tunnel_enabled=\$\(grep '\^WOLTSPACE_PUBLIC_TUNNEL=.*\n\s*tunnel_enabled=.*)\n", text)
+    """The bash launcher's own _tunnel_enabled, cut from the script and run on an env file."""
+    function = re.search(r"\n(_tunnel_enabled\(\) \{\n.*?\n\})\n", (ROOT / "woltspace").read_text(), re.DOTALL)
+    assert function, "the launcher's _tunnel_enabled moved"
     env_file = tmp_path / "launcher.env"
     env_file.write_text("" if value is None else f"WOLTSPACE_PUBLIC_TUNNEL={value}\n")
-    assert lines, "the launcher's tunnel lines moved"
-    script = f'env_file="{env_file}"\n{lines.group(1)}\nprintf %s "$tunnel_enabled"'
-    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout == "true"
+    script = f'{function.group(1)}\n_tunnel_enabled "{env_file}"'
+    run = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env={"PATH": "/usr/bin:/bin"})
+    return run.stdout.strip() == "true"
 
 
-def test_tunnel_row_follows_the_server_and_flags_reader_disagreement(monkeypatch, tmp_path):
+def test_tunnel_row_follows_the_one_tunnel_rule(monkeypatch, tmp_path):
     for value in TUNNEL:
         environ = {} if value is None else {"WOLTSPACE_PUBLIC_TUNNEL": value}
         state, _, note = _parse("WOLTSPACE_PUBLIC_TUNNEL", environ)
         server = _server_starts_tunnel(monkeypatch, tmp_path, value)
-        assert (state == "on") == server, value
-        layout = RuntimeLayout(wolts_dir=tmp_path, install_root=ROOT, host="127.0.0.1", port=7777,
-                               isolation="external")
-        monkeypatch.setattr(container_entrypoint.threading, "Thread", lambda **_: SimpleNamespace(start=dict))
-        adapters = {
-            "entrypoint": container_entrypoint.start_tunnel_report(tmp_path, environ) is not None,
-            "lifecycle": lifecycle.tunnel_settings(layout)["enabled"],
-            "launcher": _launcher_says_on(tmp_path, value),
-        }
-        if any(on != server for on in adapters.values()):
-            assert note.startswith("ambiguous"), (value, adapters)
-        assert "setting, not tunnel health" in note or note.startswith("ambiguous")
-        assert value in (None, "") or value not in note.replace("true or false", "")
+        assert (state == "on") == server == _launcher_says_on(tmp_path, value), value
+        if value is None:
+            assert note == f"server default; {fr.HEALTH}"
+            continue
+        enabled, recognised = tunnel_flag.parse(value)
+        assert enabled == server, value
+        assert note == (fr.HEALTH if recognised else fr.TUNNEL_INVALID), value  # fixed text, never the value
 
 
 # --- the report: allowlisted, redacted, scoped, sampled ------------------------

@@ -31,6 +31,7 @@ LIVE, SHELL = "from the running lodge", "configured in this shell"
 UNREADABLE = object()  # woltspace.json exists but could not be read or parsed
 
 HEALTH = "setting, not tunnel health"
+TUNNEL_INVALID = "invalid: not true, false or empty; the tunnel stays off"
 AT_START_UNKNOWN = "the server reads this at start; unknown without it"
 REPORT_ERROR = "could not be read here; the rest of the report stands"
 UNRECOGNISED = "sent by a lodge on another version; not shown"
@@ -47,8 +48,7 @@ NOTES = frozenset({
     "ambiguous: not an on/off word; treated as on",
     "invalid: not a usable owner address; every owner check refuses",
     HEALTH, f"server default; {HEALTH}", AT_START_UNKNOWN, REPORT_ERROR, UNRECOGNISED,
-    *(f"ambiguous: {reading}; the server reads {state}, other readers may differ"
-      for reading in ("empty", "not exactly true or false") for state in ("on", "off")),
+    TUNNEL_INVALID,
 })
 ROW_FIELDS = frozenset({"scope", "flag", "title", "state", "source", "note", "read", "informational"})
 
@@ -164,19 +164,18 @@ def _owner_gate(environ) -> Reading:
 
 
 def _public_tunnel(environ) -> Reading:
-    """WOLTSPACE_PUBLIC_TUNNEL as server/tunnel.py decides at boot: "true" in any case.
+    """WOLTSPACE_PUBLIC_TUNNEL as the server sees it: on only for "true" in any case.
 
-    Other readers (container report, status) disagree on case and on an empty
-    value, so anything but exactly "true" or "false" is reported as ambiguous.
+    The launcher resolves the value with tunnel_flag's one rule and hands the
+    server an explicit "true" or "false"; every reader agrees. A value outside
+    true, false or empty is off and reported invalid, never echoed.
     """
     if "WOLTSPACE_PUBLIC_TUNNEL" not in environ:
         return ("on", "default", f"server default; {HEALTH}")
-    raw = environ["WOLTSPACE_PUBLIC_TUNNEL"]
-    state = "on" if raw.lower() == "true" else "off"
-    if raw in ("true", "false"):
-        return (state, "env", HEALTH)
-    reading = "empty" if raw == "" else "not exactly true or false"
-    return (state, "env", f"ambiguous: {reading}; the server reads {state}, other readers may differ")
+    word = environ["WOLTSPACE_PUBLIC_TUNNEL"].lower()
+    if word not in ("true", "false", ""):
+        return ("off", "env", TUNNEL_INVALID)
+    return ("on" if word == "true" else "off", "env", HEALTH)
 
 
 FLAGS = (
@@ -196,7 +195,7 @@ FLAGS = (
     Flag("WOLTSPACE_TEAMS_OWNER_HOST", "Teams owner-only gate", "env", "each use",
          "server environment, else off", _owner_gate, security=True),
     Flag("WOLTSPACE_PUBLIC_TUNNEL", "Public tunnel", "env", "at start",
-         "server environment (the launcher may set it), else on", _public_tunnel, security=True),
+         "server environment (the launcher resolves it: environment, then .env, then native off, container on), else on", _public_tunnel, security=True),
 )
 
 
