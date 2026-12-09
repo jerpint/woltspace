@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import signal
 import subprocess
 import termios
 import threading
@@ -30,11 +31,16 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Callable, Iterable, Protocol, runtime_checkable
 
+import proc_identity
 from env_compat import export_both
 from runtime_context import RuntimeContext
 
 
 _TMUX_TIMEOUT = 10
+# stop()'s sweep of a session's leftover processes: one total budget, its own ps
+# timeout, and the waits before SIGTERM and SIGKILL. Polled, never slept whole.
+_SWEEP_BUDGET, _SWEEP_PS_TIMEOUT, _SWEEP_STEP = 5.0, 2.0, 0.05
+_SWEEP_TERM_AFTER, _SWEEP_KILL_AFTER = 0.5, 2.0
 
 # The batched liveness check (`sessions_with_process`, behind every session
 # list) shares one process snapshot for this long. A lodge with a thousand
@@ -716,6 +722,21 @@ class TmuxSessionRuntime:
         return stamps
 
     def stop(self, handle: RuntimeHandle) -> bool:
+        """Kill the tmux session, then whatever it started that outlived it.
+
+        True means only that `kill-session` succeeded. kill-session hangs up
+        each pane's foreground group; a child that called setsid or ignores
+        SIGHUP would live on under PID 1. So every process below the
+        session's panes is noted first, as (pid, start time), and after the
+        kill each one still alive as that same process gets SIGTERM, then
+        SIGKILL: per pid, never a group. Nothing is signalled when the kill
+        fails, nor any process whose identity can't be read or has changed.
+        """
+        started = time.monotonic()
+        try:
+            noted = self._session_processes(handle.tmux_session_name)
+        except (OSError, ValueError, subprocess.SubprocessError):  # unknown: today's stop, nothing swept
+            noted = {}
         try:
             self._run(
                 [self.tmux, "kill-session", "-t", f"={handle.tmux_session_name}"],
@@ -723,9 +744,74 @@ class TmuxSessionRuntime:
                 check=True,
                 timeout=_TMUX_TIMEOUT,
             )
-            return True
         except (subprocess.SubprocessError, OSError):
             return False
+        self._sweep(noted, started)  # never raises: every read answers None, every kill error is caught
+        return True
+
+    def _session_processes(self, session_name: str) -> dict[int, str]:
+        """pid -> start time of every process below this session's panes.
+
+        Only from the real process table, and only below panes that really
+        are children of a running tmux server named by this tmux: an answer
+        from anything else (a stand-in runner, a reused pid) notes nothing.
+        Never the caller, its ancestors, PID 1 or the tmux server.
+        """
+        panes = self.panes_for_session(session_name)
+        if not panes:
+            return {}
+        result = self._run(
+            [self.tmux, "display-message", "-p", "-t", f"={session_name}", "#{pid}"],
+            capture_output=True, text=True, check=True, timeout=_SWEEP_PS_TIMEOUT,
+        )
+        server = int(str(result.stdout).strip())
+        procs = proc_identity.table(_SWEEP_PS_TIMEOUT)
+        if not procs or not procs.get(server, (0, ""))[1].startswith("tmux"):
+            return {}
+        spared = {1, server}
+        pid = os.getpid()
+        while pid > 1 and pid not in spared:
+            spared.add(pid)
+            pid = procs.get(pid, (0, ""))[0]
+        children: dict[int, list[int]] = {}
+        for child, (parent, _) in procs.items():
+            children.setdefault(parent, []).append(child)
+        queue = [int(p.pane_pid) for p in panes
+                 if p.pane_pid.isdigit() and procs.get(int(p.pane_pid), (0, ""))[0] == server]
+        noted: dict[int, str] = {}
+        while queue:
+            pid = queue.pop()
+            if pid in noted or pid in spared:
+                continue
+            start = proc_identity.start_time(pid, _SWEEP_PS_TIMEOUT)
+            if start is not None:
+                noted[pid] = start
+            queue.extend(children.get(pid, []))
+        return noted
+
+    def _sweep(self, noted: dict[int, str], started: float) -> None:
+        """Signal the noted processes still alive as themselves; return as soon as none is."""
+        def alive() -> list[int]:
+            return [pid for pid, start in noted.items()
+                    if proc_identity.start_time(pid, _SWEEP_PS_TIMEOUT) == start]
+
+        deadline = started + _SWEEP_BUDGET
+        left = alive()
+        for sig, wait in ((signal.SIGTERM, _SWEEP_TERM_AFTER), (signal.SIGKILL, _SWEEP_KILL_AFTER), (None, 0.0)):
+            until = min(time.monotonic() + wait, deadline) if sig else deadline
+            while left and time.monotonic() < until:
+                time.sleep(_SWEEP_STEP)
+                left = alive()
+            if not left or sig is None or time.monotonic() >= deadline:
+                return
+            for pid in left:
+                if proc_identity.start_time(pid, _SWEEP_PS_TIMEOUT) != noted[pid]:
+                    continue  # gone, or no longer that process: never signalled
+                try:
+                    os.kill(pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            left = alive()
 
     # -- process inspection ------------------------------------------------
 
