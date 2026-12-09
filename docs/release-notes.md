@@ -1,87 +1,92 @@
-# Woltspace 0.6.2
+# Woltspace 0.6.3
 
-Python **0.6.2** is a patch on the 0.6 line. The separately distributed
+Python **0.6.3** is a patch on the 0.6 line. The separately distributed
 **@woltspace/tui remains at 0.6.0**; no npm release is required.
 
-A lodge on 0.6.0 or 0.6.1 moves with a plain `woltspace update`. lodge.db
-gains new tables and one new column; nothing is removed. Going back to 0.6.1
-afterwards takes one manual step, described under
-[Going back to 0.6.1](#going-back-to-061). Coming from 0.5? Read the
+A lodge on 0.6.x moves with a plain `woltspace update`. lodge.db is not
+changed: no new tables, columns or schema mark. Coming from 0.5? Read the
 [0.6.0 notes](https://github.com/jerpint/woltspace/releases/tag/v0.6.0) and
 the migration guide, `container/migrations/v0.6.0.md`, first.
 
-## Teams
+## Before you update: wolts on OpenCode
 
-Teams are off until `woltspace.json` has `"teams": {"discovery": true}`.
+Woltspace now drives **OpenCode 2** only. OpenCode 2 changed its command
+line and server API, and 0.6.3 speaks the new ones. On a native lodge
+(installed with `uv tool`), a wolt on OpenCode cannot start new sessions
+until OpenCode 2 is installed. OpenCode 2 ships under a new npm name, and it
+installs the same `opencode` command, so remove the old package first:
 
-- **Team rosters.** The lodge stores each team's name, members and one lead.
-  A wolt sees a short **Your teams** summary when a session starts, and
-  `woltspace inbox teams` lists its current teams. Backups keep the rosters
-  (#709).
-- **The Teams page.** The Lodge lists each team with its lead and members.
-  **Message team** sends one message to every member who can take it and
-  says who got it and why anyone didn't. The owner can create and edit
-  teams, and keep a threaded room per team; a room post can stay quiet or
-  wake the lead, chosen members or the whole team. One send reaches at most
-  eight members (#712).
-- **A folder for each team.** Each team gets `<wolts_dir>/teams/<slug>/` with
-  its brief (`TEAM.md`), memory, site and files. A deleted team's folder is
-  archived, never deleted. `teams` is now a reserved wolt name. A new
-  `woltspace-teams` skill tells wolts how to work in their team's folder
-  (#722).
-- **Message a team from Neovim.** In wolts.nvim, Alt+w lists teams after the
-  open wolts; picking one sends to the whole team and reports `sent to n of m`
-  (#715).
+```sh
+npm uninstall -g opencode-ai
+npm install -g @opencode/cli@2.4.5
+opencode --version   # opencode v2.4.5
+```
 
-## Mail and sessions
+Installing `@opencode/cli` while `opencode-ai` is still there fails with a
+file-exists error and leaves OpenCode 1 in place. 2.4.5 is the version this
+release was checked against; OpenCode 2 has changed its server API between
+releases, so prefer that exact version. In a container check, OpenCode 2.4.5
+listed the sessions made with 1.x and picked up its stored login; resuming
+a 1.x conversation under 2.4.5 was not tested.
 
-- **Mail addressed to a session reaches that session.** With several sessions
-  of one wolt awake, the first one to fetch took the message, so an answer
-  written in one conversation could arrive in another. A message can now
-  name its session: only that session takes it, and a stopped session is
-  resumed for the owner's message (or a fresh one is started), with a line
-  that says so (#713).
-- **An owner's message resumes an orphaned session.** After a lodge restart, a
-  session marked orphaned is resumed when its owner writes to it, as a
-  stopped one already was, instead of starting a fresh conversation (#718).
-- **One session on another engine or model.** `woltspace session spawn <wolt>
-  --harness <h> --model <m>`, the `/new` picker in chats and the new-session
-  routes start a single session on another engine or model, without editing
-  `wolt.json`. The session keeps that choice when resumed; the next ordinary
-  session uses the wolt's default again. An invalid engine or model is
-  refused instead of falling back to Claude (#721).
+- **Claude and Codex wolts:** nothing to do.
+- **Pi wolts:** nothing to do. Every flag and extension hook Woltspace uses is
+  the same on Pi 1.8.0, which this release was checked against.
+- **Hermes wolts:** nothing to do.
+- **Container lodges:** the image installs OpenCode 2.4.5, Pi 1.8.0 and
+  Hermes Agent 0.19.0 itself. Rebuild with `woltspace rebuild --version 0.6.3`.
 
-## Connectors
+## Harnesses
 
-- **An unknown command gets an answer.** A command the lodge doesn't have now
-  gets "I don't know /name. /help lists the commands." Before, it raised an
-  error and the owner heard nothing (#716).
-- **Folder connectors can learn the sender's session.** A connector that
-  declares `sender_session` receives the writer's session name on outgoing
-  messages (#714).
+- **OpenCode 2.** Sessions start, resume and receive inbox hints over
+  OpenCode 2's new server API. A hint that arrives mid-turn is steered into
+  the running turn. Multi-line messages keep their line breaks (#733).
+- **Pi and Hermes in the container image.** A Pi or Hermes wolt in a
+  container used to exit at once because neither was installed. The image now
+  installs both, pinned (#733).
+- **Hermes gets its opening prompt.** On the path that runs Hermes' `--tui`
+  front end, a new Hermes session never received its opening prompt. It now
+  does (#733).
 
-## The lodge
+## Chats and mail
 
-- **`woltspace status` shows the version** that answered, and `--json` has a
-  `version` field. In a source checkout, `woltspace --version` reads
-  `pyproject.toml` instead of a stale hard-coded value (#720).
-- **`woltspace status` shows the tunnel watcher.** When the public tunnel is
-  down, status says whether it is restarting (and when it tries next) or has
-  stood down (and why) (#711).
-- **A wolt's hat.** `PATCH /wolts/{name}/settings` takes `{"look": {"hat":
-  "<id>"}}` and stores it in the wolt's own `wolt.json`, so apps can draw it.
-  See `docs/wolt-look.md` (#723).
-- **Back to the wolt from a session.** The session page has a "← <wolt>"
-  button to the wolt's sessions, and the lodge link is now a home icon (#726).
-- **Schedule a wolf** sits above the scheduled wolves, so it is in reach on a
-  long list (#724).
+- **A new chat starts with your message.** When you open a new one-wolt chat
+  in the Lodge app with a message, the message is queued for the new session
+  before it wakes, so the wolt answers what you wrote instead of greeting you
+  first. This needs the inbox on and a Lodge app that supports it; other
+  chats work as before (#732).
+- **A late notice can't pull a chat back to an old session.** After you
+  switch a chat to another session, a delayed notice from the old one no
+  longer moves the chat back, with a Lodge app that supports it (#732).
+- **A warning that could not be sent is retried.** If the lodge restarts
+  while a message waits for a session that has ended, the warning to the
+  sender could be lost because its connector was not connected yet. It is now
+  kept and sent once the connector is back, for up to 24 hours, when the
+  inbox is on. Retries live in a small file of their own,
+  `.space/inbox-outcome-retry.sqlite3`, which never holds message text (#736).
 
-## Contributing
+## Lodge settings
 
-- **A `woltspace-contribute` skill** ships with every wolt: where to clone
-  (`wolt/drafts/woltspace`), how to keep tests away from the live lodge, and
-  how to open a clean PR. `CONTRIBUTING.md` is updated to match, and PRs get
-  a template that starts with a plain-language **For humans** section (#727).
+- **Teams work without an owner address.** With no
+  `WOLTSPACE_TEAMS_OWNER_HOST` set, **Create team**, **Team settings** and
+  team rooms always answered "forbidden". They now work for anyone who can
+  use the Lodge page. With an owner address set, nothing changes (#719).
+- **`WOLTSPACE_PUBLIC_TUNNEL` means one thing everywhere.** `true` in any case
+  turns the public tunnel on; `false` or an empty value turns it off; any
+  other value is off, with a warning at startup. An exported value beats the
+  lodge's `.env`. `woltspace status` and the container's boot output now
+  report what the server actually does. Before, `True` opened a tunnel that
+  the container reported as disabled. The defaults are unchanged: off for a
+  native lodge, on in a container (#738).
+- **See the lodge's on/off flags in one place.** Settings has a read-only
+  **Flags** tab, and `woltspace flags` (`--json` for machines) prints the same
+  report. It lists eight lodge-wide flags (inbox, native hints, teams
+  discovery, conversation log, session archive, public app sharing, the Teams
+  owner gate and the public tunnel) with each one's state, where it came from
+  and a short note when a value is not understood. It never shows a raw value.
+  Nothing can be changed from it, and how the lodge reads each flag is
+  unchanged. When the lodge is not running, `woltspace flags` reads this shell
+  instead and says so (#739).
 
 ## Upgrade notes
 
@@ -91,7 +96,8 @@ woltspace update
 
 Native upgrades stop and restart the control plane while preserving tmux
 sessions. A container lodge rebuilds from the host with
-`woltspace rebuild --version 0.6.2`.
+`woltspace rebuild --version 0.6.3`. On a native lodge with OpenCode wolts,
+install OpenCode 2 first (above).
 
 After upgrading, verify the lodge is healthy:
 
@@ -99,22 +105,23 @@ After upgrading, verify the lodge is healthy:
 woltspace status
 ```
 
-### Going back to 0.6.1
+### Going back to 0.6.2
 
-0.6.2 marks lodge.db so that 0.6.1 refuses to open it ("lodge.db needs
-schema >= 10"). Without that mark, 0.6.1 would ignore which session a message
-is for and could hand it to another session of the same wolt.
+lodge.db needs nothing: 0.6.2 opens it as is. Two things to know:
 
-To go back anyway, stop the lodge (`woltspace stop`), then run these two
-statements against `<wolts_dir>/.space/lodge.db` before installing 0.6.1:
+- A new chat's first message that is still waiting when you go back is tied
+  to a session that 0.6.2 does not know how to start. To hand any such
+  message to its wolt as ordinary mail, stop the lodge (`woltspace stop`) and
+  run this against `<wolts_dir>/.space/lodge.db` before installing 0.6.2:
 
-```sql
-UPDATE inbox_messages SET session = NULL WHERE state = 'queued' AND session IS NOT NULL;
-UPDATE meta SET value = '6' WHERE key = 'min_schema';
-```
+  ```sql
+  UPDATE inbox_messages SET session = NULL WHERE state = 'queued' AND key LIKE 'fresh-chat:%';
+  ```
 
-The first turns mail still waiting for a particular session into ordinary
-mail for its wolt; the second lifts the mark. 0.6.1 then opens the file and
-leaves the team tables alone. Upgrading again sets the mark again.
+- 0.6.2 ignores `.space/inbox-outcome-retry.sqlite3`; warnings still in it
+  are not sent. You can delete the file.
+
+OpenCode wolts need OpenCode 1 again on 0.6.2
+(`npm uninstall -g @opencode/cli && npm install -g opencode-ai`).
 
 The known issues listed in the 0.6.0 notes still apply.
