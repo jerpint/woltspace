@@ -283,14 +283,12 @@ class TestTunnelReport:
         assert thread is None
         assert "tunnel disabled — access via http://localhost:7777" in capsys.readouterr().out
 
-    def test_an_empty_value_still_means_enabled(self, tmp_path, monkeypatch):
-        """`${WOLTSPACE_PUBLIC_TUNNEL:-true}` treated empty as unset."""
-        monkeypatch.setattr(boot, "report_tunnel_url", lambda wolts_dir: None)
-
+    def test_an_empty_value_means_disabled_as_the_server_reads_it(self, tmp_path, capsys):
+        """An exported empty value is off: the server never started a tunnel for it."""
         thread = boot.start_tunnel_report(tmp_path, {"WOLTSPACE_PUBLIC_TUNNEL": ""})
 
-        assert thread is not None
-        thread.join(timeout=5)
+        assert thread is None
+        assert "tunnel disabled" in capsys.readouterr().out
 
     def test_reports_the_url_once_the_state_file_lands(self, tmp_path, capsys, monkeypatch):
         monkeypatch.setattr(boot, "TUNNEL_POLL_INTERVAL", 0)

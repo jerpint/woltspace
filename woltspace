@@ -434,19 +434,60 @@ _native_cli() {
   return 1
 }
 
+# The container's tunnel decision, as its control plane makes it. The env file
+# is read the way `docker run --env-file` reads it (docker/cli pkg/kvfile):
+# leading whitespace is dropped, blank and `#` lines are skipped, a bare key
+# takes its value from this shell's environment (and is not set when that has
+# none), and the last line for the key wins. Then the one rule: "true" in any
+# case is on, "false" or empty is off, anything else is off with a warning
+# (value not echoed). Key not set at all: the container default, on.
+# Prints true or false.
+_tunnel_enabled() {
+  local line value="" found="" first=1
+  if [ -r "$1" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      if [ "$first" = 1 ]; then
+        line="${line#$'\xef\xbb\xbf'}"
+        first=0
+      fi
+      line="${line#"${line%%[![:space:]]*}"}"
+      case "$line" in
+        WOLTSPACE_PUBLIC_TUNNEL=*)
+          found=1
+          value="${line#*=}"
+          ;;
+        WOLTSPACE_PUBLIC_TUNNEL)
+          if [ -n "${WOLTSPACE_PUBLIC_TUNNEL+set}" ]; then
+            found=1
+            value="$WOLTSPACE_PUBLIC_TUNNEL"
+          fi
+          ;;
+      esac
+    done < "$1"
+  fi
+  if [ -z "$found" ]; then
+    echo true
+    return 0
+  fi
+  value=$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')
+  case "$value" in
+    true) echo true ;;
+    false|"") echo false ;;
+    *)
+      echo "  warning: WOLTSPACE_PUBLIC_TUNNEL is not true, false or empty; the tunnel stays off" >&2
+      echo false
+      ;;
+  esac
+}
+
 _show_url() {
   echo ""
   printf "  ${_D}🦫 ${_R}%bhttp://localhost:${WOLTSPACE_PORT:-7777}%b\n" "${_C}" "${_R}"
   echo "  ${_L}   the lodge is open${_R}"
   echo ""
 
-  # Check if tunnel is enabled
-  local env_file="$ENV_FILE"
-  local tunnel_enabled
-  tunnel_enabled=$(grep '^WOLTSPACE_PUBLIC_TUNNEL=' "$env_file" 2>/dev/null | cut -d= -f2-)
-  tunnel_enabled="${tunnel_enabled:-true}"
-
-  if [ "$tunnel_enabled" = "true" ]; then
+  if [ "$(_tunnel_enabled "$ENV_FILE")" = "true" ]; then
     TUNNEL_URL=""
     TUNNEL_STATE="$WOLTS_DIR/.space/platform/tunnel.json"
     echo "  ${_D}🌲 starting tunnel${_R}"

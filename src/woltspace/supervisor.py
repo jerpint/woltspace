@@ -10,6 +10,7 @@ from dotenv import dotenv_values
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import tunnel_flag
 from .layout import RuntimeLayout
 from .instance import DataRootLock
 from .adoption import adopt_runtime_sessions
@@ -65,12 +66,17 @@ class Supervisor:
         self.layout.platform_state.mkdir(parents=True, exist_ok=True)
         self.layout.logs_dir.mkdir(parents=True, exist_ok=True)
         os.environ["WOLTSPACE_INSTANCE_ID"] = self.instance_id
-        # Native runs with the tunnel off unless someone says otherwise. This
-        # has to happen before the entrypoint early-return below: the server's
-        # own default is "true", so a `woltspace start` on a Mac that skipped
-        # this line published a public quick tunnel for the lodge.
-        if self.layout.isolation == "host":
-            os.environ.setdefault("WOLTSPACE_PUBLIC_TUNNEL", "false")
+        # The tunnel decision, made once: an exported variable (even empty) >
+        # .env > the runtime default (native off, the container on). The server
+        # gets an explicit "true" or "false" and never applies its own default
+        # ("true"), which once published a native lodge by accident. This has
+        # to happen before the entrypoint early-return below.
+        if self.layout.isolation == "host" or self.layout.is_entrypoint:
+            enabled, recognised = tunnel_flag.resolve(
+                os.environ, env_file, default=self.layout.isolation != "host")
+            os.environ[tunnel_flag.KEY] = tunnel_flag.explicit(enabled)
+            if not recognised:
+                print(tunnel_flag.WARNING)
         if self.layout.is_entrypoint:
             self._platform_preflight()
             return
@@ -78,7 +84,7 @@ class Supervisor:
         # WOLTSPACE_PUBLIC_TUNNEL=true to everything it hosts, and the tunnel
         # lifecycle is process-wide: starting one here would race the real
         # instance's cloudflared, and stopping would delete its state file.
-        # (A native guest already got the off-default above; an explicit
+        # (A native guest already got its decision above; an explicit
         # opt-in there is someone's deliberate choice and stays.)
         if self.layout.isolation != "host":
             os.environ["WOLTSPACE_PUBLIC_TUNNEL"] = "false"
