@@ -383,6 +383,7 @@ def _launch(wolts_dir, verb="start", launcher=LAUNCHER, **env):
         '  ps*) [ -f "$0.ran" ] && echo "$WOLTSPACE_CONTAINER" ;;\n'
         '  "image image inspect"*" ${WOLTSPACE_IMAGE:-woltspace}") echo "$FAKE_IMAGE_LABEL" ;;\n'
         '  "container container inspect"*) [ -n "$FAKE_CONTAINER_IMAGE" ] || exit 1; echo "$FAKE_CONTAINER_IMAGE" ;;\n'
+        '  "info info"*) echo "$FAKE_LOG_DRIVER" ;;\n'
         '  create*) echo fake-tmp ;;\n'
         '  cp*) [ "$FAKE_IMAGE_VERSION" = none ] && exit 1; for a; do dest=$a; done; echo "$FAKE_IMAGE_VERSION" > "$dest" ;;\n'
         "esac\nexit 0\n"
@@ -650,6 +651,8 @@ def test_a_bad_woltspace_image_stops_before_any_docker_call(tmp_path, verb, imag
     ({"WOLTSPACE_DOCKER_NETWORK": "--privileged"}, "WOLTSPACE_DOCKER_NETWORK must be a network name"),
     ({"WOLTSPACE_DOCKER_NETWORK": "lodge net"}, "WOLTSPACE_DOCKER_NETWORK must be a network name"),
     ({"WOLTSPACE_DOCKER_NETWORK": "net;id"}, "WOLTSPACE_DOCKER_NETWORK must be a network name"),
+    *[({"WOLTSPACE_DOCKER_MEMORY": bad}, "WOLTSPACE_DOCKER_MEMORY must be a number with an m or g unit")
+      for bad in ("4", "0g", "-1g", "4gb", "4g -v /:/host", "--privileged")],
 ])
 def test_a_rejected_run_setting_stops_start_before_rm_or_run(tmp_path, env, message):
     result, calls, _ = _docker_calls(tmp_path, **env)
@@ -665,6 +668,26 @@ def test_the_port_is_published_on_the_host_address_ipv6_in_brackets(tmp_path, ho
     assert result.returncode == 0, result.stderr
     [argv] = runs
     assert argv[argv.index("-p") + 1] == published
+
+
+@pytest.mark.parametrize("memory", ["512m", "4g", "8G"])
+def test_an_accepted_memory_cap_is_passed(tmp_path, memory):
+    result, _, runs = _docker_calls(tmp_path, WOLTSPACE_DOCKER_MEMORY=memory)
+    assert result.returncode == 0, result.stderr
+    [argv] = runs
+    assert argv[argv.index("--memory") + 1] == memory
+
+
+@pytest.mark.parametrize("driver, opts", [
+    ("json-file", ["max-size=20m", "max-file=3"]), ("local", ["max-size=20m", "max-file=3"]),
+    ("", ["max-size=20m", "max-file=3"]), ("k8s-file", ["max-size=20m"]), ("journald", []), ("syslog", []),
+])
+def test_the_log_is_rotated_only_where_the_driver_takes_the_options(tmp_path, driver, opts):
+    result, _, runs = _docker_calls(tmp_path, FAKE_LOG_DRIVER=driver)
+    assert result.returncode == 0, result.stderr
+    [argv] = runs
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "--log-opt"] == opts
+    assert "--memory" not in argv  # unset: no cap
 
 
 def test_an_accepted_docker_network_is_joined(tmp_path):
