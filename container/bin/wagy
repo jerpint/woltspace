@@ -3,6 +3,22 @@
 # agy reads AGENTS.md and .agents/skills from every workspace folder.
 set -eu
 
+# In the container agy signs in through two folders of the image home, both
+# linked into the mount: ~/.gemini and ~/.config/antigravity. A wolt session's
+# HOME is its wolt folder, so give that folder the same two links.
+IMAGE_HOME=/home/node
+if [ "${WOLTSPACE_ISOLATION:-external}" != "host" ] && [ -n "${HOME:-}" ] \
+        && [ "$HOME" != "$IMAGE_HOME" ]; then
+    for rel in .gemini .config/antigravity; do
+        if [ -L "$IMAGE_HOME/$rel" ] && [ ! -e "$HOME/$rel" ] && [ ! -L "$HOME/$rel" ]; then
+            mkdir -p "$(dirname "$HOME/$rel")"
+            # -T: never descend into a link another session made a moment ago.
+            ln -sT "$(readlink "$IMAGE_HOME/$rel")" "$HOME/$rel" 2>/dev/null \
+                || [ -L "$HOME/$rel" ]
+        fi
+    done
+fi
+
 if [ -n "${WOLTSPACE_WOLT_HOME:-}" ] && [ ! "$PWD" -ef "$WOLTSPACE_WOLT_HOME" ]; then
     set -- --add-dir "$WOLTSPACE_WOLT_HOME" "$@"
 fi

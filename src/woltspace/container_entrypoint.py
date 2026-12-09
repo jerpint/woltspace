@@ -527,11 +527,12 @@ def ensure_engine_homes(wolts_dir: Path, env: Mapping[str, str]) -> None:
 
     The mount shadows any build-time mkdir, so they are made at boot. Codex
     errors if CODEX_HOME doesn't exist. Antigravity reaches its folder through
-    the image's ~/.gemini link and cannot start while that link dangles.
-    Harmless if an engine is never used.
+    the image's ~/.gemini and ~/.config/antigravity links and cannot start
+    while either dangles. Harmless if an engine is never used.
     """
     for home in (Path(env.get("CODEX_HOME") or wolts_dir / ".codex"),
-                 wolts_dir / ".gemini"):
+                 wolts_dir / ".gemini",
+                 wolts_dir / ".gemini" / "antigravity-config"):
         home.mkdir(parents=True, exist_ok=True)
 
 
