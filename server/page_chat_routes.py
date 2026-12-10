@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 import time
 from collections import deque
 from collections.abc import Set as AbstractSet
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import inbox
 import page_chat
@@ -20,6 +21,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from . import teams_owner
 from . import tunnel as tunnel_mgr
 from .config import WOLTS_DIR
 
@@ -36,6 +38,7 @@ _HTTP = {
     "page_chat_unavailable": 404,
     "same_origin_required": 403,
     "owner_only": 403,
+    "forbidden": 403,
     "reader_invalid": 401,
     "invalid": 400,
     "unsupported_media_type": 415,
@@ -78,6 +81,18 @@ def _available() -> bool:
     )
 
 
+def _teams_owner_hostname() -> str:
+    host = teams_owner.configured_host()
+    primary = (tunnel_mgr.get_tunnel_hostname() or "").strip().lower().rstrip(".")
+    if not host or host == primary:
+        return ""
+    try:
+        current = (urlsplit(tunnel_mgr.get_tunnel_url() or "").hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+    return host if host != current else ""
+
+
 def _expected_origin(request: Request) -> str | None:
     host = (request.headers.get("host") or "").strip()
     if not host:
@@ -89,7 +104,8 @@ def _expected_origin(request: Request) -> str | None:
     if raw_url:
         parsed = urlparse(raw_url)
         tunnel_url_host = (parsed.netloc or "").lower().rstrip(".")
-    if host_lower and (host_lower == tunnel_host or host_lower == tunnel_url_host):
+    owner_host = _teams_owner_hostname()
+    if host_lower and host_lower in {tunnel_host, tunnel_url_host, owner_host}:
         scheme = "https"
     else:
         scheme = (request.url.scheme or "http").lower()
@@ -153,12 +169,26 @@ def _check_rate_limit(wolt: str) -> int | None:
     return None
 
 
-def _browser_gate(request: Request) -> JSONResponse | None:
+async def _browser_gate(request: Request) -> JSONResponse | None:
     if not _available():
         return _error("page_chat_unavailable")
     if TOKEN_HEADER in request.headers:
         return _error("owner_only")
-    return _require_origin(request)
+    err = _require_origin(request)
+    if err is not None:
+        return err
+    if os.getenv("WOLTSPACE_TEAMS_OWNER_HOST", "").strip():
+        owner_host = _teams_owner_hostname()
+        ok = await run_in_threadpool(
+            teams_owner.allowed,
+            request.headers,
+            tunnel_mgr.get_tunnel_mode(),
+            owner_host=owner_host,
+            write=True,
+        )
+        if not ok:
+            return _error("forbidden")
+    return None
 
 
 def _map_exc(exc: Exception) -> JSONResponse:
@@ -178,7 +208,7 @@ async def _prepare_browser_write(
     allowed: AbstractSet[str],
     required: AbstractSet[str],
 ) -> tuple[dict | None, JSONResponse | None]:
-    err = _browser_gate(request)
+    err = await _browser_gate(request)
     if err is not None:
         return None, err
     data, err = await _read_json(request, allowed, required)
@@ -197,7 +227,7 @@ async def _prepare_browser_write(
 
 @router.post("/state")
 async def page_chat_state(request: Request):
-    err = _browser_gate(request)
+    err = await _browser_gate(request)
     if err is not None:
         return err
     data, err = await _read_json(request, {"page", "thread_id", "since"}, {"page"})

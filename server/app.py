@@ -599,6 +599,18 @@ _OWNER_TEAMS_API_METHODS = {
 
 
 
+def _owner_host_allowed_api(path: str, method: str) -> bool:
+    if method in _OWNER_TEAMS_API_METHODS.get(path, ()):
+        return True
+    if method == "POST":
+        if path in {"/api/page-chat/state", "/api/page-chat/threads"}:
+            return True
+        if path.startswith("/api/page-chat/threads/") and path.endswith("/messages"):
+            tid = path.removeprefix("/api/page-chat/threads/").removesuffix("/messages")
+            return bool(tid) and "/" not in tid
+    return False
+
+
 @app.middleware("http")
 async def request_origin_guard(request: Request, call_next):
     host_header = request.headers.get("host") or ""
@@ -608,7 +620,7 @@ async def request_origin_guard(request: Request, call_next):
         if path == "/" and method in {"GET", "HEAD"}:
             return RedirectResponse("/teams", status_code=307)
         shell = method in {"GET", "HEAD"} and (path == "/teams" or path.startswith("/static/"))
-        if not shell and method not in _OWNER_TEAMS_API_METHODS.get(path, ()):
+        if not shell and not _owner_host_allowed_api(path, method):
             return JSONResponse({"error": "not found"}, status_code=404)
     elif not _allowed_http_hostname(hostname):
         return JSONResponse({"error": "untrusted request host"}, status_code=403)
