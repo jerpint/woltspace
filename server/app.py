@@ -120,10 +120,22 @@ from apps import (
 )
 from sites import ensure_site, site_dir
 import inbox
+import page_chat
 import team_roster
 import wolfcore
 import wolt_archive
-from site_shell import inject_shell, load_site_config, memory_payload, shell_manifest, shell_tags, shell_wanted
+from site_shell import (
+    inject_page_chat,
+    inject_shell,
+    load_site_config,
+    memory_payload,
+    page_chat_manifest,
+    page_chat_tags,
+    page_chat_wanted,
+    shell_manifest,
+    shell_tags,
+    shell_wanted,
+)
 from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
 from .page_chat_routes import router as page_chat_router
@@ -2833,6 +2845,32 @@ async def site_detail(wolt_name: str):
     }
 
 
+def _page_chat_available(request: Request) -> bool:
+    """Inject page-chat only on private lodge origins when enabled and safe."""
+    if not (page_chat.enabled(WOLTS_DIR) and inbox.enabled(WOLTS_DIR)):
+        return False
+    mode = tunnel_mgr.get_tunnel_mode()
+    if mode not in {"off", "named"}:
+        return False
+    host_header = request.headers.get("host") or ""
+    if _extract_app_subdomain(host_header) is not None:
+        return False
+    hostname, _port = _split_host(host_header)
+    if hostname in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    if mode == "named":
+        named_host = tunnel_mgr.get_tunnel_hostname().lower().rstrip(".")
+        if named_host and hostname == named_host:
+            return True
+        try:
+            url_host = (urlsplit(tunnel_mgr.get_tunnel_url()).hostname or "").lower().rstrip(".")
+        except ValueError:
+            url_host = ""
+        if url_host and hostname == url_host:
+            return True
+    return False
+
+
 @app.api_route("/wolt/{wolt_name}/site/{path:path}", methods=["GET", "HEAD"])
 @app.api_route("/wolt/{wolt_name}/site", methods=["GET", "HEAD"])
 async def serve_wolt_site(wolt_name: str, request: Request, path: str = ""):
@@ -2897,6 +2935,8 @@ async def serve_wolt_site(wolt_name: str, request: Request, path: str = ""):
         site_cfg = load_site_config(sdir)
         if shell_wanted(site_cfg, text):
             text = inject_shell(text, shell_manifest(wolt_name, wolt_dir, sdir, site_cfg))
+        if _page_chat_available(request) and page_chat_wanted(site_cfg, text):
+            text = inject_page_chat(text, page_chat_manifest(wolt_name, wolt_dir, site_cfg))
         return HTMLResponse(
             text, headers={"Cache-Control": "no-cache, no-store, must-revalidate"}
         )
@@ -2937,7 +2977,7 @@ async def wolt_builtin_manifest(wolt_name: str):
 
 @app.get("/wolt/{wolt_name}/_/")
 @app.get("/wolt/{wolt_name}/_/{tab}")
-async def wolt_builtin_page(wolt_name: str, tab: str = "about"):
+async def wolt_builtin_page(wolt_name: str, request: Request, tab: str = "about"):
     """About / Memory / Settings: the same page for every wolt, drawn by the lodge."""
     wolt_dir = _builtin_wolt_dir(wolt_name)
     if wolt_dir is None:
@@ -2949,8 +2989,11 @@ async def wolt_builtin_page(wolt_name: str, tab: str = "about"):
     manifest = shell_manifest(wolt_name, wolt_dir, sdir, site_cfg)
     page = (STATIC_DIR / "wolt-shell" / "wolt.html").read_text(encoding="utf-8")
     # The built-in page always needs the manifest; the drawer only when the
-    # wolt has not switched the shell off.
-    page = page.replace("<!--WOLT_SHELL-->", shell_tags(manifest, drawer=shell_wanted(site_cfg, "")))
+    # wolt has not switched the shell off. Page chat stays decoupled from drawer.
+    tags = shell_tags(manifest, drawer=shell_wanted(site_cfg, ""))
+    if _page_chat_available(request) and page_chat_wanted(site_cfg, ""):
+        tags += page_chat_tags(page_chat_manifest(wolt_name, wolt_dir, site_cfg))
+    page = page.replace("<!--WOLT_SHELL-->", tags)
     return HTMLResponse(page, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
