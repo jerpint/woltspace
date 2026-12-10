@@ -265,7 +265,9 @@ class TestTmuxSessionRuntime:
 
         commands = [call[0] for call in runner.calls]
         assert commands[0] == ["tmux", "send-keys", "-t", "%17", "-X", "cancel"]
-        assert commands[1] == ["tmux", "set-buffer", "-b", "paste-named-session", "hello\nworld"]
+        # the text goes in on stdin: tmux refuses a long command ("command too long")
+        assert commands[1] == ["tmux", "load-buffer", "-b", "paste-named-session", "-"]
+        assert runner.calls[1][1]["input"] == "hello\nworld"
         assert commands[2] == ["tmux", "paste-buffer", "-p", "-b", "paste-named-session", "-d", "-t", "%17"]
         assert commands[3] == ["tmux", "send-keys", "-t", "%17", "Enter"]
         assert sleeps == [0.5]

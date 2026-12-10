@@ -993,7 +993,7 @@ def _paste_lock(session: str, wolts_dir: Path):
 def _tmux_paste(target: str | dict | RuntimeHandle, text: str, settle: float = 0.0):
     """Paste text into a tmux pane and press Enter.
 
-    Uses set-buffer + paste-buffer instead of send-keys -l.
+    Uses load-buffer (text on stdin) + paste-buffer instead of send-keys -l.
     send-keys -l sends each character as an individual keystroke which
     blocks on long messages (the pane input buffer backs up). Buffer
     paste delivers the entire text atomically — same as a clipboard
@@ -1487,7 +1487,7 @@ def _adapter_context(data: dict) -> str:
 
 
 # The opening prompt is one argument: claude, codex and pi take it on the
-# command line, and opencode and hermes get it through `tmux set-buffer`. Linux
+# command line; opencode, hermes and antigravity get it pasted through tmux. Linux
 # refuses any single argument over MAX_ARG_STRLEN, 131,072 bytes, a kernel
 # constant separate from ARG_MAX that ulimit does not change. Boot memory has no
 # size limit of its own, so a wolt that outgrew it could not start a session
