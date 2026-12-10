@@ -118,7 +118,10 @@ ENV PATH="/home/node/.local/bin:${PATH}"
 # Antigravity CLI. Its state — including the OAuth token file
 # (no keyring in the container) — lives in the mount so it survives rebuilds.
 COPY --from=antigravity --chown=node /home/node/.local/bin/agy /home/node/.local/bin/agy
-RUN ln -s /workspace/wolts/.gemini /home/node/.gemini
+RUN ln -s /workspace/wolts/.gemini /home/node/.gemini \
+    && mkdir -p /home/node/.config \
+    && ln -s /workspace/wolts/.gemini/antigravity-config /home/node/.config/antigravity \
+    && chown -h node:node /home/node/.config /home/node/.config/antigravity
 
 # Copy the Codex CLI (npm global package + bin symlink)
 COPY --from=codex /usr/local/lib/node_modules/@openai/codex /usr/local/lib/node_modules/@openai/codex

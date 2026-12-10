@@ -268,3 +268,72 @@ def test_wagy_passes_permission_flags_and_settings_verbatim_without_touching_hos
     forwarded = json.loads(result.stdout)
     assert forwarded == ["--add-dir", str(wolt_home), *extra_args]
     assert settings_file.read_text() == hostile
+
+
+
+def _wagy_in(tmp_path):
+    """wagy with its image home moved under tmp_path, and a no-op agy."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "agy").write_text("#!/bin/sh\nexit 0\n")
+    (fake_bin / "agy").chmod(0o755)
+    mount = tmp_path / "mount" / ".gemini"
+    (mount / "antigravity-config").mkdir(parents=True)
+    image_home = tmp_path / "image-home"
+    (image_home / ".config").mkdir(parents=True)
+    (image_home / ".gemini").symlink_to(mount)
+    (image_home / ".config" / "antigravity").symlink_to(mount / "antigravity-config")
+    script = tmp_path / "wagy"
+    script.write_text((ROOT / "container" / "bin" / "wagy").read_text().replace(
+        "IMAGE_HOME=/home/node", f"IMAGE_HOME={image_home}"))
+    script.chmod(0o755)
+
+    def run(home, isolation="external"):
+        env = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+               "HOME": str(home), "WOLTSPACE_ISOLATION": isolation,
+               "WOLTSPACE_WOLT_HOME": str(home)}
+        return subprocess.Popen([str(script)], env=env, cwd=home,
+                                stderr=subprocess.PIPE, text=True)
+    return mount, run
+
+
+def test_wagy_links_the_sign_in_into_a_container_wolt_home(tmp_path):
+    mount, run = _wagy_in(tmp_path)
+    home = tmp_path / "wolt"
+    home.mkdir()
+    assert run(home).wait() == 0
+    assert os.readlink(home / ".gemini") == str(mount)
+    assert os.readlink(home / ".config" / "antigravity") == str(mount / "antigravity-config")
+
+
+def test_wagy_keeps_what_a_wolt_home_already_has(tmp_path):
+    _, run = _wagy_in(tmp_path)
+    home = tmp_path / "wolt"
+    (home / ".gemini").mkdir(parents=True)
+    (home / ".config").mkdir()
+    (home / ".config" / "antigravity").symlink_to(tmp_path / "gone")
+    assert run(home).wait() == 0
+    assert (home / ".gemini").is_dir() and not (home / ".gemini").is_symlink()
+    assert os.readlink(home / ".config" / "antigravity") == str(tmp_path / "gone")
+
+
+def test_wagy_leaves_a_host_home_alone(tmp_path):
+    _, run = _wagy_in(tmp_path)
+    home = tmp_path / "host"
+    home.mkdir()
+    assert run(home, isolation="host").wait() == 0
+    assert list(home.iterdir()) == []
+
+
+def test_wagy_sessions_starting_together_never_link_inside_the_mount(tmp_path):
+    mount, run = _wagy_in(tmp_path)
+    homes = [tmp_path / f"wolt{i}" for i in range(20)]
+    procs = []
+    for home in homes:
+        home.mkdir()
+        procs += [run(home) for _ in range(3)]
+    assert [p.wait() for p in procs] == [0] * len(procs)
+    assert sorted(p.name for p in mount.iterdir()) == ["antigravity-config"]
+    assert list((mount / "antigravity-config").iterdir()) == []
+    for home in homes:
+        assert os.readlink(home / ".gemini") == str(mount)

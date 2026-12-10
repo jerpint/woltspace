@@ -440,6 +440,17 @@ class TestEngineHomes:
     def test_the_image_links_antigravity_into_the_mount(self):
         dockerfile = (ROOT / "container" / "Dockerfile").read_text()
         assert "ln -s /workspace/wolts/.gemini /home/node/.gemini" in dockerfile
+        assert ("ln -s /workspace/wolts/.gemini/antigravity-config"
+                " /home/node/.config/antigravity") in dockerfile
+
+    def test_the_antigravity_config_link_resolves_after_boot(self, tmp_path):
+        wolts = tmp_path / "wolts"
+        wolts.mkdir()
+        link = tmp_path / "home" / ".config" / "antigravity"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(wolts / ".gemini" / "antigravity-config")
+        boot.ensure_engine_homes(wolts, {})
+        assert link.is_dir()
 
 
 def test_boot_never_picks_a_name_only_the_archive_holds(tmp_path, monkeypatch):
