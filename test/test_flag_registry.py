@@ -28,7 +28,8 @@ import team_roster
 from server import app as app_module
 from server import teams_owner
 from server import tunnel as server_tunnel
-from woltspace import cli, session_archive, tunnel_flag
+from woltspace import channels, cli, session_archive, tunnel_flag
+from woltspace.layout import RuntimeLayout
 
 ROOT = Path(__file__).resolve().parents[1]
 ODD = [True, False, None, 0, 1, "true", "yes", [], {}]
@@ -184,7 +185,9 @@ def test_report_never_carries_raw_values_paths_or_other_env():
     assert {row["source"] for row in report["rows"]} <= set(fr.SOURCES)
     assert {row["state"] for row in report["rows"]} <= set(fr.STATES)
     assert [row["flag"] for row in report["rows"] if row["informational"]] == [
-        "WOLTSPACE_SHARING_ENABLED", "WOLTSPACE_TEAMS_OWNER_HOST", "WOLTSPACE_PUBLIC_TUNNEL"]
+        "WOLTSPACE_SHARING_ENABLED", "WOLTSPACE_TEAMS_OWNER_HOST", "WOLTSPACE_PUBLIC_TUNNEL",
+        "sessions.default_execution_policy", "WOLTSPACE_STARTER_SEED", "WOLTSPACE_BACKUP_AGE_RECIPIENT",
+        "WOLTSPACE_ALLOW_SHARED_DATA_ROOT", "WOLTSPACE_NODE_SUDO", "WOLTSPACE_CLAUDE_MANAGED_SETTINGS"]
 
 
 def test_scope_is_applied_before_any_flag_is_read(monkeypatch):
@@ -193,14 +196,15 @@ def test_scope_is_applied_before_any_flag_is_read(monkeypatch):
 
     wolt_flag = fr.Flag("wolt.secret", "Per-wolt", "config", "each use", "x", leak, scope="wolt")
     monkeypatch.setattr(fr, "FLAGS", (*fr.FLAGS, wolt_flag))
-    report = fr.build_report({}, {}, environment="server environment", observed=fr.LIVE)
+    report = fr.build_report({}, {}, environment="server environment", observed=fr.LIVE, scopes=("lodge",))
     assert "wolt.secret" not in _rows(report)
     assert fr.build_report({}, {}, environment="x", observed=fr.LIVE, scopes=())["rows"] == []
 
 
 def test_the_boot_snapshot_keeps_only_the_boot_time_flags():
-    at_start = {flag.key for flag in fr.FLAGS if flag.kind == "env" and flag.read == "at start"}
-    assert set(app_module._BOOT_FLAG_KEYS) == at_start
+    at_start = {flag.env or flag.key for flag in fr.FLAGS
+                if flag.kind in ("env", "channel") and flag.read == "at start"}
+    assert set(app_module._BOOT_FLAG_KEYS) == at_start >= {"WOLTSPACE_WOLF", "ENABLE_TELEGRAM_BOT", "DEV_MODE"}
     environ = {"WOLTSPACE_PUBLIC_TUNNEL": "", "GITHUB_APP_PRIVATE_KEY": SECRET, "CLAUDE_CODE_OAUTH_TOKEN": SECRET,
                "TELEGRAM_BOT_TOKEN": SECRET, "WOLTSPACE_TEAMS_OWNER_HOST": "teams.owner.test"}
     assert app_module._boot_flag_env(environ) == {"WOLTSPACE_PUBLIC_TUNNEL": ""}  # empty kept, absent absent
@@ -215,7 +219,7 @@ def boom(_):
 bad = [lambda _: ("on", "env", "unlisted"), boom, lambda _: ("on", "default", ["a list"]),
        lambda _: ("on", "default", {"a": "dict"}), lambda _: (["on"], "default", ""),
        lambda _: ("on", {"a set"}, ""), lambda _: ("on", "default")]
-real = fr.FLAGS[-1]
+real = next(flag for flag in fr.FLAGS if flag.key == "WOLTSPACE_PUBLIC_TUNNEL")
 fr.FLAGS = (*(fr.Flag(f"k{i}", "t", "config", "each use", "x", parse) for i, parse in enumerate(bad)), real)
 print(json.dumps(fr.build_report({}, {}, environment="server environment", observed=fr.LIVE)))
 """
@@ -360,6 +364,9 @@ def _cli(monkeypatch, tmp_path, outcome, *argv):
 
 def test_cli_prints_the_running_lodges_report(lodge, monkeypatch, capsys):
     report = _get("/api/flags").json()
+    for key in ("WOLTSPACE_BACKUP_AGE_RECIPIENT", "WOLTSPACE_ALLOW_SHARED_DATA_ROOT", "WOLTSPACE_CONTAINER"):
+        monkeypatch.delenv(key, raising=False)
+    report = fr.with_shell_rows(report, {})  # the rows only the command reads come from its shell
     assert _cli(monkeypatch, lodge, report) == 0
     assert capsys.readouterr().out.strip() == fr.render(report)
     assert _cli(monkeypatch, lodge, report, "--json") == 0
@@ -449,6 +456,243 @@ def test_cli_help_names_the_coverage(capsys):
     with pytest.raises(SystemExit):
         cli.main(["flags", "--help"])
     help_text = " ".join(capsys.readouterr().out.split())
-    for part in ("Covers lodge-wide woltspace.json", "per-wolt, per-app or per-schedule",
+    for part in ("Covers lodge-wide woltspace.json", "per-wolt, per-app or per-schedule", "come from this shell",
                  "configured in this shell", "at start are then unknown"):
         assert part in help_text
+
+
+# --- the rows added for every remaining switch ---------------------------------
+
+LEVEL_VALUES = ["prompt", "auto", "bypass", "Ask", "", None, 3600, 3600.0, 14400, 86400, 60, True, [], {}]
+
+
+def _lodge_json(tmp_path, monkeypatch):
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+    for text, _ in _configs():
+        yield text
+    for leaf in ("idle_timeout_seconds", "default_execution_policy"):
+        for value in LEVEL_VALUES:
+            yield json.dumps({"sessions": {leaf: value}})
+        yield json.dumps({"sessions": None})
+
+
+def test_idle_timeout_and_permission_level_parsers_match_their_readers(tmp_path, monkeypatch):
+    import harnesses
+    import session_expiry
+
+    for text in _lodge_json(tmp_path, monkeypatch):
+        path = tmp_path / "woltspace.json"
+        path.unlink(missing_ok=True)
+        if text is not None:
+            path.write_text(text)
+        config = fr.load_config(tmp_path)
+        try:
+            closes = session_expiry.get_idle_timeout() is not None
+        except (TypeError, RecursionError):  # an unhashable value: the reader's own crash, never closes
+            closes = False
+        assert (_parse("sessions.idle_timeout_seconds", config)[0] == "on") == closes, text
+        try:
+            level = harnesses.configured_default_level()
+        except RecursionError:
+            level = None
+        state, _, note = _parse("sessions.default_execution_policy", config)
+        assert (state, note if level else "") == (("on", f"set to {level}") if level else ("off", "")), text
+
+
+ENV_READERS = {
+    "WOLTSPACE_SITE_SHELL": lambda: not __import__("site_shell").shell_disabled_for_lodge(),
+    "DEV_MODE": lambda: __import__("woltspace.container_entrypoint").container_entrypoint.is_truthy(
+        os.environ.get("DEV_MODE")),
+    "WOLTSPACE_ALLOW_SHARED_DATA_ROOT": lambda: __import__("woltspace.doctor").doctor._sharing_allowed(),
+}
+ENV_WORDS = [*WORDS, " on ", "ON", "none", "None", "t"]
+
+
+@pytest.mark.parametrize("key", ENV_READERS)
+def test_env_parsers_match_their_readers(monkeypatch, key):
+    for word in ENV_WORDS:
+        _setenv(monkeypatch, key, word)
+        state, _, note = _parse(key, {} if word is None else {key: word})
+        assert (state == "on") == ENV_READERS[key](), (key, word)
+        assert note in fr.NOTES
+
+
+def test_dev_mode_parser_matches_the_connector_plan_too():
+    for word in ENV_WORDS:
+        state, _, _ = _parse("DEV_MODE", {} if word is None else {"DEV_MODE": word})
+        assert (state == "on") == channels._truthy(word or ""), word
+
+
+def test_container_flag_parser_matches_the_update_guard(monkeypatch):
+    from woltspace import update
+
+    monkeypatch.setenv("WOLTSPACE_ISOLATION", "host")
+    for word in ENV_WORDS:
+        _setenv(monkeypatch, "WOLTSPACE_CONTAINER", word)
+        try:
+            update._require_native()
+            blocked = False
+        except update.UpdateError:
+            blocked = True
+        state, _, _ = _parse("WOLTSPACE_CONTAINER", {} if word is None else {"WOLTSPACE_CONTAINER": word})
+        assert (state == "on") == blocked, word
+
+
+def test_backup_recipient_parser_matches_the_backup(monkeypatch):
+    from woltspace import backup
+
+    monkeypatch.setattr(backup.shutil, "which", lambda name: "/usr/bin/age")
+    for word in [None, "", "   ", "age1example", " age1example "]:
+        _setenv(monkeypatch, "WOLTSPACE_BACKUP_AGE_RECIPIENT", word)
+        state, _, _ = _parse("WOLTSPACE_BACKUP_AGE_RECIPIENT",
+                             {} if word is None else {"WOLTSPACE_BACKUP_AGE_RECIPIENT": word})
+        assert (state == "on") == (backup._encryption() is not None), word
+
+
+def test_starter_seed_parser_matches_the_install(tmp_path, monkeypatch):
+    from server import state as server_state
+
+    for word in [None, "", "  ", "none", "NONE", " None ", "https://example.test/seed.git", "/tmp/x"]:
+        _setenv(monkeypatch, "WOLTSPACE_STARTER_SEED", word)
+        lodge = tmp_path / f"lodge-{len(list(tmp_path.iterdir()))}"
+        lodge.mkdir()
+        monkeypatch.setattr(server_state, "WOLTS_DIR", lodge)
+        installs: list = []
+        server_state.install_starter_seed(installer=lambda _calls=installs, **kw: _calls.append(kw) or {})
+        state, _, _ = _parse("WOLTSPACE_STARTER_SEED", {} if word is None else {"WOLTSPACE_STARTER_SEED": word})
+        assert (state == "on") == bool(installs), word
+
+
+# The chat connectors and the creatures: planned once at start, from config.json and the environment.
+CHANNEL_CONFIGS = [None, "{not json", "[1]", {"channels": "x"}, {"channels": {}}, *(
+    {"channels": {name: section}} for name in ("wolf", "vulture", "telegram", "slack", "whatsapp")
+    for section in ("x", {}, {"enabled": True}, {"enabled": False}, {"enabled": "false"},
+                    {"enabled": None}, {"enabled": 0}, {"enabled": [1]}))]
+CHANNEL_ENV = [None, "", "1", "true", " Yes ", "on", "0", "false", "maybe"]
+
+
+def _channel_plans(tmp_path, monkeypatch, config, word, key):
+    path = tmp_path / "config.json"
+    path.unlink(missing_ok=True)
+    if config is not None:
+        path.write_text(config if isinstance(config, str) else json.dumps(config))
+    env = {"WOLTSPACE_CONFIG": str(path), "PATH": os.environ.get("PATH", ""),
+           "WOLTSPACE_WOLTS_DIR": str(tmp_path / "wolts")}
+    if word is not None:
+        env[key] = word
+    layout = RuntimeLayout.from_env(env)
+    return {c.name: c.plan(layout, env) for c in channels.all_connectors(layout)}, env
+
+
+CHANNEL_FLAGS = [flag for flag in fr.FLAGS if flag.kind == "channel"]
+
+
+@pytest.mark.parametrize("flag", CHANNEL_FLAGS, ids=[flag.key for flag in CHANNEL_FLAGS])
+def test_channel_parsers_match_the_connector_plan(tmp_path, monkeypatch, flag):
+    name = flag.key.split(".")[1]
+    for config in CHANNEL_CONFIGS:
+        for word in CHANNEL_ENV:
+            plans, env = _channel_plans(tmp_path, monkeypatch, config, word, flag.env)
+            platform = fr.load_platform(env["WOLTSPACE_CONFIG"])
+            state, _, note = fr._checked(flag, None, env, "server environment", platform)
+            assert (state == "on") == (plans[name].detail != "disabled"), (name, config, word)
+            assert note in fr.NOTES
+
+
+def test_the_config_snapshot_keeps_only_the_switches(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"channels": {
+        "telegram": {"enabled": True, "bot_token": SECRET}, "slack": {"enabled": SECRET},
+        "wolf": {"enabled": [SECRET]}, "other": {"enabled": True}}, "token": SECRET}))
+    kept = fr.load_platform(path)
+    assert kept == {"channels": {"telegram": {"enabled": True}, "slack": {"enabled": 1}, "wolf": {"enabled": 1}}}
+    assert fr.load_platform(tmp_path / "missing.json") == {} == fr.load_platform(tmp_path)
+
+
+# Per-wolt, per-app and per-schedule values: the report shows the default; each value parser
+# is pinned to the reader of one item.
+ITEM_VALUES = [True, False, None, 0, 1, 2, 0.0, "plugin", "copy", "true", "False", " yes ", "off", "t",
+               "telegram", "slack", "email", "", [], {}]
+
+
+def _skills_delivery(tmp_path, value):
+    import skills_sync
+
+    wolt = tmp_path / "wolt-a"
+    (wolt / "wolt").mkdir(parents=True, exist_ok=True)
+    (wolt / "wolt" / "wolt.json").write_text(json.dumps({"skills_delivery": value}))
+    return skills_sync.wolt_skills_delivery(wolt) == "plugin"
+
+
+def _app_public(tmp_path, value):
+    app = tmp_path / "app-a"
+    app.mkdir(exist_ok=True)
+    (app / "woltspace.json").write_text(json.dumps(
+        {"name": "app-a", "port": 4100, "keeper": "wolt-a", "public": value}))
+    loaded = apps.load_app(app)
+    return None if loaded is None else loaded.public
+
+
+def _site_shell_for(tmp_path, value):
+    import site_shell
+
+    return site_shell.shell_wanted({"shell": value}, "<html></html>")
+
+
+def _catch_up(tmp_path, value):
+    import wolfcore
+
+    entry = {"name": "nightly", "schedule": "0 3 * * *", "prompt": "x", "catch_up": value}
+    return wolfcore.describe(entry, "wolt-a", tmp_path, __import__("datetime").datetime(2026, 1, 1))["catch_up"]
+
+
+ITEM_READERS = {
+    "skills_delivery": _skills_delivery,
+    "shell": _site_shell_for,
+    "public": _app_public,
+    "catch_up": _catch_up,
+    "notify": lambda tmp_path, value: __import__("wolfcore").notify_channel(value) is not None,
+}
+
+
+@pytest.mark.parametrize("key", ITEM_READERS)
+def test_item_parsers_match_one_items_reader(tmp_path, monkeypatch, key):
+    monkeypatch.delenv("WOLTSPACE_SITE_SHELL", raising=False)
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+    for value in ITEM_VALUES:
+        expected = ITEM_READERS[key](tmp_path, value)
+        state, _, note = _parse(key, value)
+        assert state == {True: "on", False: "off", None: "error"}[expected], (key, value)
+        assert note in fr.NOTES
+
+
+def test_item_and_build_rows_show_their_catalog_line_in_every_view(tmp_path):
+    for observed in (fr.LIVE, fr.SHELL):
+        rows = _rows(fr.build_report({}, {"WOLTSPACE_NODE_SUDO": "false"}, environment="x", observed=observed))
+        for flag in fr.FLAGS:
+            row = rows[flag.key]
+            if flag.kind == "item":
+                assert (row["state"], row["source"]) == (flag.parse()[0], "default")
+                assert row["note"] == flag.parse()[2] and row["note"].startswith("set per ")
+            elif flag.kind == "build":
+                assert (row["state"], row["note"]) == ("unknown", fr.LAUNCHER_ONLY)
+    lodge_only = fr.build_report({}, {}, environment="x", observed=fr.LIVE, scopes=("lodge",))
+    assert {row["scope"] for row in lodge_only["rows"]} == {"lodge"}
+
+
+def test_the_cli_fills_the_command_rows_from_its_own_shell(lodge, monkeypatch, capsys):
+    report = _get("/api/flags").json()
+    rows = _rows(report)
+    assert rows["WOLTSPACE_BACKUP_AGE_RECIPIENT"]["note"] == fr.COMMAND_ONLY
+    monkeypatch.setenv("WOLTSPACE_BACKUP_AGE_RECIPIENT", SECRET)
+    monkeypatch.setenv("WOLTSPACE_CONTAINER", "lodge-b")
+    monkeypatch.delenv("WOLTSPACE_ALLOW_SHARED_DATA_ROOT", raising=False)
+    assert _cli(monkeypatch, lodge, report, "--json") == 0
+    out = capsys.readouterr().out
+    shown = _rows(json.loads(out))
+    assert SECRET not in out and "lodge-b" not in out
+    assert (shown["WOLTSPACE_BACKUP_AGE_RECIPIENT"]["state"], shown["WOLTSPACE_BACKUP_AGE_RECIPIENT"]["source"]) == (
+        "on", "shell environment")
+    assert (shown["WOLTSPACE_CONTAINER"]["state"], shown["WOLTSPACE_CONTAINER"]["note"]) == ("off", fr.AMBIGUOUS_OFF)
+    assert shown["WOLTSPACE_ALLOW_SHARED_DATA_ROOT"]["state"] == "off"
+    assert shown["inbox.enabled"] == rows["inbox.enabled"]

@@ -1303,6 +1303,7 @@ def _flags(args: argparse.Namespace) -> int:
             # Neither echoed nor replaced by a local guess.
             print("the lodge sent a flag report this CLI does not recognise", file=sys.stderr)
             return 1
+        report = flag_registry.with_shell_rows(report, os.environ)
     print(json.dumps(report, indent=2) if args.json else flag_registry.render(report))
     return 0
 
@@ -1738,9 +1739,11 @@ def build_parser() -> argparse.ArgumentParser:
     flags = sub.add_parser(
         "flags", help="show the lodge's on/off flags, read-only",
         description="Show the lodge's on/off flags, read-only, as the running lodge reports them. "
-        "Covers lodge-wide woltspace.json settings and the flags the server reads from its "
-        "environment; not yet per-wolt, per-app or per-schedule settings, chat channels, "
-        "launcher forwarding or image build state. When the lodge can't be reached (not running, "
+        "Covers lodge-wide woltspace.json settings, the creatures' and bundled chat connectors' "
+        "switches in config.json, and the flags the server or this command reads from its "
+        "environment; per-wolt, per-app or per-schedule settings and launcher or image build "
+        "switches are listed with their defaults. Flags only this command reads (backups, "
+        "updates, a shared data root) come from this shell. When the lodge can't be reached (not running, "
         "or not answering in time), the report is read from this shell instead and labelled \"configured in this shell\"; flags the "
         "server reads only at start are then unknown.")
     flags.add_argument("--json", action="store_true")

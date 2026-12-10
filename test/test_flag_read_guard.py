@@ -37,9 +37,31 @@ ADAPTERS = {
     ("src/woltspace/tunnel_flag.py", "file_value", "WOLTSPACE_PUBLIC_TUNNEL"),
     ("src/woltspace/tunnel_flag.py", "resolve", "WOLTSPACE_PUBLIC_TUNNEL"),
     ("woltspace", "_tunnel_enabled", "WOLTSPACE_PUBLIC_TUNNEL"),
+    ("container/lib/harnesses.py", "configured_default_level", "sessions.default_execution_policy"),
+    ("container/lib/session_expiry.py", "get_idle_timeout", "sessions.idle_timeout_seconds"),
+    ("container/lib/site_shell.py", "shell_disabled_for_lodge", "WOLTSPACE_SITE_SHELL"),
+    ("server/app.py", "set_session_expiry_setting", "sessions.idle_timeout_seconds"),  # the request body's field
+    ("server/state.py", "install_starter_seed", "WOLTSPACE_STARTER_SEED"),
+    ("src/woltspace/backup.py", "_encryption", "WOLTSPACE_BACKUP_AGE_RECIPIENT"),
+    ("src/woltspace/channels.py", "plan", "DEV_MODE"),
+    ("src/woltspace/container_entrypoint.py", "run_node_phase", "DEV_MODE"),
+    ("src/woltspace/doctor.py", "_sharing_allowed", "WOLTSPACE_ALLOW_SHARED_DATA_ROOT"),
+    ("src/woltspace/update.py", "_require_native", "WOLTSPACE_CONTAINER"),
+    # second readers that disagree with the connector's own (report only; listed in the PR as follow-ups)
+    ("server/app.py", "onboard_status", "ENABLE_TELEGRAM_BOT"),
+    ("src/woltspace/whatsapp_setup.py", "configure", "ENABLE_WHATSAPP_AGENT"),
+    ("woltspace", "<top>", "WOLTSPACE_CONTAINER"),  # the launcher: a container name, not a switch
+    # launcher and image build: reported as unknown, never mirrored
+    ("woltspace", "<top>", "WOLTSPACE_LOCAL"),
+    ("woltspace", "_check_node_sudo", "WOLTSPACE_NODE_SUDO"),
+    ("woltspace", "_setup_path", "WOLTSPACE_NONINTERACTIVE"),
+    ("container/Dockerfile", "LABEL", "WOLTSPACE_NODE_SUDO"),
+    ("container/Dockerfile", "RUN", "WOLTSPACE_NODE_SUDO"),
+    ("container/Dockerfile", "RUN", "WOLTSPACE_CLAUDE_MANAGED_SETTINGS"),
 }
 REGISTRY = "container/lib/flag_registry.py"
-ENV_KEYS = {flag.key for flag in fr.FLAGS if flag.kind == "env"}
+ENV_KEYS = {flag.env if flag.kind == "channel" else flag.key for flag in fr.FLAGS
+            if flag.kind in ("env", "channel", "build")}
 CONFIG_KEYS = {key: flag.key for flag in fr.FLAGS if flag.kind == "config"
                for key in (flag.key, *flag.aliases)}  # "section.leaf" -> the flag it belongs to
 _ACCESSORS = {"get", "getenv", "get_env", "pop"}
@@ -116,7 +138,7 @@ def _sources():
             yield rel, "py", text
         elif path.suffix == ".sh" or (not path.suffix and text.startswith("#!") and "sh" in text.split("\n", 1)[0]):
             yield rel, "sh", text
-    for rel in ("woltspace", "Dockerfile"):
+    for rel in ("woltspace", "Dockerfile", "container/Dockerfile"):
         if (ROOT / rel).is_file():
             yield rel, "sh", (ROOT / rel).read_text()
 
