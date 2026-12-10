@@ -46,13 +46,11 @@ ADAPTERS = {
     ("src/woltspace/channels.py", "plan", "DEV_MODE"),
     ("src/woltspace/container_entrypoint.py", "run_node_phase", "DEV_MODE"),
     ("src/woltspace/doctor.py", "_sharing_allowed", "WOLTSPACE_ALLOW_SHARED_DATA_ROOT"),
-    ("src/woltspace/update.py", "_require_native", "WOLTSPACE_CONTAINER"),
-    # second readers that disagree with the connector's own (report only; listed in the PR as follow-ups)
-    ("server/app.py", "onboard_status", "ENABLE_TELEGRAM_BOT"),
+    # second readers of a connector switch, on the connector's own rule (flag_parse)
+    ("server/app.py", "_telegram_configured", "ENABLE_TELEGRAM_BOT"),
     ("src/woltspace/whatsapp_setup.py", "configure", "ENABLE_WHATSAPP_AGENT"),
-    ("woltspace", "<top>", "WOLTSPACE_CONTAINER"),  # the launcher: a container name, not a switch
     # launcher and image build: reported as unknown, never mirrored
-    ("woltspace", "<top>", "WOLTSPACE_LOCAL"),
+    ("woltspace", "_flag_bool", "WOLTSPACE_LOCAL"),  # top level, after the helper: the scan's label
     ("woltspace", "_check_node_sudo", "WOLTSPACE_NODE_SUDO"),
     ("woltspace", "_setup_path", "WOLTSPACE_NONINTERACTIVE"),
     ("container/Dockerfile", "LABEL", "WOLTSPACE_NODE_SUDO"),

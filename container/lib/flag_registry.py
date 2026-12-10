@@ -4,10 +4,10 @@ Stdlib only and flat, like the rest of container/lib: the server and both CLIs
 import it, and it imports nothing of theirs. Every flag has a pure parser over
 explicit inputs (the parsed woltspace.json, or an environment mapping) that
 mirrors the code reading the flag at runtime, including its precedence and
-default. The registry reports; it never decides. Each runtime reader keeps its
-own code, and test_flag_registry pins the reader and its parser together, so
-an unfamiliar value is reported as "ambiguous" or "invalid" rather than
-quietly given a new meaning.
+default. On/off values go through flag_parse, the one rule the runtime readers
+call as well. The registry reports; it never decides. test_flag_registry pins
+each reader and its parser together, so an unfamiliar value is reported with a
+fixed note rather than quietly given a new meaning.
 
 Output never carries a flag's raw value, a path, a limit or any other
 environment value: only a state, an allowlisted source and a fixed note.
@@ -20,6 +20,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+import flag_parse  # the one on/off rule the runtime readers call too
 
 COVERAGE = ("Covers lodge-wide woltspace.json settings, the config.json switches of the creatures "
             "and the bundled chat connectors, and the flags the server or the woltspace command "
@@ -40,13 +42,12 @@ AT_START_UNKNOWN = "the server reads this at start; unknown without it"
 REPORT_ERROR = "could not be read here; the rest of the report stands"
 COMMAND_ONLY = "read by the woltspace command from its own shell; run woltspace flags there"
 RUNS = "setting, not whether it runs"
-AMBIGUOUS_OFF = "ambiguous: not an on/off word; treated as off"
-TRUTHY = "ambiguous: not true or false; taken by its truth value"
+NOT_RECOGNISED = "value not recognised; the default applies"
+_STATE = {True: "on", False: "off"}
 LEVELS = ("prompt", "auto", "bypass")  # execution_policy.VALID_MODES
 LAUNCHER_ONLY = "read by the launcher or the image build; not visible to the lodge"
 PER_ITEM = {"wolt.json": "set per wolt in wolt.json", "site.json": "set per wolt in site.json (or per page)",
             "app": "set per app in its woltspace.json", "wolf.json": "set per schedule in wolf.json"}
-APP_INVALID = "invalid: not a boolean; the app's manifest does not load"
 UNRECOGNISED = "sent by a lodge on another version; not shown"
 OTHER_COVERAGE = "This lodge runs another version; its coverage note is not shown."
 # Every note a row may carry: the report builder and the CLI both hold rows to it.
@@ -61,8 +62,8 @@ NOTES = frozenset({
     "ambiguous: not an on/off word; treated as on",
     "invalid: not a usable owner address; every owner check refuses",
     HEALTH, f"server default; {HEALTH}", AT_START_UNKNOWN, REPORT_ERROR, UNRECOGNISED,
-    TUNNEL_INVALID, COMMAND_ONLY, LAUNCHER_ONLY, APP_INVALID, *PER_ITEM.values(), RUNS, f"{AMBIGUOUS_OFF}; {RUNS}", TRUTHY, f"{TRUTHY}; {RUNS}",
-    AMBIGUOUS_OFF, "invalid: not an allowed value; sessions never close",
+    TUNNEL_INVALID, COMMAND_ONLY, LAUNCHER_ONLY, *PER_ITEM.values(), RUNS, NOT_RECOGNISED,
+    f"{NOT_RECOGNISED}; {RUNS}",
     "invalid: not prompt, auto or bypass; the runtime default applies",
     *(f"set to {level}" for level in LEVELS),
 })
@@ -155,15 +156,15 @@ def _session_archive(config) -> Reading:
     return ("off", "default", "")
 
 
-def _sharing(environ) -> Reading:
-    """WOLTSPACE_SHARING_ENABLED: on unless 0/false/no/off (any case); default 1."""
-    if "WOLTSPACE_SHARING_ENABLED" not in environ:
-        return ("on", "default", "")
-    word = environ["WOLTSPACE_SHARING_ENABLED"].lower()
-    if word in ("0", "false", "no", "off"):
-        return ("off", "env", "")
-    note = "" if word in ("1", "true", "yes", "on") else "ambiguous: not an on/off word; treated as on"
-    return ("on", "env", note)
+def _flag(key: str, default: bool) -> Callable[[object], Reading]:
+    """An environment switch read by flag_parse, the rule its reader calls: an
+    on/off value decides, anything else is the default with a fixed note."""
+    def parse(environ) -> Reading:
+        if key not in environ:
+            return (_STATE[default], "default", "")
+        value, recognised = flag_parse.parse(environ[key], default)
+        return (_STATE[value], "env", "" if recognised else NOT_RECOGNISED)
+    return parse
 
 
 _OWNER_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}")
@@ -199,17 +200,17 @@ IDLE_TIMEOUTS = (None, 3600, 14400, 86400)  # session_expiry.ALLOWED_IDLE_TIMEOU
 
 
 def _idle_timeout(config) -> Reading:
-    """sessions.idle_timeout_seconds: missing is the one-day default; null, an
-    unreadable file or any value outside the allowed ones means never close."""
+    """sessions.idle_timeout_seconds: missing or outside the allowed values is the
+    one-day default; null or an unreadable file means never close."""
     part = _section(config, "sessions")
     if isinstance(part, tuple):
         return part
     if "idle_timeout_seconds" not in part:
         return ("on", "default", "")
     value = part["idle_timeout_seconds"]
-    if value in IDLE_TIMEOUTS:  # the reader's own `in`: 3600.0 counts, True does not
+    if isinstance(value, (int, float, type(None))) and not isinstance(value, bool) and value in IDLE_TIMEOUTS:
         return ("off" if value is None else "on", "woltspace.json", "")
-    return ("off", "woltspace.json", "invalid: not an allowed value; sessions never close")
+    return ("on", "woltspace.json", NOT_RECOGNISED)
 
 
 def _execution_policy(config) -> Reading:
@@ -225,30 +226,9 @@ def _execution_policy(config) -> Reading:
     return ("off", "woltspace.json", "invalid: not prompt, auto or bypass; the runtime default applies")
 
 
-ON_WORDS = ("1", "true", "yes", "on")
 
 
-def _truthy_env(key: str, on_words=ON_WORDS, default: str = "off") -> Callable[[object], Reading]:
-    """On only for an on-word after strip and lower; anything else set is off."""
-    def parse(environ) -> Reading:
-        if key not in environ:
-            return (default, "default", "")
-        word = environ[key].strip().lower()
-        if word in on_words:
-            return ("on", "env", "")
-        return ("off", "env", "" if word in ("", "0", "false", "no", "off") else AMBIGUOUS_OFF)
-    return parse
 
-
-def _site_shell(environ) -> Reading:
-    """WOLTSPACE_SITE_SHELL: a kill switch, off only for off/0/false/no."""
-    if "WOLTSPACE_SITE_SHELL" not in environ:
-        return ("on", "default", "")
-    word = environ["WOLTSPACE_SITE_SHELL"].strip().lower()
-    if word in ("off", "0", "false", "no"):
-        return ("off", "env", "")
-    return ("on", "env", "" if word in ("", "on", "1", "true", "yes")
-            else "ambiguous: not an on/off word; treated as on")
 
 
 def _starter_seed(environ) -> Reading:
@@ -268,37 +248,27 @@ def _non_blank(key: str) -> Callable[[object], Reading]:
 
 
 def _creature(environ_key: str) -> Callable[..., Reading]:
-    """The wolf and the vulture: a set variable decides (an on-word, else off, even
-    empty); without it channels.<name>.enabled by truth value, default on."""
-    def parse(settings, environ) -> Reading:
-        if environ_key in environ:
-            state, source, note = _truthy_env(environ_key)(environ)
-            return (state, source, f"{note}; {RUNS}" if note else RUNS)
-        return _by_truth(settings, True)
-    return parse
+    """The wolf and the vulture: flag_parse.switch over the variable, then
+    channels.<name>.enabled, then on."""
+    return _channel(environ_key, True)
 
 
 def _connector(environ_key: str) -> Callable[..., Reading]:
-    """A bundled chat connector: channels.<name>.enabled by truth value, or an on-word
-    in its variable; a set variable that is not an on-word turns it off either way."""
+    """A bundled chat connector: the same switch, default off. (Switched on by the
+    variable alone, it runs only under the platform entrypoint: RUNS says so.)"""
+    return _channel(environ_key, False)
+
+
+def _channel(environ_key: str, default: bool) -> Callable[..., Reading]:
     def parse(settings, environ) -> Reading:
-        if environ_key in environ:
-            state, source, note = _truthy_env(environ_key)(environ)
-            if state == "off":
-                return (state, source, f"{note}; {RUNS}" if note else RUNS)
-            if not (isinstance(settings, dict) and settings.get("enabled")):
-                return (state, source, RUNS)
-        return _by_truth(settings, False)
+        config = settings.get("enabled") if isinstance(settings, dict) else None
+        value, source = flag_parse.switch(environ.get(environ_key), config, default)
+        ignored_env = environ_key in environ and source != "env"
+        ignored_config = isinstance(settings, dict) and "enabled" in settings and source == "default"
+        noisy = ignored_env or ignored_config
+        label = {"env": "env", "config": "config.json", "default": "default"}[source]
+        return (_STATE[value], label, f"{NOT_RECOGNISED}; {RUNS}" if noisy else RUNS)
     return parse
-
-
-def _by_truth(settings, default: bool) -> Reading:
-    """channels.<name>.enabled as the plan reads it: bool(get("enabled", default))."""
-    if not isinstance(settings, dict) or "enabled" not in settings:
-        return ("on" if default else "off", "default", RUNS)
-    value = settings["enabled"]
-    note = RUNS if isinstance(value, bool) else f"{TRUTHY}; {RUNS}"
-    return ("on" if value else "off", "config.json", note)
 
 
 def channel_settings(platform_config, name: str) -> dict:
@@ -320,9 +290,9 @@ def load_platform(path) -> dict:
         if flag.kind == "channel":
             name = flag.key.split(".")[1]
             settings = channel_settings(data, name)
-            if "enabled" in settings:  # a non-boolean kept only as 1 or 0: its truth, never its text
-                value = settings["enabled"]
-                kept[name] = {"enabled": value if isinstance(value, bool) else int(bool(value))}
+            if "enabled" in settings:  # kept only as flag_parse reads it, never its text
+                value, recognised = flag_parse.parse(settings["enabled"], False)
+                kept[name] = {"enabled": value if recognised else None}
     return {"channels": kept}
 
 
@@ -337,25 +307,17 @@ def _item(where: str, default: str, on: Callable[[object], bool | None]) -> Call
         if value is MISSING:
             return (default, "default", PER_ITEM[where])
         state = on(value)
-        if state is None:
-            return ("error", "per-item setting", APP_INVALID)
+        if state is None:  # not an on/off value: the default
+            return (default, "per-item setting", NOT_RECOGNISED)
         return ("on" if state else "off", "per-item setting", "")
     return parse
 
 
-_LAX_BOOL = {**dict.fromkeys(("1", "on", "t", "true", "y", "yes"), True),
-             **dict.fromkeys(("0", "off", "f", "false", "n", "no"), False)}
 
 
-def _lax_bool(value) -> bool | None:
-    """The app manifest's `public: bool` as pydantic's lax mode takes it, None when refused."""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)) and value in (0, 1):
-        return bool(value)
-    if isinstance(value, str):
-        return _LAX_BOOL.get(value.lower())
-    return None
+def _on_off(value) -> bool | None:
+    value, recognised = flag_parse.parse(value, False)
+    return value if recognised else None
 
 
 def _build(_=None) -> Reading:
@@ -375,56 +337,54 @@ FLAGS = (
          "sessions.archive, else legacy sessions.keep_days, else off", _session_archive,
          aliases=("sessions.keep_days",)),
     Flag("WOLTSPACE_SHARING_ENABLED", "Public app sharing", "env", "at start",
-         "server environment, else on", _sharing, security=True),
+         "server environment (an on/off value), else on", _flag("WOLTSPACE_SHARING_ENABLED", True),
+         security=True),
     Flag("WOLTSPACE_TEAMS_OWNER_HOST", "Teams owner-only gate", "env", "each use",
          "server environment, else off", _owner_gate, security=True),
     Flag("WOLTSPACE_PUBLIC_TUNNEL", "Public tunnel", "env", "at start",
          "server environment (the launcher resolves it: environment, then .env, then native off, container on), else on", _public_tunnel, security=True),
     Flag("sessions.idle_timeout_seconds", "Idle session close", "config", "each use",
-         "woltspace.json (null, 3600, 14400 or 86400), else one day; anything else never closes",
+         "woltspace.json (null, 3600, 14400 or 86400), else one day",
          _idle_timeout),
     Flag("sessions.default_execution_policy", "Default permission level", "config", "each use",
          "woltspace.json (prompt, auto or bypass), else the runtime default", _execution_policy,
          security=True),
     Flag("channels.wolf.enabled", "Wolf scheduler", "channel", "at start",
-         "WOLTSPACE_WOLF when set (an on-word, else off), else config.json by truth value, else on",
+         "WOLTSPACE_WOLF (an on/off value), else config.json (an on/off value), else on",
          _creature("WOLTSPACE_WOLF"), env="WOLTSPACE_WOLF"),
     Flag("channels.vulture.enabled", "Vulture reaper", "channel", "at start",
-         "WOLTSPACE_VULTURE when set (an on-word, else off), else config.json by truth value, else on",
+         "WOLTSPACE_VULTURE (an on/off value), else config.json (an on/off value), else on",
          _creature("WOLTSPACE_VULTURE"), env="WOLTSPACE_VULTURE"),
     *(Flag(f"channels.{name}.enabled", f"{label} connector", "channel", "at start",
-           f"config.json by truth value or an on-word in {env}; {env} set to anything else is off; else off",
+           f"{env} (an on/off value), else config.json (an on/off value), else off",
            _connector(env), env=env)
       for name, label, env in (("telegram", "Telegram", "ENABLE_TELEGRAM_BOT"),
                                ("slack", "Slack", "ENABLE_SLACK_BOT"),
                                ("whatsapp", "WhatsApp", "ENABLE_WHATSAPP_AGENT"))),
     Flag("WOLTSPACE_SITE_SHELL", "Site shell", "env", "each use",
-         "server environment (off only for off, 0, false or no), else on", _site_shell),
+         "server environment (an on/off value), else on", _flag("WOLTSPACE_SITE_SHELL", True)),
     Flag("WOLTSPACE_STARTER_SEED", "Starter seed", "env", "each use",
          "server environment (empty or none is off), else the starter lodge; installed once",
          _starter_seed, security=True),
     Flag("DEV_MODE", "Connector hot reload", "env", "at start",
-         "server environment (1, true, yes or on), else off", _truthy_env("DEV_MODE")),
+         "server environment (an on/off value), else off", _flag("DEV_MODE", False)),
     Flag("WOLTSPACE_BACKUP_AGE_RECIPIENT", "Encrypted backups", "env", "by the command",
          "the woltspace command's environment (any non-blank recipient), else off",
          _non_blank("WOLTSPACE_BACKUP_AGE_RECIPIENT"), security=True),
     Flag("WOLTSPACE_ALLOW_SHARED_DATA_ROOT", "Shared data root", "env", "by the command",
-         "the woltspace command's environment (1, true, yes or on), else off",
-         _truthy_env("WOLTSPACE_ALLOW_SHARED_DATA_ROOT"), security=True),
-    Flag("WOLTSPACE_CONTAINER", "Container update block", "env", "by the command",
-         "the woltspace command's environment (1, true or yes), else off",
-         _truthy_env("WOLTSPACE_CONTAINER", on_words=("1", "true", "yes"))),
+         "the woltspace command's environment (an on/off value), else off",
+         _flag("WOLTSPACE_ALLOW_SHARED_DATA_ROOT", False), security=True),
     Flag("skills_delivery", "Skills as a plugin", "item", "each use", "wolt.json \"plugin\", else copy",
          _item("wolt.json", "off", lambda value: value == "plugin"), scope="wolt"),
     Flag("shell", "Site shell for one wolt", "item", "each use",
          "the lodge switch, then site.json (off only for false), then the page's own meta tag",
          _item("site.json", "on", lambda value: value is not False), scope="wolt"),
     Flag("public", "Share an app on start", "item", "each use",
-         "the app's woltspace.json (a boolean, lax), else off; needs public app sharing",
-         _item("app", "off", _lax_bool), scope="app"),
+         "the app's woltspace.json (an on/off value), else off; needs public app sharing",
+         _item("app", "off", _on_off), scope="app"),
     Flag("catch_up", "Fire a missed schedule", "item", "at start",
-         "the schedule's wolf.json entry (off only for false), else on",
-         _item("wolf.json", "on", lambda value: value is not False), scope="cron"),
+         "the schedule's wolf.json entry (an on/off value), else on",
+         _item("wolf.json", "on", _on_off), scope="cron"),
     Flag("notify", "Ping after a schedule", "item", "each use",
          "the schedule's wolf.json entry (telegram or slack; other text means telegram), else none",
          _item("wolf.json", "off", lambda value: bool(value) and isinstance(value, str)), scope="cron"),

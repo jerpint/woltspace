@@ -1742,8 +1742,8 @@ def build_parser() -> argparse.ArgumentParser:
         "Covers lodge-wide woltspace.json settings, the creatures' and bundled chat connectors' "
         "switches in config.json, and the flags the server or this command reads from its "
         "environment; per-wolt, per-app or per-schedule settings and launcher or image build "
-        "switches are listed with their defaults. Flags only this command reads (backups, "
-        "updates, a shared data root) come from this shell. When the lodge can't be reached (not running, "
+        "switches are listed with their defaults. Flags only this command reads (backup "
+        "encryption, a shared data root) come from this shell. When the lodge can't be reached (not running, "
         "or not answering in time), the report is read from this shell instead and labelled \"configured in this shell\"; flags the "
         "server reads only at start are then unknown.")
     flags.add_argument("--json", action="store_true")

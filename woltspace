@@ -69,9 +69,21 @@ case "$IMAGE" in
 esac
 cmd="${1:-start}"
 
+# The lodge's one on/off rule (container/lib/flag_parse.py), for this
+# Python-free launcher: prints true or false. On: 1/true/yes/on, off:
+# 0/false/no/off, any case, spaces around ignored; anything else is $2.
+_flag_bool() {
+  _flag_word=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  case "$_flag_word" in
+    1|true|yes|on) echo true ;;
+    0|false|no|off) echo false ;;
+    *) echo "$2" ;;
+  esac
+}
+
 # Parse flags: --local, --branch <name>
 # WOLTSPACE_LOCAL=true is equivalent to --local (sticky dev mode)
-LOCAL_BUILD="${WOLTSPACE_LOCAL:-false}"
+LOCAL_BUILD=$(_flag_bool "${WOLTSPACE_LOCAL:-}" false)
 BUILD_BRANCH="main"
 BUILD_VERSION=""
 BUILD_LATEST=false
@@ -593,7 +605,7 @@ if [ "$cmd" = "init" ]; then
   fi
 
   # Fresh install
-  if [ "${WOLTSPACE_NONINTERACTIVE:-}" = "true" ]; then
+  if [ "$(_flag_bool "${WOLTSPACE_NONINTERACTIVE:-}" false)" = true ]; then
     # Which wolt to CREATE — a different question from WOLTSPACE_WOLT_NAME,
     # which names the wolt a session already belongs to and is now exported
     # into every session, cron and worktree shell. Reading the latter here

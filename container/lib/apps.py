@@ -19,8 +19,9 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+import flag_parse
 import lodge_db
 from env_compat import get_env
 from paths import space_apps_dir
@@ -90,6 +91,12 @@ class WoltspaceApp(BaseModel):
     keeper: str = Field(description="Owning wolt name")
     emoji: str = Field(default_factory=random_emoji, description="App emoji for display")
     public: bool = Field(default=False, description="Whether this app should be publicly shared via tunnel")
+
+    @field_validator("public", mode="before")
+    @classmethod
+    def _public_flag(cls, value):
+        """The lodge's one on/off rule; anything else is the default, off."""
+        return flag_parse.enabled(value, False)
 
     def can_start(self) -> bool:
         """App can only start if it has a start command."""
@@ -540,7 +547,7 @@ def set_app_keeper(name: str, keeper: str) -> WoltspaceApp:
 
 # Env var kill switch — if set to anything falsy, sharing is disabled entirely.
 # Default: sharing is enabled (no env var needed).
-SHARING_ENABLED = os.environ.get("WOLTSPACE_SHARING_ENABLED", "1").lower() not in ("0", "false", "no", "off")
+SHARING_ENABLED = flag_parse.enabled(os.environ.get("WOLTSPACE_SHARING_ENABLED"), True)
 
 
 def _check_sharing_enabled():

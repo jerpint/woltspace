@@ -44,6 +44,8 @@ import os
 import re
 from pathlib import Path
 
+import flag_parse
+
 SHELL_ASSET_BASE = "/static/wolt-shell"
 
 # The fields of wolt.json the shell may show. Anything else (secrets a wolt
@@ -77,7 +79,8 @@ def load_site_config(sdir: Path) -> dict:
 
 
 def shell_disabled_for_lodge() -> bool:
-    return os.environ.get("WOLTSPACE_SITE_SHELL", "").strip().lower() in ("off", "0", "false", "no")
+    """The lodge's kill switch, by the one on/off rule: on unless an off value."""
+    return not flag_parse.enabled(os.environ.get("WOLTSPACE_SITE_SHELL"), True)
 
 
 def shell_wanted(site_cfg: dict, page_html: str) -> bool:

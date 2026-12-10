@@ -36,7 +36,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import tunnel_flag
+from . import flag_parse, tunnel_flag
 from .envvars import export_both, get_env, warn_legacy_once
 from .layout import resolve_install_root
 from .platform_docs import sync_claude_md_platform_section
@@ -341,7 +341,7 @@ def seed_wolf_json(wolt_dir: Path, woltspace_dir: Path):
 # ---------------------------------------------------------------------------
 
 def is_truthy(raw: str | None) -> bool:
-    return (raw or "").strip().lower() in {"1", "true", "yes", "on"}
+    return flag_parse.enabled(raw)
 
 
 def build_environment(

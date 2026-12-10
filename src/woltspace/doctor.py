@@ -12,6 +12,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import flag_parse
 from .layout import RuntimeLayout
 
 
@@ -368,9 +369,7 @@ def shared_data_root_check(
 
 
 def _sharing_allowed() -> bool:
-    return os.environ.get(ALLOW_SHARED_ENV, "").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
+    return flag_parse.enabled(os.environ.get(ALLOW_SHARED_ENV))
 
 
 def ensure_data_root_available(

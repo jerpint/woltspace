@@ -862,6 +862,20 @@ def _extract_login_url() -> str:
     return ""
 
 
+def _telegram_configured(dotenv: dict) -> bool:
+    """Telegram switched on and given a token, by the connector's own rule: a
+    recognised ENABLE_TELEGRAM_BOT, else channels.telegram.enabled in config.json."""
+    import flag_parse
+
+    from woltspace.config import channel_config
+    from woltspace.layout import RuntimeLayout
+
+    env = {**dotenv, **os.environ}
+    settings = channel_config(RuntimeLayout.from_env(), "telegram", env)
+    on, _ = flag_parse.switch(env.get("ENABLE_TELEGRAM_BOT"), settings.get("enabled"), False)
+    return on and bool(env.get("TELEGRAM_BOT_TOKEN") or settings.get("token"))
+
+
 @app.get("/onboard-status")
 async def onboard_status():
     env = load_dotenv()
@@ -874,7 +888,7 @@ async def onboard_status():
         # and this is how someone debugging that finds out what to remove.
         "auth_source": auth_source(CONTAINER_HOME),
         "has_llm_key": bool(env.get("ANTHROPIC_API_KEY") or env.get("OPENROUTER_API_KEY")),
-        "has_telegram": env.get("ENABLE_TELEGRAM_BOT") == "true" and bool(env.get("TELEGRAM_BOT_TOKEN")),
+        "has_telegram": _telegram_configured(env),
         "login_url": _extract_login_url(),
     }
 

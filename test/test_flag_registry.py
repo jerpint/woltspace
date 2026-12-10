@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import urllib.error
@@ -116,7 +117,7 @@ def test_sharing_parser_matches_the_apps_module(monkeypatch):
             environ = {} if word is None else {"WOLTSPACE_SHARING_ENABLED": word}
             state, _, note = _parse("WOLTSPACE_SHARING_ENABLED", environ)
             assert (state == "on") == apps.SHARING_ENABLED, word
-            assert ("ambiguous" in note) == (word in ("", "maybe", " 0")), word
+            assert (note == fr.NOT_RECOGNISED) == (word in ("", "maybe")), word
     finally:
         monkeypatch.undo()
         importlib.reload(apps)
@@ -364,7 +365,7 @@ def _cli(monkeypatch, tmp_path, outcome, *argv):
 
 def test_cli_prints_the_running_lodges_report(lodge, monkeypatch, capsys):
     report = _get("/api/flags").json()
-    for key in ("WOLTSPACE_BACKUP_AGE_RECIPIENT", "WOLTSPACE_ALLOW_SHARED_DATA_ROOT", "WOLTSPACE_CONTAINER"):
+    for key in ("WOLTSPACE_BACKUP_AGE_RECIPIENT", "WOLTSPACE_ALLOW_SHARED_DATA_ROOT"):
         monkeypatch.delenv(key, raising=False)
     report = fr.with_shell_rows(report, {})  # the rows only the command reads come from its shell
     assert _cli(monkeypatch, lodge, report) == 0
@@ -488,7 +489,7 @@ def test_idle_timeout_and_permission_level_parsers_match_their_readers(tmp_path,
         config = fr.load_config(tmp_path)
         try:
             closes = session_expiry.get_idle_timeout() is not None
-        except (TypeError, RecursionError):  # an unhashable value: the reader's own crash, never closes
+        except RecursionError:  # nested past the decoder: the reader's own crash, never closes
             closes = False
         assert (_parse("sessions.idle_timeout_seconds", config)[0] == "on") == closes, text
         try:
@@ -517,25 +518,70 @@ def test_env_parsers_match_their_readers(monkeypatch, key):
         assert note in fr.NOTES
 
 
+def test_json_numbers_zero_and_one_switch_every_json_reader(tmp_path):
+    """0 turns off and 1 turns on, like "0"/"1": config.json, cron catch_up, app public."""
+    import wolfcore
+
+    path = tmp_path / "config.json"
+    env = {"WOLTSPACE_CONFIG": str(path), "PATH": os.environ.get("PATH", ""),
+           "WOLTSPACE_WOLTS_DIR": str(tmp_path / "wolts")}
+    layout = RuntimeLayout.from_env(env)
+    for number, wolf_on, telegram_off in [(0, False, True), (1, True, False), (0.0, False, True), (2, True, True)]:
+        path.write_text(json.dumps({"channels": {"wolf": {"enabled": number}, "telegram": {"enabled": number}}}))
+        plans = {c.name: c.plan(layout, env) for c in channels.all_connectors(layout)}
+        assert (plans["wolf"].detail != "disabled") is wolf_on, number
+        assert (plans["telegram"].detail == "disabled") is telegram_off, number
+    assert [wolfcore.catches_up({"catch_up": n}) for n in (0, 1, 0.0, 2)] == [False, True, False, True]
+    assert [_app_public(tmp_path, n) for n in (0, 1, 1.0, 2)] == [False, True, True, False]
+
+
+def test_a_native_host_at_workspace_paths_keeps_update(tmp_path, monkeypatch):
+    """No WOLTSPACE_ISOLATION and no container marker: native, whatever its paths."""
+    from woltspace import update
+
+    for name in ("woltspace", "wolts"):
+        (tmp_path / "workspace" / name).mkdir(parents=True)
+    monkeypatch.setattr(update, "CONTAINER_MARKERS", (str(tmp_path / ".dockerenv"),))
+    monkeypatch.setenv("WOLTSPACE_DIR", str(tmp_path / "workspace" / "woltspace"))
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path / "workspace" / "wolts"))
+    monkeypatch.delenv("WOLTSPACE_ISOLATION", raising=False)
+    monkeypatch.delenv("WOLTSPACE_CONTAINER", raising=False)
+    update._require_native()  # allowed: no UpdateError
+    (tmp_path / ".dockerenv").touch()
+    with pytest.raises(update.UpdateError):
+        update._require_native()
+
+
 def test_dev_mode_parser_matches_the_connector_plan_too():
     for word in ENV_WORDS:
         state, _, _ = _parse("DEV_MODE", {} if word is None else {"DEV_MODE": word})
         assert (state == "on") == channels._truthy(word or ""), word
 
 
-def test_container_flag_parser_matches_the_update_guard(monkeypatch):
+def test_the_update_guard_reads_isolation_not_a_container_name(monkeypatch):
     from woltspace import update
 
-    monkeypatch.setenv("WOLTSPACE_ISOLATION", "host")
-    for word in ENV_WORDS:
-        _setenv(monkeypatch, "WOLTSPACE_CONTAINER", word)
+    def guarded():
         try:
             update._require_native()
-            blocked = False
+            return False
         except update.UpdateError:
-            blocked = True
-        state, _, _ = _parse("WOLTSPACE_CONTAINER", {} if word is None else {"WOLTSPACE_CONTAINER": word})
-        assert (state == "on") == blocked, word
+            return True
+
+    def markers(*present):
+        monkeypatch.setattr(update, "Path", lambda p: type("P", (), {"exists": lambda self: p in present})())
+
+    markers("/.dockerenv")
+    for isolation, container, blocked in [("host", "true", False), ("host", "lodge-b", False),
+                                          ("external", None, True), (None, None, True)]:
+        _setenv(monkeypatch, "WOLTSPACE_ISOLATION", isolation)
+        _setenv(monkeypatch, "WOLTSPACE_CONTAINER", container)
+        assert guarded() == blocked, (isolation, container)  # unset: the runtime's marker answers
+    monkeypatch.delenv("WOLTSPACE_ISOLATION", raising=False)
+    markers("/run/.containerenv")
+    assert guarded()
+    assert "ENV WOLTSPACE_ISOLATION=external" in (ROOT / "container" / "Dockerfile").read_text()
+    assert "WOLTSPACE_CONTAINER" not in {flag.key for flag in fr.FLAGS}
 
 
 def test_backup_recipient_parser_matches_the_backup(monkeypatch):
@@ -605,7 +651,7 @@ def test_the_config_snapshot_keeps_only_the_switches(tmp_path):
         "telegram": {"enabled": True, "bot_token": SECRET}, "slack": {"enabled": SECRET},
         "wolf": {"enabled": [SECRET]}, "other": {"enabled": True}}, "token": SECRET}))
     kept = fr.load_platform(path)
-    assert kept == {"channels": {"telegram": {"enabled": True}, "slack": {"enabled": 1}, "wolf": {"enabled": 1}}}
+    assert kept == {"channels": {"telegram": {"enabled": True}, "slack": {"enabled": None}, "wolf": {"enabled": None}}}
     assert fr.load_platform(tmp_path / "missing.json") == {} == fr.load_platform(tmp_path)
 
 
@@ -685,14 +731,124 @@ def test_the_cli_fills_the_command_rows_from_its_own_shell(lodge, monkeypatch, c
     rows = _rows(report)
     assert rows["WOLTSPACE_BACKUP_AGE_RECIPIENT"]["note"] == fr.COMMAND_ONLY
     monkeypatch.setenv("WOLTSPACE_BACKUP_AGE_RECIPIENT", SECRET)
-    monkeypatch.setenv("WOLTSPACE_CONTAINER", "lodge-b")
-    monkeypatch.delenv("WOLTSPACE_ALLOW_SHARED_DATA_ROOT", raising=False)
+    monkeypatch.setenv("WOLTSPACE_ALLOW_SHARED_DATA_ROOT", "lodge-b")
     assert _cli(monkeypatch, lodge, report, "--json") == 0
     out = capsys.readouterr().out
     shown = _rows(json.loads(out))
     assert SECRET not in out and "lodge-b" not in out
     assert (shown["WOLTSPACE_BACKUP_AGE_RECIPIENT"]["state"], shown["WOLTSPACE_BACKUP_AGE_RECIPIENT"]["source"]) == (
         "on", "shell environment")
-    assert (shown["WOLTSPACE_CONTAINER"]["state"], shown["WOLTSPACE_CONTAINER"]["note"]) == ("off", fr.AMBIGUOUS_OFF)
-    assert shown["WOLTSPACE_ALLOW_SHARED_DATA_ROOT"]["state"] == "off"
+    assert (shown["WOLTSPACE_ALLOW_SHARED_DATA_ROOT"]["state"],
+            shown["WOLTSPACE_ALLOW_SHARED_DATA_ROOT"]["note"]) == ("off", fr.NOT_RECOGNISED)
     assert shown["inbox.enabled"] == rows["inbox.enabled"]
+
+
+# --- one on/off rule (flag_parse) and the readers that now share it ------------
+
+import flag_parse  # noqa: E402 - container/lib, on sys.path through conftest
+
+PARSE_TABLE = [  # raw, default -> (value, recognised)
+    (True, False, (True, True)), (False, True, (False, True)),
+    ("1", False, (True, True)), (" TRUE ", False, (True, True)), ("Yes", False, (True, True)),
+    ("on", False, (True, True)), ("0", True, (False, True)), ("false", True, (False, True)),
+    (" No", True, (False, True)), ("OFF", True, (False, True)),
+    (None, True, (True, False)), ("", False, (False, False)), ("maybe", True, (True, False)),
+    ("t", False, (False, False)), (1, False, (True, True)), (0, True, (False, True)),
+    (1.0, False, (True, True)), (0.0, True, (False, True)), (2, True, (True, False)), (-1, False, (False, False)),
+    (0.5, False, (False, False)),
+    ([], True, (True, False)), ({}, False, (False, False)),
+]
+
+
+@pytest.mark.parametrize("raw, default, expected", PARSE_TABLE)
+def test_the_one_on_off_rule(raw, default, expected):
+    assert flag_parse.parse(raw, default) == expected
+    assert flag_parse.enabled(raw, default) is expected[0]
+
+
+def test_the_cli_bridge_is_the_same_module():
+    from woltspace import flag_parse as bridge
+
+    assert bridge.parse("Yes", False) == (True, True) and bridge.ON_WORDS == flag_parse.ON_WORDS
+    assert bridge.switch("maybe", "false", True) == (False, "config")
+
+
+def test_the_launcher_helper_follows_the_rule():
+    function = re.search(r"\n(_flag_bool\(\) \{\n.*?\n\})\n", (ROOT / "woltspace").read_text(), re.DOTALL)
+    assert function, "the launcher's _flag_bool moved"
+    words = [raw for raw, _, _ in PARSE_TABLE if isinstance(raw, str)] + ["  yes\t", "1 0"]
+    script = function.group(1) + "\n" + "".join(f"_flag_bool {shlex.quote(w)} keep\n" for w in words)
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True,
+                         env={"PATH": "/usr/bin:/bin"}).stdout.split()
+    expected = [{True: "true", False: "false"}[value] if said else "keep"
+                for value, said in (flag_parse.parse(w, False) for w in words)]
+    assert out == expected
+
+
+@pytest.mark.parametrize("dotenv, environ, config, on", [
+    ({"ENABLE_TELEGRAM_BOT": "1"}, {}, None, True),           # was off: only "true" counted
+    ({"ENABLE_TELEGRAM_BOT": "TRUE"}, {}, None, True),
+    ({}, {}, {"enabled": True, "token": "t"}, True),          # was off: config.json ignored
+    ({"ENABLE_TELEGRAM_BOT": "false"}, {}, {"enabled": True, "token": "t"}, False),
+    ({}, {"ENABLE_TELEGRAM_BOT": "no"}, {"enabled": True}, False),
+    ({"ENABLE_TELEGRAM_BOT": "true"}, {}, {"enabled": "false"}, True),
+    ({}, {}, {"enabled": "false", "token": "t"}, False),
+])
+def test_onboarding_sees_telegram_as_the_connector_does(tmp_path, monkeypatch, dotenv, environ, config, on):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"channels": {"telegram": config}} if config else {}))
+    monkeypatch.setenv("WOLTSPACE_CONFIG", str(path))
+    for key in ("ENABLE_TELEGRAM_BOT", "TELEGRAM_BOT_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    token = {} if config and config.get("token") else {"TELEGRAM_BOT_TOKEN": "t"}
+    assert app_module._telegram_configured({**dotenv, **token}) is on
+    assert app_module._telegram_configured(dotenv) is (on and bool(config and config.get("token")))
+
+
+@pytest.mark.parametrize("word, refused", [("false", True), (" Off ", True), ("0", True),
+                                           ("", False), ("maybe", False), ("true", False)])
+def test_whatsapp_setup_refuses_only_an_off_value(tmp_path, monkeypatch, word, refused):
+    from woltspace import whatsapp_setup
+
+    layout = RuntimeLayout(tmp_path / "w", ROOT, "127.0.0.1", 7798, "host")
+    layout.platform_state.mkdir(parents=True)
+    monkeypatch.setattr(whatsapp_setup.sys, "stdin", type("T", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr(whatsapp_setup, "inspect_instance", lambda _: {"state": "healthy", "health": {}})
+    monkeypatch.setenv("ENABLE_WHATSAPP_AGENT", word)
+    monkeypatch.delenv("WOLTSPACE_CONFIG", raising=False)
+
+    def stop(_):
+        raise KeyboardInterrupt  # past the switch check: the key prompt
+
+    monkeypatch.setattr(whatsapp_setup.getpass, "getpass", stop)
+    with pytest.raises(whatsapp_setup.SetupError if refused else KeyboardInterrupt):
+        whatsapp_setup.configure(layout)
+
+
+@pytest.mark.parametrize("public, accepted", [(False, True), ("false", True), ("off", True),
+                                              (True, False), ("true", False), ("maybe", False), (None, False)])
+def test_a_seed_app_must_be_explicitly_not_public(tmp_path, public, accepted):
+    import test_seed  # ty: ignore[import-not-found]
+
+    from woltspace import seed
+
+    source = tmp_path / "source"
+    test_seed.make_wolt(source)
+    test_seed.make_app(source)
+    package = tmp_path / "package"
+    seed.create_seed(wolts_dir=source, output=package, name="starter-colony", wolt_names=["raccoon"],
+                     app_names=["tiny-app"])
+    manifest = package / "apps" / "tiny-app" / "woltspace.json"
+    data = json.loads(manifest.read_text())
+    if public is None:
+        data.pop("public")
+    else:
+        data["public"] = public
+    manifest.write_text(json.dumps(data))
+    if accepted:
+        seed.inspect_seed(package)
+    else:
+        with pytest.raises(seed.SeedError, match="live deployment state"):
+            seed.inspect_seed(package)
