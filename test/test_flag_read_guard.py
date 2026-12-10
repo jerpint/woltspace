@@ -30,6 +30,7 @@ ADAPTERS = {
     ("container/lib/page_chat.py", "enabled", "page_chat.enabled"),
     ("container/lib/team_roster.py", "discovery_enabled", "teams.discovery"),
     ("server/app.py", "_teams_owner", "WOLTSPACE_TEAMS_OWNER_HOST"),
+    ("server/page_chat_routes.py", "_browser_gate", "WOLTSPACE_TEAMS_OWNER_HOST"),
     ("server/teams_owner.py", "configured_host", "WOLTSPACE_TEAMS_OWNER_HOST"),
     ("server/tunnel.py", "start_tunnel", "WOLTSPACE_PUBLIC_TUNNEL"),
     ("src/woltspace/session_archive.py", "enabled", "sessions.archive"),
