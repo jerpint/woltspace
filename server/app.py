@@ -2859,6 +2859,9 @@ def _page_chat_available(request: Request) -> bool:
     if hostname in {"localhost", "127.0.0.1", "::1"}:
         return True
     if mode == "named":
+        owner_host = _teams_owner_hostname()
+        if owner_host and hostname == owner_host:
+            return True
         named_host = tunnel_mgr.get_tunnel_hostname().lower().rstrip(".")
         if named_host and hostname == named_host:
             return True
