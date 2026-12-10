@@ -230,7 +230,7 @@ async def page_chat_state(request: Request):
     err = await _browser_gate(request)
     if err is not None:
         return err
-    data, err = await _read_json(request, {"page", "thread_id", "since"}, {"page"})
+    data, err = await _read_json(request, {"page", "thread_id", "since", "threads"}, {"page"})
     if err is not None or data is None:
         return err or _error("invalid")
     try:
@@ -240,6 +240,7 @@ async def page_chat_state(request: Request):
             data["page"],
             thread_id=data.get("thread_id"),
             since=data.get("since"),
+            threads=data.get("threads", False),
         )
     except (page_chat.PageChatError, inbox.InboxError) as exc:
         return _map_exc(exc)

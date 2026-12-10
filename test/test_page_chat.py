@@ -95,20 +95,30 @@ def _post(
     return asyncio.run(_run())
 
 
+def _inbox_body(root: Path, seq: int) -> str:
+    conn = lodge_db.connect(root, readonly=True)
+    try:
+        row = conn.execute("SELECT body FROM inbox_messages WHERE seq = ?", (seq,)).fetchone()
+    finally:
+        conn.close()
+    return row["body"].decode("utf-8")
+
+
 def _browser_headers(origin: str = "http://localhost:7777", sfs: str = "same-origin") -> dict[str, str]:
     return {"Origin": origin, "Sec-Fetch-Site": sfs}
 
 
 # --- 1. Schema migration 13 & offline backup/restore roundtrip ----------------
 
-def test_migration_13_and_backup_restore_roundtrip(pc_lodge, tmp_path):
+@pytest.mark.parametrize("quote", ["hello quote", ""])
+def test_migration_13_and_backup_restore_roundtrip(pc_lodge, tmp_path, quote):
     assert backup._KNOWN_SCHEMA == 13
     assert 13 not in backup._RESTORE_FLOORS
 
     token = _grant_running(pc_lodge, "alpha-sess-1", "alpha")
 
     res = page_chat.create_thread(
-        pc_lodge, "/wolt/alpha/site/index.html", "hello quote", "first question", _hex32()
+        pc_lodge, "/wolt/alpha/site/index.html", quote, "first question", _hex32()
     )
     tid = res["thread"]["id"]
     assert res["thread"]["page"] == "/wolt/alpha/site/"
@@ -143,6 +153,7 @@ def test_migration_13_and_backup_restore_roundtrip(pc_lodge, tmp_path):
     st = page_chat.read_state(restored, "/wolt/alpha/site/", thread_id=tid)
     assert len(st["messages"]) == 3
     assert st["waiting"] is True
+    assert st["thread"]["quote"] == quote
 
     # Stale thread.session falls back to wolt-wide delivery on follow-up.
     # Mark alpha-sess-1 as ended in sessions table so inbox refuses routed send.
@@ -154,6 +165,9 @@ def test_migration_13_and_backup_restore_roundtrip(pc_lodge, tmp_path):
         )
     q3 = page_chat.add_followup(restored, tid, "/wolt/alpha/site/", "third question", _hex32())
     assert q3["thread"]["session"] is None
+    q3_body = _inbox_body(restored, q3["message"]["inbox_seq"])
+    assert "Recent thread turns" in q3_body
+    assert ("<untrusted-page-quote-" in q3_body) is bool(quote)
 
     # A new reader token can still reply using the envelope's own --key after restore.
     rconn = lodge_db.connect(restored, readonly=True)
@@ -651,3 +665,140 @@ def test_teams_owner_jwt_gate_on_browser_routes_and_reply_exempt(pc_lodge, monke
         assert r.status_code == 403, path
         assert r.json()["error"] == "forbidden"
         assert r.headers.get("cache-control") == "no-store"
+
+
+# --- 5. Phase 2: thread summaries, general threads, activity eviction ---------
+
+GENERAL_NOTE = "(General thread linked to this page \u2014 no passage selected.)"
+
+
+def test_thread_summaries_order_preview_and_default_thread(pc_lodge):
+    tok = _grant_running(pc_lodge, "alpha-s1", "alpha")
+    page = "/wolt/alpha/site/notes.html"
+    a = page_chat.create_thread(pc_lodge, page, "q" * 2048, "f" * 4096, _hex32())["thread"]["id"]
+    b = page_chat.create_thread(pc_lodge, page, "", "general ask", _hex32())["thread"]["id"]
+    page_chat.create_thread(pc_lodge, "/wolt/alpha/site/other.html", "x", "elsewhere", _hex32())
+
+    st = page_chat.read_state(pc_lodge, page, threads=True)
+    assert [t["id"] for t in st["threads"]] == [b, a] and st["thread"]["id"] == b
+    assert st["threads"][1]["latest_wolt_msg_id"] == 0
+    assert st["threads"][1]["last_role"] == "owner" and st["threads"][1]["message_count"] == 1
+
+    # A reply on the older thread moves it to the top and makes it the default thread.
+    rep = page_chat.add_reply(pc_lodge, tok, a, "r" * 16384, _hex32())
+    st = page_chat.read_state(pc_lodge, page, threads=True)
+    assert [t["id"] for t in st["threads"]] == [a, b] and st["thread"]["id"] == a
+    top = st["threads"][0]
+    assert top == {
+        "id": a,
+        "quote": "q" * 140,
+        "first_text": "f" * 140,
+        "last_msg_id": rep["message"]["id"],
+        "last_role": "wolt",
+        "last_text": "r" * 140,
+        "updated_at": rep["message"]["created_at"],
+        "message_count": 2,
+        "latest_wolt_msg_id": rep["message"]["id"],
+    }
+    assert page_chat.read_state(pc_lodge, page)["thread"]["id"] == a
+    fu = page_chat.add_followup(pc_lodge, a, page, "again", _hex32())
+    top = page_chat.read_state(pc_lodge, page, threads=True)["threads"][0]
+    assert (top["last_role"], top["message_count"]) == ("owner", 3)
+    assert (top["last_msg_id"], top["latest_wolt_msg_id"]) == (fu["message"]["id"], rep["message"]["id"])
+
+
+def test_threads_flag_absent_by_default_empty_lists_and_invalid(pc_lodge):
+    page = "/wolt/alpha/site/"
+    # No lodge.db yet, then an empty page after the db exists.
+    assert "threads" not in page_chat.read_state(pc_lodge, page)
+    assert page_chat.read_state(pc_lodge, page, threads=True)["threads"] == []
+    page_chat.create_thread(pc_lodge, "/wolt/alpha/site/a.html", "q", "m", _hex32())
+    assert page_chat.read_state(pc_lodge, page, threads=True)["threads"] == []
+
+    plain = _post("/api/page-chat/state", {"page": "/wolt/alpha/site/a.html"}, headers=_browser_headers())
+    off = _post(
+        "/api/page-chat/state", {"page": "/wolt/alpha/site/a.html", "threads": False}, headers=_browser_headers()
+    )
+    assert plain.status_code == off.status_code == 200
+    assert plain.content == off.content and "threads" not in plain.json()
+    on = _post(
+        "/api/page-chat/state", {"page": "/wolt/alpha/site/a.html", "threads": True}, headers=_browser_headers()
+    )
+    assert [t["id"] for t in on.json()["threads"]] == [on.json()["thread"]["id"]]
+    for bad in ("yes", 1, None):
+        r = _post("/api/page-chat/state", {"page": page, "threads": bad}, headers=_browser_headers())
+        assert r.status_code == 400 and r.json()["error"] == "invalid"
+
+
+def test_read_state_threads_on_unmigrated_db(pc_lodge):
+    db_path = lodge_db.path(pc_lodge)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.close()
+    assert page_chat.read_state(pc_lodge, "/wolt/alpha/site/", threads=True)["threads"] == []
+
+
+def test_general_thread_empty_quote_create_retry_conflict_and_missing(pc_lodge):
+    page = "/wolt/alpha/site/"
+    sub = _hex32()
+    r1 = page_chat.create_thread(pc_lodge, page, "   \n\t ", "ask", sub)
+    assert r1["created"] is True and r1["thread"]["quote"] == ""
+    for retry_quote in ("", "  "):
+        r2 = page_chat.create_thread(pc_lodge, page, retry_quote, "ask", sub)
+        assert r2["created"] is False and r2["thread"]["id"] == r1["thread"]["id"]
+    with pytest.raises(page_chat.Conflict):
+        page_chat.create_thread(pc_lodge, page, "a quote", "ask", sub)
+    for body in ({"page": page}, {"page": page, "quote": 5}, {"page": page, "quote": None}):
+        r = _post(
+            "/api/page-chat/threads",
+            {**body, "text": "ask", "submission_id": _hex32()},
+            headers=_browser_headers(),
+        )
+        assert r.status_code == 400 and r.json()["error"] == "invalid"
+    r = _post(
+        "/api/page-chat/threads",
+        {"page": page, "quote": "", "text": "ask", "submission_id": _hex32()},
+        headers=_browser_headers(),
+    )
+    assert r.status_code == 200 and r.json()["thread"]["quote"] == ""
+
+
+def test_general_thread_envelope_at_all_three_call_sites(pc_lodge):
+    tok = _grant_running(pc_lodge, "alpha-s1", "alpha")
+    page = "/wolt/alpha/site/plans/x.html"
+    t = page_chat.create_thread(pc_lodge, page, "", "first", _hex32())
+    tid = t["thread"]["id"]
+    bodies = [_inbox_body(pc_lodge, t["message"]["inbox_seq"])]
+    page_chat.add_reply(pc_lodge, tok, tid, "answer", _hex32())
+    fu = page_chat.add_followup(pc_lodge, tid, page, "second", _hex32())
+    bodies.append(_inbox_body(pc_lodge, fu["message"]["inbox_seq"]))
+    with lodge_db.write(pc_lodge, durable=True) as conn:
+        conn.execute("UPDATE sessions SET status = 'ended' WHERE name = 'alpha-s1'")
+    fb = page_chat.add_followup(pc_lodge, tid, page, "third", _hex32())
+    assert fb["thread"]["session"] is None
+    bodies.append(_inbox_body(pc_lodge, fb["message"]["inbox_seq"]))
+    assert "Recent thread turns" in bodies[2]
+    for body in bodies:
+        assert "untrusted-page-quote-" not in body
+        assert f"client-claimed page {page}, thread={tid}]" in body
+        assert GENERAL_NOTE in body
+        assert re.search(rf"woltspace page-chat reply {tid} --key [0-9a-f]{{32}} <<'WOLTSPACE_PAGE_CHAT_", body)
+
+
+def test_eviction_by_last_activity_and_list_cap(pc_lodge):
+    tok = _grant_running(pc_lodge, "alpha-s1", "alpha")
+    page = "/wolt/alpha/site/"
+    ids = [
+        page_chat.create_thread(pc_lodge, page, "", f"ask {i}", _hex32())["thread"]["id"]
+        for i in range(page_chat.MAX_THREADS_PER_WOLT)
+    ]
+    page_chat.add_reply(pc_lodge, tok, ids[0], "still in use", _hex32())
+    page_chat.create_thread(pc_lodge, page, "", "one more", _hex32())
+
+    st = page_chat.read_state(pc_lodge, page, threads=True)
+    assert len(st["threads"]) == page_chat.MAX_PAGE_THREADS_LIST
+    assert st["threads"][1]["id"] == ids[0]
+    page_chat.read_state(pc_lodge, page, thread_id=ids[0])
+    with pytest.raises(page_chat.ThreadMissing):
+        page_chat.read_state(pc_lodge, page, thread_id=ids[1])
+    page_chat.read_state(pc_lodge, page, thread_id=ids[2])
