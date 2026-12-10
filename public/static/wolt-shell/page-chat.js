@@ -424,6 +424,9 @@
     var title = site.title || w.display_name || w.name || woltName;
     var emoji = t.emoji || EMOJI[w.type] || w.emoji || '💬';
     var storeKey = 'wolt_page_chat:' + woltName + ':' + pagePath;
+    var metaKey = 'wolt_page_chat_meta:' + woltName + ':' + pagePath;
+    var sitePre = '/wolt/' + woltName + '/site';
+    var shortPath = pagePath.indexOf(sitePre + '/') === 0 ? pagePath.slice(sitePre.length) : (pagePath.slice(('/wolt/' + woltName).length) || '/');
 
     var themed = safeTok(t.bg, '') && safeTok(t.ink, '');
     var bg = themed ? safeTok(t.bg, '#17191f') : '#17191f', ink = themed ? safeTok(t.ink, '#f2efe9') : '#f2efe9';
@@ -438,34 +441,97 @@
     document.body.appendChild(host);
     var root = host.attachShadow({ mode: 'open' });
     var css = el('link', { rel: 'stylesheet', href: ASSETS + 'page-chat.css' + VER });
-    css.addEventListener('load', function () { host.style.visibility = ''; });
-    css.addEventListener('error', function () { host.style.visibility = ''; });
+    var cssReady = false, initialLoaded = false;
+    function revealHost() { if (cssReady && (initialLoaded || document.visibilityState === 'hidden')) host.style.visibility = ''; }
+    css.addEventListener('load', function () { cssReady = true; revealHost(); });
+    css.addEventListener('error', function () { cssReady = true; revealHost(); });
     root.append(el('style', { text: vars }), css);
 
-    var thread = null, messages = [], waiting = false, isOpen = false, draftQuote = '', pendingSubId = '', errorNote = '';
-    var savedThreadId = '', seenMsgId = 0, renderedSig = '', pollTimer = null, pollAnchor = 0, pollTimedOut = false, initialLoaded = false;
+    var threads = [], thread = null, messages = [], waiting = false, isOpen = false, view = 'thread';
+    var drafting = false, draftQuote = '', quoteExpanded = false, showArchived = false;
+    var savedThreadId = '', loadingThreadId = '', pendingSubId = '', errorNote = '';
+    var renderedSig = '', listSig = '', pollTimer = null, pollAnchor = 0, pollTimedOut = false, fetchSeq = 0;
     var frozen = null, selTimer = null, dragging = false, sending = false;
+    var meta = { seen: {}, archived: {} }, metaSeeded = false;
 
+    function relTime(ts) {
+      var s = Math.max(0, Math.floor(Date.now() / 1000 - (ts || 0)));
+      return s < 45 ? 'now' : (s < 3600 ? Math.floor(s / 60) + 'm' : (s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'));
+    }
+    function plainTitle(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+    function plainPreview(s) {
+      return String(s || '').replace(/(`{3,}|~{3,})[A-Za-z0-9_+#.-]*/g, ' ').replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/gm, ' ')
+        .replace(/\[([^\]]+)\]\([^)]*\)?/g, '$1').replace(/(\*\*|__|~~|`)/g, '').replace(/(^|\s)\*([^*\n]+)\*(?=\s|$|[.,!?;:])/g, '$1$2').replace(/\s+/g, ' ').trim();
+    }
+    function loadMeta() {
+      try {
+        var p = JSON.parse(localStorage.getItem(metaKey) || 'null');
+        if (!p || typeof p !== 'object') return;
+        metaSeeded = true;
+        for (var k in p.seen || {}) if (HEX32.test(k) && typeof p.seen[k] === 'number' && p.seen[k] >= 0) meta.seen[k] = Math.floor(p.seen[k]);
+        for (var a in p.archived || {}) if (HEX32.test(a) && p.archived[a]) meta.archived[a] = 1;
+      } catch (_e) {}
+    }
+    function saveMeta() { try { localStorage.setItem(metaKey, JSON.stringify(meta)); } catch (_e) {} }
     function loadSaved() {
       try {
         var s = JSON.parse(sessionStorage.getItem(storeKey) || 'null');
         if (!s || typeof s !== 'object') return null;
+        var dq = typeof s.draftQuote === 'string' ? clampUtf8(s.draftQuote, 2048) : '';
         return {
-          open: s.open === true,
+          open: s.open === true, view: s.view === 'list' ? 'list' : 'thread',
           threadId: (typeof s.threadId === 'string' && HEX32.test(s.threadId)) ? s.threadId : '',
-          draftQuote: typeof s.draftQuote === 'string' ? clampUtf8(s.draftQuote, 2048) : '',
-          draftText: typeof s.draftText === 'string' ? clampUtf8(s.draftText, 4096) : '',
-          seenMsgId: (typeof s.seenMsgId === 'number' && s.seenMsgId > 0) ? Math.floor(s.seenMsgId) : 0
+          drafting: s.drafting === true || !!dq, draftQuote: dq,
+          draftText: typeof s.draftText === 'string' ? clampUtf8(s.draftText, 4096) : ''
         };
       } catch (_e) { return null; }
     }
     function saveState() {
       try {
         sessionStorage.setItem(storeKey, JSON.stringify({
-          open: isOpen, threadId: thread ? thread.id : savedThreadId,
-          draftQuote: draftQuote, draftText: input.value, seenMsgId: seenMsgId
+          open: isOpen, view: view, threadId: thread ? thread.id : savedThreadId,
+          drafting: drafting, draftQuote: draftQuote, draftText: input.value
         }));
       } catch (_e) {}
+    }
+
+    function isWaitingSum(x) { return !!(x && x.last_role === 'owner'); }
+    function isUnread(x) { return !!(x && x.last_role !== 'owner' && (x.latest_wolt_msg_id || 0) > (meta.seen[x.id] || 0)); }
+    function isPollableSum(x) { return isWaitingSum(x) && typeof x.updated_at === 'number' && (Date.now() - x.updated_at * 1000) < 600000; }
+    function otherThreadPollable() { return threads.some(function (x) { return (!thread || x.id !== thread.id) && isPollableSum(x); }); }
+    function latestBgPollAnchor() {
+      var best = 0;
+      threads.forEach(function (x) { if (isPollableSum(x)) best = Math.max(best, x.updated_at * 1000); });
+      return best ? Math.min(Date.now(), best) : 0;
+    }
+    function syncSummaries(list) {
+      threads = list.slice();
+      var present = {}, dirty = false;
+      threads.forEach(function (x) { present[x.id] = 1; });
+      for (var k in meta.seen) if (!present[k]) { delete meta.seen[k]; dirty = true; }
+      for (var a in meta.archived) if (!present[a]) { delete meta.archived[a]; dirty = true; }
+      if (!metaSeeded) {
+        threads.forEach(function (x) { if (x.last_role !== 'owner' && x.latest_wolt_msg_id > 0) meta.seen[x.id] = x.latest_wolt_msg_id; });
+        metaSeeded = true; dirty = true;
+      }
+      threads.forEach(function (x) { if (meta.archived[x.id] && isUnread(x)) { delete meta.archived[x.id]; dirty = true; } });
+      if (dirty) saveMeta();
+    }
+    function syncActiveToSummaries() {
+      if (!thread || !messages.length) return;
+      var last = messages[messages.length - 1], wid = latestWoltId(), idx = -1;
+      for (var i = 0; i < threads.length; i++) if (threads[i].id === thread.id) { idx = i; break; }
+      var prev = idx >= 0 ? threads[idx] : null;
+      var entry = {
+        id: thread.id, quote: String(thread.quote || '').slice(0, 140),
+        first_text: prev ? prev.first_text : String(messages[0].text || '').slice(0, 140),
+        last_msg_id: last.id, last_role: waiting ? 'owner' : last.role, last_text: String(last.text || '').slice(0, 140),
+        updated_at: last.created_at || (prev ? prev.updated_at : Date.now() / 1000),
+        message_count: messages.length, latest_wolt_msg_id: Math.max(wid, prev ? (prev.latest_wolt_msg_id || 0) : 0)
+      };
+      if (idx >= 0) threads.splice(idx, 1);
+      threads.unshift(entry);
+      threads.sort(function (a, b) { return (b.last_msg_id || 0) - (a.last_msg_id || 0); });
     }
 
     var chip = el('button', {
@@ -475,19 +541,43 @@
     });
     var pillDot = el('span', { class: 'pc-dot', hidden: '' }), pillLabel = el('span', { text: 'Chat' });
     var pill = el('button', {
-      type: 'button', class: 'pc-pill', hidden: '', 'aria-label': 'Open ' + title + ' page chat',
-      onclick: function () { isOpen = true; draftQuote = ''; markSeen(); saveState(); render(); }
+      type: 'button', class: 'pc-pill', 'data-state': 'muted', hidden: '', 'aria-label': 'Open ' + title + ' page chat',
+      onclick: function () {
+        var active = threads.filter(function (x) { return !meta.archived[x.id]; }), unread = active.filter(isUnread);
+        errorNote = '';
+        if (unread.length >= 2) { isOpen = true; view = 'list'; drafting = false; draftQuote = ''; loadingThreadId = ''; saveState(); render(); fetchState(false, true); return; }
+        if (unread.length === 1) { isOpen = true; selectThread(unread[0].id); return; }
+        if (!active.length) { openDraft(''); return; }
+        isOpen = true; view = 'thread'; drafting = false; draftQuote = '';
+        if (thread && !meta.archived[thread.id]) { markSeen(); saveState(); render(); } else selectThread(active[0].id);
+      }
     }, [el('span', { text: '💬' }), pillLabel, pillDot]);
+    var headTitle = el('span', { class: 'pc-title', text: title });
     var backBtn = el('button', {
-      type: 'button', class: 'pc-icon-btn', hidden: '', text: '← Thread',
-      onclick: function () { draftQuote = ''; pendingSubId = ''; errorNote = ''; saveState(); render(); }
+      type: 'button', class: 'pc-icon-btn', hidden: '', text: '← Back',
+      onclick: function () { drafting = false; draftQuote = ''; pendingSubId = ''; errorNote = ''; saveState(); render(); }
     });
+    var threadsBtnLabel = el('span', { text: 'Threads' }), threadsBtnDot = el('span', { class: 'pc-dot', hidden: '' });
+    var threadsBtn = el('button', {
+      type: 'button', class: 'pc-icon-btn', hidden: '', 'aria-label': 'Switch page threads',
+      onclick: function () { view = 'list'; drafting = false; draftQuote = ''; loadingThreadId = ''; pendingSubId = ''; errorNote = ''; saveState(); render(); fetchState(false, true); }
+    }, [threadsBtnLabel, threadsBtnDot]);
+    var newBtn = el('button', { type: 'button', class: 'pc-icon-btn', hidden: '', 'aria-label': 'Start new page thread', text: '+ New', onclick: function () { openDraft(''); } });
     var minBtn = el('button', { type: 'button', class: 'pc-icon-btn', 'aria-label': 'Minimize page chat', text: '—', onclick: minimize });
-    var quoteBox = el('div', { class: 'pc-quote' }), msgList = el('div', { class: 'pc-msgs', role: 'log', 'aria-live': 'polite' });
+    var pageLinkBar = el('div', { class: 'pc-page-link', hidden: '', title: pagePath, text: '📄 Linked to ' + shortPath });
+    var quoteBox = el('div', { class: 'pc-quote', onclick: function () { if (!drafting && thread && thread.quote) { quoteExpanded = !quoteExpanded; render(); } } });
+    var quoteClearBtn = el('button', {
+      type: 'button', class: 'pc-quote-clear', hidden: '', 'aria-label': 'Remove quote and ask about whole page',
+      title: 'Remove quote and ask about whole page', text: '×',
+      onclick: function (e) { e.stopPropagation(); draftQuote = ''; pendingSubId = ''; saveState(); render(); }
+    });
+    var quoteWrap = el('div', { class: 'pc-quote-wrap', hidden: '' }, [quoteBox, quoteClearBtn]);
+    var threadList = el('div', { class: 'pc-thread-list', hidden: '' });
+    var msgList = el('div', { class: 'pc-msgs', role: 'log', 'aria-live': 'polite' });
     var statusText = el('span', { class: 'pc-status-text' });
     var refreshBtn = el('button', {
       type: 'button', class: 'pc-link-btn', text: 'Refresh',
-      onclick: function () { errorNote = ''; pollTimedOut = false; pollAnchor = Date.now(); fetchState(true); }
+      onclick: function () { errorNote = ''; pollTimedOut = false; pollAnchor = Date.now(); fetchState(true, true); }
     });
     var statusBar = el('div', { class: 'pc-status-bar', hidden: '' }, [statusText, refreshBtn]);
     var input = el('textarea', {
@@ -496,27 +586,88 @@
       onkeydown: function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitForm(); } }
     });
     var sendBtn = el('button', { type: 'button', class: 'pc-send', 'aria-label': 'Send question', text: '↑', onclick: submitForm });
+    var formBox = el('div', { class: 'pc-form' }, [input, sendBtn]);
     var card = el('section', { class: 'pc-card', role: 'dialog', 'aria-label': title + ' page chat', hidden: '' }, [
       el('header', { class: 'pc-head' }, [
-        el('div', { class: 'pc-who' }, [el('span', { text: emoji }), el('span', { class: 'pc-title', text: title })]),
-        el('div', { class: 'pc-actions' }, [backBtn, minBtn])
+        el('div', { class: 'pc-who' }, [el('span', { text: emoji }), headTitle]),
+        el('div', { class: 'pc-actions' }, [backBtn, threadsBtn, newBtn, minBtn])
       ]),
-      quoteBox, msgList, statusBar, el('div', { class: 'pc-form' }, [input, sendBtn])
+      pageLinkBar, quoteWrap, threadList, msgList, statusBar, formBox
     ]);
     root.append(chip, pill, card);
 
-    function autoGrow() { input.style.height = 'auto'; input.style.height = Math.min(108, Math.max(38, input.scrollHeight)) + 'px'; }
-    function updateSendBtn() { sendBtn.disabled = sending || !input.value.trim(); }
+    function autoGrow() { input.style.height = 'auto'; var sh = input.scrollHeight; input.style.height = Math.min(108, Math.max(38, sh)) + 'px'; input.style.overflowY = sh > 108 ? 'auto' : 'hidden'; }
+    function updateSendBtn() { sendBtn.disabled = sending || !input.value.trim() || (!drafting && !thread); }
     function latestWoltId() { for (var i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'wolt') return messages[i].id; return 0; }
     function latestOwnerMsg() { for (var i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'owner') return messages[i]; return null; }
-    function markSeen() { var wid = latestWoltId(); if (wid > seenMsgId) seenMsgId = wid; }
-    function openDraft(q) { draftQuote = q; pendingSubId = ''; errorNote = ''; isOpen = true; chip.hidden = true; saveState(); render(); input.focus(); }
-    function minimize() { isOpen = false; if (!thread) draftQuote = ''; saveState(); render(); }
+    function markSeen() {
+      if (!isOpen || view !== 'thread' || drafting || !thread) return;
+      var wid = latestWoltId();
+      threads.forEach(function (x) { if (x.id === thread.id && x.latest_wolt_msg_id > wid) wid = x.latest_wolt_msg_id; });
+      if (wid > (meta.seen[thread.id] || 0)) { meta.seen[thread.id] = wid; delete meta.archived[thread.id]; saveMeta(); }
+    }
+    function openDraft(q) {
+      ++fetchSeq; view = 'thread'; drafting = true; draftQuote = q || ''; loadingThreadId = '';
+      pendingSubId = ''; errorNote = ''; isOpen = true; chip.hidden = true;
+      saveState(); render(); schedulePoll(); input.focus();
+    }
+    function minimize() {
+      isOpen = false;
+      if (!input.value.trim()) { drafting = false; draftQuote = ''; }
+      if (view === 'list') view = 'thread';
+      saveState(); render();
+    }
+    function selectThread(id) {
+      if (!id || !HEX32.test(id)) return;
+      view = 'thread'; drafting = false; draftQuote = ''; pendingSubId = ''; errorNote = '';
+      var sum = null, lastLoaded = messages.length ? messages[messages.length - 1].id : 0;
+      for (var i = 0; i < threads.length; i++) if (threads[i].id === id) { sum = threads[i]; break; }
+      if (thread && thread.id === id && messages.length && (!sum || sum.last_msg_id <= lastLoaded)) {
+        loadingThreadId = ''; markSeen(); saveState(); render(); schedulePoll(); return;
+      }
+      if (!thread || thread.id !== id) {
+        thread = null; messages = []; waiting = false; pollAnchor = 0; pollTimedOut = false; quoteExpanded = false; renderedSig = '';
+      }
+      savedThreadId = id; loadingThreadId = id; saveState(); render(); fetchState(true, !threads.length);
+    }
+    function buildThreadRow(item, isArch) {
+      var unread = !isArch && isUnread(item), tWait = isWaitingSum(item), isCur = !drafting && !!thread && thread.id === item.id;
+      var ind = unread ? el('span', { class: 'pc-dot' }) : (tWait ? el('span', { class: 'pc-dot pc-dot-wait' }) : el('span', { class: 'pc-thread-glyph', text: item.quote ? '❝' : '💬' }));
+      var ttl = item.quote ? ('“' + plainTitle(item.quote) + '”') : (plainTitle(item.first_text) || 'Page chat');
+      var prev = plainPreview(item.last_text);
+      var subText = tWait ? ('Thinking… · You: ' + prev) : ((item.last_role === 'wolt' ? (emoji + ' ') : 'You: ') + prev);
+      var mainAttrs = { type: 'button', class: 'pc-thread-main', onclick: function () { selectThread(item.id); } };
+      if (isCur) mainAttrs['aria-current'] = 'true';
+      var subAttrs = { class: 'pc-thread-sub', text: subText };
+      if (tWait) subAttrs['data-wait'] = '1';
+      var mainBtn = el('button', mainAttrs, [
+        el('div', { class: 'pc-thread-top' }, [
+          ind, el('span', { class: 'pc-thread-title', text: ttl }),
+          el('span', { class: 'pc-thread-meta', text: relTime(item.updated_at) + ' · ' + (item.message_count || 1) })
+        ]),
+        el('div', subAttrs)
+      ]);
+      var archAttrs = isArch ? {
+        type: 'button', class: 'pc-thread-arch', 'data-unarch': '1', 'aria-label': 'Unarchive thread', text: 'Unarchive',
+        onclick: function () { delete meta.archived[item.id]; if (!Object.keys(meta.archived).length) showArchived = false; saveMeta(); render(); }
+      } : {
+        type: 'button', class: 'pc-thread-arch', 'aria-label': 'Archive thread', title: 'Archive thread', text: '×',
+        onclick: function () { meta.archived[item.id] = 1; saveMeta(); render(); }
+      };
+      var rowAttrs = { class: 'pc-thread-item' };
+      if (unread) rowAttrs['data-unread'] = '1';
+      if (isCur) rowAttrs['data-active'] = '1';
+      if (isArch) rowAttrs['data-archived'] = '1';
+      return el('div', rowAttrs, [mainBtn, el('button', archAttrs)]);
+    }
 
     function renderStatus(inDraft) {
+      if (view === 'list') { statusBar.hidden = true; return; }
       if (errorNote) {
+        var wasHid = statusBar.hidden;
         statusBar.hidden = false; statusBar.setAttribute('data-err', '1');
         statusText.textContent = errorNote; refreshBtn.hidden = !thread;
+        if (wasHid) msgList.scrollTop = msgList.scrollHeight;
         return;
       }
       statusBar.removeAttribute('data-err');
@@ -531,51 +682,96 @@
     }
 
     function render() {
-      var inDraft = !!draftQuote, activeQuote = inDraft ? draftQuote : (thread ? thread.quote : '');
-      var showCard = isOpen && (inDraft || !!thread);
+      var inList = view === 'list', inDraft = !inList && drafting;
+      var active = threads.filter(function (x) { return !meta.archived[x.id]; });
+      var archived = threads.filter(function (x) { return !!meta.archived[x.id]; });
+      var unreadCount = active.filter(isUnread).length;
+      var anyWait = (thread && waiting && !meta.archived[thread.id]) || active.some(isWaitingSum);
+      var showCard = isOpen && (inList || inDraft || !!thread || !!loadingThreadId);
       card.hidden = !showCard;
-      pill.hidden = showCard || !thread || (!chip.hidden && isMobile());
-      if (!pill.hidden && thread) {
-        var unread = latestWoltId() > seenMsgId;
-        pillDot.hidden = !unread;
-        pillLabel.textContent = unread ? '1 new' : (waiting ? 'Thinking…' : title);
+      pill.hidden = showCard || (!chip.hidden && isMobile());
+      if (!pill.hidden) {
+        if (unreadCount >= 1) { pill.setAttribute('data-state', 'unread'); pillLabel.textContent = unreadCount + ' new'; pillDot.className = 'pc-dot'; pillDot.hidden = false; }
+        else if (anyWait) { pill.setAttribute('data-state', 'waiting'); pillLabel.textContent = 'Thinking…'; pillDot.className = 'pc-dot pc-dot-wait'; pillDot.hidden = false; }
+        else if (active.length >= 1) { pill.setAttribute('data-state', 'active'); pillLabel.textContent = 'Chat · ' + active.length; pillDot.hidden = true; }
+        else { pill.setAttribute('data-state', 'muted'); pillLabel.textContent = 'Chat'; pillDot.hidden = true; }
       }
       if (!showCard) return;
       markSeen();
-      backBtn.hidden = !(inDraft && thread);
-      quoteBox.hidden = !activeQuote;
-      quoteBox.textContent = activeQuote ? '“' + activeQuote + '”' : '';
-      input.placeholder = inDraft ? ('Ask ' + title + ' about this selection…') : ('Ask ' + title + ' a follow-up…');
-      var sig = inDraft ? ('draft:' + draftQuote) : ((thread ? thread.id : '') + ':' + messages.length + ':' + (messages.length ? messages[messages.length - 1].id : 0));
+      headTitle.textContent = inList ? ('Threads' + (active.length ? (' · ' + active.length) : '')) : title;
+      backBtn.hidden = !(inDraft && thread && !meta.archived[thread.id]);
+      threadsBtn.hidden = inList || threads.length < 1;
+      if (!threadsBtn.hidden) {
+        threadsBtnLabel.textContent = active.length ? ('Threads · ' + active.length) : 'Threads';
+        var bgUnread = active.some(function (x) { return (inDraft || !thread || x.id !== thread.id) && isUnread(x); });
+        var bgWait = !bgUnread && active.some(function (x) { return (inDraft || !thread || x.id !== thread.id) && isWaitingSum(x); });
+        threadsBtnDot.hidden = !bgUnread && !bgWait;
+        if (!threadsBtnDot.hidden) threadsBtnDot.className = bgUnread ? 'pc-dot' : 'pc-dot pc-dot-wait';
+      }
+      newBtn.hidden = !inList && (inDraft && !draftQuote);
+      if (inList) newBtn.setAttribute('data-accent', '1'); else newBtn.removeAttribute('data-accent');
+
+      threadList.hidden = !inList; msgList.hidden = inList; formBox.hidden = inList;
+      if (inList) {
+        pageLinkBar.hidden = true; quoteWrap.hidden = true; statusBar.hidden = true;
+        var lSig = (showArchived ? '1:' : '0:') + (thread && !drafting ? thread.id : '') + ':' + threads.map(function (x) {
+          return x.id + '.' + x.last_msg_id + '.' + x.last_role + '.' + x.message_count + '.' + (isUnread(x) ? 1 : 0) + '.' + (meta.archived[x.id] ? 1 : 0);
+        }).join('|');
+        if (lSig !== listSig) {
+          listSig = lSig;
+          threadList.replaceChildren();
+          if (!active.length) threadList.appendChild(el('p', { class: 'pc-empty', text: archived.length ? 'All threads on this page are archived.' : 'No threads on this page yet.' }));
+          else active.forEach(function (x) { threadList.appendChild(buildThreadRow(x, false)); });
+          if (archived.length) {
+            threadList.appendChild(el('button', {
+              type: 'button', class: 'pc-arch-toggle', 'aria-expanded': showArchived ? 'true' : 'false',
+              text: (showArchived ? 'Hide archived (' : 'Show archived (') + archived.length + ')',
+              onclick: function () { showArchived = !showArchived; listSig = ''; render(); }
+            }));
+            if (showArchived) archived.forEach(function (x) { threadList.appendChild(buildThreadRow(x, true)); });
+          } else showArchived = false;
+        }
+        return;
+      }
+
+      var activeQuote = inDraft ? draftQuote : (thread ? thread.quote : '');
+      var isGeneral = (inDraft && !draftQuote) || (!inDraft && !loadingThreadId && !!thread && !thread.quote);
+      pageLinkBar.hidden = !isGeneral;
+      quoteWrap.hidden = !activeQuote;
+      quoteClearBtn.hidden = !(inDraft && draftQuote);
+      if (activeQuote) {
+        quoteBox.textContent = '“' + activeQuote + '”';
+        if (inDraft) { quoteBox.setAttribute('data-draft', '1'); quoteBox.removeAttribute('data-saved'); quoteBox.removeAttribute('data-expanded'); }
+        else { quoteBox.removeAttribute('data-draft'); quoteBox.setAttribute('data-saved', '1'); if (quoteExpanded) quoteBox.setAttribute('data-expanded', '1'); else quoteBox.removeAttribute('data-expanded'); }
+      } else quoteBox.textContent = '';
+      input.placeholder = inDraft ? (draftQuote ? ('Ask ' + title + ' about this selection…') : ('Ask ' + title + ' about this page…')) : ('Ask ' + title + ' a follow-up…');
+      var sig = loadingThreadId ? ('load:' + loadingThreadId) : (inDraft ? ('draft:' + draftQuote) : ((thread ? thread.id : '') + ':' + messages.length + ':' + (messages.length ? messages[messages.length - 1].id : 0)));
       if (sig !== renderedSig) {
-        renderedSig = sig;
-        msgList.replaceChildren();
-        if (inDraft) msgList.appendChild(el('p', { class: 'pc-empty', text: 'New thread on this passage.' }));
+        renderedSig = sig; msgList.replaceChildren();
+        if (loadingThreadId) msgList.appendChild(el('p', { class: 'pc-empty', text: 'Loading thread…' }));
+        else if (inDraft) msgList.appendChild(el('p', { class: 'pc-empty', text: draftQuote ? 'New thread on this passage.' : ('Ask ' + title + ' anything about this page — or highlight text to quote a passage.') }));
         else messages.forEach(function (msg) {
-          var own = msg.role === 'owner';
-          var bubble = own ? el('div', { class: 'pc-bubble', text: msg.text }) : renderMarkdownBubble(msg.text);
-          msgList.appendChild(el('div', { class: 'pc-msg ' + (own ? 'pc-msg-owner' : 'pc-msg-wolt') }, [
-            el('div', { class: 'pc-author', text: own ? 'You' : (emoji + ' ' + title) }),
-            bubble
-          ]));
+          var own = msg.role === 'owner', bubble = own ? el('div', { class: 'pc-bubble', text: msg.text }) : renderMarkdownBubble(msg.text);
+          msgList.appendChild(el('div', { class: 'pc-msg ' + (own ? 'pc-msg-owner' : 'pc-msg-wolt') }, [el('div', { class: 'pc-author', text: own ? 'You' : (emoji + ' ' + title) }), bubble]));
         });
         msgList.scrollTop = msgList.scrollHeight;
       }
-      renderStatus(inDraft);
-      updateSendBtn();
+      renderStatus(inDraft); updateSendBtn();
     }
 
     function clearPoll() { if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } }
     function schedulePoll() {
       clearPoll();
-      if (!thread || !waiting || pollTimedOut || document.visibilityState === 'hidden') return;
-      if (!pollAnchor) {
-        var own = latestOwnerMsg();
-        pollAnchor = Math.min(Date.now(), (own && own.created_at) ? (own.created_at * 1000) : Date.now());
+      if (document.visibilityState === 'hidden') return;
+      var activeWait = !!(thread && waiting && !pollTimedOut);
+      if (activeWait) {
+        if (!pollAnchor) { var own = latestOwnerMsg(); pollAnchor = Math.min(Date.now(), (own && own.created_at) ? (own.created_at * 1000) : Date.now()); }
+        if (Date.now() - pollAnchor >= 600000) { pollTimedOut = true; activeWait = false; renderStatus(drafting); }
       }
-      var elapsed = Date.now() - pollAnchor;
-      if (elapsed >= 600000) { pollTimedOut = true; renderStatus(!!draftQuote); return; }
-      pollTimer = setTimeout(function () { fetchState(false); }, elapsed < 30000 ? 2000 : (elapsed < 120000 ? 5000 : 15000));
+      var bgAnchor = latestBgPollAnchor();
+      if (!activeWait && !bgAnchor) return;
+      var anchor = activeWait ? pollAnchor : bgAnchor, elapsed = Math.max(0, Date.now() - anchor);
+      pollTimer = setTimeout(function () { fetchState(false, (isOpen && view === 'list') || otherThreadPollable() || !activeWait); }, elapsed < 30000 ? 2000 : (elapsed < 120000 ? 5000 : 15000));
     }
     function mergeMessages(incoming, full) {
       if (full) { messages = incoming.slice(); return; }
@@ -583,16 +779,25 @@
       messages.forEach(function (x, i) { byId[x.id] = i; });
       incoming.forEach(function (x) { if (byId[x.id] !== undefined) messages[byId[x.id]] = x; else { byId[x.id] = messages.length; messages.push(x); } });
     }
-    function fetchState(full) {
+    function fetchState(full, withThreads) {
       clearPoll();
-      var payload = { page: pagePath }, tid = thread ? thread.id : savedThreadId;
+      var seq = ++fetchSeq, payload = { page: pagePath }, tid = loadingThreadId || (thread ? thread.id : savedThreadId);
       if (tid && HEX32.test(tid)) payload.thread_id = tid;
-      if (!full && thread && messages.length) payload.since = latestWoltId();
+      if (!full && thread && !loadingThreadId && messages.length) payload.since = latestWoltId();
+      if (withThreads) payload.threads = true;
       return postJson('/api/page-chat/state', payload).then(function (d) {
-        initialLoaded = true; errorNote = '';
+        if (seq !== fetchSeq) return;
+        if (payload.thread_id && d.thread && d.thread.id !== payload.thread_id) return;
+        initialLoaded = true; loadingThreadId = ''; errorNote = ''; revealHost();
+        if (Array.isArray(d.threads)) syncSummaries(d.threads);
         if (!d.thread) { thread = null; messages = []; waiting = false; savedThreadId = ''; }
         else {
+          if (!payload.thread_id && meta.archived[d.thread.id]) {
+            var act = threads.filter(function (x) { return !meta.archived[x.id]; });
+            if (act.length) { selectThread(act[0].id); return; }
+          }
           var changed = !thread || thread.id !== d.thread.id;
+          if (changed) quoteExpanded = false;
           thread = d.thread; savedThreadId = d.thread.id;
           mergeMessages(d.messages || [], full || changed);
           var wasWaiting = waiting;
@@ -602,40 +807,49 @@
             var own = latestOwnerMsg();
             pollAnchor = (own && own.created_at) ? Math.min(Date.now(), own.created_at * 1000) : Date.now();
           }
-          if ((isOpen && !draftQuote) || (seenMsgId === 0 && !waiting)) markSeen();
+          if (!Array.isArray(d.threads)) {
+            syncActiveToSummaries();
+            if (!metaSeeded && !waiting && latestWoltId() > 0) { meta.seen[thread.id] = latestWoltId(); metaSeeded = true; saveMeta(); }
+          }
+          markSeen();
         }
         saveState(); render(); schedulePoll();
       }).catch(function (err) {
-        initialLoaded = true;
-        if (err.code === 'thread_not_found' && (savedThreadId || thread)) {
+        if (seq !== fetchSeq) return;
+        initialLoaded = true; loadingThreadId = ''; revealHost();
+        if (err.code === 'thread_not_found' && (payload.thread_id || savedThreadId || thread)) {
+          var dead = payload.thread_id || savedThreadId || (thread ? thread.id : '');
+          if (dead) { delete meta.seen[dead]; delete meta.archived[dead]; saveMeta(); }
           thread = null; savedThreadId = ''; messages = []; waiting = false; saveState();
-          return fetchState(true);
+          return fetchState(true, true);
         }
         if (err.code === 'page_chat_unavailable') { host.hidden = true; return; }
         errorNote = 'Could not sync (' + err.message + ').'; render();
       });
     }
     function submitForm() {
-      var text = input.value.trim(), inDraft = !!draftQuote;
+      var text = input.value.trim(), inDraft = drafting;
       if (!text || sending || (!inDraft && !thread)) return;
       if (utf8Len(text) > 4096) { errorNote = 'Message exceeds 4 KiB limit.'; renderStatus(inDraft); return; }
       if (!pendingSubId) pendingSubId = hex32();
-      sending = true; errorNote = ''; updateSendBtn();
+      ++fetchSeq; sending = true; errorNote = ''; updateSendBtn();
       var req = inDraft
-        ? postJson('/api/page-chat/threads', { page: pagePath, quote: draftQuote, text: text, submission_id: pendingSubId })
+        ? postJson('/api/page-chat/threads', { page: pagePath, quote: draftQuote || '', text: text, submission_id: pendingSubId })
         : postJson('/api/page-chat/threads/' + thread.id + '/messages', { page: pagePath, text: text, submission_id: pendingSubId });
       req.then(function (d) {
         sending = false; pendingSubId = ''; input.value = ''; autoGrow();
-        thread = d.thread; savedThreadId = d.thread.id;
-        if (inDraft) { messages = [d.message]; draftQuote = ''; } else mergeMessages([d.message], false);
+        thread = d.thread; savedThreadId = d.thread.id; view = 'thread'; loadingThreadId = '';
+        if (inDraft) { messages = [d.message]; drafting = false; draftQuote = ''; quoteExpanded = false; } else mergeMessages([d.message], false);
+        if (meta.archived[d.thread.id]) { delete meta.archived[d.thread.id]; saveMeta(); }
+        if (!metaSeeded) { metaSeeded = true; saveMeta(); }
         waiting = true; pollTimedOut = false; pollAnchor = Date.now(); isOpen = true;
-        saveState(); render(); schedulePoll();
+        syncActiveToSummaries(); saveState(); render(); schedulePoll();
       }).catch(function (err) {
         sending = false;
         errorNote = err.code === 'rate_limited' ? ('Too many messages — retry in ' + (err.retryAfter || '60') + 's.')
-          : err.code === 'thread_full' ? 'Thread reached 50 messages — highlight text to start a new thread.'
+          : err.code === 'thread_full' ? 'Thread reached 50 messages — tap + New to start a new thread.'
           : (err.message || 'Send failed.');
-        renderStatus(inDraft); updateSendBtn();
+        renderStatus(inDraft); updateSendBtn(); schedulePoll();
       });
     }
 
@@ -645,7 +859,7 @@
     }
     function readSelection() {
       var ae = document.activeElement;
-      if (ae && ae !== document.body && ae !== document.documentElement && !nodeAllowed(ae)) return null;
+      if (ae && ae !== host && ae !== document.body && ae !== document.documentElement && !nodeAllowed(ae)) return null;
       var sel = window.getSelection ? window.getSelection() : null;
       if (!sel || sel.isCollapsed || sel.rangeCount < 1) return null;
       var range = sel.getRangeAt(0);
@@ -704,7 +918,7 @@
     });
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') { clearPoll(); return; }
-      if (!initialLoaded) fetchState(true); else if (thread && waiting && !pollTimedOut) fetchState(false);
+      fetchState(!initialLoaded || !thread, true);
     });
     if (window.visualViewport) {
       var syncVv = function () {
@@ -716,13 +930,15 @@
       window.visualViewport.addEventListener('scroll', syncVv);
     }
 
+    loadMeta();
     var saved = loadSaved();
     if (saved) {
-      isOpen = saved.open; savedThreadId = saved.threadId; draftQuote = saved.draftQuote; seenMsgId = saved.seenMsgId;
+      isOpen = saved.open; view = saved.view; savedThreadId = saved.threadId;
+      drafting = saved.drafting; draftQuote = saved.draftQuote;
       if (saved.draftText) { input.value = saved.draftText; autoGrow(); }
-      if (isOpen && draftQuote) render();
+      if (isOpen && (drafting || view === 'list')) render();
     }
-    if (document.visibilityState !== 'hidden') fetchState(true);
+    if (document.visibilityState !== 'hidden') fetchState(true, true);
   }
 
   if (document.body) boot();

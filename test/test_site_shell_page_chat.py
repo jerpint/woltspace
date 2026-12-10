@@ -504,10 +504,17 @@ def test_chromium_desktop_1280_and_mobile_412_end_to_end(chat_lodge, tmp_path):
             })()"""
         )
 
-        # Zero visible page-chat chrome when 0 threads exist.
+        # Subtle muted '💬 Chat' pill on 0-thread page (Option U1), with zero overlap.
         layout0 = cdp.eval(_OVERLAP_HELPER_JS)
         assert layout0["navPill"] is not None and layout0["inboxPill"] is not None
-        assert layout0["chip"] is None and layout0["pill"] is None and layout0["card"] is None
+        assert layout0["chip"] is None and layout0["card"] is None and layout0["pill"] is not None
+        assert layout0["anyOverlap"] is False
+        assert (
+            cdp.eval(
+                "document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-pill').getAttribute('data-state')"
+            )
+            == "muted"
+        )
 
         # Selection inside excluded elements (input, textarea, .wf, contenteditable) must be ignored.
         for form_id in ("inp", "ta"):
@@ -932,3 +939,229 @@ def test_chromium_markdown_rendering_and_xss_412_and_1280(chat_lodge, tmp_path):
             })"""
         )
         assert sync_and_render_ms < 180.0
+
+
+def test_chromium_phase2_threads_general_linked_archive_and_races(chat_lodge, tmp_path):
+    reader_token = _grant_wolt_token(chat_lodge, "alpha-p2-1", "alpha")
+    plans_dir = chat_lodge / "alpha" / "wolt" / "site" / "plans"
+    plans_dir.mkdir(parents=True)
+    long_passage = "\n".join(
+        f"Line {i}: Persistent page chat keeps schema 13 threads reachable and bounded."
+        for i in range(1, 6)
+    )
+    (plans_dir / "overview.html").write_text(
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'><title>Overview</title>"
+        "<style>body{margin:0;background:#0f1419;color:#eef2f6;font:16px/1.6 sans-serif}"
+        "main{padding:24px 16px 180px;max-width:720px}pre{white-space:pre-wrap}</style></head>"
+        f"<body><main><h1>Phase 2 Overview</h1><pre id='long-q'>{long_passage}</pre></main></body></html>"
+    )
+    page_rel = "/wolt/alpha/site/plans/overview.html"
+
+    with _live_server_and_browser(tmp_path) as (base_url, cdp):
+        cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False})
+        cdp.call("Page.navigate", {"url": f"{base_url}{page_rel}"})
+        cdp.wait_for("(() => { const pc = document.getElementById('wolt-page-chat-host'); return !!(pc && pc.style.visibility === '' && pc.shadowRoot && !pc.shadowRoot.querySelector('.pc-pill').hidden); })()")
+        cdp.eval(
+            """(() => {
+              window.__pcBodies = [];
+              const orig = window.fetch;
+              window.fetch = function(url, opts) {
+                if (String(url).includes('/api/page-chat/')) window.__pcBodies.push({ url: String(url), body: JSON.parse((opts && opts.body) || '{}') });
+                return orig.apply(this, arguments);
+              };
+            })()"""
+        )
+
+        # 1. 0-thread muted pill -> tap opens general draft linked to page, quote: "" on create.
+        s0 = cdp.eval(
+            """(() => {
+              const sr = document.getElementById('wolt-page-chat-host').shadowRoot, pill = sr.querySelector('.pc-pill');
+              const pillState = pill.getAttribute('data-state'), pillText = pill.textContent;
+              pill.click();
+              const link = sr.querySelector('.pc-page-link');
+              return {
+                pillState, pillText, linkHidden: link.hidden, linkText: link.textContent,
+                linkTitle: link.getAttribute('title'), linkKids: link.childElementCount,
+                quoteHidden: sr.querySelector('.pc-quote-wrap').hidden,
+                threadsHidden: sr.querySelector('[aria-label="Switch page threads"]').hidden,
+                newHidden: sr.querySelector('[aria-label="Start new page thread"]').hidden,
+                placeholder: sr.querySelector('.pc-input').placeholder
+              };
+            })()"""
+        )
+        assert s0["pillState"] == "muted" and "Chat" in s0["pillText"]
+        assert not s0["linkHidden"] and s0["linkKids"] == 0 and s0["linkText"] == "📄 Linked to /plans/overview.html"
+        assert s0["linkTitle"] == page_rel and s0["quoteHidden"] and s0["threadsHidden"] and s0["newHidden"]
+        assert "about this page" in s0["placeholder"]
+
+        cdp.eval("(() => { const sr = document.getElementById('wolt-page-chat-host').shadowRoot, ta = sr.querySelector('.pc-input'); ta.value = 'Summarize this plan page'; ta.dispatchEvent(new Event('input', { bubbles: true })); sr.querySelector('.pc-send').click(); })()")
+        t1_id = cdp.wait_for(
+            f"(() => {{ const sr = document.getElementById('wolt-page-chat-host').shadowRoot, b = sr.querySelector('.pc-msg-owner .pc-bubble'); return b && b.textContent === 'Summarize this plan page' ? JSON.parse(sessionStorage.getItem('wolt_page_chat:alpha:{page_rel}')).threadId : ''; }})()"
+        )
+        create_calls = [c for c in cdp.eval("window.__pcBodies") if c["url"].endswith("/api/page-chat/threads")]
+        assert len(create_calls) == 1 and create_calls[0]["body"]["quote"] == ""
+        assert cdp.eval("(() => { const sr = document.getElementById('wolt-page-chat-host').shadowRoot; return !sr.querySelector('.pc-page-link').hidden && !sr.querySelector('[aria-label=\"Switch page threads\"]').hidden && !sr.querySelector('[aria-label=\"Start new page thread\"]').hidden; })()") is True
+
+        # 2. Quoted draft [x] clear-quote preserves input + [<- Back] returns to saved thread + saved quote expand.
+        cdp.eval("(() => { const r = document.createRange(); r.selectNodeContents(document.getElementById('long-q')); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); document.dispatchEvent(new Event('selectionchange')); })()")
+        cdp.wait_for("(() => !document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-chip').hidden)()")
+        q_flow = cdp.eval(
+            """(() => {
+              const sr = document.getElementById('wolt-page-chat-host').shadowRoot, ta = sr.querySelector('.pc-input');
+              sr.querySelector('.pc-chip').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+              window.getSelection().removeAllRanges();
+              ta.value = 'Keep this draft text'; ta.dispatchEvent(new Event('input', { bubbles: true }));
+              const hadQuote = !sr.querySelector('.pc-quote-wrap').hidden && !sr.querySelector('.pc-quote-clear').hidden;
+              const quoteKids = sr.querySelector('.pc-quote').childElementCount;
+              sr.querySelector('.pc-quote-clear').click();
+              const cleared = sr.querySelector('.pc-quote-wrap').hidden && !sr.querySelector('.pc-page-link').hidden && ta.value === 'Keep this draft text';
+              const backBtn = Array.from(sr.querySelectorAll('.pc-icon-btn')).find(b => b.textContent === '← Back');
+              const hadBack = !!(backBtn && !backBtn.hidden);
+              ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); backBtn.click();
+              return { hadQuote, quoteKids, cleared, hadBack, backToSaved: !!sr.querySelector('.pc-msg-owner .pc-bubble') };
+            })()"""
+        )
+        assert q_flow == {"hadQuote": True, "quoteKids": 0, "cleared": True, "hadBack": True, "backToSaved": True}
+
+        t2_id = page_chat.create_thread(chat_lodge, page_rel, long_passage, "Explain activity eviction", secrets.token_hex(16))["thread"]["id"]
+        cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('[aria-label=\"Switch page threads\"]').click()")
+        cdp.wait_for("(() => document.getElementById('wolt-page-chat-host').shadowRoot.querySelectorAll('.pc-thread-item').length === 2)()")
+        cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-thread-main').click()")
+        cdp.wait_for("(() => { const sr = document.getElementById('wolt-page-chat-host').shadowRoot; return !sr.querySelector('.pc-quote-wrap').hidden && sr.querySelector('.pc-quote').getAttribute('data-saved') === '1'; })()")
+        assert cdp.eval("(() => { const q = document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-quote'); q.click(); const e1 = q.getAttribute('data-expanded') === '1' && q.childElementCount === 0; q.click(); return e1 && !q.hasAttribute('data-expanded'); })()") is True
+
+        # 3. Waiting ring pill -> background single-timer poll (threads: true) -> '1 new' -> '2 new' -> sibling-button list.
+        cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('[aria-label=\"Minimize page chat\"]').click()")
+        assert cdp.eval("(() => { const p = document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-pill'); return { state: p.getAttribute('data-state'), text: p.textContent, ring: p.querySelector('.pc-dot').classList.contains('pc-dot-wait') }; })()") == {"state": "waiting", "text": "💬Thinking…", "ring": True}
+
+        page_chat.add_reply(chat_lodge, reader_token, t1_id, "# Plan Summary\nCovers **threads** and `quote: \"\"` — see [Spec](https://example.com).", secrets.token_hex(16))
+        cdp.wait_for("(() => { const p = document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-pill'); return p.getAttribute('data-state') === 'unread' && p.textContent.includes('1 new'); })()", timeout=6.0)
+        assert any(c["url"].endswith("/api/page-chat/state") and c["body"].get("threads") is True for c in cdp.eval("window.__pcBodies"))
+
+        page_chat.add_reply(chat_lodge, reader_token, t2_id, "Evicts by **MAX(msg.id)** instead of `created_at`.", secrets.token_hex(16))
+        cdp.wait_for("(() => document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-pill').textContent.includes('2 new'))()", timeout=6.0)
+
+        list_info = cdp.eval(
+            """(() => {
+              const sr = document.getElementById('wolt-page-chat-host').shadowRoot;
+              sr.querySelector('.pc-pill').click();
+              const rows = Array.from(sr.querySelectorAll('.pc-thread-item'));
+              return {
+                inList: !sr.querySelector('.pc-thread-list').hidden, nestedButtons: sr.querySelectorAll('button button').length,
+                rowCount: rows.length, unreadRows: rows.filter(r => r.getAttribute('data-unread') === '1').length,
+                subs: rows.map(r => r.querySelector('.pc-thread-sub').textContent),
+                siblingBtns: rows.every(r => r.children.length === 2 && r.children[0].tagName === 'BUTTON' && r.children[1].tagName === 'BUTTON')
+              };
+            })()"""
+        )
+        assert list_info["inList"] and list_info["nestedButtons"] == 0 and list_info["rowCount"] == 2
+        assert list_info["unreadRows"] == 2 and list_info["siblingBtns"]
+        for sub in list_info["subs"]:
+            assert "**" not in sub and "`" not in sub and "# " not in sub and "](https://" not in sub
+
+        # Read top thread -> 1 unread left -> tapping '1 new' pill opens remaining unread thread directly!
+        cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelectorAll('.pc-thread-main')[0].click()")
+        cdp.wait_for("(() => !document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-msgs').hidden)()")
+        cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('[aria-label=\"Minimize page chat\"]').click()")
+        assert "1 new" in cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-pill').textContent")
+        cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-pill').click()")
+        cdp.wait_for(f"(() => JSON.parse(sessionStorage.getItem('wolt_page_chat:alpha:{page_rel}') || '{{}}').threadId === {t1_id!r} && !!document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-msg-wolt .pc-bubble'))()")
+        cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('[aria-label=\"Minimize page chat\"]').click()")
+        assert cdp.eval("(() => { const p = document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-pill'); return { state: p.getAttribute('data-state'), text: p.textContent }; })()") == {"state": "active", "text": "💬Chat · 2"}
+
+        # 4. Archive -> Show archived (1) -> Unarchive -> re-archive -> auto-unarchive on new wolt reply!
+        arch_check = cdp.eval(
+            """(() => {
+              const sr = document.getElementById('wolt-page-chat-host').shadowRoot;
+              sr.querySelector('.pc-pill').click();
+              sr.querySelector('[aria-label="Switch page threads"]').click();
+              sr.querySelectorAll('.pc-thread-arch')[1].click();
+              const toggle = sr.querySelector('.pc-arch-toggle'), toggleLabel = toggle ? toggle.textContent : '';
+              toggle.click();
+              const unarchBtn = sr.querySelector('.pc-thread-arch[data-unarch="1"]');
+              const hadUnarch = !!(unarchBtn && unarchBtn.textContent === 'Unarchive');
+              unarchBtn.click();
+              const restoredCount = sr.querySelectorAll('.pc-thread-item').length;
+              sr.querySelectorAll('.pc-thread-arch')[1].click();
+              return { toggleLabel, hadUnarch, restoredCount, archivedLeft: sr.querySelectorAll('.pc-thread-item').length };
+            })()"""
+        )
+        assert arch_check == {"toggleLabel": "Show archived (1)", "hadUnarch": True, "restoredCount": 2, "archivedLeft": 1}
+
+        page_chat.add_followup(chat_lodge, t1_id, page_rel, "One more question", secrets.token_hex(16))
+        page_chat.add_reply(chat_lodge, reader_token, t1_id, "Auto-unarchived reply!", secrets.token_hex(16))
+        cdp.call("Page.reload")
+        cdp.wait_for("(() => { const pc = document.getElementById('wolt-page-chat-host'); return !!(pc && pc.style.visibility === '' && pc.shadowRoot && pc.shadowRoot.querySelectorAll('.pc-thread-item').length === 2); })()")
+        assert cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-arch-toggle') === null") is True
+
+        # 5. Stale /state response race (fetchSeq): slow fetch for t1 must NOT overwrite newer switch to t2.
+        race_ok = cdp.eval(
+            f"""new Promise((resolve) => {{
+              const sr = document.getElementById('wolt-page-chat-host').shadowRoot, orig = window.fetch;
+              let releaseSlow = null;
+              window.fetch = function(url, opts) {{
+                const body = JSON.parse((opts && opts.body) || '{{}}');
+                if (String(url).endsWith('/api/page-chat/state') && body.thread_id === {t1_id!r} && !releaseSlow) {{
+                  return new Promise((res) => {{ releaseSlow = () => res(orig.apply(this, [url, opts])); }});
+                }}
+                return orig.apply(this, arguments);
+              }};
+              sr.querySelectorAll('.pc-thread-main')[0].click();
+              sr.querySelector('[aria-label="Switch page threads"]').click();
+              sr.querySelectorAll('.pc-thread-main')[1].click();
+              setTimeout(async () => {{
+                window.fetch = orig;
+                if (releaseSlow) releaseSlow();
+                await new Promise(r => setTimeout(r, 120));
+                const s = JSON.parse(sessionStorage.getItem('wolt_page_chat:alpha:{page_rel}') || '{{}}');
+                resolve(s.threadId === {t2_id!r} && sr.querySelector('.pc-msgs').textContent.includes('Explain activity eviction'));
+              }}, 80);
+            }})"""
+        )
+        assert race_ok is True
+
+        # 6. First-visit localStorage seeding (no false unread badge), no seen in sessionStorage, and 404 eviction pruning.
+        cdp.eval("localStorage.clear(); sessionStorage.clear();")
+        cdp.call("Page.reload")
+        cdp.wait_for("(() => { const pc = document.getElementById('wolt-page-chat-host'); return !!(pc && pc.style.visibility === '' && pc.shadowRoot && !pc.shadowRoot.querySelector('.pc-pill').hidden); })()")
+        storage_audit = cdp.eval(
+            f"""(() => {{
+              const p = document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-pill');
+              const meta = JSON.parse(localStorage.getItem('wolt_page_chat_meta:alpha:{page_rel}') || '{{}}');
+              const tab = JSON.parse(sessionStorage.getItem('wolt_page_chat:alpha:{page_rel}') || '{{}}');
+              return {{ pillState: p.getAttribute('data-state'), pillText: p.textContent, seenKeys: Object.keys(meta.seen || {{}}).length, tabHasSeen: 'seen' in tab || 'seenMsgId' in tab }};
+            }})()"""
+        )
+        assert storage_audit == {"pillState": "active", "pillText": "💬Chat · 2", "seenKeys": 2, "tabHasSeen": False}
+
+        cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-pill').click()")
+        cdp.wait_for("(() => !document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-card').hidden)()")
+        with lodge_db.write(chat_lodge, durable=True) as conn:
+            conn.execute("DELETE FROM page_chat_messages WHERE thread_id = ?", (t1_id,))
+            conn.execute("DELETE FROM page_chat_threads WHERE id = ?", (t1_id,))
+        cdp.eval("document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('[aria-label=\"Switch page threads\"]').click()")
+        cdp.wait_for(f"(() => {{ const m = JSON.parse(localStorage.getItem('wolt_page_chat_meta:alpha:{page_rel}') || '{{}}'); return !(m.seen && {t1_id!r} in m.seen) && Object.keys(m.seen || {{}}).length === 1; }})()")
+
+        # 7. Mobile 412px: suppress .pc-input auto-focus on reading existing thread, focus on + New, and 409 thread_full message.
+        cdp.call("Emulation.setDeviceMetricsOverride", {"width": 412, "height": 844, "deviceScaleFactor": 2, "mobile": True})
+        mob_check = cdp.eval(
+            """(() => {
+              const sr = document.getElementById('wolt-page-chat-host').shadowRoot;
+              sr.querySelector('.pc-thread-main').click();
+              const focusedOnRead = sr.activeElement === sr.querySelector('.pc-input');
+              sr.querySelector('[aria-label="Start new page thread"]').click();
+              const focusedOnNew = sr.activeElement === sr.querySelector('.pc-input');
+              Array.from(sr.querySelectorAll('.pc-icon-btn')).find(b => b.textContent === '← Back').click();
+              return { focusedOnRead, focusedOnNew };
+            })()"""
+        )
+        assert mob_check == {"focusedOnRead": False, "focusedOnNew": True}
+        assert cdp.eval(_OVERLAP_HELPER_JS)["anyOverlap"] is False
+
+        cur_count = len(page_chat.read_state(chat_lodge, page_rel, thread_id=t2_id)["messages"])
+        for idx in range(cur_count, 50):
+            page_chat.add_reply(chat_lodge, reader_token, t2_id, f"turn {idx}", secrets.token_hex(16))
+        cdp.eval("(() => { const sr = document.getElementById('wolt-page-chat-host').shadowRoot, ta = sr.querySelector('.pc-input'); ta.value = 'Message 51'; ta.dispatchEvent(new Event('input', { bubbles: true })); sr.querySelector('.pc-send').click(); })()")
+        full_err = cdp.wait_for("(() => { const st = document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-status-text'); return st ? st.textContent : ''; })()")
+        assert full_err == "Thread reached 50 messages — tap + New to start a new thread."
