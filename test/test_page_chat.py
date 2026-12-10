@@ -12,15 +12,19 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from time import time
+from types import SimpleNamespace
 
 import httpx
 import inbox
+import jwt
 import lodge_db
 import page_chat
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from server import app as app_module
-from server import page_chat_routes
+from server import page_chat_routes, teams_owner
 from server import tunnel as server_tunnel
 from woltspace import backup
 
@@ -77,10 +81,16 @@ def _grant_running(root: Path, session: str, wolt: str) -> str:
     return tok
 
 
-def _post(path: str, payload: dict, *, headers: dict[str, str] | None = None) -> httpx.Response:
+def _post(
+    path: str,
+    payload: dict,
+    *,
+    headers: dict[str, str] | None = None,
+    base_url: str = "http://localhost:7777",
+) -> httpx.Response:
     async def _run():
         transport = httpx.ASGITransport(app=app_module.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:7777") as client:
+        async with httpx.AsyncClient(transport=transport, base_url=base_url) as client:
             return await client.post(path, json=payload, headers=headers)
     return asyncio.run(_run())
 
@@ -548,3 +558,96 @@ def test_cli_page_chat_reply(pc_lodge):
     assert received["path"] == f"/api/page-chat/threads/{tid}/reply"
     assert received["token"] == "tok-dummy"
     assert received["body"] == {"text": "hello from stdin\n", "submission_id": key}
+
+
+# --- 5. Cloudflare Access owner JWT gate when WOLTSPACE_TEAMS_OWNER_HOST is set ---
+
+def test_teams_owner_jwt_gate_on_browser_routes_and_reply_exempt(pc_lodge, monkeypatch):
+    tok_alpha = _grant_running(pc_lodge, "alpha-s1", "alpha")
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = int(time())
+    claims = {
+        "exp": now + 60,
+        "iat": now,
+        "iss": "https://test-lodge.cloudflareaccess.com",
+        "aud": ["application"],
+        "sub": "owner-id",
+        "email": "owner@example.test",
+    }
+    owner_jwt = jwt.encode(claims, key, algorithm="RS256")
+
+    monkeypatch.setenv("WOLTSPACE_TEAMS_OWNER_HOST", "teams.owner.test")
+    monkeypatch.setenv("WOLTSPACE_TEAMS_ACCESS_TEAM", "test-lodge")
+    monkeypatch.setenv("WOLTSPACE_TEAMS_ACCESS_AUD", "application")
+    monkeypatch.setenv("WOLTSPACE_TEAMS_ACCESS_OWNER_EMAIL", "owner@example.test")
+    monkeypatch.setattr(
+        teams_owner,
+        "_access_keys",
+        lambda issuer: SimpleNamespace(
+            get_signing_key_from_jwt=lambda _tok: SimpleNamespace(key=key.public_key())
+        ),
+    )
+    monkeypatch.setattr(server_tunnel, "get_tunnel_mode", lambda: "named")
+    monkeypatch.setattr(server_tunnel, "get_tunnel_hostname", lambda: "lodge.owner.test")
+    monkeypatch.setattr(server_tunnel, "get_tunnel_url", lambda: "https://lodge.owner.test")
+
+    # Seed one thread so /threads/{id}/messages and /reply can target it.
+    seed = page_chat.create_thread(pc_lodge, "/wolt/alpha/site/", "q", "seed", _hex32())
+    tid = seed["thread"]["id"]
+
+    # TLS terminates at Cloudflare, so server sees http://teams.owner.test with https Origin.
+    owner_base = "http://teams.owner.test"
+    no_jwt_hdrs = _browser_headers("https://teams.owner.test")
+    jwt_hdrs = {**no_jwt_hdrs, "Cf-Access-Jwt-Assertion": owner_jwt}
+
+    # 1. No JWT -> 403 forbidden (with Cache-Control: no-store) on all 3 browser routes.
+    for path, body in (
+        ("/api/page-chat/state", {"page": "/wolt/alpha/site/"}),
+        ("/api/page-chat/threads", {"page": "/wolt/alpha/site/", "quote": "q", "text": "t", "submission_id": _hex32()}),
+        (f"/api/page-chat/threads/{tid}/messages", {"page": "/wolt/alpha/site/", "text": "m", "submission_id": _hex32()}),
+    ):
+        r = _post(path, body, headers=no_jwt_hdrs, base_url=owner_base)
+        assert r.status_code == 403, path
+        assert r.json()["error"] == "forbidden"
+        assert r.headers.get("cache-control") == "no-store"
+
+    # 2. Valid owner JWT -> 200 ok on all 3 browser routes.
+    r_state = _post("/api/page-chat/state", {"page": "/wolt/alpha/site/"}, headers=jwt_hdrs, base_url=owner_base)
+    assert r_state.status_code == 200
+    r_create = _post(
+        "/api/page-chat/threads",
+        {"page": "/wolt/alpha/site/", "quote": "q2", "text": "t2", "submission_id": _hex32()},
+        headers=jwt_hdrs,
+        base_url=owner_base,
+    )
+    assert r_create.status_code == 200
+    new_tid = r_create.json()["thread"]["id"]
+    r_msg = _post(
+        f"/api/page-chat/threads/{new_tid}/messages",
+        {"page": "/wolt/alpha/site/", "text": "m2", "submission_id": _hex32()},
+        headers=jwt_hdrs,
+        base_url=owner_base,
+    )
+    assert r_msg.status_code == 200
+
+    # 3. Wolt /reply route still works via X-Woltspace-Inbox-Token while WOLTSPACE_TEAMS_OWNER_HOST is set.
+    r_reply = _post(
+        f"/api/page-chat/threads/{new_tid}/reply",
+        {"text": "wolt reply", "submission_id": _hex32()},
+        headers={"X-Woltspace-Inbox-Token": tok_alpha},
+    )
+    assert r_reply.status_code == 200 and r_reply.headers.get("cache-control") == "no-store"
+
+    # 4. Misconfigured/colliding WOLTSPACE_TEAMS_OWNER_HOST fails closed with 403 on all 3 browser routes.
+    monkeypatch.setenv("WOLTSPACE_TEAMS_OWNER_HOST", "lodge.owner.test")
+    collide_base = "http://lodge.owner.test"
+    collide_hdrs = {**_browser_headers("https://lodge.owner.test"), "Cf-Access-Jwt-Assertion": owner_jwt}
+    for path, body in (
+        ("/api/page-chat/state", {"page": "/wolt/alpha/site/"}),
+        ("/api/page-chat/threads", {"page": "/wolt/alpha/site/", "quote": "q", "text": "t", "submission_id": _hex32()}),
+        (f"/api/page-chat/threads/{tid}/messages", {"page": "/wolt/alpha/site/", "text": "m", "submission_id": _hex32()}),
+    ):
+        r = _post(path, body, headers=collide_hdrs, base_url=collide_base)
+        assert r.status_code == 403, path
+        assert r.json()["error"] == "forbidden"
+        assert r.headers.get("cache-control") == "no-store"

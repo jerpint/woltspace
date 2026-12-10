@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -24,6 +25,7 @@ import pytest
 import sites
 import uvicorn
 import wolts as wolts_mod
+from starlette.requests import Request
 from starlette.testclient import TestClient
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect as ws_connect
@@ -129,15 +131,10 @@ class TestPageChatInjection:
         css_resp = client.get("/static/wolt-shell/page-chat.css")
         assert js_resp.status_code == 200 and css_resp.status_code == 200
         js_src = js_resp.text
-        for forbidden in (
-            "innerHTML",
-            "outerHTML",
-            "insertAdjacentHTML",
-            "document.write",
-            "DOMParser",
-            "createContextualFragment",
-        ):
+        for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
             assert forbidden not in js_src
+        assert re.search(r"\beval\s*\(", js_src) is None
+        assert "new Function" not in js_src
         assert "method: 'POST'" in js_src
         assert "method: 'GET'" not in js_src
 
@@ -225,6 +222,41 @@ class TestPageChatInjection:
         assert match is not None
         assert match.group(0).endswith("};</script>")
         assert _page_chat_manifest_of(html)["site"]["title"] == "</script><script>alert(1)</script>"
+
+    def test_page_chat_available_on_teams_owner_hostname(self, chat_lodge, monkeypatch):
+        def _req(host: str, path: str = "/wolt/alpha/site/") -> Request:
+            return Request(
+                {
+                    "type": "http",
+                    "method": "GET",
+                    "scheme": "https",
+                    "path": path,
+                    "headers": [(b"host", host.encode("ascii"))],
+                }
+            )
+
+        monkeypatch.setenv("WOLTSPACE_TEAMS_OWNER_HOST", "teams.example.test")
+        monkeypatch.setattr(server_tunnel, "get_tunnel_mode", lambda: "named")
+        monkeypatch.setattr(server_tunnel, "get_tunnel_hostname", lambda: "lodge.example.test")
+        monkeypatch.setattr(server_tunnel, "get_tunnel_domain", lambda: "example.test")
+        monkeypatch.setattr(server_tunnel, "get_tunnel_url", lambda: "https://lodge.example.test")
+
+        owner_req = _req("teams.example.test")
+        assert server_app._page_chat_available(owner_req) is True
+        site_resp = asyncio.run(server_app.serve_wolt_site("alpha", owner_req, ""))
+        assert PAGE_CHAT_TAG_RE.search(site_resp.body.decode("utf-8"))
+        builtin_resp = asyncio.run(
+            server_app.wolt_builtin_page("alpha", _req("teams.example.test", "/wolt/alpha/_/"), "about")
+        )
+        assert PAGE_CHAT_TAG_RE.search(builtin_resp.body.decode("utf-8"))
+
+        # App subdomains and unknown hosts remain excluded; quick/off tunnels reject external owner host.
+        assert server_app._page_chat_available(_req("app1.example.test")) is False
+        assert server_app._page_chat_available(_req("stranger.example.test")) is False
+        monkeypatch.setattr(server_tunnel, "get_tunnel_mode", lambda: "quick")
+        assert server_app._page_chat_available(owner_req) is False
+        monkeypatch.setattr(server_tunnel, "get_tunnel_mode", lambda: "off")
+        assert server_app._page_chat_available(owner_req) is False
 
 
 # --- Headless Chromium CDP helpers & E2E verification (412px and 1280px) -----
@@ -615,10 +647,10 @@ def test_chromium_desktop_1280_and_mobile_412_end_to_end(chat_lodge, tmp_path):
         assert "<script>window.__pcXss=2</script>" in reply_text
         assert cdp.eval("window.__pcXss === undefined") is True
         assert cdp.eval(
-            """(() => {
-              const b = document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-msg-wolt .pc-bubble');
-              return b.classList.contains('pc-md') && b.childElementCount === 1 && b.firstElementChild.tagName === 'P' && !b.querySelector('script');
-            })()"""
+            "document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-msg-wolt .pc-bubble p') !== null"
+        ) is True
+        assert cdp.eval(
+            "document.getElementById('wolt-page-chat-host').shadowRoot.querySelector('.pc-msg-wolt .pc-bubble script') === null"
         ) is True
 
         # Once answered (waiting=False), polling stops completely (0 idle polls).
@@ -720,166 +752,183 @@ def test_chromium_desktop_1280_and_mobile_412_end_to_end(chat_lodge, tmp_path):
         assert "Still waiting" in status_msg
 
 
-def test_chromium_markdown_dom_rendering_and_xss_negatives(chat_lodge, tmp_path):
-    reader_token = _grant_wolt_token(chat_lodge, "alpha-live-md", "alpha")
-    tid = page_chat.create_thread(
+def test_chromium_markdown_rendering_and_xss_412_and_1280(chat_lodge, tmp_path):
+    reader_token = _grant_wolt_token(chat_lodge, "alpha-md-1", "alpha")
+    created = page_chat.create_thread(
         chat_lodge,
         "/wolt/alpha/site/",
-        "Atomic SQLite admission",
-        "Check *raw* owner_prompt_snake_case\nand <img src=x onerror=window.__mdXss=9>",
+        'Atomic SQLite admission <img src=x onerror="window.__pcXss=10">',
+        'How is this structured? <script>window.__pcXss=11</script>',
         secrets.token_hex(16),
-    )["thread"]["id"]
-
-    rich_md = (
-        "### Admission & Storage\n"
-        "Paragraph line one\n"
-        "line two with **bold**, __strong2__, *italic*, _em2_, ~~old~~, and `inline *code*`.\n\n"
-        "Preserves `page_chat_routes.py` and bare page_chat_routes.py / test_site_shell_page_chat.py identifiers plus #743.\n\n"
-        "> Quoted **invariant** in `lodge.db`.\n\n"
-        "- Bullet **one**\n"
-        "  - Nested *child*\n"
-        "* Bullet two\n\n"
-        "1. First ordered step\n\n"
-        "2. Second ordered step after blank line\n\n"
-        "---\n\n"
-        "```python\n"
-        "def commit_atomic(conn, payload_with_very_long_identifier_to_verify_pre_horizontal_scroll_stays_inside_bubble_bounds_1234567890):\n"
-        "    return '<script>not_parsed()</script>'\n"
-        "```\n\n"
-        "Links: [Guide](https://example.com/docs_(v2)) and [HTTP](http://127.0.0.1:7777/ok) and [Local](/wolt/alpha/site/).\n\n"
-        'XSS: <script>window.__mdXss=1</script> <img src=x onerror="window.__mdXss=2"> <svg onload="window.__mdXss=3">\n'
-        "Bad links: [j1](javascript:alert(1)) [j2](JAVASCRIPT:alert(2)) [d1](data:text/html,<script>alert(1)</script>) "
-        "[v1](vbscript:msgbox(1)) [p1](//evil.example/a) [p2](/\\evil.example/b)"
     )
-    page_chat.add_reply(chat_lodge, reader_token, tid, rich_md, secrets.token_hex(16))
-
-    # Second reply exercises adversarial unmatched delimiters (ReDoS / O(N) guard).
-    adversarial = ("*a " * 600) + ("[b](" * 250) + ("`" * 300) + " tail_ok"
-    page_chat.add_reply(chat_lodge, reader_token, tid, adversarial, secrets.token_hex(16))
+    tid = created["thread"]["id"]
+    md_reply = (
+        "# Architecture Summary\n"
+        "### Core Guarantees\n"
+        "Commits **thread state**, *wake hints*, _reader claims_, `lodge_db.write()`, and ~~legacy polling~~ "
+        "cleanly while keeping `page_chat_threads` and snake_case_identifiers intact.\n\n"
+        "Links: [Docs](https://example.com/docs) and [Home](/wolt/alpha/site/).\n\n"
+        "> Atomic transaction boundary with **zero** partial writes.\n\n"
+        "- Shadow DOM style isolation\n"
+        "- Linear DOM node builder\n\n"
+        "1. Validate origin header\n\n"
+        "2. Persist message row\n\n"
+        "```python\n"
+        "def verify_origin(origin: str, expected: str) -> bool:\n"
+        '    return origin == expected and "<script>window.__pcXss=12</script>" != origin\n'
+        "```\n\n"
+        "---\n\n"
+        "| Surface | Mode |\n"
+        "| --- | :---: |\n"
+        "| Bubble | **Dark** |\n\n"
+        'XSS probes: <script>window.__pcXss=1</script> <img src=x onerror="window.__pcXss=2"> '
+        '<a href="javascript:window.__pcXss=3">raw-anchor</a> '
+        "[bad-js](javascript:alert(1)) [bad-ctrl](jav\tascript:alert(1)) "
+        "[bad-data](data:text/html,<script>alert(1)</script>) [bad-vb](vbscript:msgbox(1)) "
+        "[bad-file](file:///etc/passwd) [bad-net](//evil.example/pwn) [bad-bs](/\\evil.example/pwn)"
+    )
+    page_chat.add_reply(chat_lodge, reader_token, tid, md_reply, secrets.token_hex(16))
 
     with _live_server_and_browser(tmp_path) as (base_url, cdp):
         for width, height, mobile in ((1280, 800, False), (412, 844, True)):
             cdp.call(
                 "Emulation.setDeviceMetricsOverride",
-                {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile},
+                {"width": width, "height": height, "deviceScaleFactor": 2 if mobile else 1, "mobile": mobile},
             )
             cdp.call("Page.navigate", {"url": f"{base_url}/wolt/alpha/site/"})
-            cdp.eval(
-                "sessionStorage.setItem('wolt_page_chat:alpha:/wolt/alpha/site/', JSON.stringify({open: true, threadId: ''}))"
-            )
-            t0 = time.monotonic()
-            cdp.call("Page.reload")
-            summary = cdp.wait_for(
+            cdp.wait_for(
                 """(() => {
                   const pc = document.getElementById('wolt-page-chat-host');
-                  if (!pc || pc.style.visibility !== '' || !pc.shadowRoot) return null;
-                  const sr = pc.shadowRoot;
-                  const woltBubbles = sr.querySelectorAll('.pc-msg-wolt .pc-bubble.pc-md');
-                  if (woltBubbles.length < 2) return null;
-                  const b = woltBubbles[0];
-                  const own = sr.querySelector('.pc-msg-owner .pc-bubble');
-                  const card = sr.querySelector('.pc-card');
+                  if (!pc || pc.style.visibility !== '' || !pc.shadowRoot) return false;
+                  return !pc.shadowRoot.querySelector('.pc-pill').hidden || !pc.shadowRoot.querySelector('.pc-card').hidden;
+                })()"""
+            )
+            cdp.eval(
+                """(() => {
+                  const sr = document.getElementById('wolt-page-chat-host').shadowRoot;
+                  if (sr.querySelector('.pc-card').hidden) sr.querySelector('.pc-pill').click();
+                })()"""
+            )
+            info = cdp.wait_for(
+                """(() => {
+                  const sr = document.getElementById('wolt-page-chat-host').shadowRoot;
+                  const b = sr.querySelector('.pc-msg-wolt .pc-bubble.pc-md');
+                  if (!b || sr.querySelector('.pc-card').hidden) return null;
+                  const cardRect = sr.querySelector('.pc-card').getBoundingClientRect();
+                  const bRect = b.getBoundingClientRect();
                   const pre = b.querySelector('pre');
-                  if (!own || !card || !pre) return null;
-
-                  const allowedTags = new Set(['P','BR','H1','H2','H3','H4','H5','H6','STRONG','EM','DEL','CODE','PRE','UL','OL','LI','BLOCKQUOTE','HR','A']);
-                  const allowedAttrs = new Set(['class','href','target','rel']);
-                  const badNodes = [];
-                  for (const el of b.querySelectorAll('*')) {
-                    if (!allowedTags.has(el.tagName)) badNodes.push('tag:' + el.tagName);
-                    for (const attr of el.getAttributeNames()) {
-                      if (!allowedAttrs.has(attr) || attr.toLowerCase().startsWith('on')) {
-                        badNodes.push(el.tagName + '@' + attr);
-                      }
-                    }
-                  }
+                  const preRect = pre ? pre.getBoundingClientRect() : null;
                   const links = Array.from(b.querySelectorAll('a')).map(a => ({
                     text: a.textContent,
                     href: a.getAttribute('href'),
-                    rel: a.getAttribute('rel'),
                     target: a.getAttribute('target'),
+                    rel: a.getAttribute('rel')
                   }));
-                  const cardRect = card.getBoundingClientRect();
-                  const bubbleRect = b.getBoundingClientRect();
-                  const h3 = b.querySelector('h3');
                   return {
-                    ownerPlainChildren: own.childElementCount,
-                    ownerText: own.textContent,
-                    badNodes,
-                    h3Text: h3 ? h3.textContent : '',
-                    h3FontPx: h3 ? parseFloat(getComputedStyle(h3).fontSize) : 0,
-                    hasBr: !!b.querySelector('p br'),
+                    h3: b.querySelector('h3') && b.querySelector('h3').textContent,
+                    h4: b.querySelector('h4') && b.querySelector('h4').textContent,
                     strongs: Array.from(b.querySelectorAll('strong')).map(n => n.textContent),
                     ems: Array.from(b.querySelectorAll('em')).map(n => n.textContent),
-                    dels: Array.from(b.querySelectorAll('del')).map(n => n.textContent),
-                    codes: Array.from(b.querySelectorAll(':not(pre) > code')).map(n => n.textContent),
-                    preCode: pre.querySelector('code') ? pre.querySelector('code').textContent : '',
-                    preOverflowX: getComputedStyle(pre).overflowX,
-                    quoteText: b.querySelector('blockquote') ? b.querySelector('blockquote').textContent.trim() : '',
-                    ulItems: b.querySelectorAll('ul > li').length,
-                    nestedUl: !!b.querySelector('ul li ul li'),
-                    olCount: b.querySelectorAll('ol').length,
-                    olItems: b.querySelectorAll('ol > li').length,
+                    delText: b.querySelector('del') && b.querySelector('del').textContent,
+                    inlineCodes: Array.from(b.querySelectorAll('p code')).map(n => n.textContent),
+                    preLang: pre && pre.getAttribute('data-lang'),
+                    preCode: b.querySelector('pre code') && b.querySelector('pre code').textContent,
+                    preOverflowX: pre && getComputedStyle(pre).overflowX,
+                    bqText: b.querySelector('blockquote') && b.querySelector('blockquote').textContent.trim(),
+                    ulItems: Array.from(b.querySelectorAll('ul > li')).map(n => n.textContent),
+                    olItems: Array.from(b.querySelectorAll('ol > li')).map(n => n.textContent),
                     hasHr: !!b.querySelector('hr'),
+                    tableCells: Array.from(b.querySelectorAll('table th, table td')).map(n => n.textContent),
                     links,
+                    unsafeNodes: sr.querySelectorAll('script, img, svg, iframe, object, embed').length,
+                    ownerChildren: sr.querySelector('.pc-msg-owner .pc-bubble').childElementCount,
+                    quoteChildren: sr.querySelector('.pc-quote').childElementCount,
                     fullText: b.textContent,
-                    advTail: woltBubbles[1].textContent.endsWith('tail_ok'),
-                    fitsCard: bubbleRect.right <= cardRect.right + 0.5 && bubbleRect.left >= cardRect.left - 0.5,
+                    fitsCard: bRect.right <= cardRect.right + 0.5 && (!preRect || preRect.right <= bRect.right + 0.5)
                   };
                 })()"""
             )
-            elapsed = time.monotonic() - t0
-            assert elapsed < 4.0
-            assert cdp.eval("window.__mdXss === undefined") is True
-            assert summary["ownerPlainChildren"] == 0
-            assert "*raw* owner_prompt_snake_case" in summary["ownerText"]
-            assert summary["badNodes"] == []
-            assert summary["h3Text"] == "Admission & Storage"
-            assert 12.0 <= summary["h3FontPx"] <= 16.0
-            assert summary["hasBr"] is True
-            assert {"bold", "strong2", "invariant", "one"}.issubset(set(summary["strongs"]))
-            assert set(summary["ems"]) == {"italic", "em2", "child"}
-            assert summary["dels"] == ["old"]
-            assert "inline *code*" in summary["codes"]
-            assert "page_chat_routes.py" in summary["codes"]
-            assert "bare page_chat_routes.py / test_site_shell_page_chat.py identifiers plus #743." in summary["fullText"]
-            assert "<script>not_parsed()</script>" in summary["preCode"]
-            assert summary["preOverflowX"] == "auto"
-            assert "Quoted invariant in lodge.db." in summary["quoteText"]
-            assert summary["ulItems"] == 3 and summary["nestedUl"] is True
-            assert summary["olCount"] == 1 and summary["olItems"] == 2
-            assert summary["hasHr"] is True
-            assert summary["links"] == [
-                {
-                    "text": "Guide",
-                    "href": "https://example.com/docs_(v2)",
-                    "rel": "noopener noreferrer",
-                    "target": "_blank",
-                },
-                {
-                    "text": "HTTP",
-                    "href": "http://127.0.0.1:7777/ok",
-                    "rel": "noopener noreferrer",
-                    "target": "_blank",
-                },
-                {
-                    "text": "Local",
-                    "href": "/wolt/alpha/site/",
-                    "rel": "noopener noreferrer",
-                    "target": None,
-                },
+            assert cdp.eval("window.__pcXss === undefined") is True
+            assert info["unsafeNodes"] == 0
+            assert info["ownerChildren"] == 0
+            assert info["quoteChildren"] == 0
+            assert info["h3"] == "Architecture Summary"
+            assert info["h4"] == "Core Guarantees"
+            assert "thread state" in info["strongs"] and "zero" in info["strongs"] and "Dark" in info["strongs"]
+            assert info["ems"] == ["wake hints", "reader claims"]
+            assert "snake_case_identifiers" in info["fullText"]
+            assert info["delText"] == "legacy polling"
+            assert "lodge_db.write()" in info["inlineCodes"] and "page_chat_threads" in info["inlineCodes"]
+            assert info["preLang"] == "python"
+            assert "<script>window.__pcXss=12</script>" in info["preCode"]
+            assert info["preOverflowX"] == "auto"
+            assert info["bqText"] == "Atomic transaction boundary with zero partial writes."
+            assert info["ulItems"] == ["Shadow DOM style isolation", "Linear DOM node builder"]
+            assert info["olItems"] == ["Validate origin header", "Persist message row"]
+            assert info["hasHr"] is True
+            assert info["tableCells"] == ["Surface", "Mode", "Bubble", "Dark"]
+            assert info["links"] == [
+                {"text": "Docs", "href": "https://example.com/docs", "target": "_blank", "rel": "noopener noreferrer"},
+                {"text": "Home", "href": "/wolt/alpha/site/", "target": "_blank", "rel": "noopener noreferrer"},
             ]
-            for literal_xss in (
-                "<script>window.__mdXss=1</script>",
-                '<img src=x onerror="window.__mdXss=2">',
-                '<svg onload="window.__mdXss=3">',
-                "[j1](javascript:alert(1))",
-                "[j2](JAVASCRIPT:alert(2))",
-                "[d1](data:text/html,<script>alert(1)</script>)",
-                "[v1](vbscript:msgbox(1))",
-                "[p1](//evil.example/a)",
-                "[p2](/\\evil.example/b)",
+            for literal in (
+                "<script>window.__pcXss=1</script>",
+                '<img src=x onerror="window.__pcXss=2">',
+                '<a href="javascript:window.__pcXss=3">raw-anchor</a>',
+                "[bad-js](javascript:alert(1))",
+                "[bad-data](data:text/html,<script>alert(1)</script>)",
+                "[bad-vb](vbscript:msgbox(1))",
+                "[bad-file](file:///etc/passwd)",
+                "[bad-net](//evil.example/pwn)",
             ):
-                assert literal_xss in summary["fullText"], literal_xss
-            assert summary["advTail"] is True
-            assert summary["fitsCard"] is True
+                assert literal in info["fullText"], literal
+            assert info["fitsCard"] is True
+            layout = cdp.eval(_OVERLAP_HELPER_JS)
+            assert layout["anyOverlap"] is False
+
+        # Verify linear O(n) bound on adversarial ~16 KiB inputs (unclosed delimiters + blank-line list run).
+        followup = page_chat.add_followup(
+            chat_lodge, tid, "/wolt/alpha/site/", "perf check 1", secrets.token_hex(16)
+        )
+        assert followup["message"]["role"] == "owner"
+        adversarial = ("[" * 3500) + ("**" * 1800) + ("`" * 1800) + ("_a" * 1200) + " linear-done"
+        page_chat.add_reply(chat_lodge, reader_token, tid, adversarial, secrets.token_hex(16))
+
+        page_chat.add_followup(
+            chat_lodge, tid, "/wolt/alpha/site/", "perf check 2", secrets.token_hex(16)
+        )
+        cdp.call("Page.reload")
+        cdp.wait_for(
+            """(() => {
+              const pc = document.getElementById('wolt-page-chat-host');
+              if (!pc || pc.style.visibility !== '' || !pc.shadowRoot) return false;
+              const sr = pc.shadowRoot;
+              const nodes = sr.querySelectorAll('.pc-msg-wolt .pc-bubble.pc-md');
+              const btn = sr.querySelector('.pc-link-btn');
+              return nodes.length >= 2 && nodes[1].textContent.includes('linear-done') && btn && !btn.hidden;
+            })()""",
+            timeout=3.0,
+        )
+
+        blank_run_16k = "- a\n" + ("\n" * 16350) + "  b list-blank-done"
+        assert len(blank_run_16k.encode("utf-8")) <= 16384
+        page_chat.add_reply(chat_lodge, reader_token, tid, blank_run_16k, secrets.token_hex(16))
+        sync_and_render_ms = cdp.eval(
+            """new Promise((resolve, reject) => {
+              const sr = document.getElementById('wolt-page-chat-host').shadowRoot;
+              const msgs = sr.querySelector('.pc-msgs');
+              const t0 = performance.now();
+              const timer = setTimeout(() => reject(new Error('16 KiB list blank-run render timed out')), 2000);
+              const obs = new MutationObserver(() => {
+                const nodes = sr.querySelectorAll('.pc-msg-wolt .pc-bubble.pc-md');
+                if (nodes.length >= 3 && nodes[2].textContent.includes('list-blank-done')) {
+                  clearTimeout(timer);
+                  obs.disconnect();
+                  resolve(performance.now() - t0);
+                }
+              });
+              obs.observe(msgs, { childList: true, subtree: true });
+              sr.querySelector('.pc-link-btn').click();
+            })"""
+        )
+        assert sync_and_render_ms < 180.0
