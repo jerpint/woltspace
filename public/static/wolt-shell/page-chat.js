@@ -1,5 +1,5 @@
 /* Always-on selection chat bubble for private wolt pages (#wolt-page-chat-host).
- * Renders all quotes/replies via textContent only; uses JSON POST for every API call.
+ * Renders quotes/replies via createElement + textContent only (zero HTML sinks); uses JSON POST for every API call.
  */
 (function () {
   if (window.__woltPageChatMounted) return;
@@ -24,7 +24,8 @@
   var VER = me && me.indexOf('?') > 0 ? me.slice(me.indexOf('?')) : '';
   var EMOJI = { raccoon: '🦝', beaver: '🦫', otter: '🦦', wolf: '🐺', dog: '🐶', rodent: '🐿️', brain: '🐙' };
   var EXCLUDED = 'input, textarea, select, button, [contenteditable]:not([contenteditable="false"]), .wf, #wolt-shell-host, #wolt-inbox-host, #wolt-page-chat-host';
-  var HEX32 = /^[0-9a-f]{32}$/, encoder = new TextEncoder();
+  var HEX32 = /^[0-9a-f]{32}$/, WORD_CH = /[A-Za-z0-9]/, ESC_CH = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/, encoder = new TextEncoder();
+  var MD_ATTRS = { 'class': 1, href: 1, target: 1, rel: 1 }, EM_TAG = { '**': 'strong', '__': 'strong', '*': 'em', '_': 'em', '~~': 'del' };
 
   function el(tag, attrs, kids) {
     var n = document.createElement(tag);
@@ -35,6 +36,223 @@
     }
     (kids || []).forEach(function (c) { if (c) n.appendChild(c); });
     return n;
+  }
+  function mdEl(tag, attrs, text) {
+    var n = document.createElement(tag);
+    if (attrs) for (var k in attrs) if (MD_ATTRS[k]) n.setAttribute(k, attrs[k]);
+    if (text !== undefined) n.appendChild(document.createTextNode(text));
+    return n;
+  }
+  function isWs(ch) { return !ch || ch === ' ' || ch === '\t' || ch === '\n'; }
+  function safeHref(raw) {
+    var u = String(raw || '').trim();
+    if (!u || /[\u0000-\u0020\u007f]/.test(u)) return null;
+    if (u.charAt(0) === '/') return (u.charAt(1) === '/' || u.charAt(1) === '\\') ? null : { href: u, ext: false };
+    if (!/^https?:\/\/[^\/\\\s]/i.test(u)) return null;
+    try { var p = new URL(u); return (p.protocol === 'http:' || p.protocol === 'https:') && p.host ? { href: u, ext: true } : null; }
+    catch (_e) { return null; }
+  }
+  function charRun(s, idx, ch) { var n = 0; while (s.charAt(idx + n) === ch) n++; return n; }
+  function endOfCode(s, idx, bad) {
+    var n = charRun(s, idx, '`');
+    if (!n || bad[n]) return -1;
+    for (var j = idx + n; j < s.length;) {
+      if (s.charAt(j) !== '`') { j++; continue; }
+      var m = charRun(s, j, '`');
+      if (m === n) return j + n;
+      j += m;
+    }
+    bad[n] = 1; return -1;
+  }
+  function stepOverCode(s, j, bad) { var ce = endOfCode(s, j, bad); return ce > 0 ? ce : j + charRun(s, j, '`'); }
+  function parseLink(s, idx, bad, noClose) {
+    if (noClose.lb) return null;
+    for (var depth = 0, j = idx + 1, sawRb = false; j < s.length; j++) {
+      var c = s.charAt(j);
+      if (c === '\\' && j + 1 < s.length) { j++; continue; }
+      if (c === '`') { j = stepOverCode(s, j, bad) - 1; continue; }
+      if (c === '[') depth++;
+      else if (c === ']') { sawRb = true; if (!depth) break; depth--; }
+    }
+    if (j >= s.length) { if (!sawRb) noClose.lb = 1; return null; }
+    if (s.charAt(j + 1) !== '(') return null;
+    var k = j + 2, pDepth = 0;
+    while (s.charAt(k) === ' ' || s.charAt(k) === '\t') k++;
+    for (var u0 = k; k < s.length; k++) {
+      var u = s.charAt(k);
+      if (u === '(') pDepth++;
+      else if (u === ')') { if (!pDepth) break; pDepth--; }
+      else if (u === ' ' || u === '\t' || u === '\n') break;
+    }
+    var u1 = k;
+    while (s.charAt(k) === ' ' || s.charAt(k) === '\t') k++;
+    return (k < s.length && s.charAt(k) === ')') ? { label: s.slice(idx + 1, j), rawUrl: s.slice(u0, u1), end: k + 1 } : null;
+  }
+  function findEmClose(s, start, tok, bad, noClose) {
+    if (noClose[tok]) return -1;
+    var ch = tok.charAt(0), len = tok.length;
+    for (var j = start; j <= s.length - len;) {
+      var c = s.charAt(j);
+      if (c === '\\') { j += 2; continue; }
+      if (c === '`') { j = stepOverCode(s, j, bad); continue; }
+      if (c !== ch) { j++; continue; }
+      var run = charRun(s, j, ch);
+      if (len === 2 && run >= 2) {
+        var k = j + run - 2;
+        if (k > start && !isWs(s.charAt(k - 1)) && (ch !== '_' || !WORD_CH.test(s.charAt(k + 2)))) return k;
+      } else if (len === 1 && run === 1 && !isWs(s.charAt(j - 1)) && (ch !== '_' || !WORD_CH.test(s.charAt(j + 1)))) return j;
+      j += run;
+    }
+    noClose[tok] = 1; return -1;
+  }
+  function appendInline(parent, s, allowLinks, depth) {
+    if (!s) return;
+    if (depth > 8) { parent.appendChild(document.createTextNode(s)); return; }
+    var buf = '', i = 0, bad = {}, noClose = {};
+    function flush() { if (buf) { parent.appendChild(document.createTextNode(buf)); buf = ''; } }
+    while (i < s.length) {
+      var c = s.charAt(i);
+      if (c === '\\' && i + 1 < s.length && ESC_CH.test(s.charAt(i + 1))) { buf += s.charAt(i + 1); i += 2; continue; }
+      if (c === '`') {
+        var ce = endOfCode(s, i, bad), tn = charRun(s, i, '`');
+        if (ce > 0) {
+          flush();
+          var raw = s.slice(i + tn, ce - tn);
+          if (raw.length >= 2 && raw.charAt(0) === ' ' && raw.charAt(raw.length - 1) === ' ' && raw.trim()) raw = raw.slice(1, -1);
+          parent.appendChild(mdEl('code', null, raw)); i = ce;
+        } else { buf += s.slice(i, i + tn); i += tn; }
+        continue;
+      }
+      if (c === '[' && allowLinks) {
+        var lk = parseLink(s, i, bad, noClose);
+        if (lk) {
+          var safe = safeHref(lk.rawUrl);
+          if (safe) {
+            flush();
+            var a = mdEl('a', safe.ext ? { href: safe.href, rel: 'noopener noreferrer', target: '_blank' } : { href: safe.href, rel: 'noopener noreferrer' });
+            appendInline(a, lk.label || safe.href, false, depth + 1);
+            parent.appendChild(a);
+          } else buf += s.slice(i, lk.end);
+          i = lk.end; continue;
+        }
+      }
+      if (c === '*' || c === '_' || c === '~') {
+        var run = charRun(s, i, c), prev = i > 0 ? s.charAt(i - 1) : '';
+        if (!isWs(s.charAt(i + run)) && (c !== '_' || !WORD_CH.test(prev)) && (c === '~' ? run === 2 : run <= 3)) {
+          var tok = run >= 2 ? (c + c) : c, close = findEmClose(s, i + tok.length, tok, bad, noClose);
+          if (close < 0 && tok.length === 2 && c !== '~') { buf += c; i++; continue; }
+          if (close >= 0) {
+            flush();
+            var node = mdEl(EM_TAG[tok]);
+            appendInline(node, s.slice(i + tok.length, close), allowLinks, depth + 1);
+            parent.appendChild(node); i = close + tok.length; continue;
+          }
+        }
+        buf += s.slice(i, i + run); i += run; continue;
+      }
+      buf += c; i++;
+    }
+    flush();
+  }
+  function isHr(line) {
+    if (!/^ {0,3}\S/.test(line)) return false;
+    var s = line.trim(), c = s.charAt(0), n = 0;
+    if (s.length < 3 || (c !== '-' && c !== '*' && c !== '_')) return false;
+    for (var i = 0; i < s.length; i++) if (s.charAt(i) === c) n++; else if (s.charAt(i) !== ' ' && s.charAt(i) !== '\t') return false;
+    return n >= 3;
+  }
+  function openFence(line) {
+    var m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    return (!m || (m[1].charAt(0) === '`' && m[2].indexOf('`') >= 0)) ? null : { ch: m[1].charAt(0), len: m[1].length };
+  }
+  function isCloseFence(line, f) {
+    var p = Math.min(3, charRun(line, 0, ' '));
+    if (line.charAt(p) === ' ') return false;
+    var n = charRun(line, p, f.ch);
+    return n >= f.len && /^[ \t]*$/.test(line.slice(p + n));
+  }
+  function matchHeading(line) { return /^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/.exec(line); }
+  function matchList(line) {
+    if (isHr(line)) return null;
+    var u = /^ {0,3}[-*+][ \t]+(.*)$/.exec(line);
+    if (u) return { type: 'ul', text: u[1] };
+    var o = /^ {0,3}\d{1,9}[.)][ \t]+(.*)$/.exec(line);
+    return o ? { type: 'ol', text: o[1] } : null;
+  }
+  function isBlockStart(l) { return !!(openFence(l) || matchHeading(l) || isHr(l) || /^ {0,3}>/.test(l) || matchList(l)); }
+  function appendLines(elNode, arr) {
+    for (var k = 0; k < arr.length; k++) { if (k > 0) elNode.appendChild(mdEl('br')); appendInline(elNode, arr[k], true, 0); }
+  }
+  function renderBlocks(lines, box, depth) {
+    for (var i = 0; i < lines.length;) {
+      var line = lines[i];
+      if (!line.trim()) { i++; continue; }
+      var fence = openFence(line);
+      if (fence) {
+        var code = []; i++;
+        while (i < lines.length && !isCloseFence(lines[i], fence)) code.push(lines[i++]);
+        if (i < lines.length) i++;
+        var pre = mdEl('pre'); pre.appendChild(mdEl('code', null, code.join('\n'))); box.appendChild(pre);
+        continue;
+      }
+      var hm = matchHeading(line);
+      if (hm) {
+        var h = mdEl('h' + hm[1].length);
+        appendInline(h, hm[2].replace(/[ \t]+#+[ \t]*$/, '').trim(), true, 0);
+        box.appendChild(h); i++; continue;
+      }
+      if (isHr(line)) { box.appendChild(mdEl('hr')); i++; continue; }
+      if (/^ {0,3}>/.test(line)) {
+        var q = [], bq = mdEl('blockquote');
+        while (i < lines.length && /^ {0,3}>/.test(lines[i])) q.push(lines[i++].replace(/^ {0,3}> ?/, ''));
+        if (depth < 4) renderBlocks(q, bq, depth + 1);
+        else { var qp = mdEl('p'); appendLines(qp, q); bq.appendChild(qp); }
+        box.appendChild(bq); continue;
+      }
+      var lm = matchList(line);
+      if (lm) {
+        var list = mdEl(lm.type);
+        while (i < lines.length) {
+          var cur = matchList(lines[i]);
+          if (!cur || cur.type !== lm.type) break;
+          var liText = [cur.text], sub = []; i++;
+          while (i < lines.length) {
+            var nl = lines[i];
+            if (!nl.trim()) {
+              var nxt = i + 1 < lines.length ? matchList(lines[i + 1]) : null;
+              if (nxt && nxt.type === lm.type) i++;
+              break;
+            }
+            if (openFence(nl) || matchHeading(nl) || isHr(nl) || /^ {0,3}>/.test(nl)) break;
+            if (/^(?: {2,}|\t)(?:[-*+]|\d{1,9}[.)])[ \t]+/.test(nl)) {
+              while (i < lines.length && /^(?: {2,}|\t|\s*$)/.test(lines[i])) {
+                if (!lines[i].trim()) {
+                  if (i + 1 < lines.length && /^(?: {2,}|\t)\S/.test(lines[i + 1])) { sub.push(''); i++; continue; }
+                  break;
+                }
+                sub.push(lines[i++].replace(/^(?:  |\t)/, ''));
+              }
+              break;
+            }
+            if (matchList(nl)) break;
+            liText.push(nl.trim()); i++;
+          }
+          var li = mdEl('li'); appendLines(li, liText);
+          if (sub.length && depth < 4) renderBlocks(sub, li, depth + 1);
+          list.appendChild(li);
+        }
+        box.appendChild(list); continue;
+      }
+      var para = [line]; i++;
+      while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) para.push(lines[i++]);
+      var p = mdEl('p'); appendLines(p, para); box.appendChild(p);
+    }
+  }
+  function renderMarkdown(src) {
+    var box = mdEl('div', { 'class': 'pc-bubble pc-md' }), raw = String(src || '');
+    renderBlocks(raw.replace(/\r\n?/g, '\n').split('\n'), box, 0);
+    if (!box.childNodes.length && raw) box.appendChild(document.createTextNode(raw));
+    return box;
   }
   function utf8Len(s) { return encoder.encode(s).length; }
   function clampUtf8(s, cap) {
@@ -209,7 +427,7 @@
           var own = msg.role === 'owner';
           msgList.appendChild(el('div', { class: 'pc-msg ' + (own ? 'pc-msg-owner' : 'pc-msg-wolt') }, [
             el('div', { class: 'pc-author', text: own ? 'You' : (emoji + ' ' + title) }),
-            el('div', { class: 'pc-bubble', text: msg.text })
+            own ? el('div', { class: 'pc-bubble', text: msg.text }) : renderMarkdown(msg.text)
           ]));
         });
         msgList.scrollTop = msgList.scrollHeight;
