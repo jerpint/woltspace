@@ -30,7 +30,8 @@ own lane is the rest of this description:
     activity waits the whole cap), the senders are read again and the hint is pasted
     with Enter by sessions.hint_live_agent, under the agent's lock, only into the same
     attempt's own pane. It can submit a human's unfinished draft; a running turn
-    queues it. Not ready in time: unanswered, until a later wake.
+    queues it. Not ready in time: looked at again (_later), quickly and then slowly, so a paste
+    engine that sends no turn-end (Antigravity) still gets it once its input box is back.
   - native: native_adapters.deliver. A busy Claude or Codex engine gets the hint inside
     its running turn (a tool step's hook, a steer); any other busy engine (deliver says
     pending/busy) gets none: the owner hears it is busy. Either way the end of its turn
@@ -92,6 +93,9 @@ _DEFERRED: set[tuple[str, str]] = set()  # (root, wolt): a lane waits for such a
 _HINTS: dict[tuple[str, str], dict] = {}  # (root, session): the one hint in flight to it, whoever sends it
 FLIGHT_WAIT = 30.0  # seconds a lane waits for another's hint to the same session
 RECHECK, RECHECKS = 10.0, 6  # a lane with no callback to wait for: seconds between looks, and how many
+# then slower looks, so mail that nothing calls back for (a paste engine busy in a long command, with no
+# turn-end signal) is not left until the next message: SLOW seconds, doubling up to SLOW_CAP, SLOW_LOOKS of them
+SLOW, SLOW_CAP, SLOW_LOOKS = 30.0, 300.0, 150  # about twelve hours of looks at most
 _RECHECKS: dict[tuple, int] = {}  # (root, wolt, lane): looks spent in a row
 _TIMERS: set[tuple] = set()  # lanes with a recheck timer running
 
@@ -432,26 +436,29 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
 
 
 def _later(root: str, wolt: str, lane: str | None) -> bool:
-    """A lane that waits on nothing that will call back is looked at again in RECHECK
-    seconds, one timer per lane, at most RECHECKS times in a row. False: that budget is
-    spent (and starts over); the caller says so once."""
+    """A lane that waits on nothing that will call back is looked at again: RECHECKS times,
+    RECHECK seconds apart, then SLOW_LOOKS more, SLOW seconds apart and doubling up to
+    SLOW_CAP. One timer per lane. False once, when the quick looks are spent: the caller says
+    so, once, and the slow looks go on quietly. When they are spent too, the budget starts
+    over and the lane waits for the next wake."""
     key = (root, wolt, lane)
     with _GUARD:
         tries = _RECHECKS.get(key, 0)
-        if tries >= RECHECKS:
+        if tries >= RECHECKS + SLOW_LOOKS:
             _RECHECKS.pop(key, None)
-            return False
+            return True  # already said; nothing more is armed
         _RECHECKS[key] = tries + 1
+        first_slow = tries == RECHECKS
         if key in _TIMERS:
-            return True
+            return not first_slow
         _TIMERS.add(key)
 
     def fire():
         with _GUARD:
             _TIMERS.discard(key)
         _schedule(root, wolt, lane=lane)
-    _timer(RECHECK, fire)
-    return True
+    _timer(RECHECK if tries < RECHECKS else min(SLOW * 2 ** (tries - RECHECKS), SLOW_CAP), fire)
+    return not first_slow
 
 
 def _unready(root: str, wolt: str, lane: str | None, upto: int | None, session: str | None = None) -> None:
