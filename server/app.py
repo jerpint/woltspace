@@ -126,6 +126,7 @@ import wolt_archive
 from site_shell import inject_shell, load_site_config, memory_payload, shell_manifest, shell_tags, shell_wanted
 from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
+from .page_chat_routes import router as page_chat_router
 from . import team_message, team_settings, teams_owner
 import team_room
 from notify_prompt import session_send_reply_instruction
@@ -307,6 +308,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(inbox_router)  # off unless woltspace.json enables the inbox
+app.include_router(page_chat_router)  # off unless woltspace.json enables page_chat + inbox
 
 
 @app.get("/health")

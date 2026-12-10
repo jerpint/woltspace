@@ -287,7 +287,8 @@ def test_control_nouns_stay_local_and_never_delegate(tmp_path):
 
 
 @pytest.mark.parametrize("argv", [["inbox", "fetch"], ["inbox", "ack", "3", "1"],
-                                  ["session", "send", "pal-brave-oak-000001"]])
+                                  ["session", "send", "pal-brave-oak-000001"],
+                                  ["page-chat", "reply", "0" * 32]])
 def test_the_native_cli_hands_a_sessions_inbox_to_the_bundled_client(argv, tmp_path, monkeypatch):
     """A Codex wolt runs each command in a login shell, where ~/.local/bin comes first: its
     `woltspace inbox fetch` reaches this CLI, which hands it on, environment and all (the

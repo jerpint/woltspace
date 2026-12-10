@@ -27,6 +27,7 @@ ADAPTERS = {
     ("container/lib/conversation_log.py", "enabled", "conversation_log.enabled"),
     ("container/lib/inbox.py", "enabled", "inbox.enabled"),
     ("container/lib/inbox.py", "native_hints", "inbox.native_hints"),
+    ("container/lib/page_chat.py", "enabled", "page_chat.enabled"),
     ("container/lib/team_roster.py", "discovery_enabled", "teams.discovery"),
     ("server/app.py", "_teams_owner", "WOLTSPACE_TEAMS_OWNER_HOST"),
     ("server/teams_owner.py", "configured_host", "WOLTSPACE_TEAMS_OWNER_HOST"),
