@@ -292,16 +292,24 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
             _RESUMING.add((root, name))
         try:  # everything after the marker is inside its cleanup: no failure here leaves it behind
             # a failure of this read is still before any effect: the wake's failure, answered as one
-            before = (registry.get(name, wolt=wolt, check_alive=False) or {}).get("attempt")
+            before_rec = registry.get(name, wolt=wolt, check_alive=False) or {}
+            before = before_rec.get("attempt")
             try:
                 work["effect"] = True  # from here its outcome is the launcher's to say, not an exception's
                 # no prompt: nothing is pasted; the pickup hints. only_resting: an owner's stop or
                 # archive that landed after the choice wins at the relaunch itself. An owner's
                 # message to a session they stopped is their own resume of it, of that stop only
                 # (revived): a stop since the message is newer, and wins there too
-                sessions.resume_session(name, "", only_resting=True,
-                                        revived=facts["wake"].get("seen") if facts["wake"].get("revive") == "resume" else None)
+                resume_kw = {"only_resting": True,
+                             "revived": facts["wake"].get("seen") if facts["wake"].get("revive") == "resume" else None}
+                if sessions.resolve_harness(before_rec.get("harness")) == "antigravity":
+                    resume_kw["inbox_wake"] = True
+                sessions.resume_session(name, "", **resume_kw)
                 how = "resumed"
+                resumed = registry.get(name, wolt=wolt, check_alive=False) or {}
+                if ((resumed.get("native") or {}).get("kind") == "antigravity-agentapi"
+                        and resumed.get("attempt") and not resumed.get("launching")):
+                    hinted = {"session": name, "attempt": resumed["attempt"]}
             except sessions.ResumeRefused as exc:  # turned away before any launch: nothing failed, nothing is marked
                 log.info("inbox wake did not resume %s: %s", name, exc)
                 work["effect"] = False
@@ -390,6 +398,9 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         # lane's hint already showed (and cleared) is not shown again
         status, code = (_paste(store, registry, wolt, fresh, lane) if _mode(fresh) == "paste"
                         else _deliver(fresh, _with_teams(root, fresh, hint)))
+        if (status, code) in (("pending", "paste"), ("pending", "pre_ready_paste")):
+            log.info("inbox hint for %s via %s: %s (%s)", wolt, live, status, code)
+            status, code = _paste(store, registry, wolt, fresh, lane)
         if status is None or code == "taken":  # changed under the lock; or a reader took the mail meanwhile
             log.info("inbox hint for %s via %s: not placed (%s)", wolt, live, code)
             mine["mark"] = None
@@ -527,7 +538,7 @@ def _claim_native(registry, live: str, wolt: str, fresh: dict) -> str:
     import sqlite3
 
     import native_adapters
-    if (fresh.get("native") or {}).get("kind") != "codex-app-server":
+    if (fresh.get("native") or {}).get("kind") not in ("codex-app-server", "antigravity-agentapi"):
         return "accepted"
     status, _, ready = native_adapters.state(fresh)
     if status != "ready" or not (found := (ready or {}).get("session_id")):

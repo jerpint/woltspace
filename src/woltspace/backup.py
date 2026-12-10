@@ -89,6 +89,7 @@ EXCLUDED_PATH_SUFFIXES = (
     ".codex/shell_snapshots",
     ".space/lodge.db-wal",
     ".space/lodge.db-shm",
+    ".space/native",
 )
 
 #: The lodge's own database goes in as an in-memory snapshot: one member,

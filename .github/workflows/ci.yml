@@ -72,6 +72,7 @@ jobs:
           test/test_inbox_unknown_independent.py
           test/test_inbox_summary.py
           test/test_native_adapters.py
+          test/test_antigravity_native_inbox.py
           test/test_iwcl_inbox.py
           test/test_chat_lodge_inbox.py
           test/test_chat_lodge_hold.py

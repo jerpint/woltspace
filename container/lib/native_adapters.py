@@ -18,9 +18,12 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -32,7 +35,9 @@ KINDS = {
     "opencode": "opencode-http",
     "pi": "pi-extension",
     "hermes": "hermes-gateway",
+    "antigravity": "antigravity-agentapi",
 }
+LEGACY_KINDS = frozenset({"antigravity-hooks"})
 ASSETS = Path(__file__).resolve().parent / "native"
 READY, HINT, RETIRED, LISTENER, STATE = "ready.json", "hint", "retired", "listener.json", "state.json"
 BACKOFF = "backoff.json"
@@ -40,8 +45,12 @@ BUDGET = 3.0          # deliver() never takes longer than this
 CLAIM_WAIT = 1.0      # how long a file hint waits to be taken before it counts as pending
 HOOK_TIMEOUT = 86400  # Claude's asyncRewake listener lifetime, in seconds
 CLAUDE_BUSY_TTL = 300  # an Esc interrupt fires no hook: a Claude busy this old no longer counts
+AGY_PRE_READY_GRACE = 15  # seconds a fresh Antigravity attempt waits for CLI self-registration before bootstrap paste
+AGY_WAKE_GRACE = 120      # seconds a wake-resumed `agy -i` attempt waits before falling back to bootstrap paste
 REWAKE_BACKOFF = (30, 900)  # after a turn ends on an API error: first wait, then doubling up to the cap (seconds)
 _SOCKET_MAX = 100     # AF_UNIX paths stop at 107 bytes on Linux, 103 on macOS
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_LOOPBACK_RE = re.compile(r"^(?:localhost|127\.0\.0\.1|\[::1\]):(\d{1,5})$")
 
 
 def capability(harness: str | None) -> str:
@@ -55,7 +64,8 @@ def attempt_dir(wolts_dir: str | Path, session: str, attempt: str) -> Path:
     return Path(wolts_dir) / ".space" / "native" / digest
 
 
-def prepare(wolts_dir: str | Path, session: str, harness: str | None, attempt: str) -> dict | None:
+def prepare(wolts_dir: str | Path, session: str, harness: str | None, attempt: str,
+            workdir: str | Path | None = None) -> dict | None:
     """Create this attempt's private directory and return its locator (None: no native path).
 
     Called once per launch attempt, before exec. Never reuses a directory: a
@@ -69,6 +79,8 @@ def prepare(wolts_dir: str | Path, session: str, harness: str | None, attempt: s
         return None
     directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory.mkdir(mode=0o700)
+    if harness == "antigravity" and workdir:
+        _prune_antigravity_hooks(workdir)
     if harness == "claude":
         command = [sys.executable, str(ASSETS / "claude_rewake.py"), str(directory), attempt]
         hook = {"type": "command", "asyncRewake": True, "timeout": HOOK_TIMEOUT, "command": shlex.join(command)}
@@ -202,7 +214,8 @@ def retire(native: dict | None) -> None:
 def state(record: dict) -> tuple[str, str, dict | None]:
     """(ready | pending | unavailable, code, ready data) from registry facts, then the ready file."""
     native = record.get("native")
-    if not isinstance(native, dict) or native.get("kind") not in KINDS.values():
+    if not isinstance(native, dict) or (native.get("kind") not in KINDS.values()
+                                        and native.get("kind") not in LEGACY_KINDS):
         return "unavailable", "no_native", None
     if record.get("launching"):  # an unresolved or in-progress launch: never routed to yet
         return "pending", "launching", None
@@ -213,6 +226,8 @@ def state(record: dict) -> tuple[str, str, dict | None]:
     directory = Path(native.get("addr", ""))
     if (directory / RETIRED).exists() or not directory.is_dir():
         return "unavailable", "retired", None
+    if native["kind"] in LEGACY_KINDS:
+        return "pending", "paste", None
     try:
         ready = json.loads((directory / READY).read_text())
     except FileNotFoundError:
@@ -243,9 +258,17 @@ def deliver(record: dict, hint: str) -> tuple[str, str]:
     deadline = time.monotonic() + BUDGET
     try:
         status, code, ready = state(record)
+        native = record.get("native") or {}
+        if status == "pending" and code == "not_ready" and native.get("kind") == KINDS["antigravity"]:
+            age = time.time() - (record.get("at") or 0)
+            if (record.get("pending_boot_prompt")
+                    or (record.get("attempt") and record.get("ag_wake_attempt") == record.get("attempt")
+                        and age < AGY_WAKE_GRACE)
+                    or age < AGY_PRE_READY_GRACE):
+                return "pending", "not_ready_wait"
+            return "pending", "pre_ready_paste"
         if status != "ready":  # unavailable, launching, not ready or a listener gone: nothing placed
             return status, code
-        native = record["native"]
         engine = engine_state(native["addr"]) if native["kind"] in (KINDS["claude"], KINDS["codex"]) else "idle"
         if engine == "busy":  # inside the running turn where the engine allows it; never typed into its input
             if native["kind"] == KINDS["claude"]:
@@ -259,6 +282,8 @@ def deliver(record: dict, hint: str) -> tuple[str, str]:
             return _codex(ready, hint, deadline)
         if native["kind"] == KINDS["opencode"]:
             return _opencode(ready, hint, deadline)
+        if native["kind"] == KINDS["antigravity"]:
+            return _antigravity(ready, hint, deadline)
         return _drop(Path(native["addr"]), hint, deadline)
     except Exception as exc:  # a transport fact, never an exception for the wake thread
         return "failed", type(exc).__name__
@@ -337,6 +362,120 @@ def _opencode(ready: dict, hint: str, deadline: float) -> tuple[str, str]:
         return "failed", "unreachable"
     except TimeoutError:
         return "unknown", "timeout"
+
+
+def _valid_loopback(addr: object) -> bool:
+    if not isinstance(addr, str):
+        return False
+    match = _LOOPBACK_RE.match(addr)
+    return bool(match and 1 <= int(match.group(1)) <= 65535)
+
+
+def _normalize_uuid(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    norm = value.strip().lower()
+    return norm if _UUID_RE.match(norm) else None
+
+
+def _prune_antigravity_hooks(workdir: str | Path) -> None:
+    """Remove legacy woltspace-inbox entry from <workdir>/.agents/hooks.json if present."""
+    path = Path(workdir) / ".agents" / "hooks.json"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict) or "woltspace-inbox" not in data:
+        return
+    data.pop("woltspace-inbox", None)
+    try:
+        if not data:
+            path.unlink(missing_ok=True)
+            return
+        old_mode = path.stat().st_mode & 0o777
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".hooks.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(data, indent=2) + "\n")
+            os.chmod(tmp, old_mode)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def register_antigravity_from_env() -> bool:
+    """Self-register an Antigravity attempt's agentapi endpoint from process env. Never raises or prints."""
+    native_dir = os.environ.get("WOLTSPACE_NATIVE_DIR", "")
+    attempt = os.environ.get("WOLTSPACE_NATIVE_ATTEMPT", "")
+    kind = os.environ.get("WOLTSPACE_NATIVE_KIND", "")
+    ls_address = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
+    csrf_token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
+    conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
+    if kind != KINDS["antigravity"] or not (native_dir and attempt and ls_address and csrf_token and conv_id):
+        return False
+    try:
+        directory = Path(native_dir)
+        if directory.is_symlink() or not directory.is_dir() or (directory / RETIRED).exists():
+            return False
+        if not _valid_loopback(ls_address):
+            return False
+        session_id = _normalize_uuid(conv_id)
+        if not session_id:
+            return False
+        ready_path = directory / READY
+        try:
+            existing = json.loads(ready_path.read_text())
+        except (OSError, ValueError):
+            existing = None
+        if isinstance(existing, dict) and existing.get("attempt") == attempt and existing.get("session_id"):
+            if existing["session_id"] != session_id:
+                return False  # first session_id wins per attempt (prevents nested agy hijack)
+            if existing.get("ls_address") == ls_address and existing.get("csrf_token") == csrf_token:
+                return False
+        _write_private(ready_path, {
+            "kind": KINDS["antigravity"],
+            "attempt": attempt,
+            "session_id": session_id,
+            "ls_address": ls_address,
+            "csrf_token": csrf_token,
+        })
+        announce_ready(attempt, "ready")
+        return True
+    except Exception:
+        return False
+
+
+def _antigravity(ready: dict, hint: str, deadline: float) -> tuple[str, str]:
+    """Deliver a hint via `agy agentapi send-message` using a scrubbed environment."""
+    ls_address = ready.get("ls_address")
+    session_id = _normalize_uuid(ready.get("session_id"))
+    csrf_token = ready.get("csrf_token")
+    if not (_valid_loopback(ls_address) and session_id and isinstance(csrf_token, str) and csrf_token):
+        return "unavailable", "bad_ready"
+    agy = shutil.which("agy")
+    if not agy:
+        candidate = Path.home() / ".local" / "bin" / "agy"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            agy = str(candidate)
+    if not agy:
+        return "unavailable", "no_agy"
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "SSL_CERT_FILE", "SSL_CERT_DIR") if k in os.environ}
+    env["ANTIGRAVITY_LS_ADDRESS"] = ls_address
+    env["ANTIGRAVITY_CSRF_TOKEN"] = csrf_token
+    try:
+        done = subprocess.run(
+            [agy, "agentapi", "send-message", "--title=Woltspace inbox", "--", session_id, hint],
+            env=env, capture_output=True, stdin=subprocess.DEVNULL,
+            timeout=max(0.1, deadline - time.monotonic()),
+        )
+    except subprocess.TimeoutExpired:
+        return "unknown", "timeout"
+    return ("submitted", "agentapi") if done.returncode == 0 else ("failed", f"rc{done.returncode}")
 
 
 def _write_private(path: Path, data, raw: bool = False) -> None:

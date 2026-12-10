@@ -707,6 +707,15 @@ def _delegate(argv):
 
 
 def main():
+    if (os.environ.get("WOLTSPACE_NATIVE_KIND") == "antigravity-agentapi"
+            and os.environ.get("WOLTSPACE_NATIVE_DIR") and os.environ.get("WOLTSPACE_NATIVE_ATTEMPT")
+            and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
+            and os.environ.get("ANTIGRAVITY_CONVERSATION_ID")):
+        try:
+            import native_adapters
+            native_adapters.register_antigravity_from_env()
+        except Exception:
+            pass
     p = argparse.ArgumentParser(prog="woltspace", description="woltspace control CLI")
     sub = p.add_subparsers(dest="noun")
 
