@@ -512,6 +512,28 @@ def _proxy_request_headers(request: Request) -> httpx.Headers:
     return httpx.Headers(forwarded)
 
 
+# Which port an app's requests go to. A page behind the proxy asks many times a minute, and
+# finding out reads the app's process, so a found port is kept for a few seconds and the look
+# runs off the event loop: no request to one app holds up the rest of the lodge. Only a
+# running app is remembered, so an app that has just started is reachable at once; a port
+# that refuses the connection is forgotten at once.
+_APP_PORT_TTL = 3.0
+_app_ports: dict[str, tuple[float, int]] = {}
+
+
+async def _proxied_app_port(name: str) -> int | None:
+    kept = _app_ports.get(name)
+    if kept and time.monotonic() - kept[0] < _APP_PORT_TTL:
+        return kept[1]
+    import apps
+    state = await asyncio.to_thread(apps.running_app, name)
+    if not state:
+        _app_ports.pop(name, None)
+        return None
+    _app_ports[name] = (time.monotonic(), state["port"])
+    return state["port"]
+
+
 @app.middleware("http")
 async def subdomain_proxy(request: Request, call_next):
     """Proxy subdomain requests to app ports.
@@ -524,15 +546,12 @@ async def subdomain_proxy(request: Request, call_next):
     app_name = _extract_app_subdomain(host)
     if app_name:
         try:
-            from apps import running_apps
-            running = {r["name"]: r for r in running_apps()}
-            run_state = running.get(app_name)
-            if not run_state:
+            port = await _proxied_app_port(app_name)
+            if port is None:
                 return HTMLResponse(
                     f"<h1>App '{app_name}' is not running</h1>",
                     status_code=503,
                 )
-            port = run_state["port"]
             # Build the upstream URL preserving path and query string
             path = request.url.path
             qs = f"?{request.url.query}" if request.url.query else ""
@@ -573,6 +592,7 @@ async def subdomain_proxy(request: Request, call_next):
                 headers=resp_headers,
             )
         except httpx.ConnectError:
+            _app_ports.pop(app_name, None)
             return HTMLResponse(
                 f"<h1>Cannot reach app '{app_name}' on port {port}</h1>",
                 status_code=502,
@@ -3244,14 +3264,11 @@ async def subdomain_ws_proxy(ws: WebSocket, path: str):
     if not app_name:
         await ws.close(code=1008)
         return
-    from apps import running_apps
-    running = {r["name"]: r for r in running_apps()}
-    run_state = running.get(app_name)
-    if not run_state:
+    port = await _proxied_app_port(app_name)
+    if port is None:
         await ws.close(code=1008)
         return
 
-    port = run_state["port"]
     # Preserve subprotocols (Vite uses "vite-ping" for keep-alive checks)
     subprotocols = ws.headers.get("sec-websocket-protocol", "").split(", ")
     subprotocols = [s for s in subprotocols if s]
