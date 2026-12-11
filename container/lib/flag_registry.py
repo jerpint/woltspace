@@ -55,7 +55,7 @@ NOTES = frozenset({
     "", "woltspace.json unreadable: treated as off",
     "invalid: woltspace.json is not an object; treated as off",
     *(f"invalid: {name} is not an object; treated as off"
-      for name in ("inbox", "teams", "conversation_log", "sessions")),
+      for name in ("inbox", "teams", "conversation_log", "sessions", "page_chat")),
     "ambiguous: not true or false; treated as off",
     "invalid: not true or false; launches refuse until fixed",
     "on through the older keep_days setting",
@@ -333,6 +333,8 @@ FLAGS = (
          _exactly_true("teams", "discovery")),
     Flag("conversation_log.enabled", "Conversation log", "config", "each use",
          "woltspace.json, else off", _exactly_true("conversation_log", "enabled")),
+    Flag("page_chat.enabled", "Page selection chat", "config", "each use",
+         "woltspace.json -> default off", _exactly_true("page_chat", "enabled")),
     Flag("sessions.archive", "Session archive", "config", "each use",
          "sessions.archive, else legacy sessions.keep_days, else off", _session_archive,
          aliases=("sessions.keep_days",)),

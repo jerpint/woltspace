@@ -120,12 +120,25 @@ from apps import (
 )
 from sites import ensure_site, site_dir
 import inbox
+import page_chat
 import team_roster
 import wolfcore
 import wolt_archive
-from site_shell import inject_shell, load_site_config, memory_payload, shell_manifest, shell_tags, shell_wanted
+from site_shell import (
+    inject_page_chat,
+    inject_shell,
+    load_site_config,
+    memory_payload,
+    page_chat_manifest,
+    page_chat_tags,
+    page_chat_wanted,
+    shell_manifest,
+    shell_tags,
+    shell_wanted,
+)
 from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
+from .page_chat_routes import router as page_chat_router
 from . import team_message, team_settings, teams_owner
 import team_room
 from notify_prompt import session_send_reply_instruction
@@ -307,6 +320,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(inbox_router)  # off unless woltspace.json enables the inbox
+app.include_router(page_chat_router)  # off unless woltspace.json enables page_chat + inbox
 
 
 @app.get("/health")
@@ -597,6 +611,18 @@ _OWNER_TEAMS_API_METHODS = {
 
 
 
+def _owner_host_allowed_api(path: str, method: str) -> bool:
+    if method in _OWNER_TEAMS_API_METHODS.get(path, ()):
+        return True
+    if method == "POST":
+        if path in {"/api/page-chat/state", "/api/page-chat/threads"}:
+            return True
+        if path.startswith("/api/page-chat/threads/") and path.endswith("/messages"):
+            tid = path.removeprefix("/api/page-chat/threads/").removesuffix("/messages")
+            return bool(tid) and "/" not in tid
+    return False
+
+
 @app.middleware("http")
 async def request_origin_guard(request: Request, call_next):
     host_header = request.headers.get("host") or ""
@@ -606,7 +632,7 @@ async def request_origin_guard(request: Request, call_next):
         if path == "/" and method in {"GET", "HEAD"}:
             return RedirectResponse("/teams", status_code=307)
         shell = method in {"GET", "HEAD"} and (path == "/teams" or path.startswith("/static/"))
-        if not shell and method not in _OWNER_TEAMS_API_METHODS.get(path, ()):
+        if not shell and not _owner_host_allowed_api(path, method):
             return JSONResponse({"error": "not found"}, status_code=404)
     elif not _allowed_http_hostname(hostname):
         return JSONResponse({"error": "untrusted request host"}, status_code=403)
@@ -2845,6 +2871,35 @@ async def site_detail(wolt_name: str):
     }
 
 
+def _page_chat_available(request: Request) -> bool:
+    """Inject page-chat only on private lodge origins when enabled and safe."""
+    if not (page_chat.enabled(WOLTS_DIR) and inbox.enabled(WOLTS_DIR)):
+        return False
+    mode = tunnel_mgr.get_tunnel_mode()
+    if mode not in {"off", "named"}:
+        return False
+    host_header = request.headers.get("host") or ""
+    if _extract_app_subdomain(host_header) is not None:
+        return False
+    hostname, _port = _split_host(host_header)
+    if hostname in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    if mode == "named":
+        owner_host = _teams_owner_hostname()
+        if owner_host and hostname == owner_host:
+            return True
+        named_host = tunnel_mgr.get_tunnel_hostname().lower().rstrip(".")
+        if named_host and hostname == named_host:
+            return True
+        try:
+            url_host = (urlsplit(tunnel_mgr.get_tunnel_url()).hostname or "").lower().rstrip(".")
+        except ValueError:
+            url_host = ""
+        if url_host and hostname == url_host:
+            return True
+    return False
+
+
 @app.api_route("/wolt/{wolt_name}/site/{path:path}", methods=["GET", "HEAD"])
 @app.api_route("/wolt/{wolt_name}/site", methods=["GET", "HEAD"])
 async def serve_wolt_site(wolt_name: str, request: Request, path: str = ""):
@@ -2909,6 +2964,8 @@ async def serve_wolt_site(wolt_name: str, request: Request, path: str = ""):
         site_cfg = load_site_config(sdir)
         if shell_wanted(site_cfg, text):
             text = inject_shell(text, shell_manifest(wolt_name, wolt_dir, sdir, site_cfg))
+        if _page_chat_available(request) and page_chat_wanted(site_cfg, text):
+            text = inject_page_chat(text, page_chat_manifest(wolt_name, wolt_dir, site_cfg))
         return HTMLResponse(
             text, headers={"Cache-Control": "no-cache, no-store, must-revalidate"}
         )
@@ -2949,7 +3006,7 @@ async def wolt_builtin_manifest(wolt_name: str):
 
 @app.get("/wolt/{wolt_name}/_/")
 @app.get("/wolt/{wolt_name}/_/{tab}")
-async def wolt_builtin_page(wolt_name: str, tab: str = "about"):
+async def wolt_builtin_page(wolt_name: str, request: Request, tab: str = "about"):
     """About / Memory / Settings: the same page for every wolt, drawn by the lodge."""
     wolt_dir = _builtin_wolt_dir(wolt_name)
     if wolt_dir is None:
@@ -2961,8 +3018,11 @@ async def wolt_builtin_page(wolt_name: str, tab: str = "about"):
     manifest = shell_manifest(wolt_name, wolt_dir, sdir, site_cfg)
     page = (STATIC_DIR / "wolt-shell" / "wolt.html").read_text(encoding="utf-8")
     # The built-in page always needs the manifest; the drawer only when the
-    # wolt has not switched the shell off.
-    page = page.replace("<!--WOLT_SHELL-->", shell_tags(manifest, drawer=shell_wanted(site_cfg, "")))
+    # wolt has not switched the shell off. Page chat stays decoupled from drawer.
+    tags = shell_tags(manifest, drawer=shell_wanted(site_cfg, ""))
+    if _page_chat_available(request) and page_chat_wanted(site_cfg, ""):
+        tags += page_chat_tags(page_chat_manifest(wolt_name, wolt_dir, site_cfg))
+    page = page.replace("<!--WOLT_SHELL-->", tags)
     return HTMLResponse(page, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 

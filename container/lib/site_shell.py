@@ -67,6 +67,11 @@ _SHELL_OFF_RE = re.compile(
     r"""|<meta[^>]+content\s*=\s*["']off["'][^>]+name\s*=\s*["']wolt-shell["']""",
     re.I,
 )
+_PAGE_CHAT_OFF_RE = re.compile(
+    r"""<meta[^>]+name\s*=\s*["']wolt-page-chat["'][^>]+content\s*=\s*["']off["']"""
+    r"""|<meta[^>]+content\s*=\s*["']off["'][^>]+name\s*=\s*["']wolt-page-chat["']""",
+    re.IGNORECASE,
+)
 
 
 def load_site_config(sdir: Path) -> dict:
@@ -90,6 +95,19 @@ def shell_wanted(site_cfg: dict, page_html: str) -> bool:
     if site_cfg.get("shell") is False:
         return False
     return not _SHELL_OFF_RE.search(page_html)
+
+
+def page_chat_disabled_for_lodge() -> bool:
+    return os.environ.get("WOLTSPACE_PAGE_CHAT", "").strip().lower() in ("off", "0", "false", "no")
+
+
+def page_chat_wanted(site_cfg: dict, page_html: str) -> bool:
+    """Whether this page allows page selection chat (decoupled from wolt-shell=off)."""
+    if page_chat_disabled_for_lodge():
+        return False
+    if site_cfg.get("page_chat") is False:
+        return False
+    return not _PAGE_CHAT_OFF_RE.search(page_html)
 
 
 # Titles keyed by (mtime, size): the tree is rebuilt on every page view, but a
@@ -202,6 +220,19 @@ def shell_manifest(wolt_name: str, wolt_dir: Path, sdir: Path, site_cfg: dict | 
     }
 
 
+def page_chat_manifest(wolt_name: str, wolt_dir: Path, site_cfg: dict | None = None) -> dict:
+    """Minimal public-safe metadata for page-chat, emitted even when drawer=False."""
+    cfg = {} if site_cfg is None else site_cfg
+    wf = wolt_fields(wolt_dir, wolt_name)
+    wolt = {k: wf[k] for k in ("name", "display_name", "type", "emoji") if k in wf}
+    site = {}
+    if isinstance(cfg.get("title"), str) and cfg["title"]:
+        site["title"] = cfg["title"]
+    if isinstance(cfg.get("tokens"), dict):
+        site["tokens"] = cfg["tokens"]
+    return {"v": 1, "wolt": wolt, "site": site}
+
+
 def _head(path: Path, n: int) -> tuple[str, int]:
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -249,6 +280,19 @@ def _shell_asset_version() -> str:
         return "0"
 
 
+def _page_chat_asset_version() -> str:
+    """Changes whenever page-chat.js or page-chat.css changes."""
+    base = Path(__file__).resolve().parents[2] / "public" / "static" / "wolt-shell"
+    parts = []
+    for name in ("page-chat.js", "page-chat.css"):
+        try:
+            st = (base / name).stat()
+            parts.append(f"{int(st.st_mtime)}-{st.st_size}")
+        except OSError:
+            pass
+    return "-".join(parts) or "0"
+
+
 def shell_tags(manifest: dict, drawer: bool = True) -> str:
     """The manifest inline (so the drawer draws with no fetch), then shell.js."""
     tags = f"<script>window.__WOLT_SHELL__={script_json(manifest)};</script>"
@@ -257,10 +301,26 @@ def shell_tags(manifest: dict, drawer: bool = True) -> str:
     return tags
 
 
-def inject_shell(page_html: str, manifest: dict) -> str:
-    """Add the shell before </body> (or at the end when there is none)."""
-    tags = shell_tags(manifest)
+def page_chat_tags(manifest: dict) -> str:
+    """Minimal inline page-chat metadata, then page-chat.js."""
+    return (
+        f"<script>window.__WOLT_PAGE_CHAT__={script_json(manifest)};</script>"
+        f'<script src="{SHELL_ASSET_BASE}/page-chat.js?v={_page_chat_asset_version()}"></script>'
+    )
+
+
+def _inject_before_body_end(page_html: str, tags: str) -> str:
     idx = page_html.lower().rfind("</body>")
     if idx == -1:
         return page_html + tags
     return page_html[:idx] + tags + page_html[idx:]
+
+
+def inject_shell(page_html: str, manifest: dict) -> str:
+    """Add the shell before </body> (or at the end when there is none)."""
+    return _inject_before_body_end(page_html, shell_tags(manifest))
+
+
+def inject_page_chat(page_html: str, manifest: dict) -> str:
+    """Add page-chat metadata and script before </body> (or at the end)."""
+    return _inject_before_body_end(page_html, page_chat_tags(manifest))

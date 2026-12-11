@@ -23,6 +23,7 @@ import conversation_log
 import flag_registry as fr
 import httpx
 import inbox
+import page_chat
 import pytest
 import team_roster
 
@@ -59,7 +60,7 @@ def _configs():
     yield "{not json", fr.UNREADABLE
     yield "[" * 100_000 + "]" * 100_000, fr.UNREADABLE
     yield json.dumps([1]), [1]
-    for section in ("inbox", "teams", "conversation_log", "sessions"):
+    for section in ("inbox", "teams", "conversation_log", "sessions", "page_chat"):
         yield json.dumps({section: "on"}), {section: "on"}
         yield json.dumps({section: {}}), {section: {}}
         for leaf in ("enabled", "native_hints", "discovery", "archive", "keep_days"):
@@ -85,6 +86,7 @@ READERS = [
     ("inbox.native_hints", _native_hints),
     ("teams.discovery", team_roster.discovery_enabled),
     ("conversation_log.enabled", conversation_log.enabled),
+    ("page_chat.enabled", page_chat.enabled),
     ("sessions.archive", session_archive.enabled),
 ]
 
@@ -413,7 +415,7 @@ SKEWED = {  # a lodge on another version: that row (or the coverage) shown as fi
     "free note": _tampered(lambda r: r["rows"][0].update(note=SECRET)),
     "unknown flag": _tampered(lambda r: r["rows"][0].update(flag=SECRET)),
     "wrong source": _tampered(lambda r: r["rows"][5].update(source=SECRET)),
-    "toggle claimed": _tampered(lambda r: r["rows"][5].update(informational=False)),
+    "toggle claimed": _tampered(lambda r: next(row for row in r["rows"] if row["informational"]).update(informational=False)),
     "duplicate row": _tampered(lambda r: r["rows"].append(r["rows"][0])),
     "other coverage": _tampered(lambda r: r.update(coverage=SECRET)),
 }
