@@ -339,3 +339,21 @@ class TestCheckSessionAgreesWithTheList:
         assert result["agent_alive"] is False
         assert "resume it" in result["detail"]
         assert result["output"] == ""
+
+
+def test_importing_the_bot_and_chat_lodge_does_not_load_litellm(tmp_path):
+    """litellm is imported on the first completion() call, not at import time."""
+    import subprocess
+    root = Path(__file__).resolve().parent.parent
+    probe = (
+        "import sys\n"
+        f"sys.path[:0] = [{str(root / 'container')!r}, {str(root / 'container' / 'lib')!r}]\n"
+        "import bot.core, chat_lodge\n"
+        "assert callable(bot.core.completion)\n"
+        "print('litellm' in sys.modules)\n"
+    )
+    env = {**os.environ, "WOLTSPACE_WOLTS_DIR": str(tmp_path)}
+    done = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, timeout=120,
+                          check=False)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip().splitlines()[-1] == "False"
