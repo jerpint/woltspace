@@ -300,6 +300,32 @@ _MIGRATIONS: list[tuple[int, tuple[str, ...]]] = [
         FOREIGN KEY (team_id, parent_id) REFERENCES team_posts(team_id, id)
     )""",
     )),
+    # Passive page selection chat history (page_chat.py). Older builds can still
+    # disarm and use the inbox; inbox_seq is a plain nullable integer (no FK).
+    (13, (
+        """CREATE TABLE IF NOT EXISTS page_chat_threads (
+            id            TEXT PRIMARY KEY,
+            wolt          TEXT NOT NULL,
+            page          TEXT NOT NULL,
+            quote         TEXT NOT NULL,
+            session       TEXT,
+            submission_id TEXT NOT NULL UNIQUE,
+            created_at    REAL NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS page_chat_threads_wolt_page ON page_chat_threads(wolt, page, created_at DESC, id DESC)",
+        """CREATE TABLE IF NOT EXISTS page_chat_messages (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            thread_id     TEXT NOT NULL REFERENCES page_chat_threads(id) ON DELETE CASCADE,
+            role          TEXT NOT NULL CHECK (role IN ('owner', 'wolt')),
+            submission_id TEXT NOT NULL,
+            text          TEXT NOT NULL,
+            created_at    REAL NOT NULL,
+            fingerprint   BLOB NOT NULL,
+            inbox_seq     INTEGER,
+            UNIQUE (thread_id, role, submission_id)
+        )""",
+        "CREATE INDEX IF NOT EXISTS page_chat_messages_thread ON page_chat_messages(thread_id, id)",
+    )),
 ]
 _BREAKING: set[int] = {6, 10}
 

@@ -249,6 +249,43 @@ def cmd_inbox(args):
     print(json.dumps(result["result"], indent=2))
 
 
+def cmd_page_chat_reply(args):
+    """Reply to a page-chat thread as this session's inbox reader."""
+    import secrets
+    token = os.environ.get("WOLTSPACE_INBOX_TOKEN", "")
+    if not token:
+        print("woltspace page-chat reply: WOLTSPACE_INBOX_TOKEN is not set", file=sys.stderr)
+        sys.exit(2)
+    if not re.fullmatch(r"[0-9a-f]{32}", args.thread_id or ""):
+        print("woltspace page-chat reply: invalid thread_id (expected 32 hex chars)", file=sys.stderr)
+        sys.exit(2)
+    key = args.key if args.key is not None else secrets.token_hex(16)
+    if not re.fullmatch(r"[0-9a-f]{32}", key):
+        print("woltspace page-chat reply: invalid --key (expected 32 hex chars)", file=sys.stderr)
+        sys.exit(2)
+    try:
+        message = read_message_input(
+            ("woltspace", "page-chat", "reply", args.thread_id, "--key", key),
+            args.extra,
+            sys.stdin,
+            prefix="WOLTSPACE_PAGE_CHAT",
+        )
+    except MessageInputError as exc:
+        print(str(exc), file=sys.stderr, end="")
+        sys.exit(2)
+    status, result = _req(
+        "POST",
+        f"/api/page-chat/threads/{args.thread_id}/reply",
+        {"text": message, "submission_id": key},
+        headers={"X-Woltspace-Inbox-Token": token},
+    )
+    if not result.get("ok"):
+        err = result.get("message") or result.get("error", status)
+        print(f"woltspace page-chat reply: {err}", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(result, indent=2))
+
+
 def cmd_inbox_rearm(args):
     """The owner's explicit clear of an agent's inhibited inbox wake. Not from
     inside an agent session: a cooperative guard, not authentication."""
@@ -582,7 +619,7 @@ LIFECYCLE = {"start", "stop", "rebuild", "backup", "shell", "chat", "logs", "ini
 # the real CLI — `doctor`, `paths`, `serve`, `restore`, and the whole lifecycle
 # set. In the container "elsewhere" means the host; natively it means the python
 # CLI sitting a few directories up from this script.
-LOCAL_NOUNS = {"session", "status", "auto", "app", "wolt", "tui", "inbox"}
+LOCAL_NOUNS = {"session", "status", "auto", "app", "wolt", "tui", "inbox", "page-chat"}
 
 # Nouns the python CLI serves that only talk to this lodge's API, so they
 # belong to it in the container too — there is no host to send them to.
@@ -860,6 +897,14 @@ def main():
     rearm = bsub.add_parser("rearm", help="(operator) let the lodge wake an agent for its mail again")
     rearm.add_argument("wolt")
     rearm.set_defaults(func=cmd_inbox_rearm)
+
+    pc = sub.add_parser("page-chat", help="reply to a page selection chat thread")
+    pcsub = pc.add_subparsers(dest="verb")
+    pcr = pcsub.add_parser("reply", help="post a reply to a page-chat thread; text comes on stdin")
+    pcr.add_argument("thread_id")
+    pcr.add_argument("--key", default=None, help="32-char hex idempotency key")
+    pcr.add_argument("extra", nargs="*")
+    pcr.set_defaults(func=cmd_page_chat_reply)
 
     argv = sys.argv[1:]
     # tui: exec the terminal cockpit (same app the host launcher runs; it
