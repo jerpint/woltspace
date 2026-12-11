@@ -335,6 +335,20 @@ def running_apps() -> list[dict]:
     return running
 
 
+def running_app(name: str) -> dict | None:
+    """One running app's state, or None. Checks that app only, so its cost does not grow with the
+    number of apps: `running_apps` reads every app's process, which on systems without procfs
+    starts a program per app."""
+    state = _read_state(name)
+    if not state:
+        return None
+    state["name"] = name
+    if _is_own_app(name, state) is False:
+        return None
+    state["alive"] = True
+    return state
+
+
 def intended_apps() -> list[dict]:
     """List all apps the user has expressed intent to run (state row present).
 
