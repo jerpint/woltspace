@@ -677,3 +677,72 @@ def test_idle_closing_skips_sessions_that_cannot_resume(tmp_path):
         rested = vulture._rest_idle_sessions(reg, {"no-id", "has-id"}, int(time.time()), 86400, dry_run=False)
     assert rested == ["has-id"]
     rest.assert_called_once()
+
+
+class TestUnresumableIdleCap:
+    """A session idle past a day with no conversation id is reaped, after a second look."""
+
+    @pytest.fixture(autouse=True)
+    def _tmux(self, live_runtime):
+        live_runtime.live.add("lost")  # its tmux lives: list() leaves it running
+        self.runtime = live_runtime
+
+    def _run(self, tmp_path, monkeypatch, *, keys=None, dry_run=False, rollout=False, **patches):
+        from creatures import vulture
+        from sessions import SessionRegistry
+        _codex_session_without_id(tmp_path, monkeypatch, "lost", rollout=rollout)
+        reg = SessionRegistry(tmp_path)
+        seeded = reg.get("lost", wolt="testwolt", check_alive=False)
+        assert seeded is not None
+        _write_wolt_session(tmp_path, "testwolt", "lost", {**seeded, "last_activity": CODEX_START})
+        self.runtime.last_keys = MagicMock(side_effect=keys or [{"lost": CODEX_START}] * 2)
+        stats = {"tmux_killed": [], "cleaned": []}
+        now = CODEX_START + vulture.UNRESUMABLE_IDLE_CAP + 60
+        with patch.object(vulture, "WOLTS_DIR", tmp_path), \
+             patch.object(vulture, "recover_resume_id", return_value=""), \
+             patch.object(vulture, "_kill_tmux_session", return_value=True) as kill, \
+             patch.object(vulture, "_schedule_pickup") as pickup, \
+             patch.multiple(vulture, **(patches or {"UNRESUMABLE_IDLE_CAP": vulture.UNRESUMABLE_IDLE_CAP})):
+            vulture._rest_idle_sessions(reg, {"lost"}, now, 3600, dry_run, stats)
+        return reg.get("lost", wolt="testwolt", check_alive=False), stats, kill, pickup
+
+    def test_a_day_idle_without_an_id_is_reaped_logged_and_counted(self, tmp_path, monkeypatch):
+        from creatures import vulture
+        record, stats, kill, pickup = self._run(tmp_path, monkeypatch)
+        assert record["status"] == "reaped" and record["finished_at"]
+        assert stats == {"tmux_killed": ["lost"], "cleaned": ["lost"]}
+        kill.assert_called_once_with("lost")
+        pickup.assert_called_once_with("testwolt")
+        assert "codex, no conversation id, idle-unresumable" in vulture.LOG_FILE.read_text()
+
+    @pytest.mark.parametrize("case", ["keystroke", "hold", "late_id", "dry_run"])
+    def test_the_second_look_keeps_it(self, tmp_path, monkeypatch, case):
+        kw = {"keystroke": {"keys": [{"lost": CODEX_START}, {"lost": CODEX_START + 86400}]},
+              "hold": {"hold_active": MagicMock(side_effect=[False, True])},
+              "late_id": {"rollout": True},  # the first look missed the id; claim_resume_id finds it
+              "dry_run": {"dry_run": True}}[case]
+        record, stats, kill, pickup = self._run(tmp_path, monkeypatch, **kw)
+        assert record["status"] == "running"
+        kill.assert_not_called()
+        pickup.assert_not_called()
+        if case == "late_id":
+            assert record["harness_session_id"] == CODEX_ID
+        if case != "dry_run":
+            assert stats == {"tmux_killed": [], "cleaned": []}
+
+
+@pytest.mark.parametrize("status", ["stopped", "archived"])
+def test_a_stopped_or_archived_leftover_loses_its_tmux_and_keeps_its_record(tmp_path, status):
+    from creatures.vulture import reap
+    data = _make_wolt_session(tmp_path, "testwolt", "ended", status=status)
+    data.update(wake_inhibit=True, stop="stop-id-1")
+    _write_wolt_session(tmp_path, "testwolt", "ended", data)
+    with patch("creatures.vulture.WOLTS_DIR", tmp_path), \
+         patch("creatures.vulture._tmux_sessions", return_value={"ended"}), \
+         patch("creatures.vulture.session_has_agent_process", return_value=False), \
+         patch("creatures.vulture._kill_tmux_session", return_value=True) as kill:
+        stats = reap()
+    kill.assert_called_once_with("ended")
+    assert "ended" in stats["tmux_killed"] and "ended" in stats["cleaned"]
+    after = _read_wolt_session(tmp_path, "testwolt", "ended")
+    assert (after["status"], after["wake_inhibit"], after["stop"]) == (status, True, "stop-id-1")

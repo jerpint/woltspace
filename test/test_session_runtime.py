@@ -683,3 +683,144 @@ def test_host_tmux_paste_is_bracketed_then_submitted(tmp_path):
     body = received[len(start):-len(end + b"\r")]
     # tmux turns LF into CR inside a paste; inside brackets that is text, not submit.
     assert body.replace(b"\r", b"\n") == message.encode()
+
+
+# -- stop(): what the session started that outlives kill-session ---------------
+
+_STUBBORN = (  # a detached child: own session, deaf to SIGHUP and SIGTERM; writes its pid
+    "import os, signal, sys, time\n"
+    "if os.fork() == 0:\n"
+    "    os.setsid()\n"
+    "    signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+    "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "    open(sys.argv[1] + '.tmp', 'w').write(str(os.getpid()))\n"
+    "    os.rename(sys.argv[1] + '.tmp', sys.argv[1])\n"
+    "    time.sleep(600)\n"
+    "else:\n"
+    "    time.sleep(600)\n"
+)
+
+
+def _stubborn_session(tmp_path, runtime):
+    import shlex
+    script, pidfile = tmp_path / "stubborn.py", tmp_path / "child.pid"
+    script.write_text(_STUBBORN)
+    name = f"test-sweep-{uuid.uuid4().hex[:10]}"
+    handle = runtime.spawn(name, str(tmp_path), shlex.join([sys.executable, str(script), str(pidfile)]))
+    deadline = time.monotonic() + 10
+    while not pidfile.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return handle, int(pidfile.read_text())
+
+
+def _gone(pid):
+    import proc_identity
+    return proc_identity.start_time(pid) is None
+
+
+def _kill(pid):
+    import os
+    import signal
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+@requires_tmux
+def test_stop_kills_a_detached_child_that_ignores_hup_and_term(tmp_path):
+    runtime = TmuxSessionRuntime(context(tmp_path))
+    handle, child = _stubborn_session(tmp_path, runtime)
+    try:
+        started = time.monotonic()
+        assert runtime.stop(handle) is True
+        assert time.monotonic() - started < 5.5  # inside the sweep's budget
+        assert _gone(child)
+    finally:
+        _kill(child)
+
+
+@requires_tmux
+def test_stop_signals_nothing_when_kill_session_fails(tmp_path):
+    real = TmuxSessionRuntime(context(tmp_path))
+    handle, child = _stubborn_session(tmp_path, real)
+
+    def runner(command, **kwargs):
+        if "kill-session" in command:
+            raise subprocess.CalledProcessError(1, command)
+        check = kwargs.pop("check", False)
+        return subprocess.run(command, check=check, **kwargs)
+    try:
+        assert TmuxSessionRuntime(context(tmp_path), runner=runner).stop(handle) is False
+        time.sleep(0.6)
+        assert not _gone(child) and real.is_alive(handle)
+    finally:
+        real.stop(handle)
+        _kill(child)
+
+
+@requires_tmux
+def test_stop_with_nothing_left_returns_at_once(tmp_path):
+    runtime = TmuxSessionRuntime(context(tmp_path))
+    handle = runtime.spawn(f"test-sweep-{uuid.uuid4().hex[:10]}", str(tmp_path), "cat")
+    started = time.monotonic()
+    assert runtime.stop(handle) is True
+    assert time.monotonic() - started < 0.5
+
+
+def test_a_process_whose_start_time_changed_is_not_signalled(tmp_path):
+    import signal
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        TmuxSessionRuntime(context(tmp_path))._sweep({child.pid: "not-its-start-time"}, time.monotonic())
+        assert child.poll() is None
+    finally:
+        child.send_signal(signal.SIGKILL)
+        child.wait()
+
+
+@requires_tmux
+def test_the_caller_and_its_ancestors_are_never_noted(tmp_path, monkeypatch):
+    import session_runtime
+    runtime = TmuxSessionRuntime(context(tmp_path))
+    handle, child = _stubborn_session(tmp_path, runtime)
+    try:
+        pane = int(runtime.panes_for_session(handle.tmux_session_name)[0].pane_pid)
+        noted = runtime._session_processes(handle.tmux_session_name)
+        assert {pane, child} <= set(noted)
+        # stop() called from inside the session: the caller is the pane's python
+        monkeypatch.setattr(session_runtime.os, "getpid", lambda: pane)
+        assert pane not in runtime._session_processes(handle.tmux_session_name)
+    finally:
+        monkeypatch.undo()
+        runtime.stop(handle)
+        _kill(child)
+
+
+def test_a_stand_in_runner_notes_no_real_process(tmp_path):
+    """Pane and server pids come from tmux; a runner that isn't tmux can't point the sweep anywhere."""
+    import os
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        fake = FakeRunner(by_verb={"list-panes": f"s\t%1\t{child.pid}\t1\n", "display-message": f"{os.getpid()}\n"})
+        assert TmuxSessionRuntime(context(tmp_path), runner=fake)._session_processes("s") == {}
+    finally:
+        child.kill()
+        child.wait()
+
+
+@requires_tmux
+def test_a_pane_pid_that_is_not_the_servers_child_is_not_noted(tmp_path):
+    """Even with the real tmux server, a pane pid the server didn't fork is left alone."""
+    real = TmuxSessionRuntime(context(tmp_path))
+    handle = real.spawn(f"test-sweep-{uuid.uuid4().hex[:10]}", str(tmp_path), "cat")
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        server = subprocess.run([real.tmux, "display-message", "-p", "-t", f"={handle.tmux_session_name}", "#{pid}"],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        fake = FakeRunner(by_verb={"list-panes": f"s\t%1\t{child.pid}\t1\n", "display-message": f"{server}\n"})
+        assert TmuxSessionRuntime(context(tmp_path), runner=fake)._session_processes("s") == {}
+    finally:
+        child.kill()
+        child.wait()
+        real.stop(handle)

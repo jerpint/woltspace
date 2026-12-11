@@ -65,7 +65,13 @@ GRACE_PERIOD_SECONDS = 120
 PROTECTED_SESSIONS = {"main"}
 
 # Records already done whose tmux may linger; pass 2 cleans that tmux up.
-LEFTOVER_STATUSES = ("reaped", "orphaned", "completed", "failed", "resting")
+# stopped and archived: a stop that wrote the record although its tmux kill failed.
+LEFTOVER_STATUSES = ("reaped", "orphaned", "completed", "failed", "resting", "stopped", "archived")
+
+# An idle session with no conversation id can't rest (nothing to resume), so it
+# used to be skipped forever, its tmux and every process in it kept. Past this
+# much idle it is reaped instead: stopped for good.
+UNRESUMABLE_IDLE_CAP = 86400
 
 DEFAULT_INTERVAL = 600  # 10 minutes
 
@@ -249,12 +255,52 @@ def _log_held(data: dict, now: int) -> None:
     log(f"🦅 held ({span}): {name}: {hold.get('reason', '')}")
 
 
+def _reap_unresumable(reg: SessionRegistry, data: dict, used: int, now: int, dry_run: bool) -> bool:
+    """Stop for good a session idle past UNRESUMABLE_IDLE_CAP that has no conversation to resume.
+
+    Not reversible, so it looks a second time first: a keystroke since the
+    first look (tmux activity is not in the record, so the claim can't see
+    it), a hold, a launch, or an id found now each keep the session. An id
+    found now means it rests normally on a later pass.
+    """
+    name, wolt = data["name"], data.get("wolt", "")
+    why = f"{data.get('harness') or 'claude'}, no conversation id, idle-unresumable"
+    if dry_run:
+        log(f"[dry-run] would reap unresumable idle session: {name} ({why})")
+        return True
+
+    def keeps(record: dict) -> bool:
+        return record.get("status") != "running" or bool(record.get("launching")) or hold_active(record, now)
+
+    current = reg.get(name, wolt=wolt, check_alive=False)
+    if current is None or keeps(current) or claim_resume_id(
+            reg, current, lambda d: stamp_resume_id(reg, wolt, name, d["harness_session_id"])):
+        return False
+    current = reg.get(name, wolt=wolt, check_alive=False)
+    if current is None or keeps(current) or stored_resume_id(current):
+        return False
+    try:
+        fresh = last_use(current, get_runtime().last_keys())
+    except (OSError, subprocess.SubprocessError):
+        return False  # unknown activity is active
+    if fresh is None or fresh > used or now - fresh < UNRESUMABLE_IDLE_CAP:
+        return False
+    if not stop_and_settle(reg, name, current, lambda seen: _kill_tmux_session(name),
+                           lambda record: record.update(status="reaped", finished_at=now, last_activity=now),
+                           wolt=wolt):
+        return False
+    _schedule_pickup(wolt)  # mail it was preferred for wakes another session
+    log(f"🦅 reaped unresumable idle session: {name} ({why})")
+    return True
+
+
 def _rest_idle_sessions(reg: SessionRegistry, live_tmux: set[str], now: int,
-                        timeout: int | None, dry_run: bool) -> list[str]:
+                        timeout: int | None, dry_run: bool, stats: dict | None = None) -> list[str]:
     """Rest running sessions nobody has used for the configured window.
 
     Use is the later of the record's last_activity (every lodge write) and
     tmux's session_activity (an attach or a keystroke). Output is not use.
+    One that can't rest is reaped past UNRESUMABLE_IDLE_CAP, into `stats`.
     """
     if timeout is None:
         return []
@@ -281,6 +327,10 @@ def _rest_idle_sessions(reg: SessionRegistry, live_tmux: set[str], now: int,
             continue
         # Resting must be reversible: never stop a session resume_session could not bring back.
         if not recover_resume_id(data, taken):
+            reaped = now - used >= UNRESUMABLE_IDLE_CAP and _reap_unresumable(reg, data, used, now, dry_run)
+            if reaped and stats is not None:
+                stats["tmux_killed"].append(name)
+                stats["cleaned"].append(name)
             continue
         if dry_run:
             log(f"[dry-run] would rest idle session: {name}")
@@ -307,7 +357,7 @@ def reap(dry_run: bool = False) -> dict:
     stats = {"registry_reaped": [], "tmux_killed": [], "sessions_rested": [], "cleaned": [], "errors": []}
 
     stats["sessions_rested"] = _rest_idle_sessions(
-        reg, live_tmux, now, get_idle_timeout(), dry_run
+        reg, live_tmux, now, get_idle_timeout(), dry_run, stats
     )
 
     # --- Pass 1: Registry reconciliation ---

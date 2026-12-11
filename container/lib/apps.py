@@ -22,6 +22,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 import lodge_db
+import proc_identity
 from env_compat import get_env
 from paths import space_apps_dir
 from tunnel import start_cloudflared, stop_cloudflared
@@ -206,19 +207,8 @@ def _clear_state(name: str) -> None:
         conn.execute("DELETE FROM apps_running WHERE name=?", (name,))
 
 
-def _proc_stat(pid: int) -> list[str] | None:
-    """/proc/<pid>/stat fields from the state letter on, or None when they can't be read."""
-    try:
-        text = Path(f"/proc/{int(pid)}/stat").read_text()
-        fields = text[text.rindex(")") + 2:].split()  # [0] state, [2] pgrp, [19] start time
-        int(fields[2])
-        fields[19]
-    except (OSError, ValueError, IndexError):
-        return None
-    return fields
-
-
-_PROCFS = Path("/proc/self/stat").exists()
+_proc_stat, _ps = proc_identity.proc_stat, proc_identity.ps  # one implementation, shared
+_PROCFS = proc_identity.PROCFS
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -236,16 +226,6 @@ def _is_pid_alive(pid: int) -> bool:
         pass  # e.g. another user's process: it exists
     stat = _proc_stat(pid) if _PROCFS else None
     return stat is None or stat[0] != "Z"
-
-
-def _ps(pid: int, fields: str) -> str:
-    """`ps -o <fields>` for one pid, in a fixed locale and zone so its dates compare; "" on failure."""
-    try:
-        return subprocess.run([os.environ.get("WOLTSPACE_PS_BIN", "ps"), "-ww", "-o", fields, "-p", str(pid)],
-                              capture_output=True, text=True, timeout=5, check=False,
-                              env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
 
 
 def _identity(pid: int) -> tuple[int, str] | None:
