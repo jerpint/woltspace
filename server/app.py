@@ -862,6 +862,20 @@ def _extract_login_url() -> str:
     return ""
 
 
+def _telegram_configured(dotenv: dict) -> bool:
+    """Telegram switched on and given a token, by the connector's own rule: a
+    recognised ENABLE_TELEGRAM_BOT, else channels.telegram.enabled in config.json."""
+    import flag_parse
+
+    from woltspace.config import channel_config
+    from woltspace.layout import RuntimeLayout
+
+    env = {**dotenv, **os.environ}
+    settings = channel_config(RuntimeLayout.from_env(), "telegram", env)
+    on, _ = flag_parse.switch(env.get("ENABLE_TELEGRAM_BOT"), settings.get("enabled"), False)
+    return on and bool(env.get("TELEGRAM_BOT_TOKEN") or settings.get("token"))
+
+
 @app.get("/onboard-status")
 async def onboard_status():
     env = load_dotenv()
@@ -874,7 +888,7 @@ async def onboard_status():
         # and this is how someone debugging that finds out what to remove.
         "auth_source": auth_source(CONTAINER_HOME),
         "has_llm_key": bool(env.get("ANTHROPIC_API_KEY") or env.get("OPENROUTER_API_KEY")),
-        "has_telegram": env.get("ENABLE_TELEGRAM_BOT") == "true" and bool(env.get("TELEGRAM_BOT_TOKEN")),
+        "has_telegram": _telegram_configured(env),
         "login_url": _extract_login_url(),
     }
 
@@ -3320,26 +3334,42 @@ def _flags_report_or_none() -> dict | None:
 
 # Flags read once at start are reported as the server saw them then. Only those keys
 # are kept (an absent key stays absent): never the rest of the environment.
-_BOOT_FLAG_KEYS = ("WOLTSPACE_SHARING_ENABLED", "WOLTSPACE_PUBLIC_TUNNEL")
+import flag_registry as _flag_registry  # noqa: E402 - container/lib, on the path above
+
+_BOOT_FLAG_KEYS = _flag_registry.boot_keys()
 
 
 def _boot_flag_env(environ) -> dict[str, str]:
     return {key: environ[key] for key in _BOOT_FLAG_KEYS if key in environ}
 
 
+def _boot_platform() -> dict:
+    """config.json's channel switches as the supervisor planned them, at start: only
+    each channel's enabled value (load_platform), never the file's tokens."""
+    try:
+        from woltspace.config import config_path
+        from woltspace.layout import RuntimeLayout
+
+        return _flag_registry.load_platform(config_path(RuntimeLayout.from_env()))
+    except Exception:  # noqa: BLE001 - the rows then read as unset, like an absent file
+        return {}
+
+
 _ENV_AT_BOOT = _boot_flag_env(os.environ)
+_PLATFORM_AT_BOOT = _boot_platform()
 
 
 def _flags_report() -> dict:
     """This server's own view of the lodge flags: its environment (read at boot or per
     use, as each row says) and woltspace.json now. Settings and `woltspace flags` share it.
-    Lodge scope only: the route sits behind the same host guard as the Settings page."""
+    Every scope, per-wolt and build rows as their fixed catalog line: the route sits
+    behind the same host guard as the Settings page."""
     import flag_registry
 
     environ = flag_registry.sampled(_ENV_AT_BOOT, os.environ)
     return flag_registry.build_report(
         flag_registry.load_config(WOLTS_DIR), environ,
-        environment="server environment", observed=flag_registry.LIVE, scopes=("lodge",))
+        environment="server environment", observed=flag_registry.LIVE, platform=_PLATFORM_AT_BOOT)
 
 
 @app.get("/api/flags")

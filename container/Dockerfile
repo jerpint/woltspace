@@ -186,6 +186,9 @@ RUN uv tool install --python "$(command -v python3)" hermes-agent==0.19.0
 # the tunnel URL until the container exits. Set for every python in the image,
 # the entrypoint and its children alike.
 ENV PYTHONUNBUFFERED=1
+# Every process in the image is a container lodge's, a bare `docker exec` shell
+# included: `woltspace update` reads this and leaves the update to host tooling.
+ENV WOLTSPACE_ISOLATION=external
 
 # Local source (only read when USE_LOCAL=true). Last COPY in the file so the
 # layers above stay cached.

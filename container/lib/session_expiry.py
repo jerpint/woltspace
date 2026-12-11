@@ -43,7 +43,10 @@ def get_idle_timeout() -> int | None:
     except (json.JSONDecodeError, OSError, AttributeError, TypeError):
         # an unreadable config never closes anything
         return None
-    return value if value in ALLOWED_IDLE_TIMEOUTS else None
+    # A value outside the allowed ones (a typo, a list) falls back to the default,
+    # as a missing one does; only an explicit null turns closing off.
+    allowed = isinstance(value, (int, float, type(None))) and not isinstance(value, bool)
+    return value if allowed and value in ALLOWED_IDLE_TIMEOUTS else DEFAULT_IDLE_TIMEOUT
 
 
 def set_idle_timeout(value: int | None) -> int | None:

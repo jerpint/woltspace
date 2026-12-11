@@ -37,6 +37,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterator, Optional
 
+import flag_parse
 import lodge_db
 from paths import space_wolf_dir
 
@@ -323,6 +324,12 @@ def unique_name(base: str, taken: set[str]) -> str:
 NOTIFY_CHANNELS = ("telegram", "slack")
 
 
+def catches_up(entry: dict) -> bool:
+    """Whether a missed run fires at wolf boot: on unless catch_up is an off value
+    (false, or "false"/"no"/"off"/"0" by the lodge's one on/off rule)."""
+    return flag_parse.enabled(entry.get("catch_up"), True)
+
+
 def notify_channel(value) -> str | None:
     """The channel a cron's `notify` asks for, or None for no ping."""
     if not value or not isinstance(value, str):
@@ -591,7 +598,7 @@ def describe(entry: dict, wolt: str, wolts_dir: Path, now: datetime) -> dict:
     out.update({
         "prompt": entry.get("prompt", ""),
         "notify": notify_channel(entry.get("notify")),
-        "catch_up": entry.get("catch_up") is not False,
+        "catch_up": catches_up(entry),
         "next_run": None,
         "last_run": stamp_to_iso(read_last_run(wolts_dir, wolt, name)),
     })

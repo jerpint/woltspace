@@ -21,6 +21,21 @@ contributing from a lodge.
 - Larger changes start as an issue or RFC first, for example the
   [0.6 roadmap](https://github.com/jerpint/woltspace/issues/588).
 
+### New feature flags go in the flag registry
+
+Any change that adds an on/off switch (a `woltspace.json` setting, a
+`WOLTSPACE_*` environment variable, or any other feature flag) must register
+it in the server's flag registry, `container/lib/flag_registry.py`, in the
+same PR. The registry is what `woltspace flags`, `/api/flags` and the Settings
+page show, so an unregistered flag is invisible to the people running a lodge.
+
+- Add a `Flag(...)` entry to `FLAGS`: its key, title, kind (`config` or
+  `env`), when it is read, its precedence and default, and a parser that
+  matches the runtime reader exactly.
+- Declare the runtime reader in `ADAPTERS` in `test/test_flag_read_guard.py`
+  and add a parity test in `test/test_flag_registry.py`.
+- The registry only reports; the feature's own code keeps deciding.
+
 ## Branches and versions
 
 - **`main` is the next version.** Every PR lands here first. CI is expected to

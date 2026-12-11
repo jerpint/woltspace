@@ -178,10 +178,19 @@ def _degraded(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     return problems
 
 
+CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")  # docker, podman
+
+
 def _require_native(verb: str = "updated") -> None:
+    """Refuse inside a container. WOLTSPACE_ISOLATION decides when set (the image
+    sets it to external); without it, only a container runtime's own marker
+    (an older image's bare `docker exec` shell) refuses. A native host is never
+    refused, whatever its paths. WOLTSPACE_CONTAINER is the launcher's container
+    name, never a switch here."""
     layout = RuntimeLayout.from_env()
-    container_flag = os.environ.get("WOLTSPACE_CONTAINER", "").strip().lower()
-    if layout.isolation != "host" or container_flag in {"1", "true", "yes"}:
+    unset = not os.environ.get("WOLTSPACE_ISOLATION", "").strip()
+    in_container = unset and any(Path(marker).exists() for marker in CONTAINER_MARKERS)
+    if layout.isolation != "host" or in_container:
         raise UpdateError(f"container/external lodges must be {verb} by host tooling")
 
 
