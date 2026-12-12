@@ -385,7 +385,8 @@ def test_real_lodge_commands_and_owner_check_without_models(app, monkeypatch, tm
         app.send_text.reset_mock()
         await app.client.event("command", app.route, "user:foreign", {"name": "new", "args": ["impa"]})
         assert len(spawns) == 1
-        app.send_text.assert_not_called()
+        # Nothing runs for a stranger; the chat only hears that it was not sent.
+        assert [c.args[1] for c in app.send_text.call_args_list] == ["🪵 not sent: this lodge does not know you as an owner."]
     asyncio.run(run())
 
 
@@ -563,6 +564,14 @@ def test_first_message_picker_session_and_notify_over_socket(
                                {"name": "new", "args": ["impa"]}, event_id="foreign")
             await broker.drain("whatsapp")
             assert len(fake_runtime.spawns) == 1
+            # The stranger's event runs nothing; the chat hears it was not sent (kept out of the counts below).
+            notice = "🪵 not sent: this lodge does not know you as an owner."
+            for _ in range(200):  # the say crosses the socket after the drain
+                if any(m[2]["text"]["body"] == notice for m in sent):
+                    break
+                await asyncio.sleep(0.01)
+            [said] = [i for i, m in enumerate(sent) if m[2]["text"]["body"] == notice]
+            sent.pop(said)
             before = len(sent)
             with pytest.raises(RuntimeError, match="refused"):
                 await notify.send_notification(name, "x" * wa.MAX_TEXT, None)

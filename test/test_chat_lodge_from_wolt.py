@@ -124,7 +124,7 @@ def test_a_wolt_the_lodge_doesnt_have_writes_nothing(lodge):
 
 
 def test_the_chat_must_still_be_the_owners(lodge):
-    assert handle(lodge, {"text": "hi", "from_wolt": "nunu"}, sender="999") == []
+    assert handle(lodge, {"text": "hi", "from_wolt": "nunu"}, sender="999") == ["🪵 not sent: this lodge does not know you as an owner."]
     assert read_by_pal(lodge) == []
 
 

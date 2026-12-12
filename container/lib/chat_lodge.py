@@ -181,7 +181,8 @@ class ChatLodge:
     def __init__(self, spec, owners, *, help_tips: tuple[str, ...] = ()):
         self.spec = spec
         self.name = spec.name
-        self.owners = frozenset(str(o) for o in owners)
+        # Names compare without case: a connector may write "Ana" where the config says "ana".
+        self.owners = frozenset(str(o).strip().casefold() for o in owners)
         self.help_tips = tuple(help_tips)
         self.wolts_dir = wolts_dir()
         self.data_dir = space_dir(self.wolts_dir) / self.name
@@ -193,9 +194,12 @@ class ChatLodge:
 
     async def handle(self, event: dict, out) -> None:
         """One event from the connector. Runs on the broker's dispatch thread."""
-        if str(event.get("sender")) not in self.owners:
+        if str(event.get("sender")).strip().casefold() not in self.owners:
             # The connector filters first; this catches its mistakes, not its lies.
             _bot_log(f"{self.name}_not_owner", {"kind": event.get("kind")})
+            # Say so in the chat: a silent drop leaves the sender waiting on an answer that never comes.
+            # Generic on purpose: a connector that forgot to filter must not tell a stranger about the config.
+            await out.say(Reply("🪵 not sent: this lodge does not know you as an owner."))
             return
         route = dict(event["route"])
         body = event["body"]
