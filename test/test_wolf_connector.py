@@ -33,7 +33,7 @@ def _layout(tmp_path, install_root=None, port=7799):
 
 
 def test_the_wolf_joins_the_pack_after_the_channels():
-    assert [c.name for c in all_connectors()][:4] == ["slack", "telegram", "whatsapp", "wolf"]
+    assert [c.name for c in all_connectors()][:5] == ["phone", "slack", "telegram", "whatsapp", "wolf"]
 
 
 class TestPlan:

@@ -71,6 +71,15 @@ commands, pickers and routing.
   environment or from `channels.<name>.<config_key>` and hands your program
   that value only, not anything else the lodge holds.
 - `help`: lines added to `/help`.
+- `needs`: files the program cannot run without, as paths inside the folder
+  (`["dist/index.html"]`). While one is missing the connector stays off and
+  `woltspace status` says which, with `needs_remedy` as the line telling the
+  owner how to get it.
+- `default_enabled`: `true` makes a connector run with nothing set, and the
+  lodge's OS user its owner when none is named. Only for a connector the lodge
+  ships: in a local folder the key is ignored, so a folder dropped into a lodge
+  never turns itself on. `channels.<name>.enabled: false` turns it off. The
+  Lodge page (`phone`) is the one connector that ships this way.
 
 ## Turning it on
 

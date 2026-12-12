@@ -25,6 +25,8 @@ dependencies = [
     "slack-bolt",
     "slack-sdk",
     "pyjwt[crypto]>=2.12.1",
+    # Notifications from the Lodge page to a phone's home screen.
+    "pywebpush>=2,<3",
 ]
 
 [project.scripts]

@@ -14,6 +14,7 @@ This is a seam, not a plugin framework: adding another means adding a class to
 
 from __future__ import annotations
 
+import getpass
 import importlib.util
 import os
 import re
@@ -327,7 +328,11 @@ class FolderConnector:
             items = [str(item) for item in raw]
         else:
             items = str(raw or "").split(",")
-        return tuple(item.strip() for item in items if item.strip())
+        found = tuple(item.strip() for item in items if item.strip())
+        if not found and spec.default_enabled:
+            # The lodge's own page, with nothing set: its owner is whoever runs the lodge.
+            found = (getpass.getuser(),)
+        return found
 
     def plan(
         self, layout: RuntimeLayout, env: Mapping[str, str] | None = None
@@ -341,7 +346,7 @@ class FolderConnector:
                             for name in spec.manifest.secrets)
         remedy = (f'Set channels.{self.name} = {{"enabled": true'
                   f'{", " + example if example else ""}}} in {path}.')
-        configured = flag_parse.enabled(settings.get("enabled"), False)
+        configured = flag_parse.enabled(settings.get("enabled"), spec.default_enabled)
         raw_enabled = values.get(spec.enable_env) if spec.enable_env else None
         from_env, env_said = flag_parse.parse(raw_enabled, False)
         if (env_said and not from_env) or not (configured or from_env):
@@ -366,6 +371,10 @@ class FolderConnector:
                                  remedy=remedy)
 
         folder = spec.folder
+        absent = [name for name in spec.needs if not Path(folder, name).is_file()]
+        if absent:
+            return ConnectorPlan(self.name, False, f"{', '.join(absent)} is missing from {folder}",
+                                 remedy=spec.needs_remedy or "Reinstall woltspace.")
         bot_dir = str(layout.install_root / "container")
         if spec.bundled:
             interpreter = _interpreter(bot_dir, layout.isolation, layout.install_root,

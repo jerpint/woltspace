@@ -3,7 +3,8 @@
 A connector is a folder: `connector.json` (its manifest) and its program. The
 lodge finds them in two places:
 
-- bundled, in this install's `container/connectors/<name>/` (Telegram, Slack);
+- bundled, in this install's `container/connectors/<name>/` (Telegram, Slack, and the
+  Lodge page as `phone`);
 - local, in the data root's `.space/connectors/<name>/`, so a connector can be
   tried in one lodge before it is contributed. A local folder never replaces a
   bundled connector of the same name.
@@ -116,8 +117,11 @@ def load_folder(folder: Path, *, bundled: bool) -> ConnectorSpec:
         raise ManifestError(f"{path}: command is required")
     title = data.get("title", name)
     legacy_flag = data.get("legacy_flag", "") if bundled else ""
+    needs = _strings(data, "needs", path)
+    if any(Path(n).is_absolute() or ".." in Path(n).parts for n in needs):
+        raise ManifestError(f"{path}: needs lists files inside the connector's folder")
     for key, value in (("title", title), ("dependency", data.get("dependency", "")),
-                       ("enable_env", data.get("enable_env", ""))):
+                       ("enable_env", data.get("enable_env", "")), ("needs_remedy", data.get("needs_remedy", ""))):
         if not isinstance(value, str):
             raise ManifestError(f"{path}: {key} must be a string")
     return ConnectorSpec(
@@ -137,6 +141,10 @@ def load_folder(folder: Path, *, bundled: bool) -> ConnectorSpec:
         owners_config=data.get("owners_config", "") if bundled else "",
         default_route_env=data.get("default_route_env", "") if bundled else "",
         owner_pattern=data.get("owner_pattern", "") if bundled else "",
+        # Only a bundled connector may run without being switched on.
+        default_enabled=bundled and data.get("default_enabled") is True,
+        needs=needs,
+        needs_remedy=data.get("needs_remedy", ""),
     )
 
 
