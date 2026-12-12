@@ -689,7 +689,7 @@ export function App() {
     window.addEventListener("keydown", down);
     return () => window.removeEventListener("keydown", down);
   }, []);
-  const { seen, mark } = useSeen();
+  const { seen, mark } = useSeen(state.read);
   // an open thread counts as read, including replies that arrive while you're in it
   useEffect(() => { const r = replies.get(thread), first = msgs.find((m) => m.id === thread); const last = r?.length ? r.at(-1) : first; if (thread && last) mark(thread, last.n); }, [thread, replies, msgs]);
   // Home as the chats: no main chat to talk in. Every thread is a chat, and so is every message said in the main chat, by a

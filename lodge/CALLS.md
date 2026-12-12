@@ -18,6 +18,7 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/files` | POST | Send a file |
 | `/api/voice` | POST | Send a voice note |
 | `/api/react` | POST | React to a message |
+| `/api/read` | POST | Say which messages were read, so every device shows the same chats as read |
 | `/api/rename` | POST | Rename a chat |
 | `/api/page` | GET, POST | A page card's sealed content, and its key |
 | `/api/push` | GET, POST | Notifications: the key, and a device's subscription |

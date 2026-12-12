@@ -765,6 +765,41 @@ def session_action(thread, action, name=None):
     return 200, {"ok": True}
 
 
+def read_marks() -> dict:
+    """What the owner has read: for each chat, the number of the last message they saw there. Kept by the lodge, so
+    every device and every fresh install of the page shows the same chats as read."""
+    with db() as c:
+        row = c.execute("select v from kv where k='read'").fetchone()
+    try:
+        marks = json.loads(row[0]) if row else {}
+    except ValueError:
+        marks = {}
+    return {k: v for k, v in marks.items() if isinstance(v, int)} if isinstance(marks, dict) else {}
+
+
+def mark_read(marks):
+    """The page says what was read. A mark only moves forward, never past the newest message, and only for a short
+    plain key (a chat's id, or "main")."""
+    if not isinstance(marks, dict) or not 0 < len(marks) <= 2000:
+        return 400, {"error": "read marks are a chat and the number of its last read message"}
+    for thread, n in marks.items():
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", thread) or isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            return 400, {"error": "read marks are a chat and the number of its last read message"}
+    with db() as c:
+        c.execute("begin immediate")
+        newest = c.execute("select coalesce(max(n), 0) from messages").fetchone()[0]
+        row = c.execute("select v from kv where k='read'").fetchone()
+        try:
+            kept = json.loads(row[0]) if row else {}
+        except ValueError:
+            kept = {}
+        kept = {k: v for k, v in kept.items() if isinstance(v, int)} if isinstance(kept, dict) else {}
+        for thread, n in marks.items():
+            kept[thread] = max(kept.get(thread, 0), min(n, newest))
+        c.execute("insert or replace into kv values ('read', ?)", (json.dumps(kept),))
+    return 200, {"ok": True, "read": kept}
+
+
 def lodge_change(path, timeout, failed):
     """Ask the lodge for one change (a POST with no body). Its own refusal comes back in its own words, with its
     own 4xx; anything else is a 502 and `failed`."""
@@ -1155,7 +1190,7 @@ def state(n: int, rx: int = 0) -> dict:
                     "wolts": [{k: v for k, v in w.items() if k != "look"} for w in listed]},
         # each wolt's look (its hat), kept by the lodge in the wolt's own wolt.json; the page draws what it knows
         "looks": {w["wolt"]: {"hat": w["look"]["hat"]} for w in listed if isinstance(w.get("look", {}).get("hat"), str)},
-        "working": dict.fromkeys(working, True), "working_in": working, "seen": {}, "tabs": [], "who_default": "out", "main": None, "pages": marks,
+        "working": dict.fromkeys(working, True), "working_in": working, "seen": {}, "read": read_marks(), "tabs": [], "who_default": "out", "main": None, "pages": marks,
         "names": {c["thread"]: c["renamed"] for c in all_chats if c.get("renamed") and not c.get("parent")},
         "groups": {c["thread"]: {k: c[k] for k in ("thread", "gid", "lead", "members", "closed")}
                    for c in all_chats if c.get("members")}, "reactions": reactions, "rx": latest, "terminals": {}, "status": wolt_statuses(),
@@ -2427,6 +2462,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, response)
         if url.path == "/api/sessions/stop" and isinstance(data, dict):
             code, response = stop_session(str(data.get("wolt") or ""), data.get("name"))
+            return self.answer(code, response)
+        if url.path == "/api/read" and isinstance(data, dict):
+            code, response = mark_read(data.get("marks"))
             return self.answer(code, response)
         if url.path == "/api/sessions/resume" and isinstance(data, dict):
             code, response = resume_session(str(data.get("wolt") or ""), data.get("name"))

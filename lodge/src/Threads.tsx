@@ -1,6 +1,6 @@
 // Thread pieces, borrowed from Slack: the replies line under a message, and what you've seen.
 // Each thread gets a short title and its own color, so with many of them you can still tell them apart at a glance.
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { type Ctx, woltFace } from "./Message";
 import type { Msg, Wolt } from "./room";
@@ -50,15 +50,38 @@ export function threadTitle(m?: Msg) {
   return words.slice(0, 6).join(" ") + (words.length > 6 ? "…" : "");
 }
 
-// What you've read in each thread lives on this phone only: the last message number you saw there.
-export function useSeen() {
-  const [seen, setSeen] = useState<Record<string, number>>(() => { try { return JSON.parse(localStorage.getItem("threads-seen") || "{}"); } catch { return {}; } });
-  const mark = useCallback((id: string, n: number) => setSeen((s) => {
-    if ((s[id] || 0) >= n) return s;
-    const next = { ...s, [id]: n };
-    try { localStorage.setItem("threads-seen", JSON.stringify(next)); } catch { /* fine without */ }
-    return next;
-  }), []);
+// What you've read in each thread: the last message number you saw there. This phone remembers it, and a room that
+// keeps read marks (it sends `read` with its state) remembers it too, so another device, or the page freshly added to
+// a home screen, shows the same chats as read. Whichever is further along wins; a mark only moves forward.
+const tellRoom = (marks: Record<string, number>) => {
+  fetch("/api/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ marks }) }).catch(() => { /* the next mark tries again */ });
+};
+export function useSeen(kept?: Record<string, number>) {
+  const [mine, setMine] = useState<Record<string, number>>(() => { try { return JSON.parse(localStorage.getItem("threads-seen") || "{}"); } catch { return {}; } });
+  const seen = useMemo(() => {
+    if (!kept) return mine;
+    const both = { ...kept };
+    for (const [id, n] of Object.entries(mine)) if (n > (both[id] || 0)) both[id] = n;
+    return both;
+  }, [mine, kept]);
+  const told = useRef(false), room = useRef(kept), sent = useRef<Record<string, number>>({});
+  room.current = kept;
+  // once the room's marks are in: hand it what this phone had read before the room kept marks
+  useEffect(() => {
+    if (!kept || told.current) return;
+    told.current = true;
+    const ahead = Object.fromEntries(Object.entries(mine).filter(([id, n]) => typeof n === "number" && n > (kept[id] || 0)));
+    if (Object.keys(ahead).length) tellRoom(ahead);
+  }, [kept, mine]);
+  const mark = useCallback((id: string, n: number) => {
+    if (room.current && Math.max(room.current[id] || 0, sent.current[id] || 0) < n) { sent.current[id] = n; tellRoom({ [id]: n }); }
+    setMine((s) => {
+      if ((s[id] || 0) >= n) return s;
+      const next = { ...s, [id]: n };
+      try { localStorage.setItem("threads-seen", JSON.stringify(next)); } catch { /* fine without */ }
+      return next;
+    });
+  }, []);
   return { seen, mark };
 }
 export const unread = (list: Msg[], seen: number | undefined, me: string) => list.some((m) => m.n > (seen || 0) && !(m.kind === "human" && m.email === me));

@@ -2224,3 +2224,16 @@ def test_the_owner_brings_back_only_a_wolt_the_lodge_lists_as_archived(phone, mo
     assert phone.unarchive_wolt("maple") == (409, {"error": "wolts/maple already exists"})
     monkeypatch.setattr(phone, "archived_wolts", lambda: None)
     assert phone.unarchive_wolt("maple")[0] == 502
+
+
+def test_what_was_read_is_kept_by_the_lodge_and_only_moves_forward(phone):
+    c, _ = new_chat(phone)
+    with phone.db() as conn:
+        newest = conn.execute("select coalesce(max(n), 0) from messages").fetchone()[0]
+    assert newest >= 1 and phone.read_marks() == {} and phone.state(0)["read"] == {}
+    assert phone.mark_read({c["thread"]: 1, "main": 10**9}) == (200, {"ok": True, "read": {c["thread"]: 1, "main": newest}})
+    assert phone.mark_read({c["thread"]: 0})[1]["read"][c["thread"]] == 1  # never back
+    assert phone.state(0)["read"] == {c["thread"]: 1, "main": newest}
+    for bad in [None, {}, [], {"a b": 1}, {"../x": 1}, {"t": -1}, {"t": 1.5}, {"t": True}, {"t": "1"}, {"x" * 81: 1}]:
+        assert phone.mark_read(bad)[0] == 400
+    assert phone.state(0)["read"] == {c["thread"]: 1, "main": newest}

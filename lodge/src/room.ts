@@ -26,6 +26,7 @@ export type State = {
   members: { people: Person[]; wolts: Wolt[] };
   working: Record<string, unknown>; unreachable?: Record<string, number>; seen: Record<string, string[]>; tabs: Tab[];
   pages?: Record<string, { v: number; n: number }>;  // where each page stands: its version and its last change
+  read?: Record<string, number>;  // a room that keeps read marks: per chat, the last message number you saw (any device)
   who?: Record<string, Record<string, "in" | "paused">>;  // per thread, the agents switched in or paused there (ThreadWho.tsx)
   who_default?: "in" | "out";
   desk?: string;  // the host only: where this room's desk bridge is, so its hint is a command that runs from any folder
