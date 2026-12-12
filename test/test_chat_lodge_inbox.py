@@ -109,7 +109,7 @@ def test_the_next_plain_message_goes_to_the_wolt_last_written_to(lodge):
 
 
 def test_a_non_owner_queues_nothing_and_wakes_nobody(lodge):
-    assert handle(lodge, sender="999") == []
+    assert handle(lodge, sender="999") == ["🪵 not sent: this lodge does not know you as an owner."]
     assert not (lodge.root / ".space" / "lodge.db").exists() or queued(lodge) == []
     assert lodge.calls["woken"] == lodge.calls["pasted"] == []
 
