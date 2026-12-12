@@ -285,7 +285,8 @@ def test_proxy_keeps_access_credentials_from_upstream(monkeypatch, host, path):
 
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
     port = upstream.server_port
-    monkeypatch.setattr(apps, "running_apps", lambda: [{"name": "demo", "port": port}])
+    monkeypatch.setattr(apps, "running_app", lambda name: {"name": name, "port": port})
+    monkeypatch.setattr(server_app, "_app_ports", {})
     monkeypatch.setattr(server_app.tool_registry, "get", lambda name: {"name": name, "port": port})
     monkeypatch.setattr(server_app.httpx, "AsyncClient", partial(httpx.AsyncClient, trust_env=False))
     thread = Thread(target=upstream.serve_forever, daemon=True)
@@ -317,3 +318,90 @@ def test_proxy_keeps_access_credentials_from_upstream(monkeypatch, host, path):
     assert headers.get_all("Cookie") == ["app_theme=dark; CF_Authorization_hint=keep", "app_session=a=b"]
     assert headers.get("X-App-Marker") == "keep"
     assert headers.get("Origin") == f"http://{host}"
+
+
+def _loopback_app(monkeypatch):
+    """A tiny app behind the proxy, and a count of how often the lodge looks its port up."""
+    import apps
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"hello")
+
+        def log_message(self, *args):
+            pass
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+    Thread(target=upstream.serve_forever, daemon=True).start()
+    state = {"port": upstream.server_port, "looks": 0, "running": True}
+
+    def running_app(name):
+        state["looks"] += 1
+        return {"name": name, "port": state["port"]} if state["running"] else None
+
+    def every_app():
+        raise AssertionError("the proxy must not read every app to route one request")
+
+    monkeypatch.setattr(apps, "running_app", running_app)
+    monkeypatch.setattr(apps, "running_apps", every_app)
+    monkeypatch.setattr(server_app, "running_apps", every_app)
+    monkeypatch.setattr(server_app, "_app_ports", {})
+    monkeypatch.setattr(server_app.httpx, "AsyncClient", partial(httpx.AsyncClient, trust_env=False))
+    return upstream, state
+
+
+def test_app_proxy_looks_an_app_up_once_for_a_burst_of_requests(monkeypatch):
+    upstream, state = _loopback_app(monkeypatch)
+    monkeypatch.setattr(server_app, "_APP_PORT_TTL", 3600.0)  # a slow machine must not age the kept port mid-test
+    try:
+        client = _client()
+        for _ in range(5):
+            assert client.get("/state", headers={"host": "demo.localhost:7777"}).text == "hello"
+        assert state["looks"] == 1
+
+        monkeypatch.setattr(server_app, "_APP_PORT_TTL", 0.0)  # a kept port is looked up again once it is old
+        assert client.get("/state", headers={"host": "demo.localhost:7777"}).status_code == 200
+        assert state["looks"] == 2
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def test_app_proxy_does_not_remember_that_an_app_was_off(monkeypatch):
+    upstream, state = _loopback_app(monkeypatch)
+    try:
+        client = _client()
+        state["running"] = False
+        assert client.get("/state", headers={"host": "demo.localhost:7777"}).status_code == 503
+        state["running"] = True  # just started: reachable on the very next request
+        assert client.get("/state", headers={"host": "demo.localhost:7777"}).status_code == 200
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def test_app_proxy_forgets_a_port_that_refuses(monkeypatch):
+    upstream, state = _loopback_app(monkeypatch)
+    client = _client()
+    assert client.get("/state", headers={"host": "demo.localhost:7777"}).status_code == 200
+    upstream.shutdown()
+    upstream.server_close()
+    assert client.get("/state", headers={"host": "demo.localhost:7777"}).status_code == 502
+    assert "demo" not in server_app._app_ports
+
+
+def test_running_app_reads_only_the_app_asked_for(monkeypatch):
+    import apps
+
+    checked = []
+    states = {"demo": {"pid": 11, "port": 4001}, "gone": {"pid": 12, "port": 4002}}
+    monkeypatch.setattr(apps, "_read_state", lambda name: dict(states[name]) if name in states else None)
+    monkeypatch.setattr(apps, "_all_states", lambda: pytest.fail("read every app"))
+    monkeypatch.setattr(apps, "_is_own_app", lambda name, state: checked.append(name) or (False if name == "gone" else True))
+
+    assert apps.running_app("demo") == {"pid": 11, "port": 4001, "name": "demo", "alive": True}
+    assert apps.running_app("gone") is None
+    assert apps.running_app("never") is None
+    assert checked == ["demo", "gone"]
