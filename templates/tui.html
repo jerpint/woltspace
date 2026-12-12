@@ -176,6 +176,10 @@
   #split.right-full #left  { width: 0; overflow: hidden; }
   #split.right-full #right { width: 100%; }
 
+  /* view=terminal: the terminal alone, for a page that frames it beside its own chat */
+  body.bare #topbar, body.bare #right, body.bare #drag-handle { display: none; }
+  body.bare #split #left { width: 100%; }
+
   #terminal { flex: 1; overflow: hidden; }
   .xterm { height: 100%; }
 
@@ -283,6 +287,7 @@
 </head>
 <body>
 
+<script>if (new URLSearchParams(location.search).get('view') === 'terminal') document.body.classList.add('bare');</script>
 <div id="topbar">
   <a class="tb-back tb-lodge" href="/" title="Lodge" aria-label="Lodge">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -602,8 +607,10 @@
       }
     } catch {}
   }
-  pollCurrent();
-  setInterval(pollCurrent, 2000);
+  if (!document.body.classList.contains('bare')) {  // a bare terminal has no view to show
+    pollCurrent();
+    setInterval(pollCurrent, 2000);
+  }
 
   // ── Drag to resize ──
   const leftPane   = document.getElementById('left');
