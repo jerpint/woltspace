@@ -13,7 +13,6 @@ import sys
 import time
 import random
 from pathlib import Path
-from litellm import completion
 from openai import OpenAI
 
 # Add lib/ to path for sessions module
@@ -954,6 +953,13 @@ TOOL_HANDLERS: dict[str, callable] = {
 
 
 # ---------------------------------------------------------------------------
+def completion(*args, **kwargs):
+    """litellm's completion, imported on the first call: importing litellm takes
+    seconds, and most users of this module (the chat connectors) never call it."""
+    from litellm import completion as litellm_completion
+    return litellm_completion(*args, **kwargs)
+
+
 # Tool schemas (passed to litellm)
 # ---------------------------------------------------------------------------
 

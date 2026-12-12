@@ -19,9 +19,11 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+import flag_parse
 import lodge_db
+import proc_identity
 from env_compat import get_env
 from paths import space_apps_dir
 from tunnel import start_cloudflared, stop_cloudflared
@@ -90,6 +92,12 @@ class WoltspaceApp(BaseModel):
     keeper: str = Field(description="Owning wolt name")
     emoji: str = Field(default_factory=random_emoji, description="App emoji for display")
     public: bool = Field(default=False, description="Whether this app should be publicly shared via tunnel")
+
+    @field_validator("public", mode="before")
+    @classmethod
+    def _public_flag(cls, value):
+        """The lodge's one on/off rule; anything else is the default, off."""
+        return flag_parse.enabled(value, False)
 
     def can_start(self) -> bool:
         """App can only start if it has a start command."""
@@ -206,19 +214,8 @@ def _clear_state(name: str) -> None:
         conn.execute("DELETE FROM apps_running WHERE name=?", (name,))
 
 
-def _proc_stat(pid: int) -> list[str] | None:
-    """/proc/<pid>/stat fields from the state letter on, or None when they can't be read."""
-    try:
-        text = Path(f"/proc/{int(pid)}/stat").read_text()
-        fields = text[text.rindex(")") + 2:].split()  # [0] state, [2] pgrp, [19] start time
-        int(fields[2])
-        fields[19]
-    except (OSError, ValueError, IndexError):
-        return None
-    return fields
-
-
-_PROCFS = Path("/proc/self/stat").exists()
+_proc_stat, _ps = proc_identity.proc_stat, proc_identity.ps  # one implementation, shared
+_PROCFS = proc_identity.PROCFS
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -236,16 +233,6 @@ def _is_pid_alive(pid: int) -> bool:
         pass  # e.g. another user's process: it exists
     stat = _proc_stat(pid) if _PROCFS else None
     return stat is None or stat[0] != "Z"
-
-
-def _ps(pid: int, fields: str) -> str:
-    """`ps -o <fields>` for one pid, in a fixed locale and zone so its dates compare; "" on failure."""
-    try:
-        return subprocess.run([os.environ.get("WOLTSPACE_PS_BIN", "ps"), "-ww", "-o", fields, "-p", str(pid)],
-                              capture_output=True, text=True, timeout=5, check=False,
-                              env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
 
 
 def _identity(pid: int) -> tuple[int, str] | None:
@@ -333,6 +320,20 @@ def running_apps() -> list[dict]:
             state["alive"] = True
             running.append(state)
     return running
+
+
+def running_app(name: str) -> dict | None:
+    """One running app's state, or None. Checks that app only, so its cost does not grow with the
+    number of apps: `running_apps` reads every app's process, which on systems without procfs
+    starts a program per app."""
+    state = _read_state(name)
+    if not state:
+        return None
+    state["name"] = name
+    if _is_own_app(name, state) is False:
+        return None
+    state["alive"] = True
+    return state
 
 
 def intended_apps() -> list[dict]:
@@ -540,7 +541,7 @@ def set_app_keeper(name: str, keeper: str) -> WoltspaceApp:
 
 # Env var kill switch — if set to anything falsy, sharing is disabled entirely.
 # Default: sharing is enabled (no env var needed).
-SHARING_ENABLED = os.environ.get("WOLTSPACE_SHARING_ENABLED", "1").lower() not in ("0", "false", "no", "off")
+SHARING_ENABLED = flag_parse.enabled(os.environ.get("WOLTSPACE_SHARING_ENABLED"), True)
 
 
 def _check_sharing_enabled():

@@ -16,6 +16,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from dotenv import dotenv_values
 
+from . import flag_parse
 from .config import config_path
 from .instance import inspect_instance
 from .layout import RuntimeLayout
@@ -134,8 +135,10 @@ def configure(layout: RuntimeLayout) -> str:
     env = {**(dotenv_values(dotenv_path) if dotenv_path.is_file() else {}), **os.environ}
     path = config_path(layout, env)
     _, _, old = _read_config(path)
-    flag = env.get("ENABLE_WHATSAPP_AGENT")
-    if flag is not None and flag.strip().lower() not in ("1", "true", "yes", "on"):
+    # What the connector will see: the control plane merges .env under the
+    # exported environment at start (Supervisor.prepare), as env does here.
+    on, said = flag_parse.parse(env.get("ENABLE_WHATSAPP_AGENT"), False)
+    if said and not on:
         raise SetupError("ENABLE_WHATSAPP_AGENT disables WhatsApp. Remove that override before setup.")
 
     saved = old.get("agent_token")

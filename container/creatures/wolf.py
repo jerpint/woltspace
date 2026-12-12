@@ -271,7 +271,7 @@ def check_and_fire(crons: list[dict], now: datetime, *, catching_up: bool = Fals
         owner = entry.get("_owner", "")
         if not name:
             continue
-        if catching_up and entry.get("catch_up") is False:
+        if catching_up and not wolfcore.catches_up(entry):
             continue
         if not (wolfcore.NAME_RE.match(name) and wolfcore.NAME_RE.match(owner)):
             _skip(entry, "name must be letters, digits, '-' or '_' only")
