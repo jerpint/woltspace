@@ -582,8 +582,8 @@ def test_the_index_gets_the_lodge_frame_policy_and_other_sites_no_wrapper(door, 
     assert phone.state(0)["lodge_url"] == "https://lodge.example"
     page.write_bytes(locked * 2)
     assert ask("GET", "/", Cookie=cookie)[2] == locked * 2
-    monkeypatch.setattr(phone, "phone_origin", lambda: "https://lodge.example")  # the page's own address is never framed
-    assert ask("GET", "/sealed.html", Cookie=cookie)[0] == 404
+    monkeypatch.setattr(phone, "phone_origin", lambda: "https://lodge.example")  # the page's own address is never named as the lodge's
+    assert ask("GET", "/sealed.html", Cookie=cookie)[0] == 200  # the wrapper is always there for the page itself
     assert "lodge_url" not in phone.state(0)
 
 
@@ -2237,3 +2237,14 @@ def test_what_was_read_is_kept_by_the_lodge_and_only_moves_forward(phone):
     for bad in [None, {}, [], {"a b": 1}, {"../x": 1}, {"t": -1}, {"t": 1.5}, {"t": True}, {"t": "1"}, {"x" * 81: 1}]:
         assert phone.mark_read(bad)[0] == 400
     assert phone.state(0)["read"] == {c["thread"]: 1, "main": newest}
+
+
+def test_the_page_may_frame_its_own_address_for_the_terminal_and_nothing_else(door):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    (phone.DIST / "index.html").write_bytes(b"""<meta http-equiv="Content-Security-Policy" content="frame-src 'none'">""")
+    body = ask("GET", "/", Cookie=cookie)[2]
+    assert b"""content="frame-src 'self'">""" in body and b"none" not in body
+    assert phone.state(0)["terminal_here"] is True and "lodge_url" not in phone.state(0)
+    # a sealed page then goes through the wrapper, which may frame nothing
+    assert "frame-src 'none'" in ask("GET", "/sealed.html", Cookie=cookie)[1]["Content-Security-Policy"]

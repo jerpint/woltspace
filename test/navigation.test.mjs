@@ -298,3 +298,8 @@ test('tui view=terminal shows the terminal alone and stops polling the view', ()
   assert.match(tuiSource, /body\.bare #topbar, body\.bare #right, body\.bare #drag-handle \{ display: none; \}/);
   assert.match(tuiSource, /if \(!document\.body\.classList\.contains\('bare'\)\) \{[^}]*pollCurrent\(\);\s*setInterval\(pollCurrent, 2000\);/);
 });
+
+test('a bare terminal tells the page that frames it how its connection stands, only at its own address', () => {
+  assert.match(tuiSource, /classList\.contains\('bare'\) && window\.parent !== window/);
+  assert.match(tuiSource, /window\.parent\.postMessage\(\{ type: 'woltspace-terminal-status', session, state, text \}, location\.origin\)/);
+});

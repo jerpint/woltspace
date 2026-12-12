@@ -14,7 +14,11 @@ import { otherOrigin } from "./pages";
 // the wrapper, which may frame nothing whatever this page may. Read once, before anything is drawn, and never from
 // what the room says later.
 const lock = typeof document === "undefined" ? null : document.querySelector('meta[http-equiv="Content-Security-Policy"]');
-export const wrapper = { on: !(lock && (lock.getAttribute("content") || "").trim() === "frame-src 'none'") };
+const policy = lock ? (lock.getAttribute("content") || "").trim() : "";
+export const wrapper = { on: !(lock && policy === "frame-src 'none'") };
+// Whether the lock lets this page frame its own address: the lodge's terminal page, when the room is the lodge itself
+// and says its terminal is here. Read from the lock, like the rest.
+export const framesOwn = policy.startsWith("frame-src ") && policy.split(/\s+/).includes("'self'");
 
 // Whether an address the room names as the lodge's may be framed as a trusted site: only one that is truly another
 // place than this page, as the browser itself reads both. A site framed from the page's own origin, with its scripts

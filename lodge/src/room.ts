@@ -26,6 +26,7 @@ export type State = {
   members: { people: Person[]; wolts: Wolt[] };
   working: Record<string, unknown>; unreachable?: Record<string, number>; seen: Record<string, string[]>; tabs: Tab[];
   pages?: Record<string, { v: number; n: number }>;  // where each page stands: its version and its last change
+  terminal_here?: boolean;  // the room is the lodge itself: its terminal page is at this page's own address
   read?: Record<string, number>;  // a room that keeps read marks: per chat, the last message number you saw (any device)
   who?: Record<string, Record<string, "in" | "paused">>;  // per thread, the agents switched in or paused there (ThreadWho.tsx)
   who_default?: "in" | "out";

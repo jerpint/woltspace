@@ -137,3 +137,18 @@ test('side memory: one chat changed, the others kept, the pages off list bounded
   assert.equal(withSide({}, 'c', { off: many }).c.off.length, 200);
   assert.equal(withSide({}, 'c', { off: many }).c.off.at(-1), 'p249');
 });
+
+test('at the lodge\'s own page the terminal is framed from this address, alone, whatever address the link has', () => {
+  const here = 'http://localhost:7777';
+  const framed = 'http://localhost:7777/tui?session=w-new&view=terminal';
+  // a link written with the lodge's public address: the link stays, the frame is this address
+  const pub = 'https://lodge.example/tui?session=w-new';
+  assert.deepEqual(terminalFor([m('w', 'w-new', pub)], 'w', '', here), { link: pub, frame: framed });
+  // no public address, so no link from the lodge: the session the chat talks to now, if it is this wolt's
+  assert.deepEqual(terminalFor([m('w', 'w-new')], 'w', '', here), { link: 'http://localhost:7777/tui?session=w-new', frame: framed });
+  assert.deepEqual(terminalFor([m('w', 'other-new')], 'w', '', here), { link: '', frame: '' });
+  assert.deepEqual(terminalFor([], 'w', '', here), { link: '', frame: '' });
+  assert.deepEqual(terminalFor([m('w', 'w-new', pub)], 'w', '', 'not a url'), { link: pub, frame: '' });
+  // not the lodge's own page: as before, nothing framed
+  assert.deepEqual(terminalFor([m('w', 'w-new', pub)], 'w', '', ''), { link: pub, frame: '' });
+});

@@ -1190,7 +1190,7 @@ def state(n: int, rx: int = 0) -> dict:
                     "wolts": [{k: v for k, v in w.items() if k != "look"} for w in listed]},
         # each wolt's look (its hat), kept by the lodge in the wolt's own wolt.json; the page draws what it knows
         "looks": {w["wolt"]: {"hat": w["look"]["hat"]} for w in listed if isinstance(w.get("look", {}).get("hat"), str)},
-        "working": dict.fromkeys(working, True), "working_in": working, "seen": {}, "read": read_marks(), "tabs": [], "who_default": "out", "main": None, "pages": marks,
+        "working": dict.fromkeys(working, True), "working_in": working, "seen": {}, "read": read_marks(), "terminal_here": True, "tabs": [], "who_default": "out", "main": None, "pages": marks,
         "names": {c["thread"]: c["renamed"] for c in all_chats if c.get("renamed") and not c.get("parent")},
         "groups": {c["thread"]: {k: c[k] for k in ("thread", "gid", "lead", "members", "closed")}
                    for c in all_chats if c.get("members")}, "reactions": reactions, "rx": latest, "terminals": {}, "status": wolt_statuses(),
@@ -2289,7 +2289,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         if url.path == "/sw.js":
             return self.answer(200, Path(__file__).with_name("sw.js").read_bytes(), "text/javascript")
         if url.path == "/sealed.html":
-            if not self.known() or not lodge_origin():
+            if not self.known():  # the page may frame its own address, so its sealed pages always come through here
                 return self.answer(404, b"not found", "text/plain")
             return self.answer(200, SEALED_WRAPPER.encode(), "text/html; charset=utf-8",
                                {"Content-Security-Policy": SEALED_POLICY})
@@ -2365,10 +2365,14 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(200, app_manifest(page), "application/manifest+json")
         if file.resolve() == (DIST / "index.html").resolve():
             page = with_icon(page)
-        if file.resolve() == (DIST / "index.html").resolve() and (origin := lodge_origin()):
+        if file.resolve() == (DIST / "index.html").resolve():
+            # The page is served at the lodge's own address, where the lodge's terminal page is: it may frame its own
+            # address, for a chat's terminal (and a written-down lodge address, as before). With the lock no longer
+            # at 'none', a sealed page goes one frame further in, through /sealed.html, which may frame nothing.
             locked = b"content=\"frame-src 'none'\""
             if page.count(locked) == 1:
-                page = page.replace(locked, f"content=\"frame-src 'self' {origin}\"".encode())
+                allowed = "frame-src 'self'" + (f" {origin}" if (origin := lodge_origin()) else "")
+                page = page.replace(locked, f"content=\"{allowed}\"".encode())
         return self.answer(200, page, mimetypes.guess_type(file.name)[0] or "application/octet-stream")
 
     def do_POST(self):

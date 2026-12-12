@@ -85,9 +85,26 @@ export const closeOf = (p: Place): Close => ({
 
 // The one terminal rule: the link for the session this one-wolt chat talks to now, at https (chatTerminal), and
 // framed in the page only when it is at the lodge's own address, the one the room says this page may frame.
-export function terminalFor(list: Msg[], wolt: string, lodgeBase: string): { link: string; frame: string } {
-  const link = chatTerminal(list, wolt) || "";
+// `own` is this page's own address, given only when the room is the lodge itself and its terminal page is here
+// (and the page's lock lets it frame its own address): then the terminal is framed from here, alone (view=terminal),
+// whatever address the link was written with, and a lodge with no public address still gets its link.
+export function terminalFor(list: Msg[], wolt: string, lodgeBase: string, own = ""): { link: string; frame: string } {
+  let link = chatTerminal(list, wolt) || "";
   let frame = "";
+  if (own) {
+    try {
+      const chosen = list.filter((m) => m.meta?.session).at(-1)?.meta?.session || "";
+      const session = (link && new URL(link).searchParams.get("session")) || (chosen.startsWith(`${wolt}-`) ? chosen : "");
+      if (session) {
+        const url = new URL("/tui", own);
+        url.searchParams.set("session", session);
+        if (!link) link = url.href;
+        url.searchParams.set("view", "terminal");
+        frame = url.href;
+      }
+    } catch { /* not framed */ }
+    return { link, frame };
+  }
   try { if (link && lodgeBase && new URL(link).origin === new URL(lodgeBase).origin) frame = link; } catch { /* not framed */ }
   return { link, frame };
 }

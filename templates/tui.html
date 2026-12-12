@@ -422,6 +422,11 @@
   function setStatus(state, text) {
     statusEl.className = 'tb-status ' + state;
     statusText.textContent = text;
+    // alone in a frame (view=terminal) the bar is hidden: tell the page that frames it, when it is at this same
+    // address, so it can show the status in its own bar
+    if (document.body.classList.contains('bare') && window.parent !== window) {
+      try { window.parent.postMessage({ type: 'woltspace-terminal-status', session, state, text }, location.origin); } catch (e) {}
+    }
   }
 
   // ── WebSocket ──

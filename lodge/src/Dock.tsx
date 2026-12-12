@@ -4,12 +4,12 @@
 // none of that is written here. A lodge on a screen 1100px or wider opens with it.
 import { Switch } from "./ui/Switch";
 import { IconButton } from "./ui/Button";
-import { createContext, useContext, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode } from "react";
 import { Map as MapIcon, Bell, BellOff, BellRing, Columns2, FileText, Home as HomeIcon, PawPrint, Globe, MessageSquare, PanelLeft, PanelRight, RotateCcw, Rows2, SquareTerminal, X, XCircle } from "lucide-react";
 import { Command } from "cmdk";
 import { DockviewReact, Orientation, SplitviewReact, themeLight, type ISplitviewPanelProps, type SplitviewApi, type SplitviewReadyEvent, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
-import { ChatView } from "./App";
+import { ChatView, type TermLink } from "./App";
 import { DeskList, LodgeHome, Members, Rail, TrayRail, TrayTabs, WoltsPage, titled, waits } from "./Lodge";
 import { LiveGroup, LiveWolt } from "./LiveWolt";
 import * as Popover from "@radix-ui/react-popover";
@@ -25,6 +25,7 @@ import { setSide, sideOf, useSide } from "./side";
 type Data = { state: State; ctx: Ctx; chats: Chat[]; replies: Map<string, Msg[]>; say: (thread: string, text: string) => void; site: (wolt: string, answer?: (text: string) => void) => ReactNode;  // answer: where words its site offers to send go
   composer: (chat: Chat) => ReactNode;  // the desk's real message box, for one chat
   lodgeBase: string;  // the lodge's own address, when this page may frame it (the room says so, as for a wolt's site): else ""
+  termHere?: string;  // this page's own address, when the lodge's terminal page is here and may be framed (opener.ts terminalFor)
   toWolt: (wolt: string) => void;  // a wolt picked on the Wolts page: its chat, or a new one with it
   newWith?: (wolt: string) => void;
   draftHere?: (wolt: string) => void;  // a new chat with this wolt, shown where it was asked for (the map's popup), no tab  // a new chat with this wolt, even when there is one already (the wolt card's New chat)
@@ -54,9 +55,31 @@ const store = (k: string, v: string) => { try { localStorage.setItem(k, v); } ca
 const chatList = (d: { replies: Map<string, Msg[]> }, chat: Chat) => [chat.root, ...(d.replies.get(chat.id) || [])];
 function FaceSwitch({ view, set, term, tall }: { view: Face; set: (v: Face) => void; term: { link: string; frame: string }; tall?: boolean }) {
   const pad = tall ? "py-1" : "py-0.5";
-  const seg = (v: Face, label: string) => <button type="button" onClick={() => set(v)} className={`px-2.5 ${pad} rounded-full border-0 font-mono text-small cursor-pointer ${view === v ? "bg-acc text-white" : "bg-transparent text-ink"}`}>{label}</button>;
-  return <span className="inline-flex p-0.5 rounded-full border border-line bg-white">{seg("chat", "chat")}{term.frame ? seg("term", "terminal")
-    : <a href={term.link} target="_blank" rel="noopener noreferrer" className={`px-2.5 ${pad} font-mono text-small text-ink no-underline`}>terminal ↗</a>}</span>;
+  if (!term.frame) {
+    const seg = (v: Face, label: string) => <button type="button" onClick={() => set(v)} className={`px-2.5 ${pad} rounded-full border-0 font-mono text-small cursor-pointer ${view === v ? "bg-acc text-white" : "bg-transparent text-ink"}`}>{label}</button>;
+    return <span className="inline-flex p-0.5 rounded-full border border-line bg-white">{seg("chat", "chat")}
+      <a href={term.link} target="_blank" rel="noopener noreferrer" className={`px-2.5 ${pad} font-mono text-small text-ink no-underline`}>terminal ↗</a></span>;
+  }
+  // both faces are here: two equal halves and one filled thumb that slides under the one that is on
+  const slide = "duration-200 ease-out motion-reduce:transition-none";
+  const key = (e: ReactKeyboardEvent) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault(); set(view === "chat" ? "term" : "chat");
+  };
+  const seg = (v: Face, label: string) => <button type="button" role="radio" aria-checked={view === v} tabIndex={view === v ? 0 : -1} onClick={() => set(v)}
+    className={`relative z-[1] px-2.5 ${pad} rounded-full border-0 bg-transparent font-mono text-small cursor-pointer transition-colors ${slide} ${view === v ? "text-white" : "text-ink"}`}>{label}</button>;
+  return <span role="radiogroup" aria-label="View" onKeyDown={key} className="relative inline-grid grid-cols-2 p-0.5 rounded-full border border-line bg-white">
+    <span aria-hidden className={`absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-full bg-acc transition-transform ${slide} ${view === "term" ? "translate-x-full" : ""}`} />
+    {seg("chat", "chat")}{seg("term", "terminal")}
+  </span>;
+}
+// How the framed terminal's connection stands, as its own page says it: beside the switch, while the terminal shows.
+function LinkPill({ link }: { link: TermLink | null }) {
+  if (!link) return null;
+  const tone = link.state === "connected" ? "bg-working/15 text-working-ink" : link.state === "connecting" ? "bg-waiting/20 text-waiting-ink" : "bg-acc-tab text-acc";
+  const dot = link.state === "connected" ? "bg-working" : link.state === "connecting" ? "bg-waiting" : "bg-acc";
+  return <span role="status" className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-caption uppercase tracking-wide animate-[fadein_.15s_ease-out] ${tone}`}>
+    <span className={`w-1.5 h-1.5 rounded-full ${dot}`} />{link.text}</span>;
 }
 
 function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
@@ -66,13 +89,17 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   const pages = chat ? [chat.root, ...(d.replies.get(chat.id) || [])].flatMap((m) => (m.page ? [m.page] : [])) : [];
   // pages you closed in this chat's side: remembered on this computer. A page the wolt sends afterwards is a new one and shows.
   // the terminal of the session this chat talks to: the chat's other face, framed when the lodge allows it
-  const term = chat && wolt ? terminalFor(chatList(d, chat), wolt, d.lodgeBase) : { link: "", frame: "" };
+  const term = chat && wolt ? terminalFor(chatList(d, chat), wolt, d.lodgeBase, d.termHere) : { link: "", frame: "" };
   // what this chat's side is on and the pages you closed in it: the one memory the tray shares (side.ts), kept on this
   // device. A page the wolt sends afterwards is a new one and shows.
   const mem = useSide(params.thread), off = mem.off || [], at = mem.at || "";
   const setOff = (f: (was: string[]) => string[]) => setSide(params.thread, { off: f(sideOf(params.thread).off || []) });
   // the side: the wolt's site and the pages it sent. Its terminal is the chat's other face (the switch on top), not a side tab
   const view = d.face(params.thread), setView = (v: Face) => d.setFace(params.thread, v);
+  // the terminal is framed the first time its face is asked for, and from then on stays behind the chat, connected
+  const showTerm = view === "term" && !!term.frame;
+  const [termOn, setTermOn] = useState(false), [link, setLink] = useState<TermLink | null>(null);
+  useEffect(() => { if (showTerm) setTermOn(true); }, [showTerm]);
   const items = [{ key: "site", label: "Site" },
     ...[...new Map(pages.filter((x) => !off.includes(x.id)).map((x) => [x.title || x.id, x])).values()].slice(-6).reverse().map((x) => ({ key: "p:" + x.id, label: x.title || "page" }))];  // one tab per title: a page sent again under the same name takes the earlier one's place
   const [open, setOpen] = useState(() => stored(SIDE_ON, "1") === "1");
@@ -118,13 +145,12 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
     return () => { el.removeEventListener("pointerdown", down, true); window.removeEventListener("pointerup", up, true); };
   }, [!!chat, wolt]);
   if (!chat) return <div className="h-full grid place-items-center bg-paper font-mono text-xs text-dim">This chat is gone.</div>;
-  const toggle = term.link ? <div className="flex-none flex justify-end px-3 py-1.5 border-b border-line bg-pane-head"><FaceSwitch view={view} set={setView} term={term} /></div> : null;
-  const showTerm = view === "term" && !!term.frame;
+  const toggle = term.link ? <div className="flex-none flex items-center justify-end gap-2 px-3 py-1.5 border-b border-line bg-pane-head">{showTerm && <LinkPill link={link} />}<FaceSwitch view={view} set={setView} term={term} /></div> : null;
   const talk = <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
     {toggle}
     {/* a page tapped in this chat opens where opener.ts says: this tab's own side (in a group, which has none, a tab) */}
     <ChatView list={[chat.root, ...(d.replies.get(chat.id) || [])]} ctx={{ ...d.ctx, openPage: (id: string) => to.open({ kind: "page", id, thread: chat.id }, "chat") }} state={d.state} stick={stick} place={chat.id}
-      terminal={showTerm ? { url: term.frame, wolt } : undefined} />
+      terminal={term.frame && (termOn || showTerm) ? { url: term.frame, wolt, shown: showTerm, onLink: setLink } : undefined} />
   </div>;
   const box2 = showTerm ? null : <div className="flex-none relative border-t border-line">{d.composer(chat)}</div>;  // in the terminal you type into the terminal itself  // the message box, the whole width of the tab: under the chat and under its side
   if (!wolt) return <div className="h-full min-h-0 flex flex-col"><div className="flex-1 min-h-0 flex">{talk}</div>{box2}</div>;
@@ -168,9 +194,11 @@ const POP_W = "lodge.mapPopWidth";
 function MapTab() {
   const d = useContext(Live)!, to = useContext(Open)!;
   const [pop, setPop] = useState(""), [view, setView] = useState<Face>("chat"), stick = useRef<(on?: boolean) => void>(() => {});
+  const [termOn, setTermOn] = useState(false), [link, setLink] = useState<TermLink | null>(null);
+  useEffect(() => { if (view === "term") setTermOn(true); }, [view]);
   const [width, setWidth] = useState(() => Math.max(340, Number(stored(POP_W, "440")) || 440));
   // pop: the wolt clicked. A click always opens the same popup: its chat, or a way to start one when there is none yet
-  const pick = (w: string) => { picked.current = performance.now(); setPop(w); setView("chat"); };
+  const pick = (w: string) => { picked.current = performance.now(); setPop(w); setView("chat"); setTermOn(false); setLink(null); };
   // a click on the map outside the popup closes it; a drag (looking around) does not, and a click on a wolt opens that one
   const picked = useRef(0), down = useRef<{ x: number; y: number } | null>(null);
   const outDown = (e: React.PointerEvent) => { down.current = (e.target as HTMLElement).closest(".map-pop, button") ? null : { x: e.clientX, y: e.clientY }; };
@@ -189,7 +217,7 @@ function MapTab() {
     addEventListener("pointermove", mv); addEventListener("pointerup", up);
   };
   const list = chat ? chatList(d, chat) : [];
-  const term = chat ? terminalFor(list, chat.wolt, d.lodgeBase) : { link: "", frame: "" };
+  const term = chat ? terminalFor(list, chat.wolt, d.lodgeBase, d.termHere) : { link: "", frame: "" }, showTerm = view === "term" && !!term.frame;
   return <div className="h-full min-h-0 flex overflow-hidden relative" onPointerDownCapture={pop ? outDown : undefined} onPointerUpCapture={pop ? outUp : undefined}><LodgeMap tab state={d.state} chats={d.chats} onWolt={d.toWolt} onCard={pick} />
     {pop && <div className="map-pop absolute z-20 right-3 top-14 bottom-3 max-w-[calc(100%-24px)] flex flex-col rounded-2xl overflow-hidden bg-paper text-ink border border-line shadow-dock-float animate-[fadein_.15s_ease-out]" style={{ width }}>
       <div role="separator" aria-orientation="vertical" aria-label="Drag to resize" title="Drag to resize" onPointerDown={grab} className="absolute left-0 top-0 bottom-0 w-2 z-10 cursor-ew-resize hover:bg-acc-edge" />
@@ -198,19 +226,16 @@ function MapTab() {
         <button type="button" title={`${pop}'s card`} onClick={() => d.card(pop)} className="min-w-0 flex items-center gap-2 -ml-1 pl-1 pr-2 py-0.5 rounded-lg border-0 bg-transparent text-ink cursor-pointer hover:bg-wash">
           <img src={woltFace(pop, d.state.members.wolts.find((x) => x.wolt === pop)?.creature)} alt="" className="pixel w-7 h-7" />
           <b className="text-body truncate">{pop}</b></button>
-        {chat && term.link ? <span className="ml-auto">{term.frame
-          ? <Switch label="View" value={view} onChange={setView} options={[{ value: "chat", label: "chat" }, { value: "term", label: "terminal" }]} />
-          : <FaceSwitch view={view} set={setView} term={term} tall />}</span> : <span className="ml-auto" />}
+        {chat && term.link ? <span className="ml-auto flex items-center gap-2">{showTerm && <LinkPill link={link} />}<FaceSwitch view={view} set={setView} term={term} tall /></span> : <span className="ml-auto" />}
         {chat && <IconButton press="none" label="Open as a tab" onClick={() => { setPop(""); to.chat(chat.id); }} icon={<PanelRight size={16} />} />}
         <IconButton press="none" label="Close" title="Close (Esc)" onClick={() => setPop("")} icon={<X size={18} />} />
       </div>
       {!chat ? <div className="flex-1 min-h-0 grid place-items-center p-6 text-center">
           <div><p className="m-0 mb-3 text-body text-ink-soft">No chat with <b className="text-ink">{pop}</b> yet.</p>
             <button type="button" onClick={() => { const w = pop; setPop(""); (d.newWith || d.toWolt)(w); }} className="h-10 px-4 rounded-full border-0 bg-acc text-white font-mono text-ui font-semibold cursor-pointer">Start a chat</button></div></div>
-        : view === "term" && term.frame
-        ? <ChatView list={list} ctx={d.ctx} state={d.state} stick={stick} place={chat.id} terminal={{ url: term.frame, wolt: chat.wolt }} />
-        : <><div className="flex-1 min-h-0 flex flex-col"><ChatView list={list} ctx={d.ctx} state={d.state} stick={stick} place={chat.id} /></div>
-          <div className="flex-none relative border-t border-line">{d.composer(chat)}</div></>}
+        : <><div className="flex-1 min-h-0 flex flex-col"><ChatView list={list} ctx={d.ctx} state={d.state} stick={stick} place={chat.id}
+            terminal={term.frame && (termOn || showTerm) ? { url: term.frame, wolt: chat.wolt, shown: showTerm, onLink: setLink } : undefined} /></div>
+          {!showTerm && <div className="flex-none relative border-t border-line">{d.composer(chat)}</div>}</>}
     </div>}
   </div>;
 }
@@ -305,7 +330,7 @@ function Palette({ open, onOpen, api, to, openChat, toggleList, newChat, push, r
       <Command.Group heading="wolts" className={group}>
         {d.state.members.wolts.flatMap((w) => [
           <Command.Item key={"s" + w.wolt} className={item} value={`site ${w.wolt}`} onSelect={run(() => to.open({ kind: "site", wolt: w.wolt }, "palette"))}><Globe size={15} className="text-dim" />{w.wolt}<span className="text-dim">site</span></Command.Item>,
-          ...((dm) => { const t = dm ? terminalFor(chatList(d, dm), w.wolt, d.lodgeBase) : null;  // the terminal of your chat with it
+          ...((dm) => { const t = dm ? terminalFor(chatList(d, dm), w.wolt, d.lodgeBase, d.termHere) : null;  // the terminal of your chat with it
             return dm && t?.link ? [<Command.Item key={"t" + w.wolt} className={item} value={`terminal ${w.wolt}`} onSelect={run(() => to.open({ kind: "terminal", wolt: w.wolt, thread: dm.id }, "palette"))}><SquareTerminal size={15} className="text-dim" />{w.wolt}<span className="text-dim">terminal{t.frame ? " · in its chat" : " · opens in the browser"}</span></Command.Item>] : []; })(d.chats.find((c) => c.wolt === w.wolt && !c.group)),
         ])}
       </Command.Group>
@@ -399,7 +424,7 @@ export default function Dock({ first, overlays, bridge, thread, newChat, apps, p
   // a chat's terminal, where opener.ts says: framed as its tab's other face when the lodge allows it, else in the browser
   const openTerminal = (thread: string, from: From) => {
     const c = data.chats.find((x) => x.id === thread); if (!c || c.group) return;
-    const p = placeOf({ kind: "terminal", wolt: c.wolt, thread }, { layout: "dock", from, terminal: terminalFor(chatList(data, c), c.wolt, data.lodgeBase) });
+    const p = placeOf({ kind: "terminal", wolt: c.wolt, thread }, { layout: "dock", from, terminal: terminalFor(chatList(data, c), c.wolt, data.lodgeBase, data.termHere) });
     if (p.at === "face") { openChat(thread); setFace(thread, "term"); } else if (p.at === "window") window.open(p.url, "_blank", "noopener");
   };
   // each one-wolt chat tab's side, by thread: what to call to make it show "site" or "p:" + a page id

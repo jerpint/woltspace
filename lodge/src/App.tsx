@@ -29,7 +29,7 @@ import { closeLodgeMap, LodgeMap, openLodgeMap } from "./LodgeMap";
 import { ChatTabs, DeskList, LodgeHome, Rail, SiteView, TrayTabs, TrustedSite, WoltsPage, deskOrder, type Spot } from "./Lodge";
 import { ThreadFooter, threadColor, threadTitle, threadWallpaper, nameChats, named, unread, rootFresh, useSeen } from "./Threads";
 import { Menu } from "./Menu";
-import { elsewhere, wrapper } from "./Sealed";
+import { elsewhere, framesOwn, wrapper } from "./Sealed";
 import { PageViewer } from "./Page";
 import { roomPages } from "./roomPages";
 import { ShareButton } from "./Share";
@@ -256,13 +256,39 @@ const FEED_FIRST = 60, FEED_MORE = 120;  // how many of a chat's messages are dr
 // messages, or its terminal when that face is on, framed only where the lodge lets this page frame it (Dock.tsx).
 // Each place keeps its own header and its message box; this is the body they share.
 export function ChatView({ list, ctx, state, place, stick, need, terminal }: { list: Msg[]; ctx: Ctx; state: { working?: Record<string, unknown>; unreachable?: Record<string, number> }; place: string;
-  stick: React.MutableRefObject<(on?: boolean) => void>; need?: string; terminal?: { url: string; wolt: string } }) {
-  if (terminal) return <TerminalFrame url={terminal.url} wolt={terminal.wolt} />;
-  return <Feed list={list} ctx={ctx} working={state.working || {}} away={state.unreachable} stick={stick} place={place} need={need} />;
+  stick: React.MutableRefObject<(on?: boolean) => void>; need?: string; terminal?: Terminal }) {
+  const feed = <Feed list={list} ctx={ctx} working={state.working || {}} away={state.unreachable} stick={stick} place={place} need={need} />;
+  if (!terminal) return feed;
+  // both faces stay drawn, one over the other, so the switch between them is a fade and the terminal keeps its
+  // connection while you read the chat
+  const shown = terminal.shown !== false;
+  return <div className="flex-1 min-h-0 min-w-0 relative flex flex-col">
+    <div aria-hidden={shown || undefined} className={`flex-1 min-h-0 flex flex-col ${FACE_FADE} ${shown ? "opacity-0 invisible" : "opacity-100"}`}>{feed}</div>
+    <TerminalFrame url={terminal.url} wolt={terminal.wolt} shown={shown} onLink={terminal.onLink} />
+  </div>;
 }
-// a chat's terminal, framed
-function TerminalFrame({ url, wolt }: { url: string; wolt: string }) {
-  return <div className="flex-1 min-h-0 relative"><iframe key={url} src={url} title={`${wolt}'s terminal`} sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads" referrerPolicy="no-referrer" allow="clipboard-read; clipboard-write" className="absolute inset-0 w-full h-full border-0 bg-terminal" /></div>;
+// A framed terminal: where it is, whose, whether it is the face showing (else it waits behind the chat), and where to
+// say how its connection stands (the terminal page tells the page that frames it, when both are at one address).
+export type TermLink = { state: "connected" | "connecting" | "disconnected"; text: string };
+export type Terminal = { url: string; wolt: string; shown?: boolean; onLink?: (link: TermLink | null) => void };
+const FACE_FADE = "transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none";
+const LINK_STATES = ["connected", "connecting", "disconnected"];
+function TerminalFrame({ url, wolt, shown, onLink }: { url: string; wolt: string; shown: boolean; onLink?: (link: TermLink | null) => void }) {
+  const frame = useRef<HTMLIFrameElement>(null), tell = useRef(onLink);
+  tell.current = onLink;
+  useEffect(() => {
+    const hear = (e: MessageEvent) => {
+      if (!frame.current || e.source !== frame.current.contentWindow || e.origin !== location.origin) return;
+      const d = e.data as { type?: unknown; state?: unknown; text?: unknown } | null;
+      if (!d || d.type !== "woltspace-terminal-status" || typeof d.state !== "string" || !LINK_STATES.includes(d.state) || typeof d.text !== "string") return;
+      tell.current?.({ state: d.state as TermLink["state"], text: d.text.slice(0, 24) });
+    };
+    addEventListener("message", hear);
+    return () => { removeEventListener("message", hear); tell.current?.(null); };
+  }, [url]);
+  useEffect(() => { if (shown) frame.current?.focus(); }, [shown, url]);  // on the terminal's face, you type into the terminal
+  return <div aria-hidden={!shown || undefined} className={`absolute inset-0 ${FACE_FADE} ${shown ? "opacity-100" : "opacity-0 invisible"}`}>
+    <iframe ref={frame} key={url} src={url} title={`${wolt}'s terminal`} sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads" referrerPolicy="no-referrer" allow="clipboard-read; clipboard-write" className="absolute inset-0 w-full h-full border-0 bg-terminal" /></div>;
 }
 
 export function Feed({ list, ctx, working, away, replies, seen, open, divider, stick, place = "", humans, flip, need }: {
@@ -999,7 +1025,9 @@ export function App() {
   // a chat's terminal, by the one rule (opener.ts terminalFor), and opened where opener.ts says: framed in its dock tab
   // when the lodge allows it, else in the browser (medium and phone always)
   const lodgeBase = wrapper.on ? elsewhere(state.lodge_url) : "";
-  const chatTerm = (id: string, wolt: string) => terminalFor(msgs.filter((m) => m.id === id || m.thread === id), wolt, lodgeBase);
+  // the lodge's own page: its terminal page is at this address, and the page's lock lets it frame its own address
+  const termHere = state.terminal_here && framesOwn ? location.origin : "";
+  const chatTerm = (id: string, wolt: string) => terminalFor(msgs.filter((m) => m.id === id || m.thread === id), wolt, lodgeBase, termHere);
   // the whole site of a one-wolt chat's wolt, at the https address its terminal is at (else the lodge's own)
   const siteUrl = (id: string, wolt: string) => {
     const terminal = msgs.filter((m) => m.id === id || m.thread === id).filter((m) => m.terminal).at(-1)?.terminal;
@@ -1185,7 +1213,7 @@ export function App() {
   // a page opened in a tab of its own (#page=ID): just the page, sealed as in the chat, its board saved to the room
   // the dock: a lodge phone on a wide screen
   if (!loading && wide && !pageTab) return <div className="h-full">{!loading && <Suspense fallback={null}>
-    <Dock state={state} ctx={ctx} chats={deskChats} replies={replies} say={sayIn} composer={composerFor} onActive={setThread} bridge={dockRef} overlays={<>{sheets}{voiceUi}{viewer}</>} first={deskTabs.map((c) => c.id)} thread={thread} newChat={() => setStarting(true)} apps={() => setAppsOpen(true)} push={push} toWolt={toWolt} newWith={(w) => draftChat(w, true)} draftHere={(w) => draftChat(w, false, true)} lodgeBase={lodgeBase}
+    <Dock state={state} ctx={ctx} chats={deskChats} replies={replies} say={sayIn} composer={composerFor} onActive={setThread} bridge={dockRef} overlays={<>{sheets}{voiceUi}{viewer}</>} first={deskTabs.map((c) => c.id)} thread={thread} newChat={() => setStarting(true)} apps={() => setAppsOpen(true)} push={push} toWolt={toWolt} newWith={(w) => draftChat(w, true)} draftHere={(w) => draftChat(w, false, true)} lodgeBase={lodgeBase} termHere={termHere}
       site={(w, answer) => siteFor(w, answer)} /></Suspense>}</div>;
   if (pageTab) return <div className="h-full">{!loading && <PageViewer tab id={pageTab} mark={state.pages?.[pageTab]} ctx={ctx} close={() => window.close()} />}</div>;
   return room;
