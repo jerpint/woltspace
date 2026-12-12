@@ -148,6 +148,9 @@ def load_folder(folder: Path, *, bundled: bool) -> ConnectorSpec:
     )
 
 
+_IGNORED_SAID: set[str] = set()
+
+
 def local_dir(wolts_dir=None) -> Path:
     root = Path(wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR") or "/workspace/wolts")
     return root / ".space" / "connectors"
@@ -163,7 +166,8 @@ def folders(wolts_dir=None, bundled_dir: Path | None = None) -> dict[str, Connec
             continue
         for folder in entries:
             if folder.name in found:
-                if not bundled:
+                if not bundled and str(folder) not in _IGNORED_SAID:
+                    _IGNORED_SAID.add(str(folder))  # said once a process, not on every lookup
                     logger.warning("connector %s in %s is ignored: a bundled one has that name",
                                    folder.name, root)
                 continue

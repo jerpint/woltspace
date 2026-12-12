@@ -262,3 +262,17 @@ class TestThePagesCallsAreWrittenDown:
         answered = set(re.findall(r'"(/api/[a-z/_-]+)"', source))
         assert answered == lodge
         assert not room & answered
+
+
+def test_a_shadowed_local_folder_is_reported_once_a_process(tmp_path, caplog):
+    import connector_registry as registry
+    bundled, wolts = tmp_path / "bundled", tmp_path / "wolts"
+    for root in (bundled, wolts / ".space" / "connectors"):
+        (root / "echo").mkdir(parents=True)
+        (root / "echo" / "connector.json").write_text(json.dumps(
+            {"name": "echo", "title": "Echo", "protocol": 1, "command": ["{python}", "e.py"],
+             "capabilities": ["text"], "route": [["room", "[a-z0-9]+"]]}))
+    with caplog.at_level("WARNING"):
+        for _ in range(3):
+            assert list(registry.folders(wolts, bundled)) == ["echo"]
+    assert sum("is ignored: a bundled one has that name" in r.getMessage() for r in caplog.records) == 1
