@@ -35,7 +35,7 @@ RUN npm install -g @openai/codex
 # OpenCode 2 ships on npm as `@opencode/cli` (`opencode-ai` only carries 1.x).
 # Pinned: 2.x moved its server API and CLI flags between releases, and core
 # drives both (harnesses.py, native/launch.py, native_adapters.py). Bump the
-# pin together with a container check of those three. The package pulls a
+# pin together with test/e2e/harness_iwcl. The package pulls a
 # prebuilt native binary through a per-platform optional dependency, so it is
 # installed into its own --prefix and the whole tree is copied.
 # Update: docker build --no-cache-filter=opencode ...
@@ -45,7 +45,7 @@ RUN npm install -g --prefix /opt/opencode @opencode/cli@2.4.5
 # --- Stage: pi ---
 # Pinned for the same reason as opencode: core drives its CLI flags and its
 # extension API (wpi, harnesses.py, native/pi_hint.js). Benched on 1.8.0.
-# Update: bump the pin with a container check of those three.
+# Update: bump the pin and run test/e2e/harness_iwcl.
 FROM node:22-slim AS pi
 RUN npm install -g --prefix /opt/pi @earendil-works/pi-coding-agent@1.8.0
 

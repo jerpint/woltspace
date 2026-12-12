@@ -89,3 +89,11 @@ also has a pre-existing assertion that a raccoon resolves to literal `opus`,
 which disagrees with the current model catalog in observed runs. Those groups
 remain part of the parked historical suite; expanding the focused selection
 requires resolving those environment and model assumptions first.
+
+## Open harnesses end to end
+
+`test/e2e/harness_iwcl/` builds this checkout's image and runs OpenCode, Pi
+and Hermes wolts in a throwaway container lodge. They pass tokens to each
+other over IWCL, on their native inbox paths. Run it when bumping a harness
+version or changing how sessions start or receive mail. It needs Docker and
+an OpenRouter key; see its README.
