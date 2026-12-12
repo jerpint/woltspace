@@ -52,11 +52,18 @@ def serves(path: str) -> bool:
 async def forward(request: Request, socket: Path | None = None) -> Response:
     """Pass one request to the Lodge page's program and stream its answer."""
     headers = {k: v for k, v in request.headers.items() if k in _FROM_BROWSER}
+    # A body is passed on only with its length said up front: without one it would be dropped, and the Lodge would
+    # get a change with nothing in it. The page always says it; anything else is told so.
+    if "content-length" not in headers and (request.method not in ("GET", "HEAD") or "transfer-encoding" in request.headers):
+        return Response("a length is required", status_code=411)
     try:
-        if int(headers.get("content-length", 0)) > MAX_BODY:
-            return Response("too large", status_code=413)
+        length = int(headers.get("content-length", 0))
     except ValueError:
         return Response("bad request", status_code=400)
+    if length < 0:
+        return Response("bad request", status_code=400)
+    if length > MAX_BODY:
+        return Response("too large", status_code=413)
     target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
     client = httpx.AsyncClient(
         transport=httpx.AsyncHTTPTransport(uds=str(socket or SOCKET)),

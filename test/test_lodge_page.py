@@ -225,6 +225,17 @@ class TestPassingThePageOn:
         status, _, _ = asyncio.run(self._forward(lp, asked, page_socket))
         assert status == 413
 
+    def test_a_body_with_no_length_said_is_refused_not_passed_on_empty(self, page_socket):
+        lp = self.lodge_page()
+        for headers in ({}, {"Transfer-Encoding": "chunked"}):
+            asked = Asked("POST", "/api/messages", headers=headers, body=b'{"text": "hello"}')
+            assert asyncio.run(self._forward(lp, asked, page_socket))[0] == 411
+        chunked_read = Asked("GET", "/api/state", headers={"Transfer-Encoding": "chunked"})
+        assert asyncio.run(self._forward(lp, chunked_read, page_socket))[0] == 411
+        for bad in ("-1", "many"):
+            asked = Asked("POST", "/api/messages", headers={"Content-Length": bad})
+            assert asyncio.run(self._forward(lp, asked, page_socket))[0] == 400
+
     def test_no_program_behind_the_socket_is_a_plain_502(self, tmp_path):
         lp = self.lodge_page()
         status, raw, _ = asyncio.run(self._forward(lp, Asked(), tmp_path / "none.sock"))
