@@ -160,3 +160,21 @@ def test_fresh_chat_opener_is_waiting_before_its_new_session_starts(flow, monkey
     got = json.loads(_cli(flow.api, "fetch", token=token).stdout)
     assert "first question" in got["body"]
     assert _cli(flow.api, "ack", str(got["seq"]), str(got["claim"]), token=token).returncode == 0
+
+
+def test_ack_rewakes_mail_already_covered_by_an_earlier_hint(flow):
+    say(flow, "lag1", "first")
+    say(flow, "lag2", "second")
+    name = flow.seen.spawned[0]
+    token = inbox.Store(flow.root, limits(name_chars=64)).grant(name, "pal")
+    got = json.loads(_cli(flow.api, "fetch", token=token).stdout)
+    before = len(flow.seen.hints)
+    assert _cli(flow.api, "ack", str(got["seq"]), str(got["claim"]), token=token).returncode == 0
+    assert len(flow.seen.hints) == before + 1
+    assert "until fetch returns nothing (null)" in flow.seen.hints[-1][-1]
+    assert _cli(flow.api, "ack", str(got["seq"]), str(got["claim"]), token=token).returncode == 0
+    assert len(flow.seen.hints) == before + 1  # a retry does not trigger another hint
+    second = json.loads(_cli(flow.api, "fetch", token=token).stdout)
+    assert "]: second\n" in second["body"]
+    assert _cli(flow.api, "ack", str(second["seq"]), str(second["claim"]), token=token).returncode == 0
+    assert len(flow.seen.hints) == before + 1  # empty lanes do not wake
