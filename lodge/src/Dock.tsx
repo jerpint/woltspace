@@ -9,7 +9,7 @@ import { Map as MapIcon, Bell, BellOff, BellRing, Columns2, FileText, Home as Ho
 import { Command } from "cmdk";
 import { DockviewReact, Orientation, SplitviewReact, themeLight, type ISplitviewPanelProps, type SplitviewApi, type SplitviewReadyEvent, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
-import { ChatView, type TermLink } from "./App";
+import { ChatView, LinkPill, type TermLink } from "./App";
 import { DeskList, LodgeHome, Members, Rail, TrayRail, TrayTabs, WoltsPage, titled, waits } from "./Lodge";
 import { LiveGroup, LiveWolt } from "./LiveWolt";
 import * as Popover from "@radix-ui/react-popover";
@@ -25,6 +25,7 @@ import { setSide, sideOf, useSide } from "./side";
 type Data = { state: State; ctx: Ctx; chats: Chat[]; replies: Map<string, Msg[]>; say: (thread: string, text: string) => void; site: (wolt: string, answer?: (text: string) => void) => ReactNode;  // answer: where words its site offers to send go
   composer: (chat: Chat) => ReactNode;  // the desk's real message box, for one chat
   lodgeBase: string;  // the lodge's own address, when this page may frame it (the room says so, as for a wolt's site): else ""
+  lodgeLink?: TermLink;  // how this page's own line to the lodge stands: the pill in a chat's bar, while the chat shows
   termHere?: string;  // this page's own address, when the lodge's terminal page is here and may be framed (opener.ts terminalFor)
   toWolt: (wolt: string) => void;  // a wolt picked on the Wolts page: its chat, or a new one with it
   newWith?: (wolt: string) => void;
@@ -72,14 +73,6 @@ function FaceSwitch({ view, set, term, tall }: { view: Face; set: (v: Face) => v
     <span aria-hidden className={`absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-full bg-acc transition-transform ${slide} ${view === "term" ? "translate-x-full" : ""}`} />
     {seg("chat", "chat")}{seg("term", "terminal")}
   </span>;
-}
-// How the framed terminal's connection stands, as its own page says it: beside the switch, while the terminal shows.
-function LinkPill({ link }: { link: TermLink | null }) {
-  if (!link) return null;
-  const tone = link.state === "connected" ? "bg-working/15 text-working-ink" : link.state === "connecting" ? "bg-waiting/20 text-waiting-ink" : "bg-acc-tab text-acc";
-  const dot = link.state === "connected" ? "bg-working" : link.state === "connecting" ? "bg-waiting" : "bg-acc";
-  return <span role="status" className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-caption uppercase tracking-wide animate-[fadein_.15s_ease-out] ${tone}`}>
-    <span className={`w-1.5 h-1.5 rounded-full ${dot}`} />{link.text}</span>;
 }
 
 function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
@@ -145,7 +138,9 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
     return () => { el.removeEventListener("pointerdown", down, true); window.removeEventListener("pointerup", up, true); };
   }, [!!chat, wolt]);
   if (!chat) return <div className="h-full grid place-items-center bg-paper font-mono text-xs text-dim">This chat is gone.</div>;
-  const toggle = term.link ? <div className="flex-none flex items-center justify-end gap-2 px-3 py-1.5 border-b border-line bg-pane-head">{showTerm && <LinkPill link={link} />}<FaceSwitch view={view} set={setView} term={term} /></div> : null;
+  const toggle = term.link ? <div className="flex-none flex items-center justify-between gap-2 px-3 py-1.5 border-b border-line bg-pane-head">
+    {/* one pill for both faces, on the left: the terminal's own connection while it shows, else this page's line to the lodge */}
+    <LinkPill link={(showTerm && link) || d.lodgeLink || null} /><FaceSwitch view={view} set={setView} term={term} /></div> : null;
   const talk = <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
     {toggle}
     {/* a page tapped in this chat opens where opener.ts says: this tab's own side (in a group, which has none, a tab) */}
@@ -226,7 +221,7 @@ function MapTab() {
         <button type="button" title={`${pop}'s card`} onClick={() => d.card(pop)} className="min-w-0 flex items-center gap-2 -ml-1 pl-1 pr-2 py-0.5 rounded-lg border-0 bg-transparent text-ink cursor-pointer hover:bg-wash">
           <img src={woltFace(pop, d.state.members.wolts.find((x) => x.wolt === pop)?.creature)} alt="" className="pixel w-7 h-7" />
           <b className="text-body truncate">{pop}</b></button>
-        {chat && term.link ? <span className="ml-auto flex items-center gap-2">{showTerm && <LinkPill link={link} />}<FaceSwitch view={view} set={setView} term={term} tall /></span> : <span className="ml-auto" />}
+        {chat && term.link ? <><LinkPill link={(showTerm && link) || d.lodgeLink || null} /><span className="ml-auto"><FaceSwitch view={view} set={setView} term={term} tall /></span></> : <span className="ml-auto" />}
         {chat && <IconButton press="none" label="Open as a tab" onClick={() => { setPop(""); to.chat(chat.id); }} icon={<PanelRight size={16} />} />}
         <IconButton press="none" label="Close" title="Close (Esc)" onClick={() => setPop("")} icon={<X size={18} />} />
       </div>

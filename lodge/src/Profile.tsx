@@ -236,9 +236,11 @@ function ArchiveWolt({ wolt, done }: { wolt: string; done: () => void }) {
 
 // a lodge phone: tap the session line under a chat's title. Who this chat talks to now, its terminal, a fresh
 // session, and the wolt's other live sessions (tap one to talk to it instead)
-export function SessionSheet({ wolt, current, terminal, onPick, onNew, onClose }: {
+export function SessionSheet({ wolt, current, terminal, onTerminal, onPick, onNew, onClose }: {
   wolt: string; current: string; terminal?: string; onPick: (name: string) => void; onNew: () => void; onClose: () => void;
+  onTerminal?: () => void;  // given when this page can show the terminal itself: the button opens it here, not in the browser
 }) {
+  const termLook = "flex-none inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-line bg-paper text-acc text-ui font-semibold no-underline";
   return <Sheet label="Sessions" onClose={onClose} z="var(--z-index-sheet)" size="fit" bare still>{() => <>
       <div className="flex-none px-4 pt-2">
         <div className="w-10 h-[5px] rounded-full bg-line mx-auto mb-1" />
@@ -252,7 +254,8 @@ export function SessionSheet({ wolt, current, terminal, onPick, onNew, onClose }
           <div className="text-small text-dim">This chat talks to</div>
           <div className="flex items-center gap-2">
             <b className="flex-1 min-w-0 truncate font-mono text-chat text-acc" title={current}>{current ? current.replace(`${wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : "the lodge's pick"}</b>
-            {terminal && <a href={terminal} target="_blank" rel="noopener noreferrer" className="flex-none inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-line bg-paper text-acc text-ui font-semibold no-underline"><SquareTerminal size={16} />Terminal</a>}
+            {onTerminal ? <button type="button" onClick={onTerminal} className={`${termLook} cursor-pointer active:opacity-80`}><SquareTerminal size={16} />Terminal</button>
+              : terminal && <a href={terminal} target="_blank" rel="noopener noreferrer" className={termLook}><SquareTerminal size={16} />Terminal</a>}
           </div>
         </div>
         <button type="button" onClick={onNew} className="mt-2 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl border-0 bg-acc text-white font-semibold text-chat cursor-pointer active:opacity-80"><Plus size={18} />New session</button>

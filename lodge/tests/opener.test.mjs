@@ -60,7 +60,8 @@ test('a terminal: framed as the chat\'s face in the dock when allowed, else its 
   assert.deepEqual(place(s, { layout: 'dock', from: 'map', terminal: T }), { at: 'face', thread: 'c1', url: T.frame, in: 'popup' });
   assert.deepEqual(place(s, { layout: 'dock', from: 'command', terminal: LINK_ONLY }), { at: 'window', url: LINK_ONLY.link });
   // medium and phone never frame it, even when they could
-  for (const layout of ['medium', 'phone']) assert.deepEqual(place(s, { layout, from: 'command', terminal: T }), { at: 'window', url: T.link });
+  for (const layout of ['medium', 'phone']) assert.deepEqual(place(s, { layout, from: 'command', terminal: T }), { at: 'overlay', url: T.frame });
+  for (const layout of ['medium', 'phone']) assert.deepEqual(place(s, { layout, from: 'list', terminal: LINK_ONLY }), { at: 'window', url: LINK_ONLY.link });
   for (const layout of ['dock', 'medium', 'phone']) assert.equal(place(s, { layout, from: 'command', terminal: { link: '', frame: '' } }).at, 'none');
 });
 

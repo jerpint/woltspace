@@ -267,6 +267,34 @@ export function ChatView({ list, ctx, state, place, stick, need, terminal }: { l
     <TerminalFrame url={terminal.url} wolt={terminal.wolt} shown={shown} onLink={terminal.onLink} />
   </div>;
 }
+// How the framed terminal's connection stands, as its own page says it: beside the switch in a chat tab, in the bar over a terminal on a phone.
+export function LinkPill({ link }: { link: TermLink | null }) {
+  if (!link) return null;
+  const tone = link.state === "connected" ? "bg-working/15 text-working-ink" : link.state === "connecting" ? "bg-waiting/20 text-waiting-ink" : "bg-acc-tab text-acc";
+  const dot = link.state === "connected" ? "bg-working" : link.state === "connecting" ? "bg-waiting" : "bg-acc";
+  return <span role="status" className={`flex-none inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-caption uppercase tracking-wide transition-colors duration-200 motion-reduce:transition-none ${tone}`}>
+    <span className={`w-1.5 h-1.5 rounded-full ${dot}`} />{link.text}</span>;
+}
+// A terminal over the whole page, where there is no tab to frame it in (a phone, a narrow window): a bar with the way
+// back, the session and how its connection stands, and the terminal under it, as tall as what the keyboard leaves.
+function TerminalOver({ url, wolt, onClose }: { url: string; wolt: string; onClose: () => void }) {
+  const [link, setLink] = useState<TermLink | null>(null), [tall, setTall] = useState(0);
+  useEffect(() => {
+    const vv = window.visualViewport; if (!vv) return;
+    const fit = () => setTall(Math.round(vv.height));
+    fit(); vv.addEventListener("resize", fit);
+    return () => vv.removeEventListener("resize", fit);
+  }, []);
+  let session = ""; try { session = new URL(url).searchParams.get("session") || ""; } catch { /* no name */ }
+  return <div role="dialog" aria-label={`${wolt}'s terminal`} className="fixed inset-x-0 top-0 flex flex-col bg-terminal animate-[fadein_.15s_ease-out]" style={{ height: tall ? `${tall}px` : "100dvh", zIndex: "var(--z-index-dialog)" }}>
+    <div className="flex-none flex items-center gap-2 pl-1.5 pr-3 pb-1.5 pt-[calc(6px+env(safe-area-inset-top))] border-b border-line bg-pane-head text-ink">
+      <button type="button" onClick={onClose} className="flex-none h-9 pl-1 pr-2.5 inline-flex items-center gap-0.5 rounded-full border-0 bg-transparent text-acc font-semibold text-ui cursor-pointer active:opacity-70"><ChevronLeft size={20} />Chat</button>
+      <b className="flex-1 min-w-0 truncate font-mono text-small text-ink-soft" title={session}>{session.replace(`${wolt}-`, "").replace(/-[0-9a-f]{6}$/, "")}</b>
+      <LinkPill link={link} />
+    </div>
+    <div className="flex-1 min-h-0 relative"><TerminalFrame url={url} wolt={wolt} shown onLink={setLink} /></div>
+  </div>;
+}
 // A framed terminal: where it is, whose, whether it is the face showing (else it waits behind the chat), and where to
 // say how its connection stands (the terminal page tells the page that frames it, when both are at one address).
 export type TermLink = { state: "connected" | "connecting" | "disconnected"; text: string };
@@ -592,7 +620,9 @@ function NameFirst({ done }: { done: () => void }) {
 export function App() {
   const dockRef = useRef<{ open: (s: Shown, from: From) => void } | null>(null);  // set while the dock is up: what opens in its tabs, sides and faces
   useFit();
-  const { state, msgs, setMsgs, error, setError, person, after, refresh } = useRoom();
+  const { state, msgs, setMsgs, error, setError, person, after, refresh, link: line } = useRoom();
+  // the page's own line to the lodge, said the way a terminal says its connection: the pill in a chat's bar shows it
+  const lodgeLink: TermLink = line === "live" ? { state: "connected", text: "connected" } : line === "retry" ? { state: "connecting", text: "reconnecting" } : { state: "disconnected", text: "offline" };
   wear(state.looks, state.faces, state.members.wolts.map((w) => w.wolt));  // every face drawn below wears its hat
   roomWolts.splice(0, roomWolts.length, ...state.members.wolts);  // and each wolt's face is in its own colour
   useMemo(() => nameChats(state.names), [JSON.stringify(state.names || {})]);  // only when the room's names change, so a rename shows before the room confirms it
@@ -721,6 +751,7 @@ export function App() {
   // Home as the chats: no main chat to talk in. Every thread is a chat, and so is every message said in the main chat, by a
   // person or a wolt: it starts one, and the answers go under it.
   const [starting, setStarting] = useState(false);
+  const [termOver, setTermOver] = useState<{ url: string; wolt: string } | null>(null);  // a terminal over the whole page (phone, narrow window)
   const [sessions, setSessions] = useState<{ wolt: string; current: string; terminal?: string } | null>(null);  // a lodge phone: the session sheet
   const [appsOpen, setAppsOpen] = useState(false);  // a lodge phone: the ⚡ tray's apps (an app opens in its own tab)
   const roots = main.filter((m) => replies.has(m.id) || m.kind === "human" || m.kind === "wolt");
@@ -1040,6 +1071,7 @@ export function App() {
     const p = placeOf(s, { layout: dockRef.current ? "dock" : roomy ? "medium" : "phone", from, trayOpen: sheet,
       ...(s.kind === "terminal" ? { terminal: chatTerm(s.thread, s.wolt) } : s.kind === "site" && from === "command" && s.thread ? { siteUrl: siteUrl(s.thread, s.wolt) } : {}) });
     if (p.at === "window") return void window.open(p.url, "_blank", "noopener");
+    if (s.kind === "terminal" && p.at === "overlay" && p.url) return void setTermOver({ url: p.url, wolt: s.wolt });
     if (p.at === "none") return void (s.kind === "site" && report("Site link is unavailable for this chat."));
     if (dockRef.current) return dockRef.current.open(s, from);
     if (s.kind === "page") setPaging(s.id);
@@ -1070,7 +1102,7 @@ export function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || viewing) return;  // the picture viewer closes itself
-      if (paging) setPaging(""); else if (appsOpen) setAppsOpen(false); else if (sessions) setSessions(null); else if (who) setWho(""); else if (starting) setStarting(false); else if (adding) setAdding(false);
+      if (termOver) setTermOver(null); else if (paging) setPaging(""); else if (appsOpen) setAppsOpen(false); else if (sessions) setSessions(null); else if (who) setWho(""); else if (starting) setStarting(false); else if (adding) setAdding(false);
       else if (menu) setMenu(false); else return;
       e.preventDefault();
     };
@@ -1128,7 +1160,9 @@ export function App() {
   const pageView = (docked: boolean) => paging ? <PageViewer key={paging} docked={docked} id={paging} mark={state.pages?.[paging]} ctx={ctx} close={() => docked ? closeTray() : setPaging("")} /> : null;  // in the tray, a page's own × puts the tray away
   // the sheets a chat's message box opens (sessions, apps) and the recorder: the usual desk and the dock both show them
   const sheets = <>
+      {termOver && <TerminalOver url={termOver.url} wolt={termOver.wolt} onClose={() => setTermOver(null)} />}
       {sessions && <SessionSheet wolt={sessions.wolt} current={sessions.current} terminal={sessions.terminal} onClose={() => setSessions(null)}
+        onTerminal={thread && chatTerm(thread, sessions.wolt).frame ? () => { const t = thread, w = sessions.wolt; setSessions(null); openTerminal(t, w, "list"); } : undefined}
         onNew={() => { const t = thread; setSessions(null); if (t) sessionAct("new", t); }}
         onPick={(name) => { const t = thread; setSessions(null); if (name !== sessions.current && t) sessionAct("talk", t, name); }} />}
       {appsOpen && <AppsSheet onClose={() => setAppsOpen(false)} onOpen={(a) => { setAppsOpen(false); window.open(appLink(a), "_blank", "noopener"); }} />}
@@ -1213,7 +1247,7 @@ export function App() {
   // a page opened in a tab of its own (#page=ID): just the page, sealed as in the chat, its board saved to the room
   // the dock: a lodge phone on a wide screen
   if (!loading && wide && !pageTab) return <div className="h-full">{!loading && <Suspense fallback={null}>
-    <Dock state={state} ctx={ctx} chats={deskChats} replies={replies} say={sayIn} composer={composerFor} onActive={setThread} bridge={dockRef} overlays={<>{sheets}{voiceUi}{viewer}</>} first={deskTabs.map((c) => c.id)} thread={thread} newChat={() => setStarting(true)} apps={() => setAppsOpen(true)} push={push} toWolt={toWolt} newWith={(w) => draftChat(w, true)} draftHere={(w) => draftChat(w, false, true)} lodgeBase={lodgeBase} termHere={termHere}
+    <Dock state={state} ctx={ctx} chats={deskChats} replies={replies} say={sayIn} composer={composerFor} onActive={setThread} bridge={dockRef} overlays={<>{sheets}{voiceUi}{viewer}</>} first={deskTabs.map((c) => c.id)} thread={thread} newChat={() => setStarting(true)} apps={() => setAppsOpen(true)} push={push} toWolt={toWolt} newWith={(w) => draftChat(w, true)} draftHere={(w) => draftChat(w, false, true)} lodgeBase={lodgeBase} termHere={termHere} lodgeLink={lodgeLink}
       site={(w, answer) => siteFor(w, answer)} /></Suspense>}</div>;
   if (pageTab) return <div className="h-full">{!loading && <PageViewer tab id={pageTab} mark={state.pages?.[pageTab]} ctx={ctx} close={() => window.close()} />}</div>;
   return room;

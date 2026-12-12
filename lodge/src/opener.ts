@@ -30,7 +30,7 @@ export type Place =
   | { at: "pane"; thread: string }                       // the chat itself, in the medium and phone layouts
   | { at: "popup"; thread: string }                      // a chat over the lodge map, the map staying
   | { at: "sheet"; key: string }                         // the tray as a sheet over the chat: "site" or "p:" + id
-  | { at: "overlay" }                                    // over the whole page until closed
+  | { at: "overlay"; url?: string }                      // over the whole page until closed (url: a terminal framed there)
   | { at: "window"; url: string }                        // a browser tab of its own
   | { at: "none"; why: string };
 
@@ -63,6 +63,7 @@ export function place(s: Surface, f: Facts): Place {
       const t = f.terminal;
       if (!t?.link) return { at: "none", why: "no terminal for this chat's session" };
       if (dock && t.frame) return { at: "face", thread: s.thread, url: t.frame, in: from === "map" ? "popup" : "tab" };
+      if (t.frame) return { at: "overlay", url: t.frame };  // medium and phone: framed over the chat, one tap back
       return { at: "window", url: t.link };
     }
     case "map":
