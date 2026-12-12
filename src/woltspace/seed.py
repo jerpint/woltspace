@@ -20,6 +20,8 @@ from pathlib import Path, PurePosixPath
 from typing import Iterable
 from urllib.parse import urlsplit
 
+from . import flag_parse
+
 
 FORMAT = "woltspace.colony-seed/v1"
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -224,7 +226,8 @@ def inspect_seed(root: Path) -> SeedSummary:
             raise SeedError(f"app {name} has unknown distribution: {distribution}")
         if app_manifest.get("name") != name or app_manifest.get("keeper") != entry.get("keeper"):
             raise SeedError(f"app manifest does not match seed.json: {name}")
-        if "port" in app_manifest or app_manifest.get("public") is not False:
+        public, said = flag_parse.parse(app_manifest.get("public"), True)
+        if "port" in app_manifest or not said or public:  # public must be an explicit off value
             raise SeedError(f"app {name} contains live deployment state")
         if entry.get("keeper") not in wolts:
             raise SeedError(f"app {name} keeper is not included")

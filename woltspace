@@ -69,9 +69,21 @@ case "$IMAGE" in
 esac
 cmd="${1:-start}"
 
+# The lodge's one on/off rule (container/lib/flag_parse.py), for this
+# Python-free launcher: prints true or false. On: 1/true/yes/on, off:
+# 0/false/no/off, any case, spaces around ignored; anything else is $2.
+_flag_bool() {
+  _flag_word=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  case "$_flag_word" in
+    1|true|yes|on) echo true ;;
+    0|false|no|off) echo false ;;
+    *) echo "$2" ;;
+  esac
+}
+
 # Parse flags: --local, --branch <name>
 # WOLTSPACE_LOCAL=true is equivalent to --local (sticky dev mode)
-LOCAL_BUILD="${WOLTSPACE_LOCAL:-false}"
+LOCAL_BUILD=$(_flag_bool "${WOLTSPACE_LOCAL:-}" false)
 BUILD_BRANCH="main"
 BUILD_VERSION=""
 BUILD_LATEST=false
@@ -335,6 +347,19 @@ _resolve_build_version() {
   CURRENT_VERSION="$target"
 }
 
+# WOLTSPACE_DOCKER_MEMORY (launching shell only): the container's memory cap, a
+# whole number with an m or g unit. Docker reads a bare number as bytes and
+# refuses it, after the old container is removed, so it is checked first.
+_docker_memory_args() {
+  [ -n "${WOLTSPACE_DOCKER_MEMORY:-}" ] || return 0
+  case "$WOLTSPACE_DOCKER_MEMORY" in
+    0*|[mMgG]*|*[!0-9mMgG]*|*[0-9]|*[mMgG]?*)
+      echo "error: WOLTSPACE_DOCKER_MEMORY must be a number with an m or g unit, like 512m or 4g" >&2
+      return 1 ;;
+  esac
+  echo "--memory $WOLTSPACE_DOCKER_MEMORY"
+}
+
 _start_container() {
   local wolt_name="${1:-}"
   _refuse_over_native_colony
@@ -359,6 +384,16 @@ _start_container() {
     esac
     network_args="--network $WOLTSPACE_DOCKER_NETWORK"
   fi
+  local memory_args
+  memory_args=$(_docker_memory_args) || exit 1
+  # Rotate the container's log where the daemon's driver takes these options
+  # (json-file, local; podman's k8s-file takes max-size only). Another driver
+  # (journald, syslog, ...) refuses them, after the old container is gone.
+  local log_args=""
+  case "$(docker info -f '{{.LoggingDriver}}' 2>/dev/null || true)" in
+    json-file|local|"") log_args="--log-opt max-size=20m --log-opt max-file=3" ;;
+    k8s-file) log_args="--log-opt max-size=20m" ;;
+  esac
   # An image built without sudo says so in its label. Then no setuid binary
   # may hand a process root either.
   local privilege_args=""
@@ -390,6 +425,8 @@ _start_container() {
     -p "$publish":7777 \
     $network_args \
     $privilege_args \
+    $memory_args \
+    $log_args \
     $extra_args \
     "$IMAGE" > /dev/null
 
@@ -593,7 +630,7 @@ if [ "$cmd" = "init" ]; then
   fi
 
   # Fresh install
-  if [ "${WOLTSPACE_NONINTERACTIVE:-}" = "true" ]; then
+  if [ "$(_flag_bool "${WOLTSPACE_NONINTERACTIVE:-}" false)" = true ]; then
     # Which wolt to CREATE — a different question from WOLTSPACE_WOLT_NAME,
     # which names the wolt a session already belongs to and is now exported
     # into every session, cron and worktree shell. Reading the latter here
@@ -897,6 +934,7 @@ RESTORE
       echo "    docker run -d --name $CONTAINER_NAME \\"
       echo "      -v $BACKUP_DIR:/workspace/wolts:rw \\"
       echo "      -p ${WOLTSPACE_PORT:-7777}:7777 \\"
+      memory_args=$(_docker_memory_args 2>/dev/null) && [ -n "$memory_args" ] && echo "      $memory_args \\"
       echo "      woltspace-backup:$TAG"
     fi
     echo ""

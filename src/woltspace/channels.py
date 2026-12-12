@@ -24,13 +24,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Protocol, runtime_checkable
 
+from . import flag_parse
 from .config import channel_config, config_path
 from .envvars import export_both
 from .layout import RuntimeLayout
 
 
 def _truthy(value: str) -> bool:
-    return value.strip().lower() in {"1", "true", "yes", "on"}
+    return flag_parse.enabled(value)
 
 
 def _module_available(name: str) -> bool:
@@ -183,8 +184,8 @@ class _CreatureConnector:
         settings = channel_config(layout, self.name, values)
         path = config_path(layout, values)
 
-        raw = values.get(self.env_var)
-        enabled = _truthy(raw) if raw is not None else bool(settings.get("enabled", True))
+        # The lodge's one on/off rule: a recognised variable, else config.json, else on.
+        enabled, _ = flag_parse.switch(values.get(self.env_var), settings.get("enabled"), True)
         remedy = (
             f'Set channels.{self.name} = {{"enabled": true}} in {path} '
             f"(or unset {self.env_var}). Without it {self.without}."
@@ -340,10 +341,10 @@ class FolderConnector:
                             for name in spec.manifest.secrets)
         remedy = (f'Set channels.{self.name} = {{"enabled": true'
                   f'{", " + example if example else ""}}} in {path}.')
-        configured = bool(settings.get("enabled", False))
+        configured = flag_parse.enabled(settings.get("enabled"), False)
         raw_enabled = values.get(spec.enable_env) if spec.enable_env else None
-        from_env = _truthy(raw_enabled) if raw_enabled is not None else False
-        if (raw_enabled is not None and not from_env) or not (configured or from_env):
+        from_env, env_said = flag_parse.parse(raw_enabled, False)
+        if (env_said and not from_env) or not (configured or from_env):
             return ConnectorPlan(self.name, False, "disabled", remedy=remedy)
         if not configured and not _truthy(values.get("WOLTSPACE_ENTRYPOINT", "")):
             # Ambient environment alone: the process that exported it already

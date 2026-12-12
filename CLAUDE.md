@@ -450,6 +450,14 @@ No mounts, no hot-reload. Change code → `woltspace rebuild` → see changes. S
 
 To test a branch, check it out and use `--local`.
 
+### Feature flags: always register them
+
+Adding a feature flag (a `woltspace.json` switch, a `WOLTSPACE_*` env var, any
+on/off setting)? Register it in `container/lib/flag_registry.py` in the same PR,
+declare its reader in `test/test_flag_read_guard.py` `ADAPTERS`, and add a parity
+test in `test/test_flag_registry.py`. See CONTRIBUTING.md, "New feature flags go
+in the flag registry".
+
 ### PR style — use the lore
 
 PR descriptions should use the colony lore — creatures, places, metaphors. Don't write dry changelogs. Tell the story of what happened and why it matters, in the voice of the colony.
