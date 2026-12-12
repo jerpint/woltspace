@@ -268,12 +268,14 @@ export function ChatView({ list, ctx, state, place, stick, need, terminal }: { l
   </div>;
 }
 // How the framed terminal's connection stands, as its own page says it: beside the switch in a chat tab, in the bar over a terminal on a phone.
-export function LinkPill({ link }: { link: TermLink | null }) {
+// slim: where room is short (a phone's chat header), a good connection is the dot alone; trouble still says its word.
+export function LinkPill({ link, slim }: { link: TermLink | null; slim?: boolean }) {
   if (!link) return null;
+  const quiet = !!slim && link.state === "connected";
   const tone = link.state === "connected" ? "bg-working/15 text-working-ink" : link.state === "connecting" ? "bg-waiting/20 text-waiting-ink" : "bg-acc-tab text-acc";
   const dot = link.state === "connected" ? "bg-working" : link.state === "connecting" ? "bg-waiting" : "bg-acc";
-  return <span role="status" className={`flex-none inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-caption uppercase tracking-wide transition-colors duration-200 motion-reduce:transition-none ${tone}`}>
-    <span className={`w-1.5 h-1.5 rounded-full ${dot}`} />{link.text}</span>;
+  return <span role="status" aria-label={link.text} title={link.text} className={`flex-none inline-flex items-center gap-1.5 ${quiet ? "max-sm:px-1.5 max-sm:py-1.5 sm:px-2 sm:py-0.5" : "px-2 py-0.5"} rounded-full font-mono text-caption uppercase tracking-wide transition-colors duration-200 motion-reduce:transition-none ${tone}`}>
+    <span className={`w-1.5 h-1.5 rounded-full ${dot}`} /><span className={quiet ? "max-sm:hidden" : ""}>{link.text}</span></span>;
 }
 // A terminal over the whole page, where there is no tab to frame it in (a phone, a narrow window): a bar with the way
 // back, the session and how its connection stands, and the terminal under it, as tall as what the keyboard leaves.
@@ -481,7 +483,7 @@ const glide = (el: HTMLElement | null, transform: string, shadow = "") => {
 // Leave a screen like going back on iPhone: drag from the left edge to the right. back() does the same slide for the ‹ button.
 // A chat's own screen: one slim header (back on a phone, the name you can rename, how many messages, the side pane
 // switch) over the chat itself.
-function ThreadSheet({ side, back, name, onRename, color, count, close, children }: { back?: boolean; side?: { on: boolean; flip: () => void; label?: string }; name?: string; onRename?: (name: string) => void; color: string; count: number; close: () => void; children: React.ReactNode }) {
+function ThreadSheet({ side, back, name, onRename, color, count, close, link, children }: { link?: TermLink; back?: boolean; side?: { on: boolean; flip: () => void; label?: string }; name?: string; onRename?: (name: string) => void; color: string; count: number; close: () => void; children: React.ReactNode }) {
   const [editing, setEditing] = useState(false);  // renaming the chat: its title becomes a box
   return <div role="region" aria-label="Chat" className="column h-full flex flex-col overflow-hidden bg-paper">
     {/* one slim line, like Slack: the chat's colour dot and name, the side pane switch */}
@@ -497,6 +499,7 @@ function ThreadSheet({ side, back, name, onRename, color, count, close, children
               className="min-w-0 truncate -ml-1.5 px-1.5 py-0.5 rounded-md border border-transparent bg-transparent text-left font-semibold text-reading text-ink cursor-text enabled:hover:bg-white enabled:hover:border-line disabled:cursor-default transition-colors">{name}</button>
             <span className="flex-none text-small text-dim max-sm:hidden">· {count + 1} {count ? "messages" : "message"}</span></>}
       </div>
+      {link && <LinkPill link={link} slim />}
       {side && <button type="button" aria-label={side.label || (side.on ? "Hide the side pane" : "Show the side pane")} title={side.label || "Who's in it, pages, files"} onClick={side.flip}
         className={`relative flex-none w-8 h-8 grid place-items-center border-0 bg-transparent cursor-pointer rounded-md hover:bg-wash ${side.on ? "text-ink" : "text-dim"}`}><PanelRight size={17} /></button>}
     </div>
@@ -1151,7 +1154,7 @@ export function App() {
     if (trayPages[0]) setPaging(trayPages[0].id); else if (trayWolt) setTray((t) => ({ ...t, at: "site" }));
   }, [sheet, thread, paging, siteOn, trayPages[0]?.id]);
   const chatSheet = () => (
-<ThreadSheet key={thread} back={!roomy} name={threadTitle(root)} onRename={guestMe ? undefined : (n) => renameChat(thread, n)} color={threadColor(thread)} count={(replies.get(thread) || []).length} close={() => { const was = thread; setThread((t) => (t === was ? "" : t)); }}
+<ThreadSheet key={thread} link={state.lodge ? lodgeLink : undefined} back={!roomy} name={threadTitle(root)} onRename={guestMe ? undefined : (n) => renameChat(thread, n)} color={threadColor(thread)} count={(replies.get(thread) || []).length} close={() => { const was = thread; setThread((t) => (t === was ? "" : t)); }}
         side={!broad && trayWolt ? { on: sheet, flip: openTray, label: `What ${trayWolt} shows you` } : undefined}>
         <ChatView list={root ? [root, ...(replies.get(thread) || [])] : []} ctx={{ ...ctx, rows: true }} state={state} stick={stickThread} place={thread} need={target.current?.t ? target.current.m : undefined} />
         {composer}
