@@ -60,7 +60,7 @@ import { Profile } from "./Profile";
 import type { Chat } from "./Home";
 import { woltColor, woltFace, type Ctx } from "./Message";
 import type { Msg, State } from "./room";
-import { buildSessionStream, SessionContextBar } from "./SessionStream";
+import { buildSessionStream, replyCount, SessionContextBar } from "./SessionStream";
 import { place as placeOf, terminalFor, type From, type Surface } from "./opener";
 import { setSide, sideOf, useSide } from "./side";
 
@@ -350,7 +350,9 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
         branches={stream?.branchIds}
         seen={d.seen}
         open={stream?.mode === "stream" ? (id) => to.chat(id) : undefined}
-        divider={stream?.mode === "thread" && !stream.isDraft ? (d.replies.get(chat.id) || []).length : undefined}
+        divider={
+          stream?.mode === "thread" && !stream.isDraft ? replyCount(d.replies.get(chat.id)) || undefined : undefined
+        }
         header={
           stream ? (
             <SessionContextBar
@@ -655,7 +657,9 @@ function MapTab() {
                       seen={d.seen}
                       open={stream?.mode === "stream" ? (id) => to.chat(id) : undefined}
                       divider={
-                        stream?.mode === "thread" && !stream.isDraft ? (d.replies.get(chat.id) || []).length : undefined
+                        stream?.mode === "thread" && !stream.isDraft
+                          ? replyCount(d.replies.get(chat.id)) || undefined
+                          : undefined
                       }
                       header={
                         stream ? (

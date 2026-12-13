@@ -163,6 +163,7 @@ export function useEmbedController() {
           : m.map((x) => (x.id === cid ? real : x))
         ).sort((a, b) => a.n - b.n),
       );
+      window.dispatchEvent(new Event("room:refresh"));
       return;
     }
     setMsgs((m) =>

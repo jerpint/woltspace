@@ -170,7 +170,9 @@ export function useSeen(kept?: Record<string, number>) {
   return { seen, mark };
 }
 export const unread = (list: Msg[], seen: number | undefined, me: string) =>
-  list.some((m) => m.n > (seen || 0) && !(m.kind === "human" && m.email === me));
+  list.some(
+    (m) => m.n > (seen || 0) && !m.meta?.note && m.kind !== "activity" && !(m.kind === "human" && m.email === me),
+  );
 // A chat's first message is new too, until you open the chat (or, from before chats, read it in the main chat).
 export const rootFresh = (r: Msg, seen: Record<string, number>, me: string) =>
   r.n > Math.max(seen[r.id] || 0, seen.main || 0) && !(r.kind === "human" && r.email === me);
@@ -208,14 +210,15 @@ export function ThreadFooter({
   onOpen: () => void;
   busy?: Wolt[];
 }) {
+  const real = list.filter((m) => (m.kind === "human" || m.kind === "wolt") && !m.meta?.note);
   const faces: Msg[] = [];
-  for (const m of [...list].reverse())
+  for (const m of [...real].reverse())
     if (faces.length < 3 && !faces.some((f) => (f.wolt || f.email) === (m.wolt || m.email))) faces.push(m);
   const face = (m: Msg) => {
     const p = ctx.person(m.kind === "human" ? m.email : m.owner);
     return m.kind === "human" ? personAvatar(p.name, p.color, worn.people[m.email!]) : woltFace(m.wolt, m.creature);
   };
-  const last = list.at(-1);
+  const last = real.at(-1);
   return (
     <button
       type="button"
@@ -224,7 +227,7 @@ export function ThreadFooter({
         onOpen();
       }}
       aria-label={
-        list.length ? `Open the thread, ${list.length} ${list.length === 1 ? "reply" : "replies"}` : "Open the thread"
+        real.length ? `Open the thread, ${real.length} ${real.length === 1 ? "reply" : "replies"}` : "Open the thread"
       }
       className={`flex w-[calc(100%+20px)] -mx-2.5 -mb-1.5 mt-1.5 items-center gap-2 border-0 border-t border-line rounded-b-xl px-2.5 py-1.5 cursor-pointer text-left active:opacity-60 ${fresh ? "bg-acc-wash" : "bg-[#18100a06]"}`}
     >
@@ -239,7 +242,7 @@ export function ThreadFooter({
         ))}
       </span>
       <b className="text-ui-lg" style={{ color: threadColor(id) }}>
-        {list.length ? `${list.length} ${list.length === 1 ? "reply" : "replies"}` : "Open thread"}
+        {real.length ? `${real.length} ${real.length === 1 ? "reply" : "replies"}` : "Open thread"}
       </b>
       {fresh && <i className="flex-none w-[7px] h-[7px] rounded-full bg-acc" aria-label="new replies" />}
       <span className="flex-1" />

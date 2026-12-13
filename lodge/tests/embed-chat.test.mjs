@@ -105,7 +105,22 @@ globalThis.fetch = async (input, init = {}) => {
         mockState.sessions[created.id] = created.session;
         if (body.origin) mockState.origins[created.id] = { page: body.origin.page, preview: body.origin.quote };
       }
-      mockState.messages = [...mockState.messages, created];
+      const sysNote = !body.thread
+        ? [
+            {
+              id: `note_${posts.length}`,
+              n: 10 + posts.length + 0.1,
+              at: 200 + posts.length,
+              kind: "wolt",
+              wolt: "alpha",
+              owner: me,
+              thread: created.id,
+              text: "",
+              meta: { note: "switch", session: created.session },
+            },
+          ]
+        : [];
+      mockState.messages = [...mockState.messages, created, ...sysNote];
       return jsonRes(created);
     }
     return jsonRes({ ok: true });
@@ -201,12 +216,72 @@ test("EmbedChat pre-selects recent session, emits one-shot embed-ready, ACKs pag
   assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "thread");
   assert.ok(host.querySelector(`[title="Locked to ${ses1}"]`), "session is locked post-send");
   assert.equal(host.querySelector('[title="Choose session for this new thread"]'), null);
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  assert.doesNotMatch(
+    host.textContent,
+    /\b[01] repl(y|ies)\b/,
+    "SessionNote switch notice must not render a false '1 reply' divider when 0 real replies exist",
+  );
+
+  // Verify Expand / Compact toggle and Close button post exact same-origin messages
+  const expandBtn = host.querySelector('[aria-label="Expand chat"]');
+  assert.ok(expandBtn, "Expand chat button is present when framed");
+  await click(expandBtn);
+  assert.deepEqual(
+    parentMsgs.filter((m) => m.msg.type === "embed-expand"),
+    [{ msg: { shellphone: 1, type: "embed-expand", expanded: true }, origin: "https://lodge.example" }],
+  );
+  const compactBtn = host.querySelector('[aria-label="Compact chat"]');
+  assert.ok(compactBtn, "Button flips to Compact chat when expanded");
+  await click(compactBtn);
+  assert.equal(parentMsgs.filter((m) => m.msg.type === "embed-expand").length, 2);
+  assert.equal(parentMsgs.filter((m) => m.msg.type === "embed-expand")[1].msg.expanded, false);
+
+  const closeBtn = host.querySelector('[aria-label="Close chat"]');
+  assert.ok(closeBtn, "Single EmbedHeader carries Close chat button");
+  await click(closeBtn);
+  assert.deepEqual(
+    parentMsgs.filter((m) => m.msg.type === "embed-close"),
+    [{ msg: { shellphone: 1, type: "embed-close" }, origin: "https://lodge.example" }],
+  );
 
   await click(host.querySelector('[title="Back to session stream"]'));
   assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "stream");
   assert.match(host.textContent, /Hello primary session/);
   assert.match(host.textContent, /Why this seam\?/);
-  assert.match(host.textContent, /Open thread/);
+  assert.match(
+    host.textContent,
+    /Open thread/,
+    "ThreadFooter shows Open thread (not 1 reply) when only SessionNote exists",
+  );
+  assert.doesNotMatch(host.textContent, /1 reply/);
+
+  // Real wolt reply arrives -> accurate '1 reply' count in stream ThreadFooter and thread divider
+  mockState.messages = [
+    ...mockState.messages,
+    {
+      id: "wolt_reply_1",
+      n: 40,
+      at: 250,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "srv_1",
+      text: "Because /lodge-embed isolates CSS while reusing Composer.",
+    },
+  ];
+  await act(async () => {
+    window.dispatchEvent(new Event("room:refresh"));
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  assert.match(host.textContent, /1 reply/);
+  await click(host.querySelector('[aria-label="Open the thread, 1 reply"]'));
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "thread");
+  assert.match(host.textContent, /1 reply/);
+  assert.match(host.textContent, /Because \/lodge-embed isolates CSS/);
+  await click(host.querySelector('[title="Back to session stream"]'));
   assert.equal(
     parentMsgs.filter((m) => m.msg.type === "embed-ready").length,
     1,

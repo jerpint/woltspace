@@ -54,6 +54,7 @@ export type Ctx = {
   chatTerminal?: (place: string, wolt: string) => string | undefined;
   freshChat?: (place: string) => boolean;
   rows?: boolean;
+  compact?: boolean;
   openWho?: (who: string) => void;
   openSessions?: () => void;
   reactions?: (id: string) => Reaction[];
@@ -600,7 +601,7 @@ export function Message({
     return (
       <div
         ref={row}
-        className={`flex items-end gap-2 px-3 md:px-5 ${firstOfRun ? "mt-3" : "mt-[3px]"} ${mine ? "justify-end" : ""}`}
+        className={`flex items-end gap-2 px-3 md:px-5 ${firstOfRun ? (ctx.compact ? "mt-2" : "mt-3") : "mt-[3px]"} ${mine ? "justify-end" : ""}`}
         id={m.cid || m.id}
       >
         {!mine &&
@@ -658,8 +659,9 @@ export function Message({
                 <QuoteCard
                   page={m.origin.page}
                   quote={m.origin.quote}
+                  compact={ctx.compact}
                   onOpenPage={ctx.openOrigin ? () => ctx.openOrigin?.(m.origin?.page || "") : undefined}
-                  className="mb-1.5"
+                  className={ctx.compact ? "mb-1" : "mb-1.5"}
                 />
               )}
               {m.files?.length ? (

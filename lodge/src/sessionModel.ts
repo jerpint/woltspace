@@ -33,6 +33,14 @@ export function shortSession(wolt: string, session: string): string {
   return trimmed.replace(/-[0-9a-f]{6}$/, "");
 }
 
+export function isReplyMsg(m: Msg): boolean {
+  return (m.kind === "human" || m.kind === "wolt") && !m.meta?.note;
+}
+
+export function replyCount(list?: Msg[]): number {
+  return list ? list.filter(isReplyMsg).length : 0;
+}
+
 const WOLT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 function hasAsciiControl(s: string): boolean {
@@ -190,7 +198,8 @@ export function sessionStreamFor(
   const threads: ThreadSummary[] = hydratedBranches
     .map((r) => {
       const rList = replies.get(r.id) || [];
-      const tail = rList.at(-1);
+      const real = rList.filter(isReplyMsg);
+      const tail = real.at(-1);
       return {
         id: r.id,
         root: r,

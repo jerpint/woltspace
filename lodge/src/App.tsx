@@ -19,7 +19,7 @@ import {
   type Msg,
   type PageOrigin,
 } from "./room";
-import { buildSessionStream, SessionContextBar, shortSession } from "./SessionStream";
+import { buildSessionStream, replyCount, SessionContextBar, shortSession } from "./SessionStream";
 import { drop, keep, waiting, type Outgoing } from "./outbox";
 import { woltAvatar } from "./sprites";
 import { WorkingLore } from "./WorkingLore";
@@ -132,8 +132,16 @@ function Gnaw({
   const starting = !!ctx.freshChat?.(place) && last?.id === place && last?.kind === "human" && !!handoff;
   const here = ctx.busy ? ctx.busy(place) : ctx.wolts.filter((w) => working[w.wolt]); // working in this feed only
   const on = ctx.wolts.filter((w) => here.includes(w) || away[w.wolt]);
+  const showHandoff = Boolean((starting || !on.length) && handoff);
+  const showWorking = Boolean(!starting && on.length);
+  if (ctx.compact && !showHandoff && !showWorking) {
+    return <div className="h-2" aria-live="polite" />;
+  }
   return (
-    <div className="flex items-center gap-1.5 h-[52px] px-3 pt-3 pb-2 overflow-hidden" aria-live="polite">
+    <div
+      className={`flex items-center gap-1.5 px-3 overflow-hidden ${ctx.compact ? "min-h-10 py-1.5" : "h-[52px] pt-3 pb-2"}`}
+      aria-live="polite"
+    >
       {(starting || !on.length) && handoff && (
         <motion.span
           key={handoff}
@@ -1011,7 +1019,7 @@ export function Feed({
                 node: (
                   <div key={m.cid || m.id} data-mid={m.id}>
                     {newDay && (
-                      <div className="text-center my-3">
+                      <div className={`text-center ${ctx.compact ? "my-1.5" : "my-3"}`}>
                         <span className="font-mono text-meta uppercase text-dim bg-panel border border-line rounded-lg px-2.5 py-1">
                           {day}
                         </span>
@@ -1061,7 +1069,9 @@ export function Feed({
                       />
                     </div>
                     {divider !== undefined && i + hidden === 0 && (
-                      <div className="flex items-center gap-2.5 px-3.5 my-3 font-mono text-meta text-dim">
+                      <div
+                        className={`flex items-center gap-2.5 px-3.5 ${ctx.compact ? "my-1.5" : "my-3"} font-mono text-meta text-dim`}
+                      >
                         <span>
                           {divider} {divider === 1 ? "reply" : "replies"}
                         </span>
@@ -2761,7 +2771,9 @@ export function App() {
           branches={stream?.branchIds}
           seen={seen}
           open={stream?.mode === "stream" ? open : undefined}
-          divider={stream?.mode === "thread" && !stream.isDraft ? (replies.get(thread) || []).length : undefined}
+          divider={
+            stream?.mode === "thread" && !stream.isDraft ? replyCount(replies.get(thread)) || undefined : undefined
+          }
           header={
             stream ? (
               <SessionContextBar

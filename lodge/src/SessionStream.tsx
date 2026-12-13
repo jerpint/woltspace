@@ -2,7 +2,14 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, FileText, Lock, MessagesSquare, X, Zap } from "lucide-react";
 import { fetchWoltSessions, type SessionItem } from "./room";
-import { type SessionStreamModel, type ThreadSummary, chatSessionOf, chatWoltOf, shortSession } from "./sessionModel";
+import {
+  type SessionStreamModel,
+  type ThreadSummary,
+  chatSessionOf,
+  chatWoltOf,
+  replyCount,
+  shortSession,
+} from "./sessionModel";
 
 export function useWoltRecentSession(wolt: string) {
   const [live, setLive] = useState<SessionItem[]>([]);
@@ -92,7 +99,8 @@ export function SessionThreadsSheet({
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4">
             {threads.map((t) => {
-              const count = `${t.replies.length} ${t.replies.length === 1 ? "reply" : "replies"}`;
+              const n = replyCount(t.replies);
+              const count = `${n} ${n === 1 ? "reply" : "replies"}`;
               return (
                 <Row
                   key={t.id}
@@ -137,55 +145,70 @@ export function SessionContextBar({
     <>
       <div
         data-session-bar={stream.mode}
-        className="flex-none flex items-center gap-1.5 px-3 py-1.5 border-b border-line bg-pane-head flex-wrap"
+        className="flex-none flex items-center gap-1.5 px-3 py-1.5 border-b border-line bg-pane-head min-w-0 overflow-hidden"
       >
         {stream.mode === "thread" ? (
           <>
             {onBackToSession && short && !stream.isDraft && (
-              <Pill
-                onClick={onBackToSession}
-                title={`Back to ${stream.session}`}
-                icon={<ArrowLeft size={12} aria-hidden />}
-              >
-                {short}
-              </Pill>
+              <span className="min-w-12 shrink flex [&>*]:min-w-0 [&>*]:max-w-full [&>*]:overflow-hidden">
+                <Pill
+                  onClick={onBackToSession}
+                  title={`Back to ${stream.session}`}
+                  icon={<ArrowLeft size={12} className="flex-none" aria-hidden />}
+                >
+                  <span className="min-w-0 truncate">{short}</span>
+                </Pill>
+              </span>
             )}
             {stream.origin?.page && (
-              <Chip title={stream.origin.page} icon={<FileText size={12} aria-hidden className="text-acc" />}>
-                {shortPagePath(stream.origin.page)}
-              </Chip>
+              <span className="min-w-12 shrink flex [&>*]:min-w-0 [&>*]:max-w-full [&>*]:overflow-hidden">
+                <Chip
+                  title={stream.origin.page}
+                  icon={<FileText size={12} className="flex-none text-acc" aria-hidden />}
+                >
+                  <span className="min-w-0 truncate">{shortPagePath(stream.origin.page)}</span>
+                </Chip>
+              </span>
             )}
             <span className="flex-1" />
             {stream.isDraft && onPickDraftSession ? (
-              <Pill
-                onClick={onPickDraftSession}
-                title="Choose target session before sending"
-                icon={<Zap size={12} aria-hidden className="text-acc" />}
-              >
-                {draftSessionLabel || short || "most recent"}
-              </Pill>
+              <span className="min-w-12 shrink flex [&>*]:min-w-0 [&>*]:max-w-full [&>*]:overflow-hidden">
+                <Pill
+                  onClick={onPickDraftSession}
+                  title="Choose target session before sending"
+                  icon={<Zap size={12} className="flex-none text-acc" aria-hidden />}
+                >
+                  <span className="min-w-0 truncate">{draftSessionLabel || short || "most recent"}</span>
+                </Pill>
+              </span>
             ) : short ? (
-              <Chip
+              <span
                 title={`Locked to session ${stream.session}`}
-                icon={<Lock size={11} aria-hidden className="text-dim" />}
+                className="flex-none inline-flex items-center gap-1 px-1.5 h-6 rounded-full font-mono text-caption text-dim"
               >
-                {onBackToSession ? "locked" : short}
-              </Chip>
+                <Lock size={11} aria-hidden />
+                <span className={onBackToSession ? "hidden sm:inline" : ""}>{onBackToSession ? "locked" : short}</span>
+              </span>
             ) : null}
           </>
         ) : (
           <>
             {short && (
-              <Chip title={`Session ${stream.session}`} icon={<Zap size={12} aria-hidden className="text-acc" />}>
-                {short}
-              </Chip>
+              <span className="min-w-12 shrink flex [&>*]:min-w-0 [&>*]:max-w-full [&>*]:overflow-hidden">
+                <Chip
+                  title={`Session ${stream.session}`}
+                  icon={<Zap size={12} className="flex-none text-acc" aria-hidden />}
+                >
+                  <span className="min-w-0 truncate">{short}</span>
+                </Chip>
+              </span>
             )}
             <span className="flex-1" />
             <Pill
               on={open || freshCount > 0}
               onClick={() => setOpen(true)}
               title="Threads bound to this session"
-              icon={<MessagesSquare size={12} aria-hidden />}
+              icon={<MessagesSquare size={12} className="flex-none" aria-hidden />}
             >
               {`Threads · ${stream.threads.length}${freshCount ? ` (${freshCount} new)` : ""}`}
             </Pill>

@@ -36,8 +36,9 @@ const vite = await createServer({
   appType: "custom",
   logLevel: "error",
 });
-const { buildSessionStream, canonicalSitePage, parsePageQuoteMessage, shortSession } =
+const { buildSessionStream, canonicalSitePage, isReplyMsg, parsePageQuoteMessage, replyCount, shortSession } =
   await vite.ssrLoadModule("/src/sessionModel.ts");
+const { unread } = await vite.ssrLoadModule("/src/Threads.tsx");
 const { Message } = await vite.ssrLoadModule("/src/Message.tsx");
 const { TrustedSite } = await vite.ssrLoadModule("/src/Lodge.tsx");
 const { postChatFiles, postChatVoice } = await vite.ssrLoadModule("/src/room.ts");
@@ -162,6 +163,18 @@ test("buildSessionStream leaves shared rooms untouched and interleaves lodge ses
   assert.equal(threadView.mode, "thread");
   assert.equal(threadView.parentChatId, "c1");
   assert.equal(threadView.session, ses1);
+
+  const withNote = [
+    { id: "n1", n: 8, at: 80, kind: "wolt", wolt: "alpha", text: "", meta: { note: "switch", session: ses1 } },
+    { id: "a1", n: 9, at: 85, kind: "activity", activity: "joined" },
+  ];
+  assert.equal(isReplyMsg(withNote[0]), false);
+  assert.equal(isReplyMsg(withNote[1]), false);
+  assert.equal(replyCount(withNote), 0);
+  assert.equal(unread(withNote, 0, me), false, "system notes and activity do not trigger unread badges");
+  const withReal = [...withNote, { id: "r1", n: 10, at: 90, kind: "wolt", wolt: "alpha", text: "Real answer" }];
+  assert.equal(replyCount(withReal), 1);
+  assert.equal(unread(withReal, 8, me), true);
 });
 
 test("Message renders QuoteCard in both lodge rows and compact room layouts", async (t) => {
