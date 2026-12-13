@@ -2,7 +2,7 @@
 // Opened, it runs in a sealed frame: its own empty origin, no storage, no way out to the internet (pages.js puts the
 // policy first in it). It reaches the room through one door only: it hands the app changes to its board, and the app
 // hands it back the changes the room confirmed, in order, each stamped by the room with who made it.
-import { IconButton } from "./ui/Button";
+import { Button, IconButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { SealedFrame } from "./Sealed";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
@@ -25,13 +25,9 @@ export function LinkAsk({ url, close }: { url: string; close: () => void }) {
       <div className="mt-0.5 text-title font-semibold break-all">{u.hostname}</div>
       <div className="mt-0.5 font-mono text-small text-dim break-all line-clamp-3">{u.href}</div>
       <div className="flex gap-2 mt-3.5">
-        <button
-          type="button"
-          onClick={close}
-          className="flex-1 h-11 rounded-xl border border-line bg-white text-reading font-semibold cursor-pointer"
-        >
+        <Button tone="plain" size="lg" press="none" onClick={close} className="flex-1">
           Cancel
-        </button>
+        </Button>
         <a
           href={u.href}
           target="_blank"
