@@ -3140,6 +3140,7 @@ export function App() {
               thread={thread}
               newChat={() => setStarting(true)}
               apps={() => setAppsOpen(true)}
+              wolves={state.lodge ? () => setWolves({}) : undefined}
               push={push}
               toWolt={toWolt}
               newWith={(w) => draftChat(w, true)}
