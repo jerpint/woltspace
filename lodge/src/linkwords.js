@@ -8,7 +8,10 @@ export function unlinkedWords(info, note, busy) {
   if (busy) return { text: "Sharing the room…", warn: false };
   const failed = info.error || note || info.note;
   if (failed) return { text: failed, warn: true };
-  return { text: `To invite someone, the room is shared through ${info.relay || "the site"} first. You can stop sharing any time.`, warn: false };
+  return {
+    text: `To invite someone, the room is shared through ${info.relay || "the site"} first. You can stop sharing any time.`,
+    warn: false,
+  };
 }
 
 // After asking the room to share itself or to stop: the state to show, and a note when the room didn't answer.
@@ -17,7 +20,10 @@ export function after(info, got) {
   if (!got) return { info: { ...info, error: undefined }, note: "Couldn't reach the room. Try again." };
   if (!got.error) return { info: got, note: "" };
   // it failed: what the room says it is now (when it says), with its reason. A stop that failed is never shown as done.
-  return { info: { ...info, ...(typeof got.linked === "boolean" ? { linked: got.linked } : {}), error: got.error }, note: "" };
+  return {
+    info: { ...info, ...(typeof got.linked === "boolean" ? { linked: got.linked } : {}), error: got.error },
+    note: "",
+  };
 }
 
 // After a switch that didn't plainly work (no answer, or a failure): the room was asked again what it is now (fresh).

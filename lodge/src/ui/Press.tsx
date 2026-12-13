@@ -8,6 +8,12 @@ export type PressProps = HTMLMotionProps<"button"> & { press?: "soft" | "none" }
 
 export function Press({ press = "soft", type = "button", ...props }: PressProps) {
   const reduced = useReducedMotion();
-  return <motion.button type={type} {...props} whileTap={reduced || press === "none" ? undefined : { scale: phoneMotion.pressScale }}
-    transition={phoneMotion.spring} />;
+  return (
+    <motion.button
+      type={type}
+      {...props}
+      whileTap={reduced || press === "none" ? undefined : { scale: phoneMotion.pressScale }}
+      transition={phoneMotion.spring}
+    />
+  );
 }

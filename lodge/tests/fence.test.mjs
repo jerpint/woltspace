@@ -8,18 +8,34 @@ import { source, tools } from "../scripts/fence.mjs";
 
 const kept = JSON.parse(readFileSync(new URL("../fence.json", import.meta.url), "utf8"));
 const hold = (t, name, now, was, hint = "") => {
-  assert.ok(now <= was, `${name}: ${now}, and the fence is at ${was}. This change adds to it: see lodge/RULES.md.${hint}`);
-  if (now < was) t.diagnostic(`${name} is down to ${now} (the fence says ${was}): record it with "npm run fence -- --write"`);
+  assert.ok(
+    now <= was,
+    `${name}: ${now}, and the fence is at ${was}. This change adds to it: see lodge/RULES.md.${hint}`,
+  );
+  if (now < was)
+    t.diagnostic(`${name} is down to ${now} (the fence says ${was}): record it with "npm run fence -- --write"`);
 };
 
 test("the source's counts do not go up", (t) => {
   const now = source();
-  assert.deepEqual(Object.keys(now).sort(), Object.keys(kept).filter((k) => k !== "lint" && k !== "files not formatted").sort());
-  for (const [name, n] of Object.entries(now)) hold(t, name, n, kept[name], ` Where they are: npm run fence -- --where "${name}"`);
+  assert.deepEqual(
+    Object.keys(now).sort(),
+    Object.keys(kept)
+      .filter((k) => k !== "lint" && k !== "files not formatted")
+      .sort(),
+  );
+  for (const [name, n] of Object.entries(now))
+    hold(t, name, n, kept[name], ` Where they are: npm run fence -- --where "${name}"`);
 });
 
 test("no lint rule is broken more often, and no new rule is broken", (t) => {
   const now = tools();
-  hold(t, "files not formatted", now["files not formatted"], kept["files not formatted"], " Format the files you touched: npm run format -- <files>");
+  hold(
+    t,
+    "files not formatted",
+    now["files not formatted"],
+    kept["files not formatted"],
+    " Run: npm run format",
+  );
   for (const [rule, n] of Object.entries(now.lint)) hold(t, rule, n, kept.lint[rule] ?? 0, " See it: npm run lint");
 });

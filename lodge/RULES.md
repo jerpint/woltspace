@@ -37,7 +37,7 @@ For anyone who changes `lodge/`, wolt or person. Read this once; the tests hold 
 | raw colours (`#c4531e`, `rgb(...)` outside the drawn art) | a colour token |
 | calls outside the data files | a function in `room.ts` |
 | files over 20 KB | a new file |
-| files not formatted | `npm run format -- <files>` |
+| files not formatted | `npm run format` |
 | each lint rule | fix it, or leave it as it was |
 
 - Your change made a count go **up**: do it the other way. `npm run fence -- --where "one-off sizes"` lists where a
@@ -62,12 +62,12 @@ For anyone who changes `lodge/`, wolt or person. Read this once; the tests hold 
 npm run build                 type check, then build the page
 npm test                      the tests, the fence among them
 npm run lint                  what the linter objects to
-npm run format -- <files>     format the files your change is about
+npm run format                format the folder (it only touches what you changed)
 npm run fence                 print the counts (--where "<count>" lists them, --write records them)
 ```
 
-Formatting: the tool is Biome, pinned, settings in `biome.json` (2 spaces, 120 columns). Until the whole folder has
-been formatted in one go, format only the files your change is about.
+Formatting: the tool is Biome, pinned, settings in `biome.json` (2 spaces, 120 columns). The whole folder is
+formatted, and the fence keeps it so: run `npm run format` before you commit.
 
 ## A change, start to finish
 

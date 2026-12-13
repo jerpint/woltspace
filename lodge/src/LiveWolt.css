@@ -1,45 +1,203 @@
 /* LiveWolt: commie's piece of the dock. Only transform, opacity and clip-path animate; no JS per frame. */
-.lw{position:relative;display:inline-block;flex:none;vertical-align:middle;isolation:isolate}
-.lw-body{position:absolute;inset:0;width:100%;height:100%;transform-origin:50% 100%;-webkit-user-drag:none;z-index:1}
-.lw i{position:absolute;display:block;pointer-events:none;font-style:normal}
+.lw {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  isolation: isolate;
+}
+.lw-body {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 100%;
+  -webkit-user-drag: none;
+  z-index: 1;
+}
+.lw i {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+  font-style: normal;
+}
 
 /* the window: a softly wobbling four-sided mask behind the wolt, with something moving inside it */
-.lw-win{inset:-6%;overflow:hidden;z-index:0;clip-path:polygon(6% 9%,94% 5%,95% 92%,5% 94%);animation:lw-wobble 5.5s ease-in-out infinite}
-@keyframes lw-wobble{
- 0%,100%{clip-path:polygon(6% 9%,94% 5%,95% 92%,5% 94%)}
- 25%{clip-path:polygon(4% 5%,96% 9%,92% 95%,8% 91%)}
- 50%{clip-path:polygon(8% 4%,92% 8%,95% 94%,5% 91%)}
- 75%{clip-path:polygon(5% 8%,95% 4%,92% 91%,8% 96%)}}
+.lw-win {
+  inset: -6%;
+  overflow: hidden;
+  z-index: 0;
+  clip-path: polygon(6% 9%, 94% 5%, 95% 92%, 5% 94%);
+  animation: lw-wobble 5.5s ease-in-out infinite;
+}
+@keyframes lw-wobble {
+  0%,
+  100% {
+    clip-path: polygon(6% 9%, 94% 5%, 95% 92%, 5% 94%);
+  }
+  25% {
+    clip-path: polygon(4% 5%, 96% 9%, 92% 95%, 8% 91%);
+  }
+  50% {
+    clip-path: polygon(8% 4%, 92% 8%, 95% 94%, 5% 91%);
+  }
+  75% {
+    clip-path: polygon(5% 8%, 95% 4%, 92% 91%, 8% 96%);
+  }
+}
 
 /* working: the wolt's own colour, rays turning, the wolt breathing */
-.lw-working .lw-win{background:color-mix(in srgb,var(--c,#c4531e) 10%,transparent)}
-.lw-working .lw-rays{inset:-60%;background:repeating-conic-gradient(from 0deg,color-mix(in srgb,var(--c,#c4531e) 24%,transparent) 0deg 9deg,transparent 9deg 30deg);animation:lw-turn 15s linear infinite}
-.lw-working .lw-body{animation:lw-breathe 4s ease-in-out infinite}
-@keyframes lw-turn{to{transform:rotate(360deg)}}
-@keyframes lw-breathe{0%,100%{transform:scale(1.022,.978)}50%{transform:scale(.978,1.022)}}
+.lw-working .lw-win {
+  background: color-mix(in srgb, var(--c, #c4531e) 10%, transparent);
+}
+.lw-working .lw-rays {
+  inset: -60%;
+  background: repeating-conic-gradient(
+    from 0deg,
+    color-mix(in srgb, var(--c, #c4531e) 24%, transparent) 0deg 9deg,
+    transparent 9deg 30deg
+  );
+  animation: lw-turn 15s linear infinite;
+}
+.lw-working .lw-body {
+  animation: lw-breathe 4s ease-in-out infinite;
+}
+@keyframes lw-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes lw-breathe {
+  0%,
+  100% {
+    transform: scale(1.022, 0.978);
+  }
+  50% {
+    transform: scale(0.978, 1.022);
+  }
+}
 
 /* waiting on you: warm amber whatever the wolt's colour; the rays glow in and out instead of turning, the window swells */
-.lw-waiting .lw-win{background:color-mix(in srgb,#e8a23a 16%,transparent);animation:lw-wobble 5.5s ease-in-out infinite,lw-swell 2.8s ease-in-out infinite}
-.lw-waiting .lw-rays{inset:-60%;background:repeating-conic-gradient(from 0deg,color-mix(in srgb,#e8a23a 40%,transparent) 0deg 9deg,transparent 9deg 30deg);animation:lw-glowrays 2.8s ease-in-out infinite}
-@keyframes lw-glowrays{0%,100%{opacity:.25;transform:rotate(8deg)}50%{opacity:1;transform:rotate(14deg)}}
-@keyframes lw-swell{0%,100%{transform:scale(.94)}50%{transform:scale(1.04)}}
+.lw-waiting .lw-win {
+  background: color-mix(in srgb, #e8a23a 16%, transparent);
+  animation:
+    lw-wobble 5.5s ease-in-out infinite,
+    lw-swell 2.8s ease-in-out infinite;
+}
+.lw-waiting .lw-rays {
+  inset: -60%;
+  background: repeating-conic-gradient(
+    from 0deg,
+    color-mix(in srgb, #e8a23a 40%, transparent) 0deg 9deg,
+    transparent 9deg 30deg
+  );
+  animation: lw-glowrays 2.8s ease-in-out infinite;
+}
+@keyframes lw-glowrays {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: rotate(8deg);
+  }
+  50% {
+    opacity: 1;
+    transform: rotate(14deg);
+  }
+}
+@keyframes lw-swell {
+  0%,
+  100% {
+    transform: scale(0.94);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}
 
 /* resting: night blue, soft rings breathing slowly outward, the window barely moving, the wolt breathing slow and deep */
-.lw-resting .lw-win{background:color-mix(in srgb,#2a3c7a 22%,transparent);animation:lw-wobble 11s ease-in-out infinite}
-.lw-resting .lw-rays{inset:-20%;background:repeating-radial-gradient(circle at 50% 55%,color-mix(in srgb,#2a3c7a 34%,transparent) 0 2px,transparent 2px 6px);animation:lw-ripple 10s ease-in-out infinite}
-.lw-resting .lw-body{animation:lw-sleep 6s ease-in-out infinite}
-@keyframes lw-ripple{0%,100%{transform:scale(.85);opacity:.45}50%{transform:scale(1.12);opacity:1}}
-@keyframes lw-sleep{0%,100%{transform:scale(1.03,.96)}50%{transform:scale(.99,1.01)}}
+.lw-resting .lw-win {
+  background: color-mix(in srgb, #2a3c7a 22%, transparent);
+  animation: lw-wobble 11s ease-in-out infinite;
+}
+.lw-resting .lw-rays {
+  inset: -20%;
+  background: repeating-radial-gradient(
+    circle at 50% 55%,
+    color-mix(in srgb, #2a3c7a 34%, transparent) 0 2px,
+    transparent 2px 6px
+  );
+  animation: lw-ripple 10s ease-in-out infinite;
+}
+.lw-resting .lw-body {
+  animation: lw-sleep 6s ease-in-out infinite;
+}
+@keyframes lw-ripple {
+  0%,
+  100% {
+    transform: scale(0.85);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+}
+@keyframes lw-sleep {
+  0%,
+  100% {
+    transform: scale(1.03, 0.96);
+  }
+  50% {
+    transform: scale(0.99, 1.01);
+  }
+}
 
 /* new messages: a small round count on the wolt's top-left corner, kept inside the tab (the strip clips above it) */
-.lw-badge{left:-5px;top:-2px;min-width:14px;height:14px;padding:0 3px;box-sizing:border-box;border-radius:var(--radius-badge);background:var(--color-acc);color:#fff;
- font:700 9px/14px ui-monospace,Menlo,monospace;text-align:center;box-shadow:0 0 0 1.5px var(--color-paper,#f5f1e8);z-index:3}
+.lw-badge {
+  left: -5px;
+  top: -2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border-radius: var(--radius-badge);
+  background: var(--color-acc);
+  color: #fff;
+  font:
+    700 9px / 14px ui-monospace,
+    Menlo,
+    monospace;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--color-paper, #f5f1e8);
+  z-index: 3;
+}
 
 /* a group: its wolts side by side, a little overlapped */
-.lw-group{display:inline-flex;align-items:center;flex:none}
-.lw-group>.lw+.lw{margin-left:-9px}
-.lw-more{font:600 10px ui-monospace,Menlo,monospace;color:var(--color-dim);margin-left:2px}
+.lw-group {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.lw-group > .lw + .lw {
+  margin-left: -9px;
+}
+.lw-more {
+  font:
+    600 10px ui-monospace,
+    Menlo,
+    monospace;
+  color: var(--color-dim);
+  margin-left: 2px;
+}
 
 /* off screen or page hidden: freeze. Reduced motion: keep the window, drop the motion */
-.lw[data-off] .lw-body,.lw[data-off] i{animation-play-state:paused}
-@media (prefers-reduced-motion:reduce){.lw .lw-body,.lw i{animation:none!important}}
+.lw[data-off] .lw-body,
+.lw[data-off] i {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lw .lw-body,
+  .lw i {
+    animation: none !important;
+  }
+}

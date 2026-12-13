@@ -1,6 +1,6 @@
 // Shared interaction tuning. Keep behavior and delivery state independent of motion.
 export const phoneMotion = {
-  pressScale: 0.90,
+  pressScale: 0.9,
   spring: { type: "spring", stiffness: 520, damping: 32 } as const,
   bubbleRise: 12,
   bubbleStartOpacity: 0.7,

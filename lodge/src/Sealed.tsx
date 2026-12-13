@@ -13,7 +13,8 @@ import { otherOrigin } from "./pages";
 // the page was built with, frame-src 'none'. Anything else (another policy, or none to be found) and it goes through
 // the wrapper, which may frame nothing whatever this page may. Read once, before anything is drawn, and never from
 // what the room says later.
-const lock = typeof document === "undefined" ? null : document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+const lock =
+  typeof document === "undefined" ? null : document.querySelector('meta[http-equiv="Content-Security-Policy"]');
 const policy = lock ? (lock.getAttribute("content") || "").trim() : "";
 export const wrapper = { on: !(lock && policy === "frame-src 'none'") };
 // Whether the lock lets this page frame its own address: the lodge's terminal page, when the room is the lodge itself
@@ -25,20 +26,41 @@ export const framesOwn = policy.startsWith("frame-src ") && policy.split(/\s+/).
 // and its own origin kept, could reach into the page. An address that can't be read, or isn't https, is no.
 export const elsewhere = (base: string | undefined): string => otherOrigin(base, location.origin);
 
-export const SealedFrame = forwardRef<HTMLIFrameElement, { html: string; title: string; className?: string }>(function SealedFrame({ html, title, className }, ref) {
-  const own = useRef<HTMLIFrameElement>(null), wrapped = useRef(wrapper.on).current;  // one way for this frame's whole life
-  useImperativeHandle(ref, () => own.current as HTMLIFrameElement);
-  useEffect(() => {
-    if (!wrapped) return;
-    const give = () => own.current?.contentWindow?.postMessage({ seal: 1, html }, location.origin);
-    const hear = (e: MessageEvent) => {  // the wrapper says when it is there to be handed the page
-      if (own.current && e.source === own.current.contentWindow && e.origin === location.origin && e.data && e.data.seal === "ready") give();
-    };
-    addEventListener("message", hear);
-    give();  // already there (the page's HTML changed): hand it the new one
-    return () => removeEventListener("message", hear);
-  }, [html, wrapped]);
-  return wrapped
-    ? <iframe ref={own} title={title} src="/sealed.html" referrerPolicy="no-referrer" allow="" className={className} />
-    : <iframe ref={own} title={title} srcDoc={html} sandbox="allow-scripts" referrerPolicy="no-referrer" allow="" className={className} />;
-});
+export const SealedFrame = forwardRef<HTMLIFrameElement, { html: string; title: string; className?: string }>(
+  function SealedFrame({ html, title, className }, ref) {
+    const own = useRef<HTMLIFrameElement>(null),
+      wrapped = useRef(wrapper.on).current; // one way for this frame's whole life
+    useImperativeHandle(ref, () => own.current as HTMLIFrameElement);
+    useEffect(() => {
+      if (!wrapped) return;
+      const give = () => own.current?.contentWindow?.postMessage({ seal: 1, html }, location.origin);
+      const hear = (e: MessageEvent) => {
+        // the wrapper says when it is there to be handed the page
+        if (
+          own.current &&
+          e.source === own.current.contentWindow &&
+          e.origin === location.origin &&
+          e.data &&
+          e.data.seal === "ready"
+        )
+          give();
+      };
+      addEventListener("message", hear);
+      give(); // already there (the page's HTML changed): hand it the new one
+      return () => removeEventListener("message", hear);
+    }, [html, wrapped]);
+    return wrapped ? (
+      <iframe ref={own} title={title} src="/sealed.html" referrerPolicy="no-referrer" allow="" className={className} />
+    ) : (
+      <iframe
+        ref={own}
+        title={title}
+        srcDoc={html}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        allow=""
+        className={className}
+      />
+    );
+  },
+);
