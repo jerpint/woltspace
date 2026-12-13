@@ -1353,6 +1353,10 @@ export default function Dock({
                   current={current}
                   onCollapse={() => setList(false)}
                   onOpen={openChat}
+                  onAttachSession={(w, name) => {
+                    setHomeOn(false);
+                    talk(w, name);
+                  }}
                   onNew={newChat}
                   onWolt={openSite}
                   noSearch

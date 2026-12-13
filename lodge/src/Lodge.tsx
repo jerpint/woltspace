@@ -35,6 +35,7 @@ import { useEffect, useRef, useState } from "react";
 import { goOf, linkOf, sayOf, sealedSite } from "./pages";
 import { LinkAsk } from "./Page";
 import { SealedFrame } from "./Sealed";
+import { SessionsList } from "./SessionsList";
 import { InstallSuggestion } from "./InstallSuggestion";
 
 export type Spot = "home" | "messages" | "wolts" | "map";
@@ -171,7 +172,42 @@ export const deskOrder = (chats: Chat[]) => [...chats.filter(waits), ...chats.fi
 
 // Messages on a wide screen: search and New chat on top, then one list of chats. Hold Alt to see each chat's number.
 // With a chat open the list can be collapsed (its button); Messages on the rail, or ⌘K, brings it back beside the chat.
-export function DeskList({
+type DeskListProps = {
+  state: State;
+  ctx: Ctx;
+  chats: Chat[];
+  current: string;
+  onCollapse?: () => void;
+  onOpen: (id: string) => void;
+  onAttachSession?: (wolt: string, sessionName: string) => void;
+  onNew: () => void;
+  onWolt: (wolt: string) => void;
+  noSearch?: boolean;
+  fill?: boolean;
+};
+
+export function DeskList(props: DeskListProps) {
+  if (props.state.lodge) {
+    return (
+      <SessionsList
+        state={props.state}
+        ctx={props.ctx}
+        chats={props.chats}
+        current={props.current}
+        onOpenChat={props.onOpen}
+        onAttachSession={props.onAttachSession}
+        onStartWolt={props.onWolt}
+        onNew={props.onNew}
+        onCollapse={props.onCollapse}
+        fill={props.fill}
+        footer={<InstallSuggestion />}
+      />
+    );
+  }
+  return <LegacyDeskList {...props} />;
+}
+
+function LegacyDeskList({
   state,
   ctx,
   chats,
@@ -182,18 +218,7 @@ export function DeskList({
   onWolt,
   noSearch,
   fill,
-}: {
-  state: State;
-  ctx: Ctx;
-  chats: Chat[];
-  current: string;
-  onCollapse?: () => void;
-  onOpen: (id: string) => void;
-  onNew: () => void;
-  onWolt: (wolt: string) => void;
-  noSearch?: boolean;
-  fill?: boolean;
-}) {
+}: DeskListProps) {
   // fill: as wide as what holds it (the dock's split sets the width). noSearch: the dock has a menu for finding things (⌘K), so the list is only the list
   const [q, setQ] = useState(""),
     [alt, setAlt] = useState(false);

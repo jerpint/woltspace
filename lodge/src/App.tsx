@@ -24,7 +24,8 @@ import { Profile, SessionSheet } from "./Profile";
 import { AppsSheet, appLink } from "./Tray";
 import { AddAgentSheet } from "./AddAgent";
 import { ToSheet } from "./NewChat";
-import { Home, chatsByWolt, type Chat } from "./Home";
+import { chatsByWolt, type Chat } from "./Home";
+import { SessionsList } from "./SessionsList";
 import { closeLodgeMap, LodgeMap, openLodgeMap } from "./LodgeMap";
 import {
   ChatTabs,
@@ -1826,15 +1827,22 @@ export function App() {
       </div>
     ) : null;
   const homeView = state.layout ? (
-    <Home
-      layout={state.layout}
-      state={state}
-      ctx={ctx}
-      chats={chatsByWolt(roots, replies, state, seen)}
-      onOpen={open}
-      strip={<WoltStrip left only={state.active} state={state} person={person} open onPick={setWho} />}
-      onWolt={toWolt}
-    />
+    <div className="pb-24">
+      <WoltStrip left only={state.active} state={state} person={person} open onPick={setWho} />
+      <SessionsList
+        embedded
+        state={state}
+        ctx={ctx}
+        chats={chatsByWolt(roots, replies, state, seen)}
+        current={thread}
+        onOpenChat={open}
+        onAttachSession={(wolt, name) => {
+          setMob("chats");
+          talkTo(wolt, name);
+        }}
+        onStartWolt={toWolt}
+      />
+    </div>
   ) : null;
   // a chat you just started opens under the name your phone gave it, then follows it to the room's own id
   useEffect(() => {
@@ -2847,6 +2855,7 @@ export function App() {
                 current={thread}
                 onCollapse={thread ? () => shutList(true) : undefined}
                 onOpen={open}
+                onAttachSession={talkTo}
                 onNew={() => setStarting(true)}
                 onWolt={toWolt}
               />
