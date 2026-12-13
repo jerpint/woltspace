@@ -224,7 +224,7 @@ test("sessionsListModel classifies linked vs shadow sessions, sorts and filters 
   );
 });
 
-test("SessionsList renders Groups + Live, opens linked chat directly, and inspects shadow sessions in a Sheet", async (t) => {
+test("SessionsList renders unified Active feed by default, opens linked chat directly, and inspects shadow sessions in a Sheet", async (t) => {
   const opened = [];
   const attached = [];
   const terminals = [];
@@ -242,8 +242,9 @@ test("SessionsList renders Groups + Live, opens linked chat directly, and inspec
     }),
   );
 
-  assert.match(host.textContent, /Groups · 1/);
-  assert.match(host.textContent, /Live · 3/);
+  assert.match(host.textContent, /Active · 4/);
+  assert.doesNotMatch(host.textContent, /Groups · 1/);
+  assert.match(host.textContent, /group · 3/);
   assert.match(host.textContent, /1 background/);
   assert.match(host.textContent, /Background session/);
   // Status filter pills were intentionally excluded per owner preference.
@@ -281,10 +282,10 @@ test("SessionsList filters by wolt pill, switches sort, and expands Earlier sess
     }),
   );
 
-  // Filter by wolt pill -> astre only.
+  // Filter by wolt pill -> astre only (1 session + 1 group with astre = Active · 2).
   const astrePill = [...host.querySelectorAll("button")].find((b) => /astre · 1/.test(b.textContent));
   await click(astrePill);
-  assert.match(host.textContent, /Live · 1/);
+  assert.match(host.textContent, /Active · 2/);
   assert.doesNotMatch(host.textContent, /Lodge sessions list/);
 
   // Back to All, switch sort to Wolt -> renders wolt group headings.
@@ -299,20 +300,19 @@ test("SessionsList filters by wolt pill, switches sort, and expands Earlier sess
   assert.match(host.textContent, /Resume/);
 });
 
-test("SessionsList supports modular unified groupsMode without changing callers", async (t) => {
+test("SessionsList supports modular split groupsMode without changing callers", async (t) => {
   const host = await mount(
     t,
     React.createElement(SessionsList, {
       state: STATE,
       ctx: CTX,
       chats: CHATS,
-      groupsMode: "unified",
+      groupsMode: "split",
       sessions: LIVE,
       earlierSessions: EARLIER,
       onOpenChat: () => {},
     }),
   );
-  assert.match(host.textContent, /Active · 4/);
-  assert.match(host.textContent, /group · 3/);
-  assert.doesNotMatch(host.textContent, /Groups · 1/);
+  assert.match(host.textContent, /Groups · 1/);
+  assert.match(host.textContent, /Live · 3/);
 });

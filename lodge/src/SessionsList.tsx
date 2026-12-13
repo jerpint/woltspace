@@ -39,7 +39,7 @@ export function SessionsList({
   ctx,
   chats,
   current,
-  groupsMode = "split",
+  groupsMode = "unified",
   sessions: controlledLive,
   earlierSessions: controlledEarlier,
   onOpenChat,
@@ -334,18 +334,20 @@ export function SessionsList({
   const body = (
     <div className={embedded ? "pb-6" : "flex-1 min-h-0 overflow-y-auto overscroll-contain pb-4"}>
       {groupsMode === "unified" && sort !== "wolt" ? (
-        <section>
-          {secHead(`Active · ${unifiedFeed.length}`, shadowCount > 0 ? `${shadowCount} background` : undefined)}
-          {err && otherChats.length === 0 ? (
-            <p className="px-4 py-3 text-body text-acc">{err}</p>
-          ) : live === null && otherChats.length === 0 ? (
-            <p className="px-4 py-3 text-body text-dim">Loading…</p>
-          ) : unifiedFeed.length === 0 ? (
-            <p className="px-4 py-3 text-body text-dim">No active sessions.</p>
-          ) : (
-            unifiedFeed.map((entry) => (entry.kind === "group" ? drawGroupRow(entry.chat) : drawLiveRow(entry.item)))
-          )}
-        </section>
+        (!noLiveSessions || visibleGroups.length > 0 || otherChats.length === 0) && (
+          <section>
+            {secHead(`Active · ${unifiedFeed.length}`, shadowCount > 0 ? `${shadowCount} background` : undefined)}
+            {err && otherChats.length === 0 ? (
+              <p className="px-4 py-3 text-body text-acc">{err}</p>
+            ) : live === null && otherChats.length === 0 ? (
+              <p className="px-4 py-3 text-body text-dim">Loading…</p>
+            ) : unifiedFeed.length === 0 ? (
+              <p className="px-4 py-3 text-body text-dim">No active sessions.</p>
+            ) : (
+              unifiedFeed.map((entry) => (entry.kind === "group" ? drawGroupRow(entry.chat) : drawLiveRow(entry.item)))
+            )}
+          </section>
+        )
       ) : (
         <>
           {visibleGroups.length > 0 && (
