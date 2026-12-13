@@ -130,12 +130,12 @@ export function WoltSettings({ w }: { w: Wolt }) {
   );
 }
 
-function MemoryPart({ title, text, lines }: { title: string; text: string; lines?: number }) {
+function MemoryPart({ title, text, note }: { title: string; text: string; note?: string }) {
   return (
     <details className="border-b border-line last:border-0 py-2">
       <summary className="font-mono text-note font-semibold cursor-pointer">
         {title}
-        {lines ? <span className="ml-1.5 text-label text-dim font-normal">{lines} lines</span> : null}
+        {note ? <span className="ml-1.5 text-label text-dim font-normal">{note}</span> : null}
       </summary>
       <div className="mt-2 text-ui-lg">
         {text.trim() ? <Markdown text={text} names={NO_NAMES} /> : <span className="text-dim">_empty_</span>}
@@ -163,9 +163,23 @@ export function WoltMemory({ w }: { w: Wolt }) {
       ) : (
         <>
           <MemoryPart title="Identity" text={mem.identity.replace(/^# .*\n+/, "")} />
-          <MemoryPart title="Context" text={mem.context} lines={mem.context_lines} />
-          <MemoryPart title="Learnings" text={mem.learnings} lines={mem.learnings_lines} />
-          <MemoryPart title="Archive" text={mem.archive.join("\n")} lines={mem.archive.length} />
+          <MemoryPart
+            title="Context"
+            text={mem.context}
+            note={mem.context_lines ? `${mem.context_lines} line${mem.context_lines === 1 ? "" : "s"}` : undefined}
+          />
+          <MemoryPart
+            title="Learnings"
+            text={mem.learnings}
+            note={
+              mem.learnings_lines ? `${mem.learnings_lines} line${mem.learnings_lines === 1 ? "" : "s"}` : undefined
+            }
+          />
+          <MemoryPart
+            title="Archive"
+            text={mem.archive.join("\n")}
+            note={mem.archive.length ? `${mem.archive.length} file${mem.archive.length === 1 ? "" : "s"}` : undefined}
+          />
         </>
       )}
     </Section>

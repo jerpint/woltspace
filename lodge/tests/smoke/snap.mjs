@@ -35,17 +35,26 @@ const SCREENS = [
     // the wolt's card (Profile.tsx): a phone taps a wolt straight on the home screen's strip; a wider screen opens
     // the Wolts page first (its tiles open the same card)
     name: "card",
+    go: async (page, w) => openWoltCard(page, w),
+  },
+  {
+    // the Settings part of the same card (WoltSettings.tsx): rename, engine and model, scrolled into view
+    name: "wolt-settings",
     go: async (page, w) => {
-      if (w.phone) {
-        await tap(page, w, page.getByRole("button", { name: /^rocky:/ }).first());
-      } else {
-        await tap(page, w, page.getByRole("button", { name: "Wolts", exact: true }));
-        const wolts = page.getByRole("heading", { name: "your wolts" }).locator("xpath=..");
-        await wolts.waitFor();
-        // the wolts page's own tile, scoped away from any other "rocky" button still around on the page
-        await tap(page, w, wolts.getByRole("button", { name: "rocky" }));
-      }
-      await page.getByRole("dialog", { name: "rocky" }).waitFor();
+      await openWoltCard(page, w);
+      const rename = page.getByRole("button", { name: "Rename" });
+      await rename.waitFor();
+      await rename.scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    // the read-only Memory part, further down the same card (WoltSettings.tsx)
+    name: "wolt-memory",
+    go: async (page, w) => {
+      await openWoltCard(page, w);
+      const identity = page.getByText("Identity", { exact: true });
+      await identity.waitFor();
+      await identity.scrollIntoViewIfNeeded();
     },
   },
   {
@@ -217,6 +226,20 @@ const NOW = Date.parse("2026-01-15T15:00:00Z");
 
 const tap = (_page, w, locator) => (w.phone ? locator.tap() : locator.click());
 const openFirstChat = (page, w) => tap(page, w, page.locator(FIRST_CHAT).last());
+// rocky's card (Profile.tsx): a phone taps it straight on the home screen's strip; a wider screen opens the Wolts
+// page first (its tiles open the same card)
+async function openWoltCard(page, w) {
+  if (w.phone) {
+    await tap(page, w, page.getByRole("button", { name: /^rocky:/ }).first());
+  } else {
+    await tap(page, w, page.getByRole("button", { name: "Wolts", exact: true }));
+    const wolts = page.getByRole("heading", { name: "your wolts" }).locator("xpath=..");
+    await wolts.waitFor();
+    // the wolts page's own tile, scoped away from any other "rocky" button still around on the page
+    await tap(page, w, wolts.getByRole("button", { name: "rocky" }));
+  }
+  await page.getByRole("dialog", { name: "rocky" }).waitFor();
+}
 // a real hold: Chromium needs genuine Touch/TouchEvent objects, not a bare dispatchEvent eventInit
 async function holdMessage(page, w) {
   const bubble = page.locator("[data-react-own]", { hasText: "All good" }).last();

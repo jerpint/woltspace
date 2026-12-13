@@ -230,6 +230,45 @@ export function mockLodge(root, at = Date.now()) {
         fixed: false,
       });
     if (req.method === "GET" && url.pathname === "/api/apps") return json({ apps });
+    // a wolt's card Settings: two engines, one of them free-text, so both model pickers render
+    if (req.method === "GET" && url.pathname === "/api/harnesses")
+      return json({
+        default: "claude",
+        harnesses: [
+          {
+            id: "claude",
+            label: "Claude Code",
+            emoji: "🪨",
+            icon: "",
+            freeform_model: false,
+            experimental: false,
+            catalog: [
+              { id: "opus", label: "Opus" },
+              { id: "sonnet", label: "Sonnet" },
+              { id: "haiku", label: "Haiku" },
+            ],
+          },
+          {
+            id: "opencode",
+            label: "OpenCode",
+            emoji: "🧭",
+            icon: "",
+            freeform_model: true,
+            experimental: true,
+            catalog: [{ id: "anthropic/claude-sonnet-4-5", label: "anthropic/claude-sonnet-4-5" }],
+          },
+        ],
+      });
+    // a wolt's card Memory: the same shape the lodge's own memory page reads, for whichever wolt asks
+    if (req.method === "GET" && url.pathname === "/api/wolt/memory")
+      return json({
+        identity: "# rocky\nI'm rocky, a raccoon who fixes decks.",
+        context: "Repairing the north deck, boards 4 and 5 replaced with fresh oak.",
+        context_lines: 40,
+        learnings: "Sand before staining, always. Let the stain cure overnight.",
+        learnings_lines: 12,
+        archive: ["2026-11-old-deck.md"],
+      });
     if (req.method === "GET" && url.pathname === "/api/apps/logs") {
       const a = apps.find((x) => x.name === url.searchParams.get("name"));
       return json({ lines: a ? [`${a.name}: started`, `${a.name}: watching the lumber log`] : [] });
@@ -262,6 +301,24 @@ export function mockLodge(root, at = Date.now()) {
       // "Add an agent" (AddAgent.tsx): a fresh invite message to show, instead of its error state
       if (url.pathname === "/api/agent-invite")
         return json({ text: "shellphone join --code sunlit-otter-4821", minutes: 15 });
+      if (url.pathname === "/api/wolts/settings") {
+        const body = JSON.parse(text || "{}");
+        const w = wolts.find((x) => x.wolt === body.wolt);
+        if (!w) return json({ error: "no such wolt" });
+        const s = body.settings || {};
+        if ("display_name" in s) w.display_name = s.display_name || undefined;
+        if ("harness" in s) w.harness = s.harness || undefined;
+        if ("model" in s) w.model = s.model || undefined;
+        const renamed = "display_name" in s;
+        return json({
+          ok: true,
+          display_name: w.display_name || "",
+          harness: w.harness || "",
+          model: w.model || "",
+          applies: renamed ? "now" : "next session",
+          note: renamed ? "Renamed." : "Applies from the next session.",
+        });
+      }
       if (url.pathname === "/api/apps/change") {
         const body = JSON.parse(text || "{}");
         const a = apps.find((x) => x.name === body.name);
