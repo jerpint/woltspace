@@ -15,6 +15,7 @@ import { personAvatar, verbs } from "./sprites";
 import { NO_HAT, woltHat, worn } from "./hats";
 import { mood, type Who } from "./WoltStrip";
 import { ago, threadTitle, ThreadHat } from "./Threads";
+import { WoltSettings, WoltMemory } from "./WoltSettings";
 
 type Person = (email: string) => { name: string; color: string };
 
@@ -56,7 +57,7 @@ export function Profile({
   if (!w && !p) return null;
   const color = w ? woltColor(w.wolt, state.members.wolts) : person(p!.email).color;
   const face = w ? woltFace(w.wolt, w.creature) : personAvatar(p!.name, color, worn.people[p!.email]);
-  const name = w ? w.wolt : p!.name;
+  const name = w ? w.display_name || w.wolt : p!.name;
   const m = w ? mood(w, state) : null;
   const byId = new Map(msgs.map((x) => [x.id, x]));
   // the chats they're in: wherever they said something, newest first, with what they last said there
@@ -168,6 +169,8 @@ export function Profile({
           {w && lodge && <WoltMore w={w} color={color} hat={hatNow} onMessage={onMessage} onNewChat={onNewChat} />}
           {w && onSession && <Sessions wolt={w.wolt} pick={(s) => onSession(w.wolt, s)} />}
           {w && lodge && <WoltAbout w={w} />}
+          {w && lodge && mayWolt && <WoltSettings key={w.wolt} w={w} />}
+          {w && lodge && mayWolt && <WoltMemory key={w.wolt} w={w} />}
           {w && lodge && mayWolt && <ArchiveWolt wolt={w.wolt} done={onClose} />}
           {w?.paused && (
             <p className="mt-2 text-note text-dim">
