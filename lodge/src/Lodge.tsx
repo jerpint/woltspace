@@ -295,16 +295,9 @@ export function WoltsPage({ state, ctx, chats, strip, onWolt }: { state: State; 
 const greeting = () => { const h = new Date().getHours(); return h < 6 ? "the lodge never sleeps." : h < 12 ? "good morning." : h < 18 ? "the lodge" : "evening in the lodge."; };
 
 // Under the quote, on a computer, when the lodge itself serves this page: the way back to the earlier home, still at
-// /classic. Its × puts it away for good on this browser.
-const CLASSIC_OFF = "lodge-classic-off";
+// /classic.
 function ClassicLink() {
-  const [off, setOff] = useState(() => { try { return localStorage.getItem(CLASSIC_OFF) === "1"; } catch { return false; } });
-  if (off) return null;
-  const hide = () => { setOff(true); try { localStorage.setItem(CLASSIC_OFF, "1"); } catch { /* gone until the next visit */ } };
-  return <span className="relative z-[1] mt-3 inline-flex items-center rounded-full font-mono text-caption text-dim">
-    <a href="/classic" className="inline-flex items-center gap-0.5 pl-2 pr-1.5 py-0.5 rounded-full text-dim no-underline hover:text-acc transition-colors"><ChevronLeft size={12} />Back to classic lodge</a>
-    <button type="button" aria-label="Hide this link" title="Hide this link" onClick={hide} className="w-5 h-5 grid place-items-center rounded-full border-0 bg-transparent text-dim cursor-pointer hover:text-ink hover:bg-wash"><X size={11} /></button>
-  </span>;
+  return <a href="/classic" className="relative z-[1] mt-3 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full font-mono text-caption text-dim no-underline hover:text-acc transition-colors"><ChevronLeft size={12} />Back to classic lodge</a>;
 }
 // a line of lodge lore under the greeting, a new one every few seconds
 function Quote() {
