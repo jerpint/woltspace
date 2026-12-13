@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from native_adapters import (CLAUDE_BUSY_TTL, HINT, HOOK_TIMEOUT, KINDS, LISTENER, RETIRED,  # noqa: E402
-                             announce_ready, backoff_left, is_busy, turn_failed, turn_succeeded,
+                             announce_ready, backoff_left, is_busy, stamp_turn, turn_failed, turn_succeeded,
                              write_ready, write_state)
 
 directory, attempt = Path(sys.argv[1]), sys.argv[2]
@@ -30,6 +30,7 @@ if sys.argv[3:] == ["--busy"]:  # a human turn starts
     write_state(directory, True, ttl=CLAUDE_BUSY_TTL)
     sys.exit(0)
 if sys.argv[3:] == ["--tool"]:  # PostToolUse: a hint placed while the turn runs joins it as context, no new turn
+    stamp_turn(directory)  # the turn is still running: the Lodge's working line only, delivery never reads it
     claimed = directory / f".claimed.tool.{os.getpid()}"
     try:
         os.rename(directory / HINT, claimed)

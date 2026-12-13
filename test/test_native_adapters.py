@@ -1001,3 +1001,42 @@ def test_a_native_id_another_session_owns_is_refused_and_never_rollout_recovered
     assert sessions.recover_resume_id(seen, set()) == ""  # no ready data yet
     na.write_ready(seen["native"]["addr"], {"kind": "codex-app-server", "attempt": "a1", "session_id": "t2"})
     assert sessions.recover_resume_id(seen, set()) == "t2"
+
+
+def test_a_tool_step_stamps_a_busy_turn_for_display_and_delivery_sees_what_it_saw(lodge):
+    wolts, _ = lodge
+    native = na.prepare(wolts, "pal-x", "claude", "a1")
+    directory = Path(native["addr"])
+    idle = _hook(directory, "PostToolUse", "--tool")  # no turn recorded: a tool step makes no busy
+    assert idle.returncode == 0 and not (directory / na.STILL).exists()
+    na.write_state(directory, False)
+    _hook(directory, "PostToolUse", "--tool")
+    assert not (directory / na.STILL).exists() and na.shown_state(directory) == "idle"
+    state = json.dumps({"busy": True, "since": time.time() - 2 * na.CLAUDE_BUSY_TTL, "pid": None, "ttl": na.CLAUDE_BUSY_TTL})
+    (directory / na.STATE).write_text(state)  # a long turn, started ten minutes ago
+    assert na.engine_state(directory) == "unknown" and na.shown_state(directory) == "unknown"
+    tool = _hook(directory, "PostToolUse", "--tool")
+    assert tool.returncode == 0 and tool.stdout == ""  # stdout would become prompt context
+    assert (directory / na.STATE).read_text() == state  # the state delivery reads is untouched
+    assert na.engine_state(directory) == "unknown" and not na.is_busy(directory)
+    assert na.shown_state(directory) == "busy"  # only the display sees it still at it
+
+
+def test_shown_state_needs_a_fresh_stamp_of_the_same_turn(tmp_path):
+    directory = tmp_path / "a"
+    directory.mkdir()
+    old = time.time() - 2 * na.CLAUDE_BUSY_TTL
+    (directory / na.STATE).write_text(json.dumps({"busy": True, "since": old, "pid": None, "ttl": na.CLAUDE_BUSY_TTL}))
+    (directory / na.STILL).write_text(str(old - 1))  # a stamp from the turn before
+    assert na.shown_state(directory) == "unknown"
+    (directory / na.STILL).write_text(str(old + 1))  # this turn, but long ago (an Esc, or one tool running for ages)
+    assert na.shown_state(directory) == "unknown"
+    (directory / na.STILL).write_text(str(time.time()))
+    assert na.shown_state(directory) == "busy"
+    (directory / na.STILL).write_text("garbage")
+    assert na.shown_state(directory) == "unknown"
+    (directory / na.STATE).write_text(json.dumps({"busy": False, "since": time.time()}))
+    (directory / na.STILL).write_text("1.0")
+    assert na.shown_state(directory) == "idle"  # an ended turn: what the engine said
+    na.stamp_turn(directory)  # and a tool step after it stamps nothing new
+    assert (directory / na.STILL).read_text() == "1.0"
