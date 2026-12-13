@@ -1,9 +1,9 @@
 // Presentational row pieces for SessionsList: Telegram-style readability with big crisp avatars, full-width dividers,
-// 15px/14px hierarchy on phone (matching Home.tsx), and quiet background-session labels instead of raw ID clutter.
+// 15px/14px hierarchy on phone (matching Home.tsx), and clean session rows without jargon.
 import { Play, SquareTerminal } from "lucide-react";
 import { preview, type Chat } from "./Home";
 import { woltColor, woltFace, type Ctx } from "./Message";
-import { cleanPreview, sessionAgo, type EnrichedSession, type GroupsMode } from "./sessionsListModel";
+import { cleanPreview, sessionAgo, type EnrichedSession } from "./sessionsListModel";
 import { Button } from "./ui/Button";
 import { Dot, type DOT } from "./ui/parts";
 import { Press } from "./ui/Press";
@@ -76,7 +76,6 @@ export function GroupChatRow({
   chat,
   title,
   selected,
-  groupsMode,
   compact,
   creatureOf,
   onClick,
@@ -84,7 +83,6 @@ export function GroupChatRow({
   chat: Chat;
   title: string;
   selected: boolean;
-  groupsMode: GroupsMode;
   compact?: boolean;
   creatureOf: (wolt: string) => string | undefined;
   onClick: () => void;
@@ -105,9 +103,7 @@ export function GroupChatRow({
       <span className="flex-1 min-w-0">
         <span className="flex items-baseline gap-2 min-w-0">
           <b className={`min-w-0 truncate font-mono font-bold ${nameSize} text-ink`}>{title || members.join(", ")}</b>
-          {groupsMode === "unified" && (
-            <span className="flex-none font-mono text-small text-dim">{`group · ${members.length}`}</span>
-          )}
+          <span className="flex-none font-mono text-small text-dim">{`group · ${members.length}`}</span>
           <small className="ml-auto flex-none text-small text-dim">{sessionAgo(chat.last.at)}</small>
         </span>
         <span className={`block truncate ${bodySize} ${chat.fresh ? "text-ink font-medium" : "text-dim"}`}>
@@ -122,6 +118,7 @@ export function GroupChatRow({
 
 export function DirectChatRow({
   chat,
+  live,
   ctx,
   selected,
   compact,
@@ -129,6 +126,7 @@ export function DirectChatRow({
   onClick,
 }: {
   chat: Chat;
+  live?: EnrichedSession;
   ctx: Ctx;
   selected: boolean;
   compact?: boolean;
@@ -136,6 +134,8 @@ export function DirectChatRow({
   onClick: () => void;
 }) {
   const waiting = chat.fresh && chat.last.kind === "wolt";
+  const working = live?.state === "working";
+  const dot = waiting ? "waiting" : working ? "working" : undefined;
   const line = cleanPreview(preview(chat.last));
   const pad = compact ? "px-3 py-2.5 gap-2.5" : "px-4 py-3 gap-3";
   const nameSize = compact ? "text-body" : "text-reading";
@@ -147,11 +147,7 @@ export function DirectChatRow({
       aria-current={selected ? "true" : undefined}
       className={`w-full flex items-center ${pad} border-0 border-b border-line text-left cursor-pointer transition-colors ${selected ? "bg-acc-tab" : "bg-transparent hover:bg-wash active:bg-wash"}`}
     >
-      <Avatar
-        src={woltFace(chat.wolt, creatureOf(chat.wolt))}
-        state={waiting ? "waiting" : undefined}
-        compact={compact}
-      />
+      <Avatar src={woltFace(chat.wolt, creatureOf(chat.wolt))} state={dot} busy={working} compact={compact} />
       <span className="flex-1 min-w-0">
         <span className="flex items-baseline gap-2 min-w-0">
           <b
@@ -221,17 +217,11 @@ export function LiveSessionRow({
 
         {item.shadow ? (
           titleLine ? (
-            <>
-              <span className={`block truncate ${bodySize} font-medium text-ink`}>{titleLine}</span>
-              <span className="flex items-center gap-1 text-small text-dim">
-                <SquareTerminal size={12} className="flex-none" />
-                <span className="truncate">Background session</span>
-              </span>
-            </>
+            <span className={`block truncate ${bodySize} font-medium text-ink`}>{titleLine}</span>
           ) : (
             <span className={`flex items-center gap-1.5 ${bodySize} text-dim`}>
               <SquareTerminal size={14} className="flex-none" />
-              <span className="truncate">Background session</span>
+              <span className="truncate">Live session</span>
             </span>
           )
         ) : showDistinctPreview ? (

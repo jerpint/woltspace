@@ -1,4 +1,4 @@
-// Detail sheet for an unlinked ("shadow") live session: shows its status/engine and lets the owner attach a chat,
+// Detail sheet for a live session: shows its status/engine and lets the owner message it directly,
 // open its terminal, or stop it (2-tap confirm). Built from src/ui/ Sheet, Face, Chip and Button.
 import { MessageCircle, Square, SquareTerminal } from "lucide-react";
 import { useState } from "react";
@@ -70,9 +70,8 @@ export function SessionInspectSheet({
                   {item.session.wolt}
                 </b>
                 <span className="font-mono text-ui text-dim">{item.tag}</span>
-                <Chip>no chat</Chip>
               </div>
-              <p className="m-0 mt-1 text-body text-ink">{item.headline}</p>
+              {item.headline && <p className="m-0 mt-1 text-body text-ink">{item.headline}</p>}
             </div>
           </div>
 
@@ -82,10 +81,7 @@ export function SessionInspectSheet({
             {item.lastAt > 0 && <Chip>{sessionAgo(item.lastAt)}</Chip>}
           </div>
 
-          <p className="m-0 text-note text-dim">
-            Running in the lodge without a phone chat attached yet. Attach a chat to talk to it, open its terminal, or
-            stop it.
-          </p>
+          <p className="m-0 text-note text-dim">Message this session directly, open its terminal, or stop it.</p>
 
           <div className="flex flex-wrap gap-2 pt-1">
             {onAttach && (
@@ -98,7 +94,7 @@ export function SessionInspectSheet({
                   onClose();
                 }}
               >
-                Attach chat & talk
+                Message
               </Button>
             )}
             {(onOpenTerminal || terminalHref) && (

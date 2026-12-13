@@ -1,6 +1,5 @@
-// Lodge-wide active sessions list: Telegram-style readability (matching Home.tsx on phone, compact on desktop),
-// showing active sessions across the lodge (linked phone chats + background sessions), Search + Sort + Wolt pills,
-// collapsible Earlier fold with one-tap Resume, and modular `groupsMode` ("split" | "unified").
+// Lodge-wide Chats | Sessions switcher: Telegram-style Chats tab (1:1s + groups by recency, search only)
+// and a dedicated Sessions tab (all live + earlier agent processes, sort, desktop wolt filter, Message / Terminal / Stop / Resume).
 import { ChevronDown, ChevronRight, PanelLeftClose, RotateCw, Search, SquarePen, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import type { Chat } from "./Home";
@@ -11,22 +10,22 @@ import { DirectChatRow, EarlierSessionRow, GroupChatRow, LiveSessionRow } from "
 import {
   buildSessionItems,
   filterAndSortSessions,
-  filterGroups,
+  filterChats,
   groupSessionsByWolt,
   liveWoltCounts,
-  mergeGroupsAndSessions,
-  unlinkedDirectChats,
   type EnrichedSession,
-  type GroupsMode,
+  type ListTab,
   type SessionSort,
 } from "./sessionsListModel";
 import { threadTitle } from "./Threads";
 import { IconButton } from "./ui/Button";
 import { Face } from "./ui/Face";
-import { Chip } from "./ui/parts";
 import { Pill } from "./ui/Pill";
 import { Press } from "./ui/Press";
 import { Switch } from "./ui/Switch";
+import { Tabs } from "./ui/Tabs";
+
+const TAB_STORAGE_KEY = "lodge-list-tab";
 
 const SORT_OPTIONS: Array<{ value: SessionSort; label: string }> = [
   { value: "recent", label: "Recent" },
@@ -34,12 +33,22 @@ const SORT_OPTIONS: Array<{ value: SessionSort; label: string }> = [
   { value: "wolt", label: "Wolt" },
 ];
 
+function readSavedTab(fallback: ListTab): ListTab {
+  try {
+    const saved = localStorage.getItem(TAB_STORAGE_KEY);
+    if (saved === "chats" || saved === "sessions") return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
 export function SessionsList({
   state,
   ctx,
   chats,
   current,
-  groupsMode = "unified",
+  defaultTab,
   sessions: controlledLive,
   earlierSessions: controlledEarlier,
   onOpenChat,
@@ -56,7 +65,7 @@ export function SessionsList({
   ctx: Ctx;
   chats: Chat[];
   current?: string;
-  groupsMode?: GroupsMode; // "split" = Groups section above Live sessions; "unified" = single sorted feed
+  defaultTab?: ListTab;
   sessions?: LodgeSession[]; // optional: pass directly in tests or previews; otherwise fetched from /api/sessions
   earlierSessions?: LodgeSession[];
   onOpenChat: (threadId: string) => void;
@@ -69,18 +78,29 @@ export function SessionsList({
   embedded?: boolean; // phone home flow: matches Home.tsx sizing (48px faces, 15/14px text, full-bleed dividers)
   footer?: ReactNode;
 }) {
+  const [tab, setTabState] = useState<ListTab>(() => defaultTab ?? readSavedTab("chats"));
   const [live, setLive] = useState<LodgeSession[] | null>(controlledLive ?? null);
   const [earlier, setEarlier] = useState<LodgeSession[] | null>(controlledEarlier ?? null);
   const [err, setErr] = useState("");
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [showEarlier, setShowEarlier] = useState(false);
-  const [showOtherChats, setShowOtherChats] = useState(false);
   const [query, setQuery] = useState("");
   const [wolt, setWolt] = useState("all");
   const [sort, setSort] = useState<SessionSort>("recent");
   const [inspecting, setInspecting] = useState<EnrichedSession | null>(null);
   const [resuming, setResuming] = useState("");
   const [actionErr, setActionErr] = useState("");
+
+  const setTab = (next: ListTab) => {
+    setTabState(next);
+    if (defaultTab === undefined) {
+      try {
+        localStorage.setItem(TAB_STORAGE_KEY, next);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
 
   useEffect(() => {
     if (controlledLive !== undefined) setLive(controlledLive);
@@ -132,14 +152,18 @@ export function SessionsList({
     () => buildSessionItems(earlier || [], chats, state, { earlier: true, chatTitle: titleOf }),
     [earlier, chats, state, titleOf],
   );
+  const liveByChatId = useMemo(() => {
+    const map = new Map<string, EnrichedSession>();
+    for (const item of enrichedLive) {
+      if (item.chat && !map.has(item.chat.id)) map.set(item.chat.id, item);
+    }
+    return map;
+  }, [enrichedLive]);
 
   const woltCounts = useMemo(() => liveWoltCounts(enrichedLive), [enrichedLive]);
-  const activeWolt = wolt === "all" || woltCounts.some((x) => x.wolt === wolt) ? wolt : "all";
+  const activeWolt = embedded || wolt === "all" || !woltCounts.some((x) => x.wolt === wolt) ? "all" : wolt;
 
-  const visibleGroups = useMemo(
-    () => filterGroups(chats, { query, wolt: activeWolt, groupTitle: titleOf }),
-    [chats, query, activeWolt, titleOf],
-  );
+  const visibleChats = useMemo(() => filterChats(chats, { query, chatTitle: titleOf }), [chats, query, titleOf]);
   const visibleLive = useMemo(
     () => filterAndSortSessions(enrichedLive, { query, wolt: activeWolt, sort }),
     [enrichedLive, query, activeWolt, sort],
@@ -148,25 +172,15 @@ export function SessionsList({
     () => filterAndSortSessions(enrichedEarlier, { query, wolt: activeWolt, sort: "recent" }),
     [enrichedEarlier, query, activeWolt],
   );
-  const otherChats = useMemo(
-    () => unlinkedDirectChats(chats, enrichedLive, { query, wolt: activeWolt, chatTitle: titleOf }),
-    [chats, enrichedLive, query, activeWolt, titleOf],
-  );
   const strangers = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q || !onStartWolt) return [];
-    const seenWolts = new Set([...visibleLive.map((x) => x.session.wolt), ...otherChats.map((c) => c.wolt)]);
+    const seenWolts = new Set(visibleChats.map((c) => c.wolt).filter(Boolean));
     return state.members.wolts.filter((w) => !w.paused && w.wolt.toLowerCase().includes(q) && !seenWolts.has(w.wolt));
-  }, [query, onStartWolt, visibleLive, otherChats, state.members.wolts]);
+  }, [query, onStartWolt, visibleChats, state.members.wolts]);
 
-  const shadowCount = useMemo(() => enrichedLive.filter((item) => item.shadow).length, [enrichedLive]);
+  const unreadChats = useMemo(() => chats.filter((c) => c.fresh).length, [chats]);
   const groupedLive = useMemo(() => groupSessionsByWolt(visibleLive), [visibleLive]);
-  const unifiedFeed = useMemo(
-    () => mergeGroupsAndSessions(visibleGroups, visibleLive, sort),
-    [visibleGroups, visibleLive, sort],
-  );
-  const noLiveSessions = !live?.length;
-  const expandOther = showOtherChats || noLiveSessions || query.trim().length > 0;
   const compact = !embedded;
 
   const handleResume = async (item: EnrichedSession) => {
@@ -203,19 +217,6 @@ export function SessionsList({
     />
   );
 
-  const drawGroupRow = (g: Chat) => (
-    <GroupChatRow
-      key={g.id}
-      chat={g}
-      title={titleOf(g)}
-      selected={g.id === current}
-      groupsMode={groupsMode}
-      compact={compact}
-      creatureOf={creatureOf}
-      onClick={() => onOpenChat(g.id)}
-    />
-  );
-
   const secHead = (title: string, aside?: string) => (
     <div
       className={`${embedded ? "px-4 pt-3.5 pb-1.5" : "px-3 pt-3 pb-1"} flex items-baseline gap-2 font-mono font-semibold text-meta tracking-wider uppercase text-dim border-b border-line`}
@@ -226,9 +227,9 @@ export function SessionsList({
   );
 
   const renderLiveRows = () => {
-    if (err && otherChats.length === 0) return <p className="px-4 py-3 text-body text-acc">{err}</p>;
-    if (live === null && otherChats.length === 0) return <p className="px-4 py-3 text-body text-dim">Loading…</p>;
-    if (visibleLive.length === 0) return <p className="px-4 py-3 text-body text-dim">No active sessions.</p>;
+    if (err) return <p className="px-4 py-3 text-body text-acc">{err}</p>;
+    if (live === null) return <p className="px-4 py-3 text-body text-dim">Loading…</p>;
+    if (visibleLive.length === 0) return <p className="px-4 py-3 text-body text-dim">No live sessions.</p>;
     if (sort === "wolt") {
       return groupedLive.map((group) => (
         <div key={group.wolt}>
@@ -245,39 +246,46 @@ export function SessionsList({
     return visibleLive.map(drawLiveRow);
   };
 
+  const tabItems = [
+    { key: "chats", label: "Chats", count: unreadChats > 0 ? unreadChats : undefined },
+    { key: "sessions", label: "Sessions", count: live !== null && live.length > 0 ? live.length : undefined },
+  ];
+
   const controls = (
     <div
       className={`flex-none ${embedded ? "px-4 pt-3 pb-2" : "px-3 pt-2.5 pb-2.5 border-b border-line"} flex flex-col gap-2.5`}
     >
-      {!embedded && (
-        <div className="flex items-center gap-1.5">
-          <h2 className="flex-1 m-0 pl-0.5 font-mono font-semibold text-reading text-ink flex items-center gap-2">
-            <span>Sessions</span>
-            {live !== null && <Chip>{`${live.length} live`}</Chip>}
-          </h2>
-          {controlledLive === undefined && (
-            <IconButton
-              label="Refresh sessions"
-              size="sm"
-              tone="plain"
-              icon={<RotateCw size={15} />}
-              onClick={loadLive}
-            />
-          )}
-          {onNew && (
-            <IconButton label="New chat" size="sm" tone="outline" icon={<SquarePen size={16} />} onClick={onNew} />
-          )}
-          {onCollapse && (
-            <IconButton
-              label="Collapse the list"
-              size="sm"
-              tone="outline"
-              icon={<PanelLeftClose size={16} />}
-              onClick={onCollapse}
-            />
-          )}
-        </div>
-      )}
+      <div className="flex items-center gap-1.5">
+        <Tabs
+          label="Chats or sessions"
+          at={tab}
+          onPick={(k) => setTab(k === "sessions" ? "sessions" : "chats")}
+          className="p-0.5 rounded-field bg-well border border-line"
+          items={tabItems}
+        />
+        <span className="flex-1" />
+        {tab === "sessions" && controlledLive === undefined && (
+          <IconButton
+            label="Refresh sessions"
+            size="sm"
+            tone="plain"
+            icon={<RotateCw size={15} />}
+            onClick={loadLive}
+          />
+        )}
+        {!embedded && onNew && (
+          <IconButton label="New chat" size="sm" tone="outline" icon={<SquarePen size={16} />} onClick={onNew} />
+        )}
+        {!embedded && onCollapse && (
+          <IconButton
+            label="Collapse the list"
+            size="sm"
+            tone="outline"
+            icon={<PanelLeftClose size={16} />}
+            onClick={onCollapse}
+          />
+        )}
+      </div>
 
       <label
         className={`flex items-center gap-2 ${embedded ? "h-11 px-3 rounded-xl" : "h-9 px-2.5 rounded-field"} bg-panel border border-line focus-within:border-acc`}
@@ -286,10 +294,10 @@ export function SessionsList({
         <input
           data-chat-search
           type="search"
-          aria-label="Filter sessions"
+          aria-label={tab === "chats" ? "Search chats" : "Filter sessions"}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search sessions & wolts"
+          placeholder={tab === "chats" ? "Search chats" : "Search sessions & wolts"}
           className={`flex-1 min-w-0 border-0 outline-0 bg-transparent ${embedded ? "text-lead" : "text-body"} text-ink`}
         />
         {query && (
@@ -304,108 +312,69 @@ export function SessionsList({
         )}
       </label>
 
-      {!noLiveSessions && (
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-mono text-meta uppercase tracking-wider text-dim">Sort</span>
-          <Switch label="Sort sessions" size="sm" value={sort} options={SORT_OPTIONS} onChange={setSort} />
-        </div>
-      )}
-
-      {woltCounts.length > 1 && (
-        <section aria-label="Filter by wolt" className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          <Pill on={activeWolt === "all"} onClick={() => setWolt("all")}>
-            All
-          </Pill>
-          {woltCounts.map(({ wolt: name, count }) => (
-            <Pill
-              key={name}
-              on={activeWolt === name}
-              onClick={() => setWolt(name)}
-              icon={<Face src={woltFace(name, creatureOf(name))} size="xs" />}
-            >
-              {`${name} · ${count}`}
-            </Pill>
-          ))}
-        </section>
-      )}
-    </div>
-  );
-
-  const body = (
-    <div className={embedded ? "pb-6" : "flex-1 min-h-0 overflow-y-auto overscroll-contain pb-4"}>
-      {groupsMode === "unified" && sort !== "wolt" ? (
-        (!noLiveSessions || visibleGroups.length > 0 || otherChats.length === 0) && (
-          <section>
-            {secHead(`Active · ${unifiedFeed.length}`, shadowCount > 0 ? `${shadowCount} background` : undefined)}
-            {err && otherChats.length === 0 ? (
-              <p className="px-4 py-3 text-body text-acc">{err}</p>
-            ) : live === null && otherChats.length === 0 ? (
-              <p className="px-4 py-3 text-body text-dim">Loading…</p>
-            ) : unifiedFeed.length === 0 ? (
-              <p className="px-4 py-3 text-body text-dim">No active sessions.</p>
-            ) : (
-              unifiedFeed.map((entry) => (entry.kind === "group" ? drawGroupRow(entry.chat) : drawLiveRow(entry.item)))
-            )}
-          </section>
-        )
-      ) : (
+      {tab === "sessions" && (
         <>
-          {visibleGroups.length > 0 && (
-            <section>
-              {secHead(`Groups · ${visibleGroups.length}`)}
-              {visibleGroups.map(drawGroupRow)}
-            </section>
-          )}
-          {(!noLiveSessions || otherChats.length === 0) && (
-            <section>
-              {secHead(`Live · ${visibleLive.length}`, shadowCount > 0 ? `${shadowCount} background` : undefined)}
-              {renderLiveRows()}
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-meta uppercase tracking-wider text-dim">Sort</span>
+            <Switch label="Sort sessions" size="sm" value={sort} options={SORT_OPTIONS} onChange={setSort} />
+          </div>
+
+          {!embedded && woltCounts.length > 1 && (
+            <section aria-label="Filter by wolt" className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <Pill on={activeWolt === "all"} onClick={() => setWolt("all")}>
+                All
+              </Pill>
+              {woltCounts.map(({ wolt: name, count }) => (
+                <Pill
+                  key={name}
+                  on={activeWolt === name}
+                  onClick={() => setWolt(name)}
+                  icon={<Face src={woltFace(name, creatureOf(name))} size="xs" />}
+                >
+                  {`${name} · ${count}`}
+                </Pill>
+              ))}
             </section>
           )}
         </>
       )}
+    </div>
+  );
 
-      {otherChats.length > 0 &&
-        (noLiveSessions ? (
-          <section>
-            {secHead(`Recent · ${otherChats.length}`)}
-            {otherChats.map((c) => (
+  const chatsBody = (
+    <>
+      {visibleChats.length === 0 ? (
+        <p className="px-4 py-6 text-center text-body text-dim">
+          {query.trim() ? "No matching chats." : "No chats yet."}
+        </p>
+      ) : (
+        <section>
+          {visibleChats.map((c) =>
+            c.group ? (
+              <GroupChatRow
+                key={c.id}
+                chat={c}
+                title={titleOf(c)}
+                selected={c.id === current}
+                compact={compact}
+                creatureOf={creatureOf}
+                onClick={() => onOpenChat(c.id)}
+              />
+            ) : (
               <DirectChatRow
                 key={c.id}
                 chat={c}
+                live={liveByChatId.get(c.id)}
                 ctx={ctx}
                 selected={c.id === current}
                 compact={compact}
                 creatureOf={creatureOf}
                 onClick={() => onOpenChat(c.id)}
               />
-            ))}
-          </section>
-        ) : (
-          <div>
-            <Press
-              press="none"
-              onClick={() => setShowOtherChats((v) => !v)}
-              aria-expanded={expandOther}
-              className={`w-full flex items-center gap-1.5 ${embedded ? "px-4 py-3" : "px-3 py-2.5"} border-0 border-b border-line bg-transparent text-dim hover:bg-wash hover:text-ink font-mono text-ui font-semibold cursor-pointer text-left`}
-            >
-              {expandOther ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-              <span>{`Recent chats · ${otherChats.length}`}</span>
-            </Press>
-            {expandOther &&
-              otherChats.map((c) => (
-                <DirectChatRow
-                  key={c.id}
-                  chat={c}
-                  ctx={ctx}
-                  selected={c.id === current}
-                  compact={compact}
-                  creatureOf={creatureOf}
-                  onClick={() => onOpenChat(c.id)}
-                />
-              ))}
-          </div>
-        ))}
+            ),
+          )}
+        </section>
+      )}
 
       {strangers.length > 0 && onStartWolt && (
         <section>
@@ -421,21 +390,28 @@ export function SessionsList({
               className={`w-full flex items-center ${embedded ? "px-4 py-3 gap-3" : "px-3 py-2.5 gap-2.5"} border-0 border-b border-line bg-transparent hover:bg-wash text-left cursor-pointer`}
             >
               <Face src={woltFace(w.wolt, w.creature)} size={embedded ? "md" : "sm"} />
-              <span className="flex-1 min-w-0">
-                <b
-                  className={`block truncate font-mono font-bold ${embedded ? "text-reading" : "text-body"}`}
-                  style={{ color: woltColor(w.wolt, ctx.wolts) }}
-                >
-                  {w.wolt}
-                </b>
-                <span className={`block ${embedded ? "text-body" : "text-ui"} text-dim`}>Start a chat</span>
-              </span>
+              <b
+                className={`font-mono font-bold ${embedded ? "text-reading" : "text-body"}`}
+                style={{ color: woltColor(w.wolt, ctx.wolts) }}
+              >
+                {w.wolt}
+              </b>
+              <span className="ml-auto font-mono text-small text-dim">start</span>
             </Press>
           ))}
         </section>
       )}
+    </>
+  );
 
-      <div>
+  const sessionsBody = (
+    <>
+      <section>
+        {secHead(`Live · ${visibleLive.length}`)}
+        {renderLiveRows()}
+      </section>
+
+      <div className="mt-1">
         <Press
           press="none"
           onClick={toggleEarlier}
@@ -443,14 +419,16 @@ export function SessionsList({
           className={`w-full flex items-center gap-1.5 ${embedded ? "px-4 py-3" : "px-3 py-2.5"} border-0 border-b border-line bg-transparent text-dim hover:bg-wash hover:text-ink font-mono text-ui font-semibold cursor-pointer text-left`}
         >
           {showEarlier ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          <span>{earlier !== null ? `Earlier sessions · ${visibleEarlier.length}` : "Earlier sessions"}</span>
+          <span>{`Earlier sessions${earlier !== null ? ` · ${visibleEarlier.length}` : ""}`}</span>
         </Press>
+
         {showEarlier && (
           <div>
+            {actionErr && <p className="px-4 py-2 m-0 text-small text-acc">{actionErr}</p>}
             {loadingEarlier ? (
-              <p className="px-4 py-3 text-body text-dim">Loading earlier sessions…</p>
+              <p className="px-4 py-3 m-0 text-body text-dim">Loading earlier sessions…</p>
             ) : visibleEarlier.length === 0 ? (
-              <p className="px-4 py-3 text-body text-dim">No stopped sessions listed.</p>
+              <p className="px-4 py-3 m-0 text-body text-dim">No earlier sessions.</p>
             ) : (
               visibleEarlier.map((item) => (
                 <EarlierSessionRow
@@ -460,14 +438,20 @@ export function SessionsList({
                   resuming={resuming === item.session.name}
                   compact={compact}
                   creatureOf={creatureOf}
-                  onResume={() => handleResume(item)}
+                  onResume={() => void handleResume(item)}
                 />
               ))
             )}
-            {actionErr && <p className="px-4 pt-1.5 text-small text-acc">{actionErr}</p>}
           </div>
         )}
       </div>
+    </>
+  );
+
+  const body = (
+    <div className={embedded ? "pb-6" : "flex-1 min-h-0 overflow-y-auto overscroll-contain pb-4"}>
+      {tab === "chats" ? chatsBody : sessionsBody}
+      {footer}
     </div>
   );
 
@@ -488,22 +472,21 @@ export function SessionsList({
 
   if (embedded) {
     return (
-      <section aria-label="Sessions">
+      <div className="bg-home">
         {controls}
         {body}
         {sheet}
-      </section>
+      </div>
     );
   }
 
   return (
     <aside
-      aria-label="Sessions"
-      className={`${fill ? "flex-1 min-w-0" : "flex-none w-80"} h-full flex flex-col border-r border-line bg-paper`}
+      aria-label={tab === "chats" ? "Chats" : "Sessions"}
+      className={`${fill ? "flex-1 min-w-0" : "flex-none w-80"} h-full flex flex-col border-r border-line bg-sidebar`}
     >
       {controls}
       {body}
-      {footer}
       {sheet}
     </aside>
   );

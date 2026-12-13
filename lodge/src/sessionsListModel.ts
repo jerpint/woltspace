@@ -3,6 +3,7 @@
 import type { Chat } from "./Home";
 import type { LodgeSession, State } from "./room";
 
+export type ListTab = "chats" | "sessions";
 export type SessionSort = "recent" | "status" | "wolt";
 export type SessionState = "waiting" | "working" | "resting" | "stopped";
 
@@ -117,15 +118,7 @@ export function filterAndSortSessions(
   const filtered = items.filter((item) => {
     if (opts.wolt && opts.wolt !== "all" && item.session.wolt !== opts.wolt) return false;
     if (!q) return true;
-    const hay = [
-      item.session.wolt,
-      item.session.name,
-      item.tag,
-      item.headline,
-      item.session.summary,
-      item.engineLine,
-      item.shadow ? "no chat shadow" : "chat",
-    ]
+    const hay = [item.session.wolt, item.session.name, item.tag, item.headline, item.session.summary, item.engineLine]
       .join(" ")
       .toLowerCase();
     return hay.includes(q);
@@ -142,49 +135,19 @@ export function filterAndSortSessions(
   });
 }
 
-export function filterGroups(
-  chats: Chat[],
-  opts: { query: string; wolt: string; groupTitle?: (chat: Chat) => string },
-): Chat[] {
+// All conversations with you (1:1 chats + groups) in pure Telegram-style recency order.
+export function filterChats(chats: Chat[], opts: { query: string; chatTitle?: (chat: Chat) => string }): Chat[] {
   const q = opts.query.trim().toLowerCase();
   return chats
-    .filter((c) => !!c.group)
-    .filter((g) => {
-      const members = g.group || [];
-      if (opts.wolt && opts.wolt !== "all" && !members.includes(opts.wolt)) return false;
+    .filter((c) => {
       if (!q) return true;
-      const title = opts.groupTitle ? opts.groupTitle(g) : "";
-      const hay = [title, ...members, g.last.text || ""].join(" ").toLowerCase();
+      const title = opts.chatTitle ? opts.chatTitle(c) : "";
+      const hay = [c.wolt, c.tag || "", title, ...(c.group || []), c.last.text || "", c.root.text || ""]
+        .join(" ")
+        .toLowerCase();
       return hay.includes(q);
     })
-    .sort((a, b) => {
-      const aw = a.fresh && a.last.kind === "wolt" ? 0 : 1;
-      const bw = b.fresh && b.last.kind === "wolt" ? 0 : 1;
-      return aw - bw || b.last.at - a.last.at;
-    });
-}
-
-export type GroupsMode = "split" | "unified";
-export type UnifiedEntry =
-  | { kind: "group"; chat: Chat; rank: number; at: number }
-  | { kind: "session"; item: EnrichedSession; rank: number; at: number };
-
-export function mergeGroupsAndSessions(groups: Chat[], sessions: EnrichedSession[], sort: SessionSort): UnifiedEntry[] {
-  const entries: UnifiedEntry[] = [
-    ...groups.map((chat) => ({
-      kind: "group" as const,
-      chat,
-      rank: chat.fresh && chat.last.kind === "wolt" ? 0 : 2,
-      at: chat.last.at,
-    })),
-    ...sessions.map((item) => ({
-      kind: "session" as const,
-      item,
-      rank: statusRank(item.state),
-      at: item.lastAt,
-    })),
-  ];
-  return entries.sort((a, b) => (sort === "status" ? a.rank - b.rank || b.at - a.at : b.at - a.at));
+    .sort((a, b) => b.last.at - a.last.at);
 }
 
 export function groupSessionsByWolt(items: EnrichedSession[]): Array<{ wolt: string; sessions: EnrichedSession[] }> {
@@ -203,28 +166,4 @@ export function liveWoltCounts(items: EnrichedSession[]): Array<{ wolt: string; 
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([wolt, count]) => ({ wolt, count }));
-}
-
-// 1:1 phone chats whose session is not currently in the live list (sleeping, stopped, draft, or offline mock).
-export function unlinkedDirectChats(
-  chats: Chat[],
-  liveItems: EnrichedSession[],
-  opts: { query: string; wolt: string; chatTitle?: (chat: Chat) => string },
-): Chat[] {
-  const linked = new Set(liveItems.map((x) => x.chat?.id).filter((id): id is string => Boolean(id)));
-  const q = opts.query.trim().toLowerCase();
-  return chats
-    .filter((c) => !c.group && !linked.has(c.id))
-    .filter((c) => {
-      if (opts.wolt && opts.wolt !== "all" && c.wolt !== opts.wolt) return false;
-      if (!q) return true;
-      const title = opts.chatTitle ? opts.chatTitle(c) : "";
-      const hay = [c.wolt, c.tag || "", title, c.last.text || "", c.root.text || ""].join(" ").toLowerCase();
-      return hay.includes(q);
-    })
-    .sort((a, b) => {
-      const aw = a.fresh && a.last.kind === "wolt" ? 0 : 1;
-      const bw = b.fresh && b.last.kind === "wolt" ? 0 : 1;
-      return aw - bw || b.last.at - a.last.at;
-    });
 }
