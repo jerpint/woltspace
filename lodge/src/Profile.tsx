@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { MessageCircle, SquarePen } from "lucide-react";
 import { Sheet, Grabber } from "./ui/Sheet";
 import { Action, Actions, Chip, Row, Section, Dot } from "./ui/parts";
-import { Button, IconButton } from "./ui/Button";
+import { Button, IconButton, LinkButton } from "./ui/Button";
 import { Face } from "./ui/Face";
 import type { Wolt } from "./room";
 import { Play, Plus, Square, SquareTerminal, X } from "lucide-react";
@@ -460,13 +460,9 @@ function Earlier({
   };
   if (!open)
     return (
-      <button
-        type="button"
-        onClick={show}
-        className="mt-2 p-0 border-0 bg-transparent text-small text-dim underline cursor-pointer"
-      >
+      <LinkButton tone="quiet" underline onClick={show} className="mt-2">
         Earlier sessions
-      </button>
+      </LinkButton>
     );
   return (
     <div className="mt-3">
@@ -534,13 +530,9 @@ function ArchiveWolt({ wolt, done }: { wolt: string; done: () => void }) {
   return (
     <div className="mt-6 pt-3 border-t border-line">
       {!asking ? (
-        <button
-          type="button"
-          onClick={() => setAsking(true)}
-          className="p-0 border-0 bg-transparent text-small text-dim underline cursor-pointer"
-        >
+        <LinkButton tone="quiet" underline onClick={() => setAsking(true)}>
           Archive {wolt}
-        </button>
+        </LinkButton>
       ) : (
         <>
           <p className="m-0 text-small text-dim">
@@ -548,22 +540,12 @@ function ArchiveWolt({ wolt, done }: { wolt: string; done: () => void }) {
             back from the new-wolt sheet, under Archived wolts.
           </p>
           <div className="mt-2 flex gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={go}
-              className="h-10 px-3 rounded-xl border border-acc bg-acc text-white text-ui font-semibold cursor-pointer disabled:opacity-50"
-            >
+            <Button size="tool" tone="main" press="none" disabled={busy} onClick={go}>
               {busy ? "Archiving…" : `Archive ${wolt}`}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setAsking(false)}
-              className="h-10 px-3 rounded-xl border border-line bg-white text-ui font-semibold text-ink cursor-pointer"
-            >
+            </Button>
+            <Button size="tool" tone="plain" press="none" disabled={busy} onClick={() => setAsking(false)}>
               Keep
-            </button>
+            </Button>
           </div>
         </>
       )}
