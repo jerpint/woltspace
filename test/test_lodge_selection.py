@@ -140,9 +140,10 @@ const doc = {
 doc.body.contains = () => true;
 let selection = null;
 const parentPosts = [], parentWin = { postMessage: (m, o) => parentPosts.push([m, o]) };
+const vvListeners = {}, vv = { height: 800, offsetTop: 0, addEventListener: (t, f) => on(vvListeners, t, f) };
 global.window = { addEventListener: (t, f) => on(listeners, t, f), removeEventListener: (t, f) => {
     listeners[t] = (listeners[t] || []).filter(g => g !== f); }, matchMedia: () => ({ matches: false }),
-  innerWidth: 1280, innerHeight: 800, getSelection: () => selection };
+  innerWidth: 1280, innerHeight: 800, visualViewport: vv, getSelection: () => selection };
 window.parent = process.env.PARENT ? parentWin : window;
 global.document = doc;
 global.location = { origin: 'http://lodge.test', pathname: '/wolt/alpha/site/my%20notes.html' };
@@ -177,6 +178,8 @@ const settle = () => new Promise(r => setTimeout(r, 150));
   assert.equal(ask.hidden, false); assert.equal(ask.style.top, '252px');
   ask.click();
   assert.equal(drawer.hidden, false); assert.equal(pill.hidden, true);
+  const bar = drawer.children[0];
+  assert.equal(bar.hidden, false);  // fallback close bar stays visible until embed-ready
   const f = frame();
   assert.equal(f.src, '/lodge-embed?wolt=alpha&page=%2Fwolt%2Falpha%2Fsite%2Fmy%20notes.html');
   assert.equal(f.attrs.allow, 'microphone; camera; clipboard-read; clipboard-write');
@@ -185,12 +188,28 @@ const settle = () => new Promise(r => setTimeout(r, 150));
   msg({ type: 'embed-ready' }, { origin: 'http://evil.test' });
   msg({ type: 'embed-ready' }, { source: {} });
   assert.equal(posted.length, 0);
+  assert.equal(bar.hidden, false);
   msg({ type: 'embed-ready' });
+  assert.equal(bar.hidden, true);  // double header eliminated once EmbedHeader is ready
   assert.equal(posted.length, 1);
   const [sent, target] = posted[0];
   assert.equal(target, 'http://lodge.test');
   assert.deepEqual({ ...sent, id: 'x' }, { shellphone: 1, type: 'page-quote', id: 'x', wolt: 'alpha',
     page: '/wolt/alpha/site/my notes.html', quote: 'quoted words' });
+  msg({ type: 'embed-expand', expanded: true });
+  assert.equal(drawer.className, 'drawer tall');
+  msg({ type: 'embed-expand', expanded: false });
+  assert.equal(drawer.className, 'drawer');
+  // Mobile visualViewport virtual keyboard clamping lifts drawer above software keyboard
+  window.innerWidth = 390; window.innerHeight = 844; vv.height = 420; vv.offsetTop = 0;
+  fire(vvListeners, 'resize', {});
+  assert.equal(drawer.className, 'drawer kb');
+  assert.equal(drawer.style.bottom, '430px');
+  assert.equal(drawer.style.height, '380px');
+  vv.height = 844; fire(vvListeners, 'resize', {});
+  assert.equal(drawer.className, 'drawer');
+  assert.equal(drawer.style.bottom, '');
+  window.innerWidth = 1280; window.innerHeight = 800; vv.height = 800; fire(listeners, 'resize', {});
   msg({ type: 'page-quote-ack', id: 'other' }); msg({ type: 'embed-ready' });
   assert.equal(posted.length, 2);  // an ack for another quote keeps this one
   msg({ type: 'page-quote-ack' }); msg({ type: 'embed-ready' });  // an ack without an id is for the pending one

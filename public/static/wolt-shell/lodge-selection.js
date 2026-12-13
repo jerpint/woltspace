@@ -1,7 +1,8 @@
 /* "Ask in thread" on a wolt's site page. A text selection shows a pill; it, or the quiet Chat pill, opens the
  * Lodge page's own chat (/lodge-embed) in a drawer. The quote goes to that frame by postMessage, to this origin
- * only, and nothing else: this script calls no /api route and writes no HTML (text nodes in a closed shadow root).
- * Messages: frame -> page {type: "embed-ready"}, {type: "page-quote-ack", id?}, {type: "embed-close"};
+ * only, and nothing else: this script calls noapi route and writes no HTML (text nodes in a closed shadow root).
+ * Messages: frame -> page {type: "embed-ready"}, {type: "page-quote-ack", id?}, {type: "embed-close"},
+ *                         {type: "embed-expand", expanded: boolean};
  *           page -> frame {shellphone: 1, type: "page-quote", id, wolt, page, quote}.
  * A page shown inside the Lodge page itself first hands the quote to that parent (same origin only); with no ack
  * within 150ms it opens its own drawer.
@@ -16,18 +17,24 @@
   var CSS = ':host{all:initial}[hidden]{display:none!important}' +
     '.ask,.pill,.close{font:600 14px/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:#f3efe6;background:#1f2329;' +
     'border:1px solid rgba(243,239,230,.18);cursor:pointer}' +
-    '.ask,.pill{position:fixed;z-index:2147483000;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.35)}' +
+    '.ask,.pill{position:fixed;z-index:2147483002;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.35)}' +
     '.ask{height:40px;padding:0 16px;white-space:nowrap}' +
-    '.pill{right:16px;bottom:60px;height:36px;padding:0 14px;opacity:.82}.pill:hover{opacity:1}' +
+    '.pill{z-index:2147483000;right:16px;bottom:calc(60px + env(safe-area-inset-bottom,0px));height:36px;padding:0 14px;opacity:.82}.pill:hover{opacity:1}' +
     '.drawer{position:fixed;z-index:2147483001;right:16px;bottom:16px;width:400px;height:min(620px,calc(100dvh - 32px));' +
-    'display:flex;flex-direction:column;border-radius:14px;overflow:hidden;background:#14171b;' +
-    'border:1px solid rgba(243,239,230,.16);box-shadow:0 18px 50px rgba(0,0,0,.5)}' +
-    '.bar{flex:none;height:28px;display:flex;justify-content:flex-end;align-items:center;padding:0 6px}' +
+    'display:flex;flex-direction:column;border-radius:14px;overflow:hidden;background:#faf6ee;' +
+    'border:1px solid rgba(24,16,10,.18);box-shadow:0 16px 44px rgba(0,0,0,.44);transition:height .18s ease,width .18s ease}' +
+    '.drawer.tall{width:min(540px,calc(100vw - 32px));height:min(760px,calc(100dvh - 32px))}' +
+    '.bar{flex:none;height:28px;display:flex;justify-content:flex-end;align-items:center;padding:0 6px;background:#14171b}' +
     '.close{width:24px;height:24px;border-radius:6px;padding:0;background:transparent;border-color:transparent;opacity:.75}' +
     '.close:hover{opacity:1;border-color:rgba(243,239,230,.25)}' +
-    'iframe{flex:1 1 auto;width:100%;border:0;display:block;background:#14171b}' +
-    '@media (max-width:600px){.drawer{left:0;right:0;bottom:0;width:auto;height:min(85dvh,calc(100dvh - 16px));' +
-    'border-radius:16px 16px 0 0}}';
+    'iframe{flex:1 1 auto;width:100%;min-height:0;border:0;display:block;background:#faf6ee}' +
+    '@media (max-width:600px){' +
+    '.drawer{left:8px;right:8px;bottom:max(10px,env(safe-area-inset-bottom,0px));width:auto;' +
+    'height:min(50dvh,412px);max-height:calc(100dvh - 64px);border-radius:16px;' +
+    'border-color:rgba(243,239,230,.24);box-shadow:0 12px 38px rgba(0,0,0,.52)}' +
+    '.drawer.tall{left:6px;right:6px;width:auto;height:min(82dvh,calc(100dvh - 24px));max-height:calc(100dvh - 24px)}' +
+    '.drawer.kb{transition:none}}' +
+    '@media (prefers-reduced-motion:reduce){.drawer{transition:none}}';
 
   function node(tag, cls, text) {
     var n = document.createElement(tag);
@@ -53,7 +60,23 @@
   [style, ask, pill, drawer].forEach(function (n) { root.appendChild(n); });
   document.body.appendChild(host);
 
-  var frame = null, ready = false, pending = null, picked = '', timer = 0;
+  var frame = null, ready = false, expanded = false, pending = null, picked = '', timer = 0;
+  function syncBox() {
+    var vv = window.visualViewport, mobile = window.innerWidth <= 600;
+    var kb = (vv && mobile) ? Math.max(0, Math.round(window.innerHeight - vv.height - (vv.offsetTop || 0))) : 0;
+    var kbOpen = kb > 48;
+    drawer.className = 'drawer' + (expanded ? ' tall' : '') + (kbOpen ? ' kb' : '');
+    if (kbOpen && vv) {
+      var avail = Math.max(220, Math.round(vv.height - 12));
+      drawer.style.bottom = (kb + 6) + 'px';
+      drawer.style.height = (expanded ? avail : Math.min(avail, 380)) + 'px';
+      drawer.style.maxHeight = avail + 'px';
+    } else {
+      drawer.style.bottom = '';
+      drawer.style.height = '';
+      drawer.style.maxHeight = '';
+    }
+  }
   function send() {
     if (ready && pending && frame && frame.contentWindow) frame.contentWindow.postMessage(pending, ORIGIN);
   }
@@ -71,7 +94,9 @@
       frame.src = '/lodge-embed?wolt=' + encodeURIComponent(wolt) + '&page=' + encodeURIComponent(pagePath());
       drawer.appendChild(frame);
     }
+    bar.hidden = ready;
     drawer.hidden = false; pill.hidden = true; ask.hidden = true;
+    syncBox();
     send();
   }
   function closeDrawer() { drawer.hidden = true; pill.hidden = false; }
@@ -79,8 +104,9 @@
   window.addEventListener('message', function (e) {
     var d = e.data;
     if (!frame || e.source !== frame.contentWindow || e.origin !== ORIGIN || !d || typeof d.type !== 'string') return;
-    if (d.type === 'embed-ready') { ready = true; send(); }
+    if (d.type === 'embed-ready') { ready = true; bar.hidden = true; send(); }
     else if (pending && acks(d, pending.id)) pending = null;
+    else if (d.type === 'embed-expand') { expanded = Boolean(d.expanded); syncBox(); }
     else if (d.type === 'embed-close') closeDrawer();
   });
 
@@ -94,20 +120,25 @@
     return text ? { text: text.slice(0, MAX_QUOTE), rect: range.getBoundingClientRect() } : null;
   }
   function placeAsk() {
-    var q = drawer.hidden ? selection() : null;
+    var q = selection();
     picked = q ? q.text : '';
     ask.hidden = !q;
     if (!q) return;
     var h = 40, w = ask.offsetWidth || 160;
     var top = coarse.matches ? q.rect.bottom + 10 : q.rect.top - h - 8;  // below on touch (the OS menu sits above)
-    ask.style.top = Math.max(8, Math.min(window.innerHeight - h - 8, top)) + 'px';
+    var maxTop = (!drawer.hidden && window.innerWidth <= 600) ? Math.max(8, window.innerHeight - 432 - h) : window.innerHeight - h - 8;
+    ask.style.top = Math.max(8, Math.min(maxTop, top)) + 'px';
     ask.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, q.rect.left + q.rect.width / 2 - w / 2)) + 'px';
   }
   function later() { clearTimeout(timer); timer = setTimeout(placeAsk, 120); }
 
   document.addEventListener('selectionchange', later);
   window.addEventListener('scroll', later, { passive: true });
-  window.addEventListener('resize', later);
+  window.addEventListener('resize', function () { syncBox(); later(); });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncBox);
+    window.visualViewport.addEventListener('scroll', syncBox);
+  }
   ask.addEventListener('mousedown', function (e) { e.preventDefault(); });  // keep the selection
   function askParent(message) {  // the Lodge page around this page (TrustedSite) takes the quote itself
     var done = false;
