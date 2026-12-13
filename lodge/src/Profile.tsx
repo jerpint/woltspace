@@ -15,6 +15,7 @@ import { personAvatar, verbs } from "./sprites";
 import { NO_HAT, woltHat, worn } from "./hats";
 import { mood, type Who } from "./WoltStrip";
 import { ago, threadTitle, ThreadHat } from "./Threads";
+import { fetchWolves, friendlyWhen, scheduleWords, type WolfCron, type WolvesData } from "./wolves";
 
 type Person = (email: string) => { name: string; color: string };
 
@@ -29,6 +30,7 @@ export function Profile({
   onSession,
   onMessage,
   onNewChat,
+  onWolves,
 }: {
   who: Who;
   state: State;
@@ -40,6 +42,7 @@ export function Profile({
   onSession?: (wolt: string, session: string) => void; // a lodge phone: the wolt's sessions are listed, and one tap talks to one
   onMessage?: (wolt: string) => void;
   onNewChat?: (wolt: string) => void; // a lodge phone: the wolt's chat, or a new one with it
+  onWolves?: (wolt: string) => void; // a lodge phone: that wolt's wolves, in the full sheet
 }) {
   const isWolt = who.startsWith("w:"),
     key = who.slice(2);
@@ -167,7 +170,7 @@ export function Profile({
         <>
           {w && lodge && <WoltMore w={w} color={color} hat={hatNow} onMessage={onMessage} onNewChat={onNewChat} />}
           {w && onSession && <Sessions wolt={w.wolt} pick={(s) => onSession(w.wolt, s)} />}
-          {w && lodge && <WoltAbout w={w} />}
+          {w && lodge && <WoltAbout w={w} onWolves={onWolves} />}
           {w && lodge && mayWolt && <ArchiveWolt wolt={w.wolt} done={onClose} />}
           {w?.paused && (
             <p className="mt-2 text-note text-dim">
@@ -685,8 +688,11 @@ function WoltMore({
 // a lodge phone, further down the wolt's card: what it says it is, and the lodge apps it keeps (from the tray's list)
 type App = { name: string; emoji: string; keeper: string; running: boolean; url: string; path?: string };
 let appsOnce: Promise<App[]> | null = null;
-function WoltAbout({ w }: { w: Wolt }) {
+let wolvesOnce: Promise<WolvesData | null> | null = null;
+function WoltAbout({ w, onWolves }: { w: Wolt; onWolves?: (wolt: string) => void }) {
   const [apps, setApps] = useState<App[]>([]);
+  const [wolves, setWolves] = useState<WolfCron[]>([]);
+  const [tz, setTz] = useState("");
   useEffect(() => {
     let on = true;
     appsOnce ||= fetch("/api/apps")
@@ -698,6 +704,12 @@ function WoltAbout({ w }: { w: Wolt }) {
       });
     appsOnce.then((all) => {
       if (on) setApps(all.filter((a) => a.keeper === w.wolt));
+    });
+    wolvesOnce ||= fetchWolves().catch(() => null);
+    wolvesOnce.then((d) => {
+      if (!on || !d) return;
+      setTz(d.tz);
+      setWolves(d.crons.filter((c) => c.wolt === w.wolt));
     });
     return () => {
       on = false;
@@ -725,6 +737,26 @@ function WoltAbout({ w }: { w: Wolt }) {
               }
               aside={a.running ? "up" : "down"}
               onClick={a.url || a.path ? () => window.open(a.url || a.path, "_blank", "noopener") : undefined}
+            />
+          ))}
+        </Section>
+      )}
+      {wolves.length > 0 && onWolves && (
+        <Section
+          title="Wolves"
+          aside={
+            <LinkButton tone="quiet" onClick={() => onWolves(w.wolt)}>
+              See all
+            </LinkButton>
+          }
+        >
+          {wolves.slice(0, 3).map((c) => (
+            <Row
+              key={c.name}
+              title={scheduleWords(c)}
+              line={c.error || c.prompt}
+              aside={c.next_run ? friendlyWhen(c.next_run, tz) : c.at ? "already ran" : ""}
+              onClick={() => onWolves(w.wolt)}
             />
           ))}
         </Section>
