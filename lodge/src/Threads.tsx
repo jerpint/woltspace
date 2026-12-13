@@ -215,6 +215,7 @@ export function ThreadFooter({
     const p = ctx.person(m.kind === "human" ? m.email : m.owner);
     return m.kind === "human" ? personAvatar(p.name, p.color, worn.people[m.email!]) : woltFace(m.wolt, m.creature);
   };
+  const last = list.at(-1);
   return (
     <button
       type="button"
@@ -222,7 +223,9 @@ export function ThreadFooter({
         e.stopPropagation();
         onOpen();
       }}
-      aria-label={`Open the thread, ${list.length} ${list.length === 1 ? "reply" : "replies"}`}
+      aria-label={
+        list.length ? `Open the thread, ${list.length} ${list.length === 1 ? "reply" : "replies"}` : "Open the thread"
+      }
       className={`flex w-[calc(100%+20px)] -mx-2.5 -mb-1.5 mt-1.5 items-center gap-2 border-0 border-t border-line rounded-b-xl px-2.5 py-1.5 cursor-pointer text-left active:opacity-60 ${fresh ? "bg-acc-wash" : "bg-[#18100a06]"}`}
     >
       <span className="flex flex-none">
@@ -236,15 +239,15 @@ export function ThreadFooter({
         ))}
       </span>
       <b className="text-ui-lg" style={{ color: threadColor(id) }}>
-        {list.length} {list.length === 1 ? "reply" : "replies"}
+        {list.length ? `${list.length} ${list.length === 1 ? "reply" : "replies"}` : "Open thread"}
       </b>
       {fresh && <i className="flex-none w-[7px] h-[7px] rounded-full bg-acc" aria-label="new replies" />}
       <span className="flex-1" />
       {busy?.length ? (
         <Busy wolts={busy} ctx={ctx} />
-      ) : (
-        <span className="flex-none font-mono text-meta text-dim">{ago(list.at(-1)!.at)}</span>
-      )}
+      ) : last ? (
+        <span className="flex-none font-mono text-meta text-dim">{ago(last.at)}</span>
+      ) : null}
       <ChevronRight className="flex-none text-dim" size={16} />
     </button>
   );
