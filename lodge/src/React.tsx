@@ -7,6 +7,7 @@ import { Info, SmilePlus, SquareTerminal } from "lucide-react";
 import { ActionRow, linkActions, messageActions, type Action } from "./actions";
 import { woltFace, type Ctx } from "./Message";
 import { Still } from "./Page";
+import { Dialog } from "./ui/Dialog";
 import { personAvatar } from "./sprites";
 import { worn } from "./hats";
 import type { Msg } from "./room";
@@ -358,7 +359,7 @@ export function Reactions({ m, ctx, mine }: { m: Msg; ctx: Ctx; mine: boolean })
         ))}
         {list.length > 1 && <span className="ml-0.5 font-mono text-meta text-dim">{list.length}</span>}
       </button>
-      {open && createPortal(<ReactedSheet m={m} ctx={ctx} onClose={() => setOpen(false)} />, document.body)}
+      {open && <ReactedSheet m={m} ctx={ctx} onClose={() => setOpen(false)} />}
     </div>
   );
 }
@@ -409,61 +410,51 @@ function ReactedSheet({ m, ctx, onClose }: { m: Msg; ctx: Ctx; onClose: () => vo
     </button>
   );
   return (
-    <div
-      role="dialog"
-      aria-label="Who reacted"
-      className="fixed inset-0 z-context flex items-end [@media(min-width:900px)]:items-center justify-center animate-[fadein_.15s_ease-out]"
-      onClick={(e) => {
-        e.stopPropagation();
-        onClose();
-      }}
-      onTouchStart={(e) => e.stopPropagation()}
-      onTouchEnd={(e) => e.stopPropagation()}
+    <Dialog
+      label="Who reacted"
+      onClose={onClose}
+      kind="card"
+      layer="context"
+      className="w-full max-h-[70vh] [@media(min-width:900px)]:w-[400px] [@media(min-width:900px)]:max-h-[60vh] flex flex-col bg-white rounded-t-pane [@media(min-width:900px)]:rounded-sheet shadow-float pb-[calc(12px+var(--sab,0px))] animate-[pop_.18s_ease-out]"
     >
-      <div className="absolute inset-0 bg-scrim-deep" />
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-h-[70vh] [@media(min-width:900px)]:w-[400px] [@media(min-width:900px)]:max-h-[60vh] flex flex-col bg-white rounded-t-pane [@media(min-width:900px)]:rounded-sheet shadow-float pb-[calc(12px+var(--sab,0px))] animate-[pop_.18s_ease-out]"
-      >
-        <div className="mx-auto mt-2 w-10 h-1 rounded-full bg-line [@media(min-width:900px)]:hidden" />
-        <div className="px-5 pt-3 pb-2 text-[20px] font-semibold">
-          {list.length} {list.length === 1 ? "Reaction" : "Reactions"}
-        </div>
-        <div className="flex gap-2 px-5 pb-3 overflow-x-auto">
-          {pill("", "All", list.length)}
-          {byEmoji(list).map(([emoji, who]) => pill(emoji, <span className="text-heading">{emoji}</span>, who.length))}
-        </div>
-        <div className="overflow-y-auto">
-          {shown.map((r) => {
-            const mineRow = r.who === me;
-            const row = (
-              <>
-                <img src={face(r.who)} alt="" className="pixel w-11 h-11 rounded-full flex-none" />
-                <div className="flex-1 min-w-0 text-left">
-                  <div className="text-lead truncate">{whoName(r.who, ctx)}</div>
-                  {mineRow && <div className="text-ui text-dim">Tap to remove</div>}
-                </div>
-                <span className="text-[24px] leading-none">{r.emoji}</span>
-              </>
-            );
-            return mineRow ? (
-              <button
-                key={r.who}
-                type="button"
-                onClick={() => ctx.react?.(m.id, "")}
-                className="w-full flex items-center gap-3.5 px-5 py-2 border-0 bg-transparent cursor-pointer hover:bg-wash-faint"
-              >
-                {row}
-              </button>
-            ) : (
-              <div key={r.who} className="flex items-center gap-3.5 px-5 py-2">
-                {row}
-              </div>
-            );
-          })}
-        </div>
+      <div className="mx-auto mt-2 w-10 h-1 rounded-full bg-line [@media(min-width:900px)]:hidden" />
+      <div className="px-5 pt-3 pb-2 text-[20px] font-semibold">
+        {list.length} {list.length === 1 ? "Reaction" : "Reactions"}
       </div>
-    </div>
+      <div className="flex gap-2 px-5 pb-3 overflow-x-auto">
+        {pill("", "All", list.length)}
+        {byEmoji(list).map(([emoji, who]) => pill(emoji, <span className="text-heading">{emoji}</span>, who.length))}
+      </div>
+      <div className="overflow-y-auto">
+        {shown.map((r) => {
+          const mineRow = r.who === me;
+          const row = (
+            <>
+              <img src={face(r.who)} alt="" className="pixel w-11 h-11 rounded-full flex-none" />
+              <div className="flex-1 min-w-0 text-left">
+                <div className="text-lead truncate">{whoName(r.who, ctx)}</div>
+                {mineRow && <div className="text-ui text-dim">Tap to remove</div>}
+              </div>
+              <span className="text-[24px] leading-none">{r.emoji}</span>
+            </>
+          );
+          return mineRow ? (
+            <button
+              key={r.who}
+              type="button"
+              onClick={() => ctx.react?.(m.id, "")}
+              className="w-full flex items-center gap-3.5 px-5 py-2 border-0 bg-transparent cursor-pointer hover:bg-wash-faint"
+            >
+              {row}
+            </button>
+          ) : (
+            <div key={r.who} className="flex items-center gap-3.5 px-5 py-2">
+              {row}
+            </div>
+          );
+        })}
+      </div>
+    </Dialog>
   );
 }
 

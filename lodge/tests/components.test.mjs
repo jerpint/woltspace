@@ -17,6 +17,7 @@ GLOBALS.push(
   "NodeFilter",
   "getComputedStyle",
   "DocumentFragment",
+  "location", // React.tsx reads it through relay.ts
 );
 for (const key of GLOBALS)
   Object.defineProperty(globalThis, key, {
@@ -26,11 +27,15 @@ for (const key of GLOBALS)
         : dom.window[key],
     configurable: true,
   });
+// a component listening on the window itself (bare addEventListener), as the message cards do for Escape
+globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { createRoot } = await import("react-dom/client");
 const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
 const { PageTile, LinkAsk } = await vite.ssrLoadModule("/src/Page.tsx");
 const { useSide, setSide } = await vite.ssrLoadModule("/src/side.ts");
+const { Reactions } = await vite.ssrLoadModule("/src/React.tsx");
 await vite.close();
 
 async function mount(t, element) {
@@ -83,6 +88,45 @@ test("the link prompt shows the destination and cancel closes it", async (t) => 
     dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })),
   );
   assert.equal(closed, 2, "Escape closes it");
+});
+
+test("who reacted opens over the page, keeps its taps from the message, and Escape closes it", async (t) => {
+  const reacted = [];
+  let tapsOnMessage = 0;
+  const ctx = {
+    me: "me@example.org",
+    react: (id, emoji) => reacted.push([id, emoji]),
+    reactions: () => [
+      { who: "p:me@example.org", emoji: "👍" },
+      { who: "w:rocky", emoji: "🎉" },
+    ],
+    person: (email) => ({ name: email, color: "#888", email }),
+  };
+  const host = await mount(
+    t,
+    React.createElement(
+      "div",
+      { onClick: () => tapsOnMessage++ },
+      React.createElement(Reactions, { m: { id: "m1" }, ctx, mine: false }),
+    ),
+  );
+  await click(host.querySelector("button"));
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.equal(
+    dialog.getAttribute("aria-labelledby") &&
+      document.getElementById(dialog.getAttribute("aria-labelledby")).textContent,
+    "Who reacted",
+  );
+  assert.ok(!host.contains(dialog), "drawn over the page");
+  assert.ok(dialog.contains(document.activeElement), "focus starts inside the dialog");
+  const before = tapsOnMessage;
+  await click([...dialog.querySelectorAll("button")].find((b) => /Tap to remove/.test(b.textContent)));
+  assert.deepEqual(reacted, [["m1", ""]]);
+  assert.equal(tapsOnMessage, before, "a tap in the card does not reach the message");
+  await act(async () =>
+    dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })),
+  );
+  assert.equal(document.querySelector('[role="dialog"]'), null, "Escape closes it");
 });
 
 // Exercise the actual shared React store with two simultaneous subscribers, as a dock and a tray do.
