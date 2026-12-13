@@ -74,6 +74,8 @@ formatted, and the fence keeps it so: run `npm run format` before you commit.
 - **One area per PR.** A PR that restyles a button does not also move files or change what a call returns.
 - **Moves and changes apart.** A PR that moves code changes nothing in it; the next PR changes it.
 - **Show it.** A change you can see comes with pictures of it at three widths: 390 (a phone), 1000 and 1400.
+  `npm run snap` takes them (see `npm run snap` in the README); a change that should alter nothing shows
+  the same pictures before and after.
 - **Say what you checked,** and what you did not. "Built and tests pass" is not "seen in a browser".
 - **Try it away from a running lodge**: in a container or against a fake lodge. Putting a build on someone's lodge is
   its owner's word, each time.

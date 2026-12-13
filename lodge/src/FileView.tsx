@@ -2,12 +2,12 @@
 // Safari window from the home-screen app isn't), then shown full screen: a PDF as a PDF, text and code as text, a CSV
 // as a table. Share (the phone's share sheet) and Download sit in the top bar; ✕, Escape or the back swipe close it.
 import { Suspense, lazy, useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import { Download, Loader2, Share, X } from "lucide-react";
 import { canShareFiles, load, save, share } from "./sharefile.js";
 import type { FileInfo } from "./room";
 import { parseCsv } from "./csv.js";
 import { iosApp } from "./room";
+import { Dialog } from "./ui/Dialog";
 
 const Pdf = lazy(() => import("./Pdf"));
 const TEXT =
@@ -64,14 +64,13 @@ export function FileView({ f, onClose }: { f: FileInfo; onClose: () => void }) {
     "flex-none h-10 min-w-10 px-2.5 inline-flex items-center justify-center gap-1.5 rounded-full border-0 bg-transparent text-acc cursor-pointer hover:bg-wash text-body font-semibold";
   const sep = e === "tsv" ? "\t" : ",";
   const rows = body?.text !== undefined && (e === "csv" || e === "tsv") ? parseCsv(body.text, sep) : null;
-  return createPortal(
-    <div
-      role="dialog"
-      aria-label={f.name}
-      onTouchStart={(t) => t.stopPropagation()}
-      onTouchMove={(t) => t.stopPropagation()}
-      onTouchEnd={(t) => t.stopPropagation()}
-      className="fixed inset-0 z-viewer flex flex-col bg-paper animate-[fadein_.15s_ease-out]"
+  return (
+    <Dialog
+      label={f.name}
+      onClose={close}
+      kind="full"
+      layer="viewer"
+      className="flex flex-col bg-paper animate-[fadein_.15s_ease-out]"
     >
       <div className="flex-none flex items-center gap-1 pl-1 pr-2 pt-[env(safe-area-inset-top)] min-h-12 border-b border-line bg-paper">
         <button type="button" aria-label="Close" onClick={close} className={btn}>
@@ -149,7 +148,6 @@ export function FileView({ f, onClose }: { f: FileInfo; onClose: () => void }) {
           </pre>
         )}
       </div>
-    </div>,
-    document.body,
+    </Dialog>
   );
 }

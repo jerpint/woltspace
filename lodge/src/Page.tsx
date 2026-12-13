@@ -3,6 +3,7 @@
 // policy first in it). It reaches the room through one door only: it hands the app changes to its board, and the app
 // hands it back the changes the room confirmed, in order, each stamped by the room with who made it.
 import { IconButton } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
 import { SealedFrame } from "./Sealed";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { ExternalLink, FileCode2, X } from "lucide-react";
@@ -14,37 +15,34 @@ import type { Ctx } from "./Message";
 export function LinkAsk({ url, close }: { url: string; close: () => void }) {
   const u = new URL(url);
   return (
-    <div className="fixed inset-0 z-viewer flex items-end justify-center" onClick={close}>
-      <div className="absolute inset-0 bg-scrim-light animate-[fadein_.12s_ease-out]" />
-      <div
-        role="dialog"
-        aria-label="Open this link?"
-        onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-[480px] m-2 mb-[max(8px,env(safe-area-inset-bottom))] rounded-2xl bg-paper border border-line p-4 shadow-lift animate-[rise_.18s_cubic-bezier(.2,.8,.2,1)]"
-      >
-        <div className="text-ui text-dim">The page wants to open</div>
-        <div className="mt-0.5 text-title font-semibold break-all">{u.hostname}</div>
-        <div className="mt-0.5 font-mono text-small text-dim break-all line-clamp-3">{u.href}</div>
-        <div className="flex gap-2 mt-3.5">
-          <button
-            type="button"
-            onClick={close}
-            className="flex-1 h-11 rounded-xl border border-line bg-white text-reading font-semibold cursor-pointer"
-          >
-            Cancel
-          </button>
-          <a
-            href={u.href}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={close}
-            className="flex-1 h-11 rounded-xl bg-acc text-white text-reading font-semibold grid place-items-center no-underline"
-          >
-            Open ↗
-          </a>
-        </div>
+    <Dialog
+      label="Open this link?"
+      onClose={close}
+      layer="viewer"
+      className="w-full max-w-[480px] m-2 mb-[max(8px,env(safe-area-inset-bottom))]"
+    >
+      <div className="text-ui text-dim">The page wants to open</div>
+      <div className="mt-0.5 text-title font-semibold break-all">{u.hostname}</div>
+      <div className="mt-0.5 font-mono text-small text-dim break-all line-clamp-3">{u.href}</div>
+      <div className="flex gap-2 mt-3.5">
+        <button
+          type="button"
+          onClick={close}
+          className="flex-1 h-11 rounded-xl border border-line bg-white text-reading font-semibold cursor-pointer"
+        >
+          Cancel
+        </button>
+        <a
+          href={u.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={close}
+          className="flex-1 h-11 rounded-xl bg-acc text-white text-reading font-semibold grid place-items-center no-underline"
+        >
+          Open ↗
+        </a>
       </div>
-    </div>
+    </Dialog>
   );
 }
 
