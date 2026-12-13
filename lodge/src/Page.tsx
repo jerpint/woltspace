@@ -18,7 +18,6 @@ export function LinkAsk({ url, close }: { url: string; close: () => void }) {
     <Dialog
       label="Open this link?"
       onClose={close}
-      at="bottom"
       layer="viewer"
       className="w-full max-w-[480px] m-2 mb-[max(8px,env(safe-area-inset-bottom))]"
     >

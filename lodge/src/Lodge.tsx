@@ -2,6 +2,7 @@
 // The same panes as on a phone (chats, a chat, a page), only more of them side by side.
 import { Face } from "./ui/Face";
 import { Button } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
 import {
   ChevronLeft,
   ExternalLink,
@@ -680,37 +681,34 @@ export function SayAsk({
   close: () => void;
 }) {
   return (
-    <div className="fixed inset-0 z-viewer flex items-end justify-center" onClick={close}>
-      <div className="absolute inset-0 bg-scrim-light animate-[fadein_.12s_ease-out]" />
-      <div
-        role="dialog"
-        aria-label="Send this?"
-        onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-[480px] m-2 mb-[max(8px,env(safe-area-inset-bottom))] rounded-frame bg-paper border border-line p-4 shadow-lift animate-[rise_.18s_cubic-bezier(.2,.8,.2,1)]"
-      >
-        <div className="text-ui text-dim">Send to {wolt}, as your message</div>
-        <div className="mt-1 text-lead font-semibold whitespace-pre-wrap break-words max-h-[40vh] overflow-auto">
-          {words}
-        </div>
-        <div className="flex gap-2 mt-3.5">
-          <Button press="none" size="lg" onClick={close} className="flex-1">
-            Cancel
-          </Button>
-          <Button
-            press="none"
-            size="lg"
-            tone="main"
-            onClick={() => {
-              close();
-              send(words);
-            }}
-            className="flex-1"
-          >
-            Send
-          </Button>
-        </div>
+    <Dialog
+      label="Send this?"
+      onClose={close}
+      layer="viewer"
+      className="w-full max-w-[480px] m-2 mb-[max(8px,env(safe-area-inset-bottom))]"
+    >
+      <div className="text-ui text-dim">Send to {wolt}, as your message</div>
+      <div className="mt-1 text-lead font-semibold whitespace-pre-wrap break-words max-h-[40vh] overflow-auto">
+        {words}
       </div>
-    </div>
+      <div className="flex gap-2 mt-3.5">
+        <Button press="none" size="lg" onClick={close} className="flex-1">
+          Cancel
+        </Button>
+        <Button
+          press="none"
+          size="lg"
+          tone="main"
+          onClick={() => {
+            close();
+            send(words);
+          }}
+          className="flex-1"
+        >
+          Send
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 
