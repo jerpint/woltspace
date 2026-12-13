@@ -166,7 +166,7 @@ export function Profile({
     >
       {() => (
         <>
-          {w && lodge && <WoltMore w={w} color={color} hat={hatNow} onMessage={onMessage} onNewChat={onNewChat} />}
+          {w && lodge && <WoltMore w={w} color={color} onMessage={onMessage} onNewChat={onNewChat} />}
           {w && onSession && <Sessions wolt={w.wolt} pick={(s) => onSession(w.wolt, s)} />}
           {w && lodge && <WoltAbout w={w} />}
           {w && lodge && mayWolt && <WoltSettings key={w.wolt} w={w} />}
@@ -629,7 +629,7 @@ export function SessionSheet({
   );
 }
 
-// a lodge phone, the wolt's card: what drives it (harness, model), its hat, and the ways in: its chat or a new one
+// a lodge phone, the wolt's card: what drives it (harness, model) and the ways in: its chat or a new one
 export const HARNESS: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
@@ -645,13 +645,11 @@ export const MODEL: Record<string, string> = { opus: "Opus", sonnet: "Sonnet", h
 function WoltMore({
   w,
   color,
-  hat,
   onMessage,
   onNewChat,
 }: {
   w: Wolt;
   color: string;
-  hat: string;
   onMessage?: (wolt: string) => void;
   onNewChat?: (wolt: string) => void;
 }) {
@@ -659,7 +657,7 @@ function WoltMore({
     model = w.model ? MODEL[w.model] || w.model : "";
   return (
     <>
-      {(harness || model || (hat && hat !== NO_HAT)) && (
+      {(harness || model) && (
         <div className="flex flex-wrap gap-1.5 pt-1">
           {harness && (
             <Chip title="harness">
@@ -668,7 +666,6 @@ function WoltMore({
             </Chip>
           )}
           {model && <Chip title="model">{model}</Chip>}
-          {hat && hat !== NO_HAT && <Chip title="hat">🎩 {hat.replace(/-/g, " ")}</Chip>}
         </div>
       )}
       {(onMessage || onNewChat) && (
