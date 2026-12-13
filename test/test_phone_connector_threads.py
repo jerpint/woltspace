@@ -135,7 +135,7 @@ def test_messages_session_resolution_and_state_maps(phone_env, monkeypatch):
     mod, req, _ = phone_env
     resumed = []
 
-    def fake_sessions(wolt, earlier=False):
+    def fake_sessions(wolt, earlier=False, *, auto_resumable_only=False):
         if wolt != "alpha":
             return []
         if not earlier:
@@ -215,7 +215,7 @@ def test_messages_session_resolution_and_state_maps(phone_env, monkeypatch):
     monkeypatch.setattr(
         mod,
         "wolt_sessions",
-        lambda w, earlier=False: [{"name": "alpha-rest-two-2222", "at": 100}] if earlier and w == "alpha" else [],
+        lambda w, earlier=False, auto_resumable_only=False: [{"name": "alpha-rest-two-2222", "at": 100}] if earlier and w == "alpha" else [],
     )
     monkeypatch.setattr(mod, "resume_session", fake_resume)
     code, m_rec_rest = req("POST", "/api/messages", {"who": {"alpha": "in"}, "text": "recent resting", "session": "recent"})
@@ -223,7 +223,7 @@ def test_messages_session_resolution_and_state_maps(phone_env, monkeypatch):
     assert resumed == [("alpha", "alpha-rest-two-2222")]
 
     # "recent" with no live and no earlier falls back to "new".
-    monkeypatch.setattr(mod, "wolt_sessions", lambda w, earlier=False: [])
+    monkeypatch.setattr(mod, "wolt_sessions", lambda w, earlier=False, auto_resumable_only=False: [])
     code, m_fallback = req("POST", "/api/messages", {"who": {"alpha": "in"}, "text": "fallback", "session": "recent"})
     assert code == 200 and "session" not in m_fallback
 
@@ -243,7 +243,7 @@ def test_files_and_voice_open_session_bound_threads(phone_env, monkeypatch):
     monkeypatch.setattr(
         mod,
         "wolt_sessions",
-        lambda w, earlier=False: [{"name": "alpha-live-one-1111", "at": 10}] if not earlier else [],
+        lambda w, earlier=False, auto_resumable_only=False: [{"name": "alpha-live-one-1111", "at": 10}] if not earlier else [],
     )
 
     qs = urllib.parse.urlencode(
@@ -444,7 +444,7 @@ def test_phone_db_backup_restore_and_stale_session_recovery(phone_env, tmp_path,
     monkeypatch.setattr(
         mod,
         "wolt_sessions",
-        lambda w, earlier=False: [{"name": "alpha-first-one-1111", "at": 10}] if not earlier else [],
+        lambda w, earlier=False, auto_resumable_only=False: [{"name": "alpha-first-one-1111", "at": 10}] if not earlier else [],
     )
     code, m = req(
         "POST",
