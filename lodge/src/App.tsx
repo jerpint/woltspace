@@ -268,14 +268,13 @@ export function ChatView({ list, ctx, state, place, stick, need, terminal }: { l
   </div>;
 }
 // How the framed terminal's connection stands, as its own page says it: beside the switch in a chat tab, in the bar over a terminal on a phone.
-// slim: where room is short (a phone's chat header), a good connection is the dot alone; trouble still says its word.
-export function LinkPill({ link, slim }: { link: TermLink | null; slim?: boolean }) {
+// bare: the word alone, where a dot elsewhere already carries the colour (a phone chat's header).
+export function LinkPill({ link, bare }: { link: TermLink | null; bare?: boolean }) {
   if (!link) return null;
-  const quiet = !!slim && link.state === "connected";
   const tone = link.state === "connected" ? "bg-working/15 text-working-ink" : link.state === "connecting" ? "bg-waiting/20 text-waiting-ink" : "bg-acc-tab text-acc";
   const dot = link.state === "connected" ? "bg-working" : link.state === "connecting" ? "bg-waiting" : "bg-acc";
-  return <span role="status" aria-label={link.text} title={link.text} className={`flex-none inline-flex items-center gap-1.5 ${quiet ? "max-sm:px-1.5 max-sm:py-1.5 sm:px-2 sm:py-0.5" : "px-2 py-0.5"} rounded-full font-mono text-caption uppercase tracking-wide transition-colors duration-200 motion-reduce:transition-none ${tone}`}>
-    <span className={`w-1.5 h-1.5 rounded-full ${dot}`} /><span className={quiet ? "max-sm:hidden" : ""}>{link.text}</span></span>;
+  return <span role={bare ? undefined : "status"} className={`flex-none inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-caption uppercase tracking-wide transition-colors duration-200 motion-reduce:transition-none ${tone}`}>
+    {!bare && <span className={`w-1.5 h-1.5 rounded-full ${dot}`} />}{link.text}</span>;
 }
 // A terminal over the whole page, where there is no tab to frame it in (a phone, a narrow window): a bar with the way
 // back, the session and how its connection stands, and the terminal under it, as tall as what the keyboard leaves.
@@ -489,7 +488,9 @@ function ThreadSheet({ side, back, name, onRename, color, count, close, link, ch
     {/* one slim line, like Slack: the chat's colour dot and name, the side pane switch */}
     <div className={`group relative flex-none min-h-12 pt-[env(safe-area-inset-top)] flex items-center gap-2 ${back ? "pl-1" : "pl-5"} pr-2 border-b border-line bg-paper`}>
       {back && <button type="button" aria-label="Back to the chats" onClick={close} className="flex-none w-9 h-10 grid place-items-center border-0 bg-transparent text-acc cursor-pointer"><ChevronLeft size={24} /></button>}
-      <i className="flex-none w-2.5 h-2.5 rounded-full" style={{ background: color }} />
+      {/* in the lodge the dot says how the page's line to the lodge stands; elsewhere it is the chat's own colour */}
+      {link ? <i role="status" aria-label={link.text} title={link.text} className={`flex-none w-2.5 h-2.5 rounded-full transition-colors duration-200 ${link.state === "connected" ? "bg-working" : link.state === "connecting" ? "bg-waiting animate-pulse motion-reduce:animate-none" : "bg-acc"}`} />
+        : <i className="flex-none w-2.5 h-2.5 rounded-full" style={{ background: color }} />}
       <div className="min-w-0 flex-1 flex items-center gap-1.5">
         {editing ? <input autoFocus defaultValue={name} maxLength={80} aria-label="Chat name"
           onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") { e.currentTarget.value = name || ""; e.currentTarget.blur(); } }}
@@ -499,7 +500,7 @@ function ThreadSheet({ side, back, name, onRename, color, count, close, link, ch
               className="min-w-0 truncate -ml-1.5 px-1.5 py-0.5 rounded-md border border-transparent bg-transparent text-left font-semibold text-reading text-ink cursor-text enabled:hover:bg-white enabled:hover:border-line disabled:cursor-default transition-colors">{name}</button>
             <span className="flex-none text-small text-dim max-sm:hidden">· {count + 1} {count ? "messages" : "message"}</span></>}
       </div>
-      {link && <LinkPill link={link} slim />}
+      {link && link.state !== "connected" && <LinkPill link={link} bare />}  {/* trouble also says its word, not colour alone */}
       {side && <button type="button" aria-label={side.label || (side.on ? "Hide the side pane" : "Show the side pane")} title={side.label || "Who's in it, pages, files"} onClick={side.flip}
         className={`relative flex-none w-8 h-8 grid place-items-center border-0 bg-transparent cursor-pointer rounded-md hover:bg-wash ${side.on ? "text-ink" : "text-dim"}`}><PanelRight size={17} /></button>}
     </div>
