@@ -30,12 +30,6 @@ test("the source's counts do not go up", (t) => {
 
 test("no lint rule is broken more often, and no new rule is broken", (t) => {
   const now = tools();
-  hold(
-    t,
-    "files not formatted",
-    now["files not formatted"],
-    kept["files not formatted"],
-    " Run: npm run format",
-  );
+  hold(t, "files not formatted", now["files not formatted"], kept["files not formatted"], " Run: npm run format");
   for (const [rule, n] of Object.entries(now.lint)) hold(t, rule, n, kept.lint[rule] ?? 0, " See it: npm run lint");
 });
