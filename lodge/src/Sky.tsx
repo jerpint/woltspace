@@ -237,8 +237,9 @@ export function NightSliver({ height }: { height: number }) {
       g.addColorStop(1, S.low);
       c.fillStyle = g;
       c.fillRect(0, 0, W, H);
+      // a couple of stars, kept to a thin strip along the top edge so none ever sits behind the band's own text
       c.fillStyle = "#ffffffaa";
-      for (let i = 0; i < W / 22; i++) c.fillRect((i * 41 + 11) % W, 2 + ((i * 17) % (H - 8)), 1, 1);
+      for (let i = 0; i < W / 32; i++) c.fillRect((i * 53 + 17) % W, 2 + ((i * 7) % 6), 1, 1);
       if (moon) c.drawImage(moon, W - 20, 1);
     });
     return () => {

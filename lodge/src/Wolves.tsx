@@ -30,7 +30,9 @@ import {
   type WolfFire,
 } from "./wolf";
 
-function WolvesFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+// title: left out for the list view, whose own band (WolvesHero) already names the sheet — the bar above it
+// still holds the drag handle and the close button, just with nothing written on it.
+function WolvesFrame({ title, onClose, children }: { title?: string; onClose: () => void; children: ReactNode }) {
   return (
     <Sheet label="Wolves" onClose={onClose} z="var(--z-index-sheet)" size="fit" bare still>
       {() => (
@@ -243,7 +245,7 @@ export function WolvesSheet({
   const groups = [...new Set(shown.map((e) => e.wolt))];
 
   return (
-    <WolvesFrame title="LODGE · WOLVES" onClose={onClose}>
+    <WolvesFrame onClose={onClose}>
       {focusWolt && (
         <LinkButton tone="quiet" onClick={onClose} icon={<ChevronLeft size={16} />} className="mt-1">
           Back
