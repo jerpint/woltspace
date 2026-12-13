@@ -1145,6 +1145,88 @@ def test_sessions_and_apps_routes(door, monkeypatch):
     assert [s["name"] for s in read("/api/sessions?wolt=softie")["sessions"]] == ["one"]
 
 
+def test_wolt_harnesses_route_trims_to_what_a_picker_draws(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def fetch(url, timeout):
+        data = {"default": "claude", "harnesses": [
+            {"id": "claude", "label": "Claude", "emoji": "🤖", "icon": "/i.svg", "freeform_model": False,
+             "experimental": False, "secret": "nope",
+             "catalog": [{"id": "opus", "label": "Opus"}, {"id": "haiku"}, {"label": "no id"}]}]}
+        return io.BytesIO(json.dumps(data).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    assert ask("GET", "/api/harnesses", **OTHER_SITE)[0] == 403
+    status, _, body = ask("GET", "/api/harnesses", Cookie=cookie)
+    got = json.loads(body)
+    assert status == 200
+    assert got == {"default": "claude", "harnesses": [
+        {"id": "claude", "label": "Claude", "emoji": "🤖", "icon": "/i.svg", "freeform_model": False,
+         "experimental": False, "catalog": [{"id": "opus", "label": "Opus"}, {"id": "haiku", "label": "haiku"}]}]}
+
+
+def test_wolt_harnesses_route_when_the_lodge_is_quiet(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def dead(url, timeout):
+        raise OSError("down")
+    monkeypatch.setattr(phone.urllib.request, "urlopen", dead)
+    assert ask("GET", "/api/harnesses", Cookie=cookie)[0] == 502
+
+
+def test_wolt_memory_route_is_only_a_wolt_of_this_phones(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def fetch(url, timeout):
+        assert url.endswith("/wolt/softie/_/memory.json")
+        data = {"identity": "# softie\nraccoon.", "context": "ctx", "context_lines": 12,
+                "learnings": "lrn", "learnings_lines": 3, "archive": ["old.md", 5, "older.md"]}
+        return io.BytesIO(json.dumps(data).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    assert ask("GET", "/api/wolt/memory?wolt=softie", **OTHER_SITE)[0] == 403
+    assert ask("GET", "/api/wolt/memory?wolt=nope", Cookie=cookie)[0] == 404
+    status, _, body = ask("GET", "/api/wolt/memory?wolt=softie", Cookie=cookie)
+    mem = json.loads(body)
+    assert status == 200
+    assert mem == {"identity": "# softie\nraccoon.", "context": "ctx", "context_lines": 12,
+                   "learnings": "lrn", "learnings_lines": 3, "archive": ["old.md", "older.md"]}
+
+
+def test_wolt_settings_route_bounds_every_field_before_passing_it_on(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    sent = []
+    def fetch(req, timeout):
+        sent.append((req.get_method(), req.full_url, json.loads(req.data)))
+        data = {"ok": True, "display_name": "Raccoon", "configured": {"harness": None, "model": None},
+                "applies": "now", "note": "Renamed."}
+        return io.BytesIO(json.dumps(data).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    patch = lambda wolt, settings, **headers: ask("POST", "/api/wolts/settings", {"wolt": wolt, "settings": settings}, Cookie=cookie, **headers)
+    assert patch("softie", {"display_name": "x"}, **OTHER_SITE)[0] == 403
+    assert patch("nope", {"display_name": "x"})[0] == 404
+    assert patch("softie", {})[0] == 400  # nothing to change
+    assert patch("softie", {"look": "hat"})[0] == 400  # not a settings field
+    assert patch("softie", {"display_name": "x" * 41})[0] == 400  # too long
+    assert patch("softie", {"harness": "Not Valid!"})[0] == 400
+    assert patch("softie", {"model": "../../etc"})[0] == 400
+    assert not sent  # none of the rejected patches reached the lodge
+    status, _, body = patch("softie", {"display_name": "Raccoon"})
+    saved = json.loads(body)
+    assert status == 200
+    assert saved == {"ok": True, "display_name": "Raccoon", "harness": "", "model": "", "applies": "now", "note": "Renamed."}
+    assert sent == [("PATCH", "http://127.0.0.1:7777/wolts/softie/settings", {"display_name": "Raccoon"})]
+
+
+def test_wolt_settings_route_when_the_lodge_refuses_the_model(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def refuse(req, timeout):
+        raise phone.urllib.error.HTTPError(req.full_url, 400, "bad", {}, io.BytesIO(json.dumps({"error": "model 'nope' is not valid for claude"}).encode()))
+    monkeypatch.setattr(phone.urllib.request, "urlopen", refuse)
+    status, _, body = ask("POST", "/api/wolts/settings", {"wolt": "softie", "settings": {"model": "claude/nope"}}, Cookie=cookie)
+    assert status == 400 and "not valid for claude" in json.loads(body)["error"]
+
+
 def test_phone_push_subscription_and_closed_page_delivery(door, monkeypatch):
     import pywebpush
     phone, ask = door
