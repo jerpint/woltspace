@@ -30,6 +30,7 @@ import { worn } from "./hats";
 import { mentionNames } from "./mentions.js";
 import { Markdown } from "./Markdown";
 import { Reactable, Reactions, type Reaction } from "./React";
+import { QuoteCard } from "./ui/QuoteCard";
 
 // How a page reaches its room. Components never call a server themselves: the app hands them this door.
 export type PageDoor = {
@@ -48,10 +49,12 @@ export type Ctx = {
   view: (urls: string[], at?: number, names?: string[]) => void;
   retry?: (cid: string) => void;
   openPage?: (id: string) => void;
+  openOrigin?: (page: string) => void;
   busy?: (place: string) => Wolt[];
   chatTerminal?: (place: string, wolt: string) => string | undefined;
   freshChat?: (place: string) => boolean;
   rows?: boolean;
+  compact?: boolean;
   openWho?: (who: string) => void;
   openSessions?: () => void;
   reactions?: (id: string) => Reaction[];
@@ -559,8 +562,14 @@ export function Message({
   }, [m.cid, m.id]);
   if (m.draft)
     return (
-      <div className="py-10 px-6 text-center text-small text-dim">
-        A new chat with <b className="text-ink">{m.draft}</b>. It starts when you send your first message.
+      <div className="py-8 px-5 flex flex-col items-center gap-3 text-center text-small text-dim">
+        {m.origin?.page && (
+          <QuoteCard page={m.origin.page} quote={m.origin.quote} className="w-full max-w-md text-left" />
+        )}
+        <div>
+          A new {m.origin?.page ? "page thread" : "chat"} with <b className="text-ink">{m.draft}</b>. It starts when you
+          send your first message.
+        </div>
       </div>
     );
   if (m.kind === "activity" && m.activity) return <Activity m={m} ctx={ctx} />;
@@ -592,7 +601,7 @@ export function Message({
     return (
       <div
         ref={row}
-        className={`flex items-end gap-2 px-3 md:px-5 ${firstOfRun ? "mt-3" : "mt-[3px]"} ${mine ? "justify-end" : ""}`}
+        className={`flex items-end gap-2 px-3 md:px-5 ${firstOfRun ? (ctx.compact ? "mt-2" : "mt-3") : "mt-[3px]"} ${mine ? "justify-end" : ""}`}
         id={m.cid || m.id}
       >
         {!mine &&
@@ -645,6 +654,15 @@ export function Message({
                     </span>
                   )}
                 </div>
+              )}
+              {m.origin?.page && (
+                <QuoteCard
+                  page={m.origin.page}
+                  quote={m.origin.quote}
+                  compact={ctx.compact}
+                  onOpenPage={ctx.openOrigin ? () => ctx.openOrigin?.(m.origin?.page || "") : undefined}
+                  className={ctx.compact ? "mb-1" : "mb-1.5"}
+                />
               )}
               {m.files?.length ? (
                 relayRoom ? (
@@ -753,6 +771,15 @@ export function Message({
                     </span>
                   )}
                 </div>
+              )}
+              {m.origin?.page && (
+                <QuoteCard
+                  page={m.origin.page}
+                  quote={m.origin.quote}
+                  compact
+                  onOpenPage={ctx.openOrigin ? () => ctx.openOrigin?.(m.origin?.page || "") : undefined}
+                  className="mb-1"
+                />
               )}
               {m.files?.length ? (
                 relayRoom ? (

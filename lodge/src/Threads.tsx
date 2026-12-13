@@ -169,8 +169,17 @@ export function useSeen(kept?: Record<string, number>) {
   }, []);
   return { seen, mark };
 }
+const ROUTING_NOTES = new Set(["switch", "new", "queued", "pick"]);
+export const isRoutingNote = (m: Msg) => Boolean(m.meta?.note && ROUTING_NOTES.has(m.meta.note) && !m.meta.icon);
+export const isReplyMsg = (m: Msg) => (m.kind === "human" || m.kind === "wolt") && !m.meta?.note;
 export const unread = (list: Msg[], seen: number | undefined, me: string) =>
-  list.some((m) => m.n > (seen || 0) && !(m.kind === "human" && m.email === me));
+  list.some(
+    (m) =>
+      m.n > (seen || 0) &&
+      (m.kind === "human" || m.kind === "wolt") &&
+      !isRoutingNote(m) &&
+      !(m.kind === "human" && m.email === me),
+  );
 // A chat's first message is new too, until you open the chat (or, from before chats, read it in the main chat).
 export const rootFresh = (r: Msg, seen: Record<string, number>, me: string) =>
   r.n > Math.max(seen[r.id] || 0, seen.main || 0) && !(r.kind === "human" && r.email === me);
@@ -208,13 +217,15 @@ export function ThreadFooter({
   onOpen: () => void;
   busy?: Wolt[];
 }) {
+  const real = list.filter(isReplyMsg);
   const faces: Msg[] = [];
-  for (const m of [...list].reverse())
+  for (const m of [...real].reverse())
     if (faces.length < 3 && !faces.some((f) => (f.wolt || f.email) === (m.wolt || m.email))) faces.push(m);
   const face = (m: Msg) => {
     const p = ctx.person(m.kind === "human" ? m.email : m.owner);
     return m.kind === "human" ? personAvatar(p.name, p.color, worn.people[m.email!]) : woltFace(m.wolt, m.creature);
   };
+  const last = real.at(-1);
   return (
     <button
       type="button"
@@ -222,7 +233,9 @@ export function ThreadFooter({
         e.stopPropagation();
         onOpen();
       }}
-      aria-label={`Open the thread, ${list.length} ${list.length === 1 ? "reply" : "replies"}`}
+      aria-label={
+        real.length ? `Open the thread, ${real.length} ${real.length === 1 ? "reply" : "replies"}` : "Open the thread"
+      }
       className={`flex w-[calc(100%+20px)] -mx-2.5 -mb-1.5 mt-1.5 items-center gap-2 border-0 border-t border-line rounded-b-xl px-2.5 py-1.5 cursor-pointer text-left active:opacity-60 ${fresh ? "bg-acc-wash" : "bg-[#18100a06]"}`}
     >
       <span className="flex flex-none">
@@ -236,15 +249,15 @@ export function ThreadFooter({
         ))}
       </span>
       <b className="text-ui-lg" style={{ color: threadColor(id) }}>
-        {list.length} {list.length === 1 ? "reply" : "replies"}
+        {real.length ? `${real.length} ${real.length === 1 ? "reply" : "replies"}` : "Open thread"}
       </b>
       {fresh && <i className="flex-none w-[7px] h-[7px] rounded-full bg-acc" aria-label="new replies" />}
       <span className="flex-1" />
       {busy?.length ? (
         <Busy wolts={busy} ctx={ctx} />
-      ) : (
-        <span className="flex-none font-mono text-meta text-dim">{ago(list.at(-1)!.at)}</span>
-      )}
+      ) : last ? (
+        <span className="flex-none font-mono text-meta text-dim">{ago(last.at)}</span>
+      ) : null}
       <ChevronRight className="flex-none text-dim" size={16} />
     </button>
   );
