@@ -6,7 +6,7 @@ import { ChevronLeft } from "lucide-react";
 import { Button, LinkButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
 import type { Wolt } from "./room";
-import { DAY1, ord, wolfProblem, type NotifyChannel, type Pills, type Repeat } from "./wolves";
+import { DAY1, ord, wolfProblem, type NotifyChannel, type Pills, type Repeat } from "./wolf";
 
 export type WolfFormValue = { wolt: string; pills: Pills; prompt: string; notify: NotifyChannel | "" };
 
@@ -38,6 +38,7 @@ export function WolfForm({
   const [pills, setPills] = useState<Pills>(initial.pills);
   const [prompt, setPrompt] = useState(initial.prompt);
   const [notify, setNotify] = useState<NotifyChannel | "">(initial.notify);
+  const [tried, setTried] = useState(false);
   const set = (next: Partial<Pills>) => setPills((p) => ({ ...p, ...next }));
   const toggleDay = (d: number) => {
     const has = pills.days.includes(d);
@@ -156,7 +157,7 @@ export function WolfForm({
           </select>
         </>
       )}
-      {(error || problem) && <p className="mt-2 mb-0 text-small text-acc">{error || problem}</p>}
+      {(error || (tried && problem)) && <p className="mt-2 mb-0 text-small text-acc">{error || problem}</p>}
       <div className="flex gap-2 mt-3.5">
         <Button tone="plain" size="lg" press="none" onClick={onCancel} className="flex-1">
           Cancel
@@ -166,7 +167,10 @@ export function WolfForm({
           size="lg"
           press="none"
           disabled={pending}
-          onClick={() => !problem && onSubmit({ wolt, pills, prompt, notify })}
+          onClick={() => {
+            if (problem) setTried(true);
+            else onSubmit({ wolt, pills, prompt, notify });
+          }}
           className="flex-1"
         >
           {submitLabel}

@@ -15,7 +15,7 @@ import { personAvatar, verbs } from "./sprites";
 import { NO_HAT, woltHat, worn } from "./hats";
 import { mood, type Who } from "./WoltStrip";
 import { ago, threadTitle, ThreadHat } from "./Threads";
-import { fetchWolves, friendlyWhen, scheduleWords, type WolfCron, type WolvesData } from "./wolves";
+import { fetchWolves, friendlyWhen, scheduleWords, type WolfCron, type WolvesData } from "./wolf";
 
 type Person = (email: string) => { name: string; color: string };
 

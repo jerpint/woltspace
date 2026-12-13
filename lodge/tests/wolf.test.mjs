@@ -1,4 +1,4 @@
-// Wolves (src/wolves.ts): the schedule <-> pills shapes, the sentence in words, lodge-time formatting, and the
+// Wolves (src/wolf.ts): the schedule <-> pills shapes, the sentence in words, lodge-time formatting, and the
 // calls to the connector.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -18,7 +18,7 @@ const {
   fireWolf,
   fetchWolves,
   fetchWolfFires,
-} = await vite.ssrLoadModule("/src/wolves.ts");
+} = await vite.ssrLoadModule("/src/wolf.ts");
 await vite.close();
 
 test("a recurring schedule reads back into pills, and pills write the same schedule back", () => {

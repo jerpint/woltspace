@@ -25,7 +25,7 @@ import {
   type NotifyChannel,
   type WolfCron,
   type WolfFire,
-} from "./wolves";
+} from "./wolf";
 
 function WolvesFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
