@@ -5,7 +5,7 @@
 import { Switch } from "./ui/Switch";
 import { IconButton } from "./ui/Button";
 import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode } from "react";
-import { Map as MapIcon, Bell, BellOff, BellRing, Columns2, FileText, Home as HomeIcon, PawPrint, Globe, MessageSquare, PanelLeft, PanelRight, RotateCcw, Rows2, SquareTerminal, X, XCircle } from "lucide-react";
+import { Map as MapIcon, Bell, BellOff, BellRing, ChevronLeft, Columns2, FileText, Home as HomeIcon, PawPrint, Globe, MessageSquare, PanelLeft, PanelRight, RotateCcw, Rows2, SquareTerminal, X, XCircle } from "lucide-react";
 import { Command } from "cmdk";
 import { DockviewReact, Orientation, SplitviewReact, themeLight, type ISplitviewPanelProps, type SplitviewApi, type SplitviewReadyEvent, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
@@ -181,7 +181,12 @@ function PageTab({ params, api }: IDockviewPanelProps<{ page: string }>) {
 // The lodge's home and the page of your wolts, as tabs: the rail opens them here, among the chats.
 function HomeTab() {
   const d = useContext(Live)!, to = useContext(Open)!;
-  return <div className="h-full min-h-0 flex overflow-hidden bg-paper"><LodgeHome state={d.state} chats={d.chats} onOpen={to.chat} onWolt={d.card} /></div>;
+  // served by the lodge itself, the earlier home is still there at /classic: one line on top leads back to it
+  return <div className="h-full min-h-0 flex flex-col overflow-hidden bg-paper">
+    {d.state.terminal_here && <a href="/classic" className="flex-none flex items-center justify-center gap-1.5 px-3 py-1.5 border-b border-line bg-pane-head font-mono text-small text-ink-soft no-underline hover:text-acc hover:bg-acc-soft transition-colors">
+      <ChevronLeft size={14} />Back to classic lodge</a>}
+    <div className="flex-1 min-h-0 flex overflow-hidden"><LodgeHome state={d.state} chats={d.chats} onOpen={to.chat} onWolt={d.card} /></div>
+  </div>;
 }
 // The map tab: a wolt you click pops up over the map with one switch for its chat and its terminal; the map
 // stays. Its left edge drags to make it wider or narrower (remembered on this computer). With no chat yet it offers to start one.
