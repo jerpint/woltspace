@@ -50,6 +50,7 @@ import {
 } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
 import { ChatView, LinkPill, type TermLink } from "./App";
+import { InstallCommand } from "./InstallSuggestion";
 import { DeskList, LodgeHome, Members, Rail, TrayRail, TrayTabs, WoltsPage, titled, waits } from "./Lodge";
 import { LiveGroup, LiveWolt } from "./LiveWolt";
 import * as Popover from "@radix-ui/react-popover";
@@ -322,7 +323,7 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   if (!chat)
     return <div className="h-full grid place-items-center bg-paper font-mono text-xs text-dim">This chat is gone.</div>;
   const toggle = term.link ? (
-    <div className="flex-none flex items-center justify-between gap-2 px-3 py-1.5 border-b border-line bg-pane-head">
+    <div className="flex-none h-9 flex items-center justify-between gap-2 px-3 border-b border-line bg-pane-head">
       {/* one pill for both faces, on the left: the terminal's own connection while it shows, else this page's line to the lodge */}
       <LinkPill link={(showTerm && link) || d.lodgeLink || null} />
       <FaceSwitch view={view} set={setView} term={term} />
@@ -1000,6 +1001,7 @@ function Palette({
             <MessageSquare size={15} className="text-dim" />
             New chat
           </Command.Item>
+          <InstallCommand className={item} done={() => onOpen(false)} />
         </Command.Group>
       </Command.List>
     </Command.Dialog>

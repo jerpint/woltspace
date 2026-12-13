@@ -36,6 +36,10 @@ with zipfile.ZipFile(DIST / f'woltspace-{python_version}-py3-none-any.whl') as w
     page = 'woltspace/_bundle/container/connectors/phone/dist/'
     assert page + 'index.html' in wheel.namelist(), 'the Lodge page is not built into the wheel'
     assert any(name.startswith(page + 'assets/') and name.endswith('.js') for name in wheel.namelist())
+    # Each icon the app's manifest names is in the page, as in lodge/public: a missing one is a blank install icon.
+    for icon in json.loads((ROOT / 'lodge/public/manifest.webmanifest').read_text())['icons']:
+        name = icon['src'].split('?')[0]
+        assert wheel.read(page + name) == (ROOT / 'lodge/public' / name).read_bytes(), name
 
 with tarfile.open(DIST / f'woltspace-{python_version}.tar.gz') as sdist:
     for source in [*required, ROOT / 'pyproject.toml', ROOT / 'container/Dockerfile']:
