@@ -110,6 +110,12 @@ class Outbox:
         await self._broker._from_dispatch(self._name, {
             "type": "ack", "event": self._event["id"], "ack": wire.ack_to_wire(ack)})
 
+    async def transcribed(self, text: str) -> None:
+        """Words heard in this event's own voice attachment, handed back once. A connector that
+        does not care (no `on_transcribed`) is sent this and drops it; nothing is required of it."""
+        await self._broker._from_dispatch(self._name, {
+            "type": "transcribed", "event": self._event["id"], "text": text})
+
 
 # handle(event, outbox) -> None. Runs on the dispatch thread.
 Handler = Callable[[dict, Outbox], Awaitable[None]]

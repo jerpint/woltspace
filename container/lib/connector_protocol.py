@@ -17,6 +17,8 @@ Lodge to connector:
   say          {event, route, reply, photo}          a new message in the chat
   edit         {event, reply}                        new body for the message a selection came from
   ack          {event, ack}                          the selection's answer (a toast)
+  transcribed  {event, text}                         words heard in a voice attachment's event, once
+                                                     transcribed; optional, a connector may ignore it
   send         {id, route, method, text, path, filename, content_type}   from notify
   pong         {id}
   bye          {reason}                              the lodge closes this connection
@@ -70,7 +72,7 @@ SEND_METHODS = frozenset({"message", "document", "voice", "audio"})
 SEND_RESULTS = frozenset({"delivered", "refused", "failed", "ambiguous"})
 
 FROM_CONNECTOR = frozenset({"hello", "event", "send-result", "ping"})
-FROM_LODGE = frozenset({"welcome", "receipt", "say", "edit", "ack", "send", "pong", "bye"})
+FROM_LODGE = frozenset({"welcome", "receipt", "say", "edit", "ack", "transcribed", "send", "pong", "bye"})
 
 _ID = re.compile(r"[A-Za-z0-9_.:@-]{1,%d}" % MAX_ID)
 _FIELD = re.compile(r"[a-z][a-z0-9_]{0,31}")
@@ -320,6 +322,11 @@ def _check_ack(f: dict) -> None:
     ack_from_wire(f.get("ack"))
 
 
+def _check_transcribed(f: dict) -> None:
+    _id(f.get("event"), "transcribed event")
+    _text(f.get("text"), "transcribed text", empty=False)
+
+
 def _check_send(f: dict) -> None:
     _id(f.get("id"), "send id")
     _route(f.get("route"))
@@ -348,6 +355,7 @@ _CHECKS = {
     "say": _check_say,
     "edit": _check_edit,
     "ack": _check_ack,
+    "transcribed": _check_transcribed,
     "send": _check_send,
     "pong": _check_ping,
     "bye": _check_bye,

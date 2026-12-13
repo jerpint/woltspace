@@ -44,11 +44,13 @@ class Client:
         on_edit: Callable[[dict], Awaitable[None]] | None = None,
         on_ack: Callable[[dict], Awaitable[None]] | None = None,
         on_send: Callable[[dict], Awaitable[dict]] | None = None,
+        on_transcribed: Callable[[dict], Awaitable[None]] | None = None,
     ):
         self.name = name
         self.socket_path = socket_path or os.environ.get("WOLTSPACE_CONNECTOR_SOCKET", "")
         self.token = token or os.environ.get("WOLTSPACE_CONNECTOR_TOKEN", "")
         self.on_say, self.on_edit, self.on_ack, self.on_send = on_say, on_edit, on_ack, on_send
+        self.on_transcribed = on_transcribed
         self.welcome: dict | None = None
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -217,7 +219,8 @@ class Client:
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         else:
-            handler = {"say": self.on_say, "edit": self.on_edit, "ack": self.on_ack}[kind]
+            handler = {"say": self.on_say, "edit": self.on_edit, "ack": self.on_ack,
+                      "transcribed": self.on_transcribed}[kind]
             if handler is None:
                 return
             try:

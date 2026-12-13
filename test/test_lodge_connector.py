@@ -1123,6 +1123,30 @@ def test_voice_upload_and_playback(door):
     assert (status, headers["Content-Type"], data) == (200, "audio/ogg", b"OggS-note")
 
 
+def test_a_transcript_patches_a_voice_notes_record_once(door):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    c, _ = new_chat(phone)  # message 1: the chat's own opening "hello"
+    path = "/api/voice?seconds=2.5&cid=v2&thread=" + c["thread"]
+    headers = {"Cookie": cookie, "Content-Type": "audio/ogg"}
+    mid = json.loads(ask("POST", path, b"OggS-note", **headers)[2])["id"]  # message 2: the voice note
+    assert not phone.after(0)[-1].get("text")  # no words yet: append() drops an empty field
+    event = f"{phone.NAME}:{c['thread']}:{mid}"
+    asyncio.run(phone.on_transcribed({"event": event, "text": "hello there"}))
+    rows = phone.after(0)
+    assert len(rows) == 3  # the patch is message 3
+    voice, patch = rows[1], rows[2]
+    assert voice["id"] == mid and voice["text"] == "hello there"
+    assert patch["kind"] == "patch" and patch["of"] == mid and patch["text"] == "hello there"
+    # Words already there are not replaced by a second, later answer for the same note.
+    asyncio.run(phone.on_transcribed({"event": event, "text": "something else"}))
+    assert len(phone.after(0)) == 3 and phone.after(0)[1]["text"] == "hello there"
+    # A stray or foreign event id is a quiet no-op.
+    asyncio.run(phone.on_transcribed({"event": "telegram:1234:deadbeef", "text": "not ours"}))
+    asyncio.run(phone.on_transcribed({"event": f"{phone.NAME}:{c['thread']}:no-such-id", "text": "nothing here"}))
+    assert len(phone.after(0)) == 3
+
+
 def test_sessions_and_apps_routes(door, monkeypatch):
     import io
     phone, ask = door
