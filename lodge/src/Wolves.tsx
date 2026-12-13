@@ -9,6 +9,9 @@ import { Dialog } from "./ui/Dialog";
 import { Section } from "./ui/parts";
 import type { Wolt } from "./room";
 import { woltColor } from "./Message";
+import { woltAvatar } from "./sprites";
+import { worn } from "./hats";
+import { NightSliver } from "./Sky";
 import { WolfForm, type WolfFormValue } from "./WolfForm";
 import {
   addWolf,
@@ -77,6 +80,25 @@ const IDEAS: { emoji: string; label: string; fill: (v: WolfFormValue) => WolfFor
     fill: (v) => ({ ...v, pills: { ...toPills({}), repeat: "once", time: "09:00" }, prompt: "Remind me to " }),
   },
 ];
+
+// A short night band for the sheet's own header: the page's own sky, a moon, a few stars, and the wolf beside its
+// name, not a blank bar over a list. Slim by design (TASK-wolves-love.md) — no pines, no fire, nothing moving.
+function WolvesHero() {
+  return (
+    <div className="relative -mx-4 mb-2 px-4 flex flex-col justify-center overflow-hidden" style={{ height: 84 }}>
+      <NightSliver height={84} />
+      <div className="relative">
+        <div className="flex items-center gap-2">
+          <span className="text-heading leading-none">🐺</span>
+          <h2 className="lodge-title text-heading m-0 text-white">Wolves</h2>
+        </div>
+        <p className="mt-0.5 mb-0 text-small text-white/75">
+          A wolf wakes one of your wolts at a time you pick, and tells it what to do.
+        </p>
+      </div>
+    </div>
+  );
+}
 
 type Entry = WolfCron & { removed?: boolean; status?: string; err?: boolean };
 type FireRow = WolfFire & { at: number }; // `at`: the instant it names, resolved once (fires' `ts` is lodge-local, not an instant)
@@ -227,10 +249,10 @@ export function WolvesSheet({
           Back
         </LinkButton>
       )}
+      <WolvesHero />
       {!shown.length ? (
-        <div className="py-4 text-center">
-          <div className="text-5xl leading-none">🐺</div>
-          <p className="mt-2 mb-3 text-ui text-dim">Nothing scheduled yet.</p>
+        <div className="py-2 text-center">
+          <p className="mt-1 mb-3 text-ui text-dim">Nothing scheduled yet.</p>
           <Button tone="main" size="lg" onClick={() => setMode({ kind: "new" })}>
             Schedule a wolf
           </Button>
@@ -261,6 +283,7 @@ export function WolvesSheet({
                 <WolfRow
                   key={e.name}
                   e={e}
+                  wolts={wolts}
                   tz={tz}
                   runs={runsFor(e)}
                   onRun={() => setRunning(e)}
@@ -301,6 +324,7 @@ export function WolvesSheet({
 
 function WolfRow({
   e,
+  wolts,
   tz,
   runs,
   onRun,
@@ -309,6 +333,7 @@ function WolfRow({
   onUndo,
 }: {
   e: Entry;
+  wolts: Wolt[];
   tz: string;
   runs: FireRow[];
   onRun: () => void;
@@ -326,7 +351,9 @@ function WolfRow({
       </div>
     );
   }
-  const meta = e.error
+  const color = woltColor(e.wolt, wolts);
+  const creature = wolts.find((w) => w.wolt === e.wolt)?.creature || "raccoon";
+  const next = e.error
     ? `⚠ ${e.error}`
     : e.at
       ? e.next_run
@@ -335,22 +362,28 @@ function WolfRow({
       : e.next_run
         ? `Next: ${friendlyWhen(e.next_run, tz)}`
         : "";
+  const ping = e.notify ? `pings ${e.notify === "telegram" ? "Telegram" : "Slack"}` : "";
+  const meta = [next, ping].filter(Boolean).join(" · ");
   return (
     <div className="rounded-2xl border border-line bg-white p-3 mb-2">
-      <div className="font-mono text-ui-lg font-semibold">{scheduleWords(e, tz)}</div>
-      {e.prompt && <div className="mt-0.5 text-small text-dim line-clamp-2">{e.prompt}</div>}
+      <div className="flex items-center gap-2">
+        <img src={woltAvatar(creature, color, worn.wolts[e.wolt])} alt="" className="pixel block w-7 h-7 flex-none" />
+        <div className="min-w-0 truncate font-mono text-ui-lg font-semibold">{scheduleWords(e, tz)}</div>
+      </div>
+      {e.prompt && (
+        <div className="mt-1.5 border-l-2 pl-2 text-small italic text-ink line-clamp-2" style={{ borderColor: color }}>
+          {e.prompt}
+        </div>
+      )}
       <div className="flex items-center justify-between mt-2 gap-2">
         <span className={`text-meta font-mono ${e.error ? "text-acc" : "text-dim"}`}>{meta}</span>
         <div className="flex gap-1.5 flex-none">
-          <IconButton size="sm" tone="plain" label="Run now" icon={<Play size={15} />} onClick={onRun} />
+          <IconButton size="sm" tone="accent" label="Run now" icon={<Play size={15} />} onClick={onRun} />
           <IconButton size="sm" tone="plain" label="Edit this wolf" icon={<Pencil size={15} />} onClick={onEdit} />
           <IconButton size="sm" tone="plain" label="Remove this wolf" icon={<Trash2 size={15} />} onClick={onRemove} />
         </div>
       </div>
       {e.status && <p className={`mt-1 mb-0 text-small ${e.err ? "text-acc" : "text-dim"}`}>{e.status}</p>}
-      {e.notify && (
-        <p className="mt-1 mb-0 text-meta text-dim">🔔 pings {e.notify === "telegram" ? "Telegram" : "Slack"}</p>
-      )}
       {runs.length > 0 && (
         <details className="mt-1.5">
           <summary className="text-meta font-mono text-dim cursor-pointer">Recent runs · {runs.length}</summary>
