@@ -1,5 +1,5 @@
 // /lodge-embed state & optimistic text/file/voice sending.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Recording } from "./Listening";
 import { type Msg, type PageOrigin, postChatFiles, postChatMessage, postChatVoice, useRoom } from "./room";
 import { markSentMotion } from "./sentMotion";
@@ -7,35 +7,57 @@ import {
   chatOriginOf,
   chatSessionOf,
   formatDraftSessionLabel,
+  isRoutingNote,
   latestKnownSession,
   parsePageQuoteMessage,
   readEmbedQuery,
   sessionStreamFor,
+  shortSession,
   useWoltRecentSession,
 } from "./SessionStream";
-import { useSeen } from "./Threads";
+import { threadTitle, useSeen } from "./Threads";
 
 export type EmbedView = "draft" | "thread" | "stream";
 type SendTarget = { replyTo: string; ses: string; previewSes: string; origin?: PageOrigin };
+type RetrySpec =
+  | { kind: "text"; text: string; tgt: SendTarget; wolt: string }
+  | { kind: "files"; files: File[]; text: string; tgt: SendTarget; wolt: string }
+  | { kind: "voice"; rec: Recording; tgt: SendTarget; wolt: string };
 
 export function useEmbedController() {
   const init = useMemo(() => readEmbedQuery(typeof location !== "undefined" ? location.search : ""), []);
+  const startQuote = Boolean(init.hasQuote && init.quote);
   const { state, msgs, setMsgs, error, setError, person, after } = useRoom();
   const { seen, mark } = useSeen(state.read);
   const [wolt, setWolt] = useState(init.wolt);
   const [curPage, setCurPage] = useState(init.page);
   const [draftOrigin, setDraftOrigin] = useState<PageOrigin>({ page: init.page, quote: init.quote });
-  const [view, setView] = useState<EmbedView>(init.hasQuote && init.quote ? "draft" : "stream");
-  const [navd, setNavd] = useState(Boolean(init.hasQuote && init.quote));
+  const [view, setView] = useState<EmbedView>(startQuote ? "draft" : init.thread ? "thread" : "stream");
+  const [navd, setNavd] = useState(Boolean(startQuote || init.thread));
   const [sesTarget, setSessionTarget] = useState("recent");
-  const [threadId, setThreadId] = useState("");
+  const [threadId, setThreadId] = useState(startQuote ? "" : init.thread);
+  const [composerSlot, setComposerSlot] = useState(startQuote ? "" : init.thread);
   const [activeSession, setActiveSession] = useState("");
+  const restoring = useRef(Boolean(!startQuote && init.thread));
+  const msgsRef = useRef(msgs);
+  msgsRef.current = msgs;
   const stick = useRef((_on?: boolean) => {});
   const vTgt = useRef(new Map<string, SendTarget>());
+  const pendingRoots = useRef(new Map<string, Promise<string | null>>());
+  const voiceResolvers = useRef(new Map<string, (id: string | null) => void>());
+  const settledRoots = useRef(new Map<string, string>());
+  const retries = useRef(new Map<string, RetrySpec>());
 
   const wName = wolt || state.members.wolts[0]?.wolt || "";
   const wObj = state.members.wolts.find((w) => w.wolt === wName);
   const { recent, ready: sesReady } = useWoltRecentSession(wName);
+
+  const openThread = useCallback((id: string) => {
+    setNavd(true);
+    setThreadId(id);
+    setComposerSlot(id);
+    setView("thread");
+  }, []);
 
   const { roots, replies } = useMemo(() => {
     const map = new Map<string, Msg[]>();
@@ -57,6 +79,20 @@ export function useEmbedController() {
   }, [activeSession, latestSes]);
 
   useEffect(() => {
+    if (!restoring.current || !state.me || state.cached) return;
+    restoring.current = false;
+    const found = threadId ? roots.find((r) => r.id === threadId) : undefined;
+    if (!found) {
+      setThreadId("");
+      setComposerSlot("");
+      setView("stream");
+      return;
+    }
+    const ses = chatSessionOf(found.id, found, replies.get(found.id) || [], state);
+    if (ses) setActiveSession(ses);
+  }, [state.me, state.cached, roots, replies, state, threadId]);
+
+  useEffect(() => {
     const stateReady = Boolean(state.me || state.cached);
     if (!navd && view === "stream" && stateReady && sesReady && !latestSes && roots.length === 0 && curPage)
       setView("draft");
@@ -65,7 +101,10 @@ export function useEmbedController() {
   useEffect(() => {
     if (!threadId || msgs.some((m) => m.id === threadId)) return;
     const real = msgs.find((m) => m.cid === threadId);
-    if (real) setThreadId(real.id);
+    if (real) {
+      if (!real.thread) settledRoots.current.set(threadId, real.id);
+      setThreadId(real.id);
+    }
   }, [msgs, threadId]);
 
   const framed = Boolean(typeof window !== "undefined" && window.parent && window.parent !== window);
@@ -75,6 +114,10 @@ export function useEmbedController() {
     if (framed) window.parent.postMessage({ shellphone: 1, type: "embed-ready" }, location.origin);
     const hear = (e: MessageEvent) => {
       if (e.origin !== location.origin || (framed && e.source !== window.parent)) return;
+      if (e.data && typeof e.data === "object" && (e.data as { type?: string }).type === "embed-ping") {
+        if (framed) window.parent.postMessage({ shellphone: 1, type: "embed-ready" }, location.origin);
+        return;
+      }
       const q = parsePageQuoteMessage(e.data);
       if (!q) return;
       if (framed) {
@@ -94,14 +137,28 @@ export function useEmbedController() {
   }, [framed]);
 
   const activeRoot = threadId ? roots.find((r) => r.id === threadId) : undefined;
+  const isSettledThread = Boolean(threadId && activeRoot && !activeRoot.pending && !activeRoot.failed);
   const activeReplies = useMemo(() => (threadId ? replies.get(threadId) || [] : []), [threadId, replies]);
   const threadSes = threadId ? chatSessionOf(threadId, activeRoot, activeReplies, state) || activeSession : "";
   const threadOrigin = threadId ? chatOriginOf(threadId, activeRoot, state) : undefined;
 
   useEffect(() => {
-    const tail = activeReplies.at(-1) || activeRoot;
-    if (view === "thread" && threadId && tail) mark(threadId, tail.n);
-  }, [view, threadId, activeReplies, activeRoot, mark]);
+    if (restoring.current) return;
+    const persisted = view === "thread" && isSettledThread ? threadId : "";
+    if (framed) {
+      window.parent.postMessage({ shellphone: 1, type: "embed-state", thread: persisted }, location.origin);
+    }
+    if (typeof history !== "undefined" && typeof location !== "undefined") {
+      const u = new URL(location.href);
+      if (persisted) {
+        u.searchParams.set("thread", persisted);
+        u.searchParams.delete("quote");
+      } else {
+        u.searchParams.delete("thread");
+      }
+      if (u.search !== location.search) history.replaceState(null, "", `${u.pathname}${u.search}${u.hash}`);
+    }
+  }, [framed, view, threadId, isSettledThread]);
 
   const streamSes = activeSession || latestSes;
   const lodgeState = useMemo(() => ({ ...state, lodge: true }), [state]);
@@ -109,6 +166,68 @@ export function useEmbedController() {
     () => sessionStreamFor(wName, streamSes, roots, replies, lodgeState, seen),
     [wName, streamSes, roots, replies, lodgeState, seen],
   );
+
+  useEffect(() => {
+    if (view === "thread" && isSettledThread) {
+      const tail = activeReplies.at(-1) || activeRoot;
+      if (tail) mark(threadId, tail.n);
+    } else if (view === "stream" && streamData.primaryChatId) {
+      const pId = streamData.primaryChatId;
+      const pTail = (replies.get(pId) || []).at(-1) || roots.find((r) => r.id === pId);
+      if (pTail) mark(pId, pTail.n);
+    }
+  }, [view, isSettledThread, threadId, activeReplies, activeRoot, streamData.primaryChatId, replies, roots, mark]);
+
+  const siblingNotice = useMemo(() => {
+    if (view !== "thread" || !threadSes || threadSes === "recent" || threadSes === "new") return null;
+    const tStream =
+      threadSes === streamSes ? streamData : sessionStreamFor(wName, threadSes, roots, replies, lodgeState, seen);
+    const hasNew = (chatId: string, list: Msg[]) => {
+      const floor = seen[chatId] || activeRoot?.n || 0;
+      return list.some(
+        (m) =>
+          m.n > floor &&
+          !m.pending &&
+          !m.failed &&
+          (m.kind === "human" || m.kind === "wolt") &&
+          !isRoutingNote(m) &&
+          !(m.kind === "human" && m.email === state.me),
+      );
+    };
+    const pId = tStream.primaryChatId;
+    const pRoot = pId ? roots.find((r) => r.id === pId) : undefined;
+    const pList = pId ? [...(pRoot ? [pRoot] : []), ...(replies.get(pId) || [])] : [];
+    const primaryFresh = Boolean(pId && pId !== threadId && hasNew(pId, pList));
+    const freshSibs = tStream.threads.filter((t) => t.id !== threadId && hasNew(t.id, [t.root, ...t.replies]));
+    if (!primaryFresh && freshSibs.length === 0) return null;
+    if (!primaryFresh && freshSibs.length === 1) {
+      const sib = freshSibs[0];
+      return { label: `New reply in “${threadTitle(sib.root)}”`, onOpen: () => openThread(sib.id) };
+    }
+    const shortT = shortSession(wName, threadSes) || wName || "session";
+    return {
+      label: `New reply in ${shortT}`,
+      onOpen: () => {
+        setActiveSession(threadSes);
+        setNavd(true);
+        setView("stream");
+      },
+    };
+  }, [
+    view,
+    threadSes,
+    streamSes,
+    streamData,
+    wName,
+    roots,
+    replies,
+    lodgeState,
+    seen,
+    activeRoot?.n,
+    state.me,
+    threadId,
+    openThread,
+  ]);
 
   const draftLabel = formatDraftSessionLabel(wName, sesTarget, recent);
   const previewSes = sesTarget === "recent" ? recent?.name || "" : sesTarget === "new" ? "" : sesTarget;
@@ -129,6 +248,7 @@ export function useEmbedController() {
     const cid = `${pre}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     markSentMotion(cid);
     setNavd(true);
+    const mappedReply = tgt.replyTo ? settledRoots.current.get(tgt.replyTo) || tgt.replyTo : "";
     const row: Msg = {
       id: cid,
       cid,
@@ -137,7 +257,7 @@ export function useEmbedController() {
       kind: "human",
       email: state.me,
       pending: true,
-      ...(tgt.replyTo ? { thread: tgt.replyTo } : {}),
+      ...(mappedReply ? { thread: mappedReply } : {}),
       ...(tgt.previewSes ? { session: tgt.previewSes } : {}),
       ...(tgt.origin ? { origin: tgt.origin } : {}),
       ...patch,
@@ -145,47 +265,130 @@ export function useEmbedController() {
     setMsgs((m) => [...m, row]);
     if (view === "draft") {
       setThreadId(cid);
+      setComposerSlot(cid);
       setView("thread");
     }
     stick.current();
     return cid;
   };
 
-  const settle = async (cid: string, r: Response | null, drop = false) => {
+  const settle = async (cid: string, r: Response | null): Promise<string | null> => {
     const real = r?.ok ? ((await r.json().catch(() => null)) as Msg | null) : null;
     if (real?.id) {
       for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
       if (real.session) setActiveSession(real.session);
+      if (!real.thread) {
+        settledRoots.current.set(cid, real.id);
+        for (const [k, spec] of retries.current.entries()) {
+          if (spec.tgt.replyTo === cid) retries.current.set(k, { ...spec, tgt: { ...spec.tgt, replyTo: real.id } });
+        }
+      }
+      retries.current.delete(cid);
       setThreadId((cur) => (cur === cid ? real.id : cur));
-      setMsgs((m) =>
-        (m.some((x) => x.id === real.id)
+      setMsgs((m) => {
+        const swapped = m.some((x) => x.id === real.id)
           ? m.filter((x) => x.id !== cid)
-          : m.map((x) => (x.id === cid ? real : x))
-        ).sort((a, b) => a.n - b.n),
-      );
+          : m.map((x) => (x.id === cid ? real : x));
+        return swapped
+          .map((x) => (!real.thread && x.thread === cid ? { ...x, thread: real.id } : x))
+          .sort((a, b) => a.n - b.n);
+      });
       window.dispatchEvent(new Event("room:refresh"));
-      return;
+      return real.id;
     }
-    setMsgs((m) =>
-      drop ? m.filter((x) => x.id !== cid) : m.map((x) => (x.id === cid ? { ...x, pending: false, failed: true } : x)),
-    );
+    setMsgs((m) => m.map((x) => (x.id === cid ? { ...x, pending: false, failed: true, progress: undefined } : x)));
     setError(r ? ((await r.json().catch(() => ({}))) as { error?: string }).error || "That didn't send." : "Offline.");
+    return null;
+  };
+
+  const resolveThread = async (replyTo: string): Promise<string | null> => {
+    if (!replyTo) return "";
+    const mapped = settledRoots.current.get(replyTo);
+    if (mapped) return mapped;
+    const inflight = pendingRoots.current.get(replyTo);
+    if (inflight) return await inflight;
+    const byCid = msgsRef.current.find((m) => m.cid === replyTo && m.id !== replyTo && !m.pending && !m.failed);
+    if (byCid) return byCid.id;
+    const local = msgsRef.current.find((m) => m.id === replyTo);
+    if (local && (local.pending || local.failed)) return null;
+    return replyTo;
+  };
+
+  const sendHttp = async (cid: string, spec: RetrySpec, replyThread: string): Promise<Response | null> => {
+    try {
+      if (spec.kind === "text") {
+        const body = replyThread
+          ? { text: spec.text, cid, thread: replyThread }
+          : {
+              text: spec.text,
+              cid,
+              who: { [spec.wolt]: "in" as const },
+              ...(spec.tgt.ses ? { session: spec.tgt.ses } : {}),
+              ...(spec.tgt.origin ? { origin: spec.tgt.origin } : {}),
+            };
+        return await postChatMessage(body);
+      }
+      if (spec.kind === "files") {
+        const req = replyThread
+          ? { files: spec.files, text: spec.text, cid, thread: replyThread }
+          : {
+              files: spec.files,
+              text: spec.text,
+              cid,
+              wolt: spec.wolt,
+              session: spec.tgt.ses,
+              origin: spec.tgt.origin,
+            };
+        return await postChatFiles(req, prog(cid, "saving"));
+      }
+      const req = replyThread
+        ? { blob: spec.rec.blob, type: spec.rec.type, seconds: spec.rec.seconds, cid, thread: replyThread }
+        : {
+            blob: spec.rec.blob,
+            type: spec.rec.type,
+            seconds: spec.rec.seconds,
+            cid,
+            wolt: spec.wolt,
+            session: spec.tgt.ses,
+            origin: spec.tgt.origin,
+          };
+      return await postChatVoice(req, prog(cid, "transcribing"));
+    } catch {
+      return null;
+    }
+  };
+
+  const dispatchSend = async (cid: string, spec: RetrySpec): Promise<string | null> => {
+    retries.current.set(cid, spec);
+    if (!spec.tgt.replyTo) {
+      const existingRes = voiceResolvers.current.get(cid);
+      let done!: (id: string | null) => void;
+      if (!existingRes) {
+        const p = new Promise<string | null>((res) => {
+          done = res;
+        });
+        pendingRoots.current.set(cid, p);
+      } else {
+        done = existingRes;
+        voiceResolvers.current.delete(cid);
+      }
+      const realId = await settle(cid, await sendHttp(cid, spec, ""));
+      pendingRoots.current.delete(cid);
+      done(realId);
+      return realId;
+    }
+    const realThread = await resolveThread(spec.tgt.replyTo);
+    if (!realThread) return await settle(cid, null);
+    const updated: RetrySpec = { ...spec, tgt: { ...spec.tgt, replyTo: realThread } };
+    retries.current.set(cid, updated);
+    return await settle(cid, await sendHttp(cid, updated, realThread));
   };
 
   const onText = async (text: string) => {
     if (!wName) return;
     const tgt = targetNow();
     const cid = begin("t", { text }, tgt);
-    const body = tgt.replyTo
-      ? { text, cid, thread: tgt.replyTo }
-      : {
-          text,
-          cid,
-          who: { [wName]: "in" as const },
-          ...(tgt.ses ? { session: tgt.ses } : {}),
-          ...(tgt.origin ? { origin: tgt.origin } : {}),
-        };
-    await settle(cid, await postChatMessage(body));
+    await dispatchSend(cid, { kind: "text", text, tgt, wolt: wName });
   };
 
   const onFiles = async (list: File[], text: string) => {
@@ -198,38 +401,48 @@ export function useEmbedController() {
       url: URL.createObjectURL(f),
     }));
     const cid = begin("f", { text, files: local, progress: "sending" }, tgt);
-    const req = tgt.replyTo
-      ? { files: list, text, cid, thread: tgt.replyTo }
-      : { files: list, text, cid, wolt: wName, session: tgt.ses, origin: tgt.origin };
-    await settle(cid, await postChatFiles(req, prog(cid, "saving")), true);
+    await dispatchSend(cid, { kind: "files", files: list, text, tgt, wolt: wName });
   };
 
   const onVoiceStart = (seconds: number) => {
     const tgt = targetNow();
     const cid = begin("v", { text: "", audio: "local", seconds }, tgt);
     vTgt.current.set(cid, tgt);
+    if (!tgt.replyTo) {
+      const p = new Promise<string | null>((res) => {
+        voiceResolvers.current.set(cid, res);
+      });
+      pendingRoots.current.set(cid, p);
+    }
     return cid;
   };
 
   const onVoiceDone = async (rec: Recording | null, cid?: string) => {
     const tgt = cid ? vTgt.current.get(cid) : undefined;
     if (cid) vTgt.current.delete(cid);
-    if (!rec || !cid || !tgt || !wName) return void (cid && setMsgs((m) => m.filter((x) => x.id !== cid)));
+    if (!rec || !cid || !tgt || !wName) {
+      if (cid) {
+        const res = voiceResolvers.current.get(cid);
+        voiceResolvers.current.delete(cid);
+        pendingRoots.current.delete(cid);
+        res?.(null);
+        setMsgs((m) => m.filter((x) => x.id !== cid));
+      }
+      return;
+    }
     setMsgs((m) =>
       m.map((x) => (x.id === cid ? { ...x, localUrl: URL.createObjectURL(rec.blob), seconds: rec.seconds } : x)),
     );
-    const req = tgt.replyTo
-      ? { blob: rec.blob, type: rec.type, seconds: rec.seconds, cid, thread: tgt.replyTo }
-      : {
-          blob: rec.blob,
-          type: rec.type,
-          seconds: rec.seconds,
-          cid,
-          wolt: wName,
-          session: tgt.ses,
-          origin: tgt.origin,
-        };
-    await settle(cid, await postChatVoice(req, prog(cid, "transcribing")));
+    await dispatchSend(cid, { kind: "voice", rec, tgt, wolt: wName });
+  };
+
+  const onRetry = async (cid: string) => {
+    const spec = retries.current.get(cid);
+    if (!spec) return;
+    setError("");
+    const progress = spec.kind === "files" ? "sending" : spec.kind === "voice" ? "transcribing" : undefined;
+    setMsgs((m) => m.map((x) => (x.id === cid ? { ...x, pending: true, failed: false, progress } : x)));
+    await dispatchSend(cid, spec);
   };
 
   return {
@@ -254,11 +467,14 @@ export function useEmbedController() {
     previewSes,
     setSessionTarget,
     threadId,
-    setThreadId,
+    composerSlot,
+    isSettledThread,
+    openThread,
     activeRoot,
     activeReplies,
     threadSes,
     threadOrigin,
+    siblingNotice,
     streamSes,
     setActiveSession,
     streamData,
@@ -266,5 +482,6 @@ export function useEmbedController() {
     onFiles,
     onVoiceStart,
     onVoiceDone,
+    onRetry,
   };
 }

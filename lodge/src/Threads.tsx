@@ -169,9 +169,16 @@ export function useSeen(kept?: Record<string, number>) {
   }, []);
   return { seen, mark };
 }
+const ROUTING_NOTES = new Set(["switch", "new", "queued", "pick"]);
+export const isRoutingNote = (m: Msg) => Boolean(m.meta?.note && ROUTING_NOTES.has(m.meta.note) && !m.meta.icon);
+export const isReplyMsg = (m: Msg) => (m.kind === "human" || m.kind === "wolt") && !m.meta?.note;
 export const unread = (list: Msg[], seen: number | undefined, me: string) =>
   list.some(
-    (m) => m.n > (seen || 0) && !m.meta?.note && m.kind !== "activity" && !(m.kind === "human" && m.email === me),
+    (m) =>
+      m.n > (seen || 0) &&
+      (m.kind === "human" || m.kind === "wolt") &&
+      !isRoutingNote(m) &&
+      !(m.kind === "human" && m.email === me),
   );
 // A chat's first message is new too, until you open the chat (or, from before chats, read it in the main chat).
 export const rootFresh = (r: Msg, seen: Record<string, number>, me: string) =>
@@ -210,7 +217,7 @@ export function ThreadFooter({
   onOpen: () => void;
   busy?: Wolt[];
 }) {
-  const real = list.filter((m) => (m.kind === "human" || m.kind === "wolt") && !m.meta?.note);
+  const real = list.filter(isReplyMsg);
   const faces: Msg[] = [];
   for (const m of [...real].reverse())
     if (faces.length < 3 && !faces.some((f) => (f.wolt || f.email) === (m.wolt || m.email))) faces.push(m);

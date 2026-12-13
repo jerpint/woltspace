@@ -32,6 +32,7 @@ for (const key of [
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.visualViewport = null;
 window.scrollTo = () => {};
+Element.prototype.scrollTo = () => {};
 globalThis.addEventListener = window.addEventListener.bind(window);
 globalThis.removeEventListener = window.removeEventListener.bind(window);
 globalThis.requestAnimationFrame = (f) => setTimeout(f, 0);
@@ -79,8 +80,11 @@ const mockState = {
   ],
 };
 
-const jsonRes = (d) =>
-  new Response(JSON.stringify(d), { status: 200, headers: { "Content-Type": "application/json" } });
+const jsonRes = (d, status = 200) =>
+  new Response(JSON.stringify(d), { status, headers: { "Content-Type": "application/json" } });
+
+let rootGate = null;
+let failNextPost = false;
 
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
@@ -88,6 +92,14 @@ globalThis.fetch = async (input, init = {}) => {
     const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body;
     posts.push({ url, body });
     if (url.startsWith("/api/messages")) {
+      if (failNextPost) {
+        failNextPost = false;
+        return jsonRes({ error: "Temporary outage" }, 500);
+      }
+      if (!body.thread && rootGate) {
+        await rootGate;
+        rootGate = null;
+      }
       const created = {
         id: `srv_${posts.length}`,
         cid: body.cid,
@@ -123,6 +135,7 @@ globalThis.fetch = async (input, init = {}) => {
       mockState.messages = [...mockState.messages, created, ...sysNote];
       return jsonRes(created);
     }
+    if (url.startsWith("/api/read")) return jsonRes({ ok: true });
     return jsonRes({ ok: true });
   }
   if (url.startsWith("/api/sessions")) {
@@ -281,10 +294,63 @@ test("EmbedChat pre-selects recent session, emits one-shot embed-ready, ACKs pag
   assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "thread");
   assert.match(host.textContent, /1 reply/);
   assert.match(host.textContent, /Because \/lodge-embed isolates CSS/);
+
+  // I2: embed-state posts settled thread id & updates URL; embed-ping answers embed-ready
+  assert.ok(
+    parentMsgs.some((m) => m.msg.type === "embed-state" && m.msg.thread === "srv_1"),
+    "embed-state reports settled thread srv_1",
+  );
+  assert.match(location.search, /thread=srv_1/);
+  assert.doesNotMatch(location.search, /quote=/);
+  await act(async () => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        origin: "https://lodge.example",
+        source: fakeParent,
+        data: { shellphone: 1, type: "embed-ping" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  assert.equal(parentMsgs.filter((m) => m.msg.type === "embed-ready").length, 2, "embed-ping answers embed-ready");
+
+  // I1: wolt replies in sibling primary chat c1 while user sits in locked thread srv_1 -> sibling notice strip appears
+  assert.equal(host.querySelector("[data-sibling-notice]"), null, "no false sibling notice before new sibling reply");
+  mockState.messages = [
+    ...mockState.messages,
+    {
+      id: "wolt_elsewhere_1",
+      n: 45,
+      at: 260,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "c1",
+      text: "Progress note posted on primary chat route",
+    },
+  ];
+  await act(async () => {
+    window.dispatchEvent(new Event("room:refresh"));
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  const notice = host.querySelector("[data-sibling-notice]");
+  assert.ok(notice, "I1: sibling notice strip renders when wolt replies on another chat of the same session");
+  assert.match(notice.textContent, /New reply in plucky-oak/);
+  await click(notice);
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "stream");
+  assert.match(host.textContent, /Progress note posted on primary chat route/);
+  assert.equal(parentMsgs.filter((m) => m.msg.type === "embed-state").at(-1)?.msg.thread, "");
+  assert.doesNotMatch(location.search, /thread=/);
+
+  // Re-opening srv_1 after viewing stream clears the sibling notice
+  await click(host.querySelector('[aria-label="Open the thread, 1 reply"]'));
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "thread");
+  assert.equal(host.querySelector("[data-sibling-notice]"), null, "sibling notice clears after viewing stream");
+
   await click(host.querySelector('[title="Back to session stream"]'));
   assert.equal(
     parentMsgs.filter((m) => m.msg.type === "embed-ready").length,
-    1,
+    2,
     "embed-ready never re-fires when activeSession or latestSes updates",
   );
 
@@ -341,13 +407,140 @@ test("EmbedChat pre-selects recent session, emits one-shot embed-ready, ACKs pag
   const newBtn = [...document.querySelectorAll("button")].find((b) => /New session/.test(b.textContent));
   assert.ok(newBtn, "SessionSheet offers New session");
   await click(newBtn);
-  assert.equal(posts.length, 1, "picking New session in draft does not spawn before send");
+  const msgPostsBeforeNew = posts.filter((p) => p.url.startsWith("/api/messages")).length;
+  assert.equal(msgPostsBeforeNew, 1, "picking New session in draft does not spawn before send");
   assert.match(host.textContent, /\+ new session/);
 
   const box2 = host.querySelector("[data-composer] textarea");
   await typeIn(box2, "Start fresh session");
   await click(host.querySelector('[aria-label="Send"]'));
-  assert.equal(posts.length, 2);
-  assert.equal(posts[1].body.session, "new");
-  assert.deepEqual(posts[1].body.origin, { page: "/wolt/alpha/site/next.html", quote: "Next quote" });
+  const msgPostsAfterNew = posts.filter((p) => p.url.startsWith("/api/messages"));
+  assert.equal(msgPostsAfterNew.length, 2);
+  assert.equal(msgPostsAfterNew[1].body.session, "new");
+  assert.deepEqual(msgPostsAfterNew[1].body.origin, { page: "/wolt/alpha/site/next.html", quote: "Next quote" });
+});
+
+test("EmbedChat holds rapid 2nd send until root settles without remounting Composer, retries failed send, and restores ?thread=", async (t) => {
+  const openedUrls = [];
+  const origOpen = window.open;
+  window.open = (u) => {
+    openedUrls.push(u);
+    return null;
+  };
+  t.after(() => {
+    window.open = origOpen;
+  });
+
+  // 1) I3 + K4: Start in draft, hold root POST, send 2nd message + type 3rd draft before 1st settles
+  history.replaceState(
+    null,
+    "",
+    "/lodge-embed?wolt=alpha&page=%2Fwolt%2Falpha%2Fsite%2Fplans%2Fspec.html&quote=Hold%20test",
+  );
+  let releaseRoot;
+  rootGate = new Promise((r) => {
+    releaseRoot = r;
+  });
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(React.createElement(EmbedChat));
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  const msgCount0 = posts.filter((p) => p.url.startsWith("/api/messages")).length;
+  await typeIn(host.querySelector("[data-composer] textarea"), "First root message");
+  await act(async () => {
+    host.querySelector('[aria-label="Send"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 25));
+  });
+
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "thread");
+  // K4: Open in Lodge while unsettled opens "/" instead of /#c=<clientCid>
+  await click(host.querySelector('[aria-label="Open in Lodge"]'));
+  assert.equal(openedUrls.at(-1), "/");
+
+  const taDuringFlight = host.querySelector("[data-composer] textarea");
+  await typeIn(taDuringFlight, "Second message before root settles");
+  await act(async () => {
+    host.querySelector('[aria-label="Send"]').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 25));
+  });
+  // Only the 1st message POST has fired so far; 2nd is waiting on rootGate!
+  assert.equal(posts.filter((p) => p.url.startsWith("/api/messages")).length, msgCount0 + 1);
+
+  // Type a 3rd half-typed draft while root is STILL in flight
+  await typeIn(taDuringFlight, "Half-typed third message");
+  assert.equal(taDuringFlight.value, "Half-typed third message");
+
+  // Release root POST -> both settle, 2nd uses real server thread id, Composer does NOT remount!
+  await act(async () => {
+    releaseRoot();
+    await new Promise((r) => setTimeout(r, 80));
+  });
+  const msgPosts = posts.filter((p) => p.url.startsWith("/api/messages"));
+  assert.equal(msgPosts.length, msgCount0 + 2);
+  const settledThreadId = mockState.messages.find((m) => m.text === "First root message")?.id;
+  assert.ok(settledThreadId?.startsWith("srv_"));
+  assert.equal(
+    msgPosts.at(-1).body.thread,
+    settledThreadId,
+    "I3: 2nd message waited and used settled server thread id",
+  );
+  assert.equal(
+    host.querySelector("[data-composer] textarea"),
+    taDuringFlight,
+    "I3: settling root threadId never remounts Composer",
+  );
+  assert.equal(taDuringFlight.value, "Half-typed third message", "I3: half-typed text is preserved across settle");
+
+  // 2) I4: Failed send shows retry button and succeeds on tap
+  failNextPost = true;
+  await typeIn(taDuringFlight, "Message that fails once");
+  await click(host.querySelector('[aria-label="Send"]'));
+  assert.match(host.textContent, /Temporary outage/);
+  assert.match(host.textContent, /didn't send · tap to send again/);
+  const retryBtn = [...host.querySelectorAll("button")].find((b) => /tap to send again/.test(b.textContent));
+  assert.ok(retryBtn, "I4: retry button is rendered on failed message");
+  await click(retryBtn);
+  assert.doesNotMatch(host.textContent, /tap to send again/, "I4: retry clears failed state once resent");
+
+  // 3) I2: Mounting with ?thread=<settledThreadId> restores thread view; missing ?thread= falls back to stream
+  await act(async () => root.unmount());
+  history.replaceState(
+    null,
+    "",
+    `/lodge-embed?wolt=alpha&page=%2Fwolt%2Falpha%2Fsite%2Fplans%2Fspec.html&thread=${settledThreadId}`,
+  );
+  const root2 = createRoot(host);
+  await act(async () => {
+    root2.render(React.createElement(EmbedChat));
+    await new Promise((r) => setTimeout(r, 70));
+  });
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "thread");
+  assert.match(host.textContent, /First root message/);
+  await act(async () => root2.unmount());
+
+  history.replaceState(
+    null,
+    "",
+    "/lodge-embed?wolt=alpha&page=%2Fwolt%2Falpha%2Fsite%2Fplans%2Fspec.html&thread=gone_thread_99",
+  );
+  const root3 = createRoot(host);
+  await act(async () => {
+    root3.render(React.createElement(EmbedChat));
+    await new Promise((r) => setTimeout(r, 70));
+  });
+  assert.equal(
+    host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"),
+    "stream",
+    "I2: missing ?thread= falls back cleanly to stream view",
+  );
+  await act(async () => root3.unmount());
 });

@@ -1,6 +1,8 @@
 // Pure session-stream grouping, page-origin canonicalization, and postMessage validation.
 import type { Msg, PageOrigin, State } from "./room";
-import { rootFresh, unread } from "./Threads";
+import { isReplyMsg, isRoutingNote, rootFresh, unread } from "./Threads";
+
+export { isReplyMsg, isRoutingNote };
 
 export type ThreadSummary = {
   id: string;
@@ -31,10 +33,6 @@ export function shortSession(wolt: string, session: string): string {
   const prefix = wolt ? `${wolt}-` : "";
   const trimmed = prefix && session.startsWith(prefix) ? session.slice(prefix.length) : session;
   return trimmed.replace(/-[0-9a-f]{6}$/, "");
-}
-
-export function isReplyMsg(m: Msg): boolean {
-  return (m.kind === "human" || m.kind === "wolt") && !m.meta?.note;
 }
 
 export function replyCount(list?: Msg[]): number {
@@ -109,11 +107,13 @@ export function readEmbedQuery(search: string) {
   const q = new URLSearchParams(search);
   const wolt = (q.get("wolt") || "").trim();
   const rawQ = q.get("quote");
+  const rawT = (q.get("thread") || "").trim();
   return {
     wolt,
     page: wolt ? canonicalSitePage(q.get("page") || "", wolt) : "",
     quote: sanitizeQuote(rawQ),
     hasQuote: rawQ !== null,
+    thread: /^[A-Za-z0-9_.:-]{1,128}$/.test(rawT) ? rawT : "",
   };
 }
 
@@ -247,20 +247,12 @@ export function buildSessionStream(
       origin,
     };
   }
-  if (!wolt || !session || isDraft) {
+  if (!wolt || !session || session === "recent" || session === "new" || isDraft) {
     return { mode: "plain", wolt, session, isDraft, list: ownList, threads: [], parentChatId: "" };
   }
   const stream = sessionStreamFor(wolt, session, roots, replies, state, seen, chatId);
   if (stream.primaryChatId !== chatId) {
-    return {
-      mode: "thread",
-      wolt,
-      session,
-      isDraft: false,
-      list: ownList,
-      threads: stream.threads,
-      parentChatId: stream.primaryChatId,
-    };
+    return { mode: "plain", wolt, session, isDraft: false, list: ownList, threads: [], parentChatId: "" };
   }
   return {
     mode: "stream",

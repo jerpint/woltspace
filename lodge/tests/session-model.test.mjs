@@ -36,8 +36,15 @@ const vite = await createServer({
   appType: "custom",
   logLevel: "error",
 });
-const { buildSessionStream, canonicalSitePage, isReplyMsg, parsePageQuoteMessage, replyCount, shortSession } =
-  await vite.ssrLoadModule("/src/sessionModel.ts");
+const {
+  buildSessionStream,
+  canonicalSitePage,
+  isReplyMsg,
+  parsePageQuoteMessage,
+  readEmbedQuery,
+  replyCount,
+  shortSession,
+} = await vite.ssrLoadModule("/src/sessionModel.ts");
 const { unread } = await vite.ssrLoadModule("/src/Threads.tsx");
 const { Message } = await vite.ssrLoadModule("/src/Message.tsx");
 const { TrustedSite } = await vite.ssrLoadModule("/src/Lodge.tsx");
@@ -94,6 +101,14 @@ test("canonicalSitePage and parsePageQuoteMessage validate paths and quotes clea
     parsePageQuoteMessage({ shellphone: 1, type: "page-quote", wolt: "beta", page: "/wolt/beta/site/" }, "alpha"),
     null,
   );
+  assert.deepEqual(readEmbedQuery("?wolt=alpha&page=%2Fwolt%2Falpha%2Fsite%2F&thread=srv_42"), {
+    wolt: "alpha",
+    page: "/wolt/alpha/site/",
+    quote: "",
+    hasQuote: false,
+    thread: "srv_42",
+  });
+  assert.equal(readEmbedQuery("?wolt=alpha&thread=bad/slash").thread, "");
 });
 
 test("buildSessionStream leaves shared rooms untouched and interleaves lodge session threads", () => {
@@ -164,14 +179,47 @@ test("buildSessionStream leaves shared rooms untouched and interleaves lodge ses
   assert.equal(threadView.parentChatId, "c1");
   assert.equal(threadView.session, ses1);
 
+  // I6: a second ordinary non-origin chat on the same session stays unlocked (mode: "stream"), never mode: "thread"
+  const rootsWithSecondChat = [
+    ...roots,
+    { id: "c5", n: 12, at: 120, kind: "human", email: me, text: "Second ordinary chat on ses1" },
+  ];
+  const stateWithSecond = {
+    ...baseState,
+    lodge: true,
+    who: { ...baseState.who, c5: { alpha: "in" } },
+    sessions: { ...baseState.sessions, c5: ses1 },
+  };
+  const secondOrdinary = buildSessionStream("c5", rootsWithSecondChat, replies, stateWithSecond);
+  assert.equal(secondOrdinary.mode, "stream");
+  assert.equal(secondOrdinary.parentChatId, "c5");
+
   const withNote = [
     { id: "n1", n: 8, at: 80, kind: "wolt", wolt: "alpha", text: "", meta: { note: "switch", session: ses1 } },
+    { id: "n2", n: 8.2, at: 81, kind: "wolt", wolt: "alpha", text: "", meta: { note: "new", session: ses1 } },
+    { id: "n3", n: 8.4, at: 82, kind: "wolt", wolt: "alpha", text: "", meta: { note: "queued", session: ses1 } },
     { id: "a1", n: 9, at: 85, kind: "activity", activity: "joined" },
+    { id: "p1", n: 9.5, at: 86, kind: "patch", text: "edit" },
   ];
   assert.equal(isReplyMsg(withNote[0]), false);
-  assert.equal(isReplyMsg(withNote[1]), false);
+  assert.equal(isReplyMsg(withNote[3]), false);
+  assert.equal(isReplyMsg(withNote[4]), false);
   assert.equal(replyCount(withNote), 0);
-  assert.equal(unread(withNote, 0, me), false, "system notes and activity do not trigger unread badges");
+  assert.equal(unread(withNote, 0, me), false, "routing notes, patches, and activity do not trigger unread badges");
+  const withLodgeWarn = [
+    ...withNote,
+    {
+      id: "nw",
+      n: 9.8,
+      at: 88,
+      kind: "wolt",
+      wolt: "alpha",
+      text: "not sent: that session is gone",
+      meta: { note: "lodge", icon: "gone" },
+    },
+  ];
+  assert.equal(replyCount(withLodgeWarn), 0, "lodge error notice is a divider, not a chat bubble count");
+  assert.equal(unread(withLodgeWarn, 8, me), true, "K1: lodge admission/error notes still mark the chat unread");
   const withReal = [...withNote, { id: "r1", n: 10, at: 90, kind: "wolt", wolt: "alpha", text: "Real answer" }];
   assert.equal(replyCount(withReal), 1);
   assert.equal(unread(withReal, 8, me), true);
