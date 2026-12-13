@@ -111,8 +111,12 @@ class Outbox:
             "type": "ack", "event": self._event["id"], "ack": wire.ack_to_wire(ack)})
 
     async def transcribed(self, text: str) -> None:
-        """Words heard in this event's own voice attachment, handed back once. A connector that
-        does not care (no `on_transcribed`) is sent this and drops it; nothing is required of it."""
+        """Words heard in this event's own voice attachment, handed back once — but only to a
+        connection whose hello asked for "transcribed" (`wants`). One that didn't, including an
+        older connector that has never heard of this frame type, is sent nothing: a silent no-op,
+        not an error."""
+        if not self._broker._wants(self._name, "transcribed"):
+            return
         await self._broker._from_dispatch(self._name, {
             "type": "transcribed", "event": self._event["id"], "text": text})
 
@@ -131,6 +135,7 @@ class _Slot:
     pending: dict = field(default_factory=dict)  # send id -> Future
     queued: int = 0
     queue: asyncio.Queue | None = None  # lives on the dispatch loop
+    wants: frozenset = field(default_factory=frozenset)  # this connection's hello.wants, reset on each connect
 
 
 class Broker:
@@ -192,6 +197,10 @@ class Broker:
     def connected(self, name: str) -> bool:
         slot = self._slots.get(name)
         return bool(slot and slot.writer is not None)
+
+    def _wants(self, name: str, capability: str) -> bool:
+        slot = self._slots.get(name)
+        return bool(slot) and capability in slot.wants
 
     # --- dispatch thread -----------------------------------------------------------
 
@@ -283,6 +292,7 @@ class Broker:
             # One live connection per connector: the newest launch wins.
             await self._close(slot, slot.writer, "replaced by a newer connection")
         slot.writer = writer
+        slot.wants = frozenset(hello.get("wants", []))  # reset every connect: an old-style hello has none
         writer.write(wire.encode({"type": "welcome", "v": wire.VERSION,
                                   "commands": [list(c) for c in slot.commands],
                                   "features": list(wire.FEATURES)}))

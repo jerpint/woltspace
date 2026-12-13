@@ -5,7 +5,10 @@ lodge and the lodge never imports a connector: this module (frames, limits,
 checks) is all they share. Pure: no sockets, no storage.
 
 Connector to lodge:
-  hello        {v, name, token}                      first frame, once
+  hello        {v, name, token, wants}                first frame, once; wants: capabilities (WANTS)
+                                                     this connector asks the lodge to use with it —
+                                                     an older lodge that has never heard of one just
+                                                     never sends what it names, nothing refused
   event        {id, kind, route, sender, body}       one owner event; a message's body.from_wolt
                                                      names the wolt that wrote it in the owner's chat
   send-result  {id, status, error, message_id}       answer to a `send`
@@ -18,7 +21,11 @@ Lodge to connector:
   edit         {event, reply}                        new body for the message a selection came from
   ack          {event, ack}                          the selection's answer (a toast)
   transcribed  {event, text}                         words heard in a voice attachment's event, once
-                                                     transcribed; optional, a connector may ignore it
+                                                     transcribed; only to a connector whose hello asked
+                                                     for "transcribed" in wants — anything else is sent
+                                                     nothing, so an older connector (an out-of-tree copy
+                                                     of this file, from before this frame type existed)
+                                                     is never handed a frame type it would not recognize
   send         {id, route, method, text, path, filename, content_type}   from notify
   pong         {id}
   bye          {reason}                              the lodge closes this connection
@@ -49,6 +56,10 @@ EVENT_KINDS = frozenset({"message", "command", "selection", "attachment"})
 # What this lodge does beyond version 1's first frames, said in its welcome. A connector
 # checks before it relies on one: a lodge without "from_wolt" reads every message as the owner's.
 FEATURES = ("from_wolt", "fresh_chat", "session_follow_guard")
+# What a connector may ask for in `hello.wants`, today just the one. Not enforced on decode (an
+# unrecognized entry from a newer connector talking to this lodge is just never acted on, not refused):
+# listed here so a reader can see what exists, same spirit as FEATURES above but the other direction.
+WANTS = ("transcribed",)
 WOLT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
@@ -198,6 +209,11 @@ def _check_hello(f: dict) -> None:
         raise FrameError(f"unsupported protocol version {f.get('v')!r}")
     _text(f.get("name"), "name", 32, empty=False)
     _text(f.get("token"), "token", 256, empty=False)
+    wants = f.get("wants", [])
+    if not isinstance(wants, list) or len(wants) > 32:
+        raise FrameError("hello wants is a short list")
+    for want in wants:
+        _text(want, "wants entry", 32, empty=False)
 
 
 def _check_reply_to(value) -> None:

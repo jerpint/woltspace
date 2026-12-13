@@ -173,7 +173,12 @@ selection: the new body of the message the button was on, and a short toast).
 A voice `attachment` may later get a `transcribed` frame too (`text`: the
 words heard), once the lodge has transcribed it for the wolt's own mail —
 pass `on_transcribed` to `Client(...)` if your chat has somewhere to put
-them; a connector that does not is sent nothing extra.
+them. This is opt-in, not just unused by default: passing `on_transcribed`
+is what puts `"transcribed"` in this connection's `hello.wants`, and the
+lodge only ever sends the frame to a connection that asked for it there.
+A connector that passes nothing is sent nothing extra, and — the point of
+asking first — neither is one running an older copy of this file from
+before this frame type existed, which would not know what to do with it.
 
 `docs/connectors.md` stays the reference; the Telegram connector
 (`container/connectors/telegram/`) is the complete example, and

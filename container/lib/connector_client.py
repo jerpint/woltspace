@@ -69,8 +69,10 @@ class Client:
         """Connect once and say hello; the welcome, or Refused / OSError."""
         reader, writer = await asyncio.open_unix_connection(
             self.socket_path, limit=wire.MAX_FRAME_BYTES + 1)
-        writer.write(wire.encode({"type": "hello", "v": wire.VERSION,
-                                  "name": self.name, "token": self.token}))
+        hello = {"type": "hello", "v": wire.VERSION, "name": self.name, "token": self.token}
+        if self.on_transcribed is not None:
+            hello["wants"] = ["transcribed"]
+        writer.write(wire.encode(hello))
         await writer.drain()
         line = await reader.readline()
         if not line:
