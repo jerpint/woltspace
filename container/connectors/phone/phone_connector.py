@@ -1803,7 +1803,13 @@ def delivery_failed(t: str) -> bool:
             or (t.startswith("🪵 your mail for ") and "can't wake now:" in t))
 
 
-def lodge_line(c: dict, text: str) -> tuple[str, str]:
+def lodge_line(
+    c: dict,
+    text: str,
+    *,
+    preserve_working: bool = False,
+    initial_bind: bool = False,
+) -> tuple[str, str]:
     """The lodge's own status lines, as one short line and its kind ("new", "switch" or ""): which session this chat
     talks to is the lodge's word, remembered here for the page."""
     t = text.strip()
@@ -1862,7 +1868,12 @@ def lodge_line(c: dict, text: str) -> tuple[str, str]:
         name, before = found.group(1), c.get("session") or ""
         if not name.startswith(c["wolt"] + "-") or not TAIL.search(name):
             return text, ""
-        keep(c["thread"], c["wolt"], session=name, next=None, working_until=None, switch_uncertain=None)
+        changes: dict = {"session": name, "next": None, "switch_uncertain": None}
+        if not preserve_working:
+            changes["working_until"] = None
+        keep(c["thread"], c["wolt"], **changes)
+        if initial_bind and not before:
+            return "", ""
         return (f"Now talking to {name}", "switch") if name != before else ("", "")  # said once, however often the lodge says it
     return ("" if PICKED.fullmatch(t) else text), ""
 
@@ -1952,9 +1963,17 @@ async def on_say(frame: dict) -> None:
         said(chat(c["thread"]), text + " Send the message again when ready.", {"via": "lodge phone"})
         return
     keep(c["thread"], c["wolt"], choices=actions or None)
+    internal_talk = event.endswith(":talk")
     note = ""
     if not actions:
-        text, note = announced(*lodge_line(c, text))
+        text, note = announced(
+            *lodge_line(
+                c,
+                text,
+                preserve_working=internal_talk,
+                initial_bind=internal_talk and not bool(c.get("session")),
+            )
+        )
     if text:
         said(chat(c["thread"]), text, {"via": "lodge reply", **noted(text, note)})
     end_session_switch(c, event)
@@ -1970,8 +1989,17 @@ async def on_ack(frame: dict) -> None:
         if (c.get("switch_event") or c.get("switch_uncertain")) and event != c.get("switch_event"):
             if NEW_SESSION.fullmatch(text) or SWITCHED.fullmatch(text) or TALKING.fullmatch(text):
                 return
-        keep(c["thread"], c["wolt"], working_until=None)  # a pick is answered by the lodge, no wolt is working on it
-        line, note = announced(*lodge_line(c, text))
+        internal_talk = event.endswith(":talk")
+        if not internal_talk:
+            keep(c["thread"], c["wolt"], working_until=None)  # a pick is answered by the lodge, no wolt is working on it
+        line, note = announced(
+            *lodge_line(
+                c,
+                text,
+                preserve_working=internal_talk,
+                initial_bind=internal_talk and not bool(c.get("session")),
+            )
+        )
         if line:
             said(chat(c["thread"]), line, {"via": "lodge (a pick's answer)", **noted(line, note)})
         end_session_switch(c, str(frame.get("event") or ""))

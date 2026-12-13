@@ -2266,3 +2266,67 @@ def test_the_page_may_frame_its_own_address_for_the_terminal_and_nothing_else(do
     assert phone.state(0)["terminal_here"] is True and "lodge_url" not in phone.state(0)
     # a sealed page then goes through the wrapper, which may frame nothing
     assert "frame-src 'none'" in ask("GET", "/sealed.html", Cookie=cookie)[1]["Content-Security-Policy"]
+
+
+def test_initial_talk_bind_keeps_working_and_omits_switch_notice(phone):
+    import connector_protocol as wire
+
+    session = "softie-warm-den-000001"
+    c, _ = new_chat(phone)
+    phone.keep(c["thread"], c["wolt"], session=None, next=session, page_origin="/wolt/softie/site/",
+               working_until=time.time() + 300)
+    before_msgs = len(phone.state(0)["messages"])
+    eid = f"{phone.NAME}:{c['thread']}:m1"
+
+    # Lodge ACKs and edits the internal :talk selection right before the wolt answers.
+    ack_frame = {
+        "event": eid + ":talk",
+        "ack": wire.ack_to_wire(wire.Ack(text=f"now talking to {session}")),
+    }
+    edit_frame = {
+        "event": eid + ":talk",
+        "reply": wire.reply_to_wire(wire.Reply(text=f"now talking to {session}")),
+    }
+    asyncio.run(phone.on_ack(ack_frame))
+    asyncio.run(phone.on_edit(edit_frame))
+
+    updated = phone.chat(c["thread"])
+    assert updated["session"] == session
+    assert updated.get("next") is None
+    assert updated.get("working_until") is not None
+    assert phone.state(0)["working_in"] == {c["wolt"]: [c["thread"]]}
+    assert phone.state(0)["messages"][before_msgs:] == []
+
+    # Subsequent wolt reply lands in the thread and clears working_in.
+    res = asyncio.run(phone.on_send({
+        "method": "message",
+        "text": "Here is my answer.",
+        "sender_session": session,
+        "route": {"chat_id": phone.route_of(updated)},
+    }))
+    assert res["status"] == "delivered"
+    st = phone.state(0)
+    assert st["working_in"] == {}
+    wolt_msgs = [m for m in st["messages"] if m.get("thread") == c["thread"] and m.get("kind") == "wolt"]
+    assert any("Here is my answer." in m["text"] for m in wolt_msgs)
+
+
+def test_explicit_session_switch_still_clears_working_and_emits_notice(phone):
+    import connector_protocol as wire
+
+    s1 = "softie-warm-den-000001"
+    s2 = "softie-cool-log-000002"
+    c, _ = new_chat(phone)
+    phone.keep(c["thread"], "softie", session=s1, working_until=time.time() + 300)
+    eid = f"{phone.NAME}:{c['thread']}:pick1"
+
+    asyncio.run(phone.on_ack({
+        "event": eid,
+        "ack": wire.ack_to_wire(wire.Ack(text=f"now talking to {s2}")),
+    }))
+    updated = phone.chat(c["thread"])
+    assert updated["session"] == s2
+    assert updated.get("working_until") is None
+    assert phone.state(0)["working_in"] == {}
+    notices = [m for m in phone.state(0)["messages"] if m.get("thread") == c["thread"] and f"Now talking to {s2}" in m.get("text", "")]
+    assert len(notices) == 1
