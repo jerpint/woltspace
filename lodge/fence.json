@@ -1,5 +1,5 @@
 {
-  "hand-written buttons": 152,
+  "hand-written buttons": 151,
   "hand-built dialogs": 4,
   "one-off sizes": 266,
   "raw colours": 60,
@@ -29,7 +29,7 @@
     "lint/style/noNonNullAssertion": 97,
     "lint/style/useConst": 1,
     "lint/style/useImportType": 1,
-    "lint/style/useTemplate": 120,
+    "lint/style/useTemplate": 119,
     "lint/suspicious/noArrayIndexKey": 34,
     "lint/suspicious/noAssignInExpressions": 13,
     "lint/suspicious/noControlCharactersInRegex": 4,
