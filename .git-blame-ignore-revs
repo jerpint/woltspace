@@ -1,0 +1,6 @@
+# Commits git blame should look through: formatting only, no change of meaning.
+# Use it locally with: git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub reads this file by itself.
+
+# The Lodge page formatted once with Biome (#760; the same commit also adds the rules and their tests)
+7dfd6a2299eaed300b754ecca65dd061e5acb446
