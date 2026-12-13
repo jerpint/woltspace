@@ -120,6 +120,8 @@ Rules:
 
 ## Look: the kit
 
+**Before you change anything here, read `RULES.md`**: what to reach for, and the counts the tests hold (`fence.json`).
+
 Shared pieces live in `src/ui/`; `src/ui/README.md` describes each one. Start there before writing a sheet, a
 button, a pill, a switch, a tab row or a face.
 
