@@ -243,8 +243,9 @@ test("SessionsList renders Groups + Live, opens linked chat directly, and inspec
   );
 
   assert.match(host.textContent, /Groups · 1/);
-  assert.match(host.textContent, /Live sessions · 3/);
-  assert.match(host.textContent, /1 no chat/);
+  assert.match(host.textContent, /Live · 3/);
+  assert.match(host.textContent, /1 background/);
+  assert.match(host.textContent, /Background session/);
   // Status filter pills were intentionally excluded per owner preference.
   assert.doesNotMatch(host.textContent, /Needs you/);
 
@@ -283,13 +284,13 @@ test("SessionsList filters by wolt pill, switches sort, and expands Earlier sess
   // Filter by wolt pill -> astre only.
   const astrePill = [...host.querySelectorAll("button")].find((b) => /astre · 1/.test(b.textContent));
   await click(astrePill);
-  assert.match(host.textContent, /Live sessions · 1/);
+  assert.match(host.textContent, /Live · 1/);
   assert.doesNotMatch(host.textContent, /Lodge sessions list/);
 
   // Back to All, switch sort to Wolt -> renders wolt group headings.
   await click([...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "All"));
   await click(host.querySelector('[role="radio"][data-value="wolt"]'));
-  assert.match(host.textContent, /Live sessions · 3/);
+  assert.match(host.textContent, /Live · 3/);
 
   // Earlier sessions starts collapsed and expands on click.
   assert.doesNotMatch(host.textContent, /Landing page PR #47/);

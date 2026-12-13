@@ -40,9 +40,16 @@ function statusRank(s: SessionState): number {
   return 3;
 }
 
+export function cleanPreview(text: string): string {
+  return text
+    .replace(/\*\*|__|~~|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function chatFallbackLine(chat?: Chat): string {
   if (!chat) return "";
-  const text = (chat.last.text || chat.root.text || "").replace(/\s+/g, " ").trim();
+  const text = cleanPreview(chat.last.text || chat.root.text || "");
   if (text) return text;
   if (chat.last.audio) return "Voice note";
   if (chat.last.files?.length) return "File";
@@ -85,7 +92,7 @@ export function buildSessionItems(
     const working = isSessionWorking(session, chat, state);
     const itemState: SessionState = opts.earlier ? "stopped" : waiting ? "waiting" : working ? "working" : "resting";
     const titleFromChat = chat && opts.chatTitle ? opts.chatTitle(chat) : "";
-    const headline = session.title || session.summary || titleFromChat || chatFallbackLine(chat) || session.name;
+    const headline = cleanPreview(session.title || session.summary || titleFromChat || chatFallbackLine(chat));
     const engineLine = [session.harness, session.model].filter(Boolean).join(" · ");
     const lastAt = Math.max(session.at || 0, chat?.last.at || 0);
     return {
