@@ -29,7 +29,7 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/wolts/archive` | POST | Archive a wolt |
 | `/api/wolts/archived` | GET | The archived wolts |
 | `/api/wolts/unarchive` | POST | Bring an archived wolt back |
-| `/api/sessions` | GET | A wolt's live sessions; with `earlier=1`, the ones that stopped |
+| `/api/sessions` | GET | Live sessions for one wolt (`?wolt=`) or the whole lodge; with `earlier=1`, the ones that stopped |
 | `/api/sessions/talk` | POST | Point a chat at another live session |
 | `/api/sessions/new` | POST | Start a fresh session for a chat |
 | `/api/sessions/stop` | POST | Stop a live session |

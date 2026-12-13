@@ -2165,6 +2165,27 @@ def test_the_lodge_lists_a_wolts_earlier_sessions_apart_from_its_live_ones(phone
     assert [(s["name"], s["at"], s["terminal"]) for s in earlier] == [("softie-c-d-222222", 20, ""), ("softie-e-f-333333", 10, "")]
 
 
+def test_wolt_sessions_without_a_wolt_lists_all_wolts_with_chat_links(phone, monkeypatch):
+    c, _ = new_chat(phone, wolt="softie")
+    phone.keep(c["thread"], "softie", session="softie-a-b-123456")
+    rows = {"sessions": [
+        {"name": "softie-a-b-123456", "wolt": "softie", "status": "running", "alive": True, "last_activity": 30,
+         "harness": "claude", "model": "opus"},
+        {"name": "astre-c-d-222222", "wolt": "astre", "status": "running", "alive": True, "last_activity": 50,
+         "harness": "codex", "model": "gpt-6", "title": "Reviewing PR"},
+        {"name": "commie-e-f-333333", "wolt": "commie", "status": "stopped", "last_activity": 40},
+    ]}
+    monkeypatch.setattr(phone, "LODGE_URL", "https://home.example.org")
+    _asked_lodge(phone, monkeypatch, json.dumps(rows).encode())
+    live = phone.wolt_sessions()
+    assert [s["name"] for s in live] == ["astre-c-d-222222", "softie-a-b-123456"]
+    assert live[0]["wolt"] == "astre" and live[0]["harness"] == "codex" and "chat" not in live[0]
+    assert live[1]["wolt"] == "softie" and live[1]["chat"] == c["thread"]
+    assert [s["name"] for s in phone.wolt_sessions("", earlier=True)] == ["commie-e-f-333333"]
+    assert phone.stop_session("", "astre-c-d-222222")[0] == 404
+    assert phone.resume_session("", "commie-e-f-333333")[0] == 404
+
+
 def test_the_owner_resumes_only_an_earlier_session_of_that_wolt(phone, monkeypatch):
     earlier = {"softie": [{"name": "softie-c-d-222222"}], "commie": [{"name": "commie-g-h-444444"}]}
     monkeypatch.setattr(phone, "wolt_sessions", lambda wolt, earlier=False, rows=earlier: rows.get(wolt, []) if earlier else [{"name": "softie-a-b-123456"}])

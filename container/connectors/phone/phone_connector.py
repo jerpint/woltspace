@@ -563,8 +563,8 @@ def wolt_site(wolt, page=""):
 _status_cache = (0, {})
 
 
-def wolt_sessions(wolt, earlier=False):
-    """A lodge phone: the wolt's live sessions on the host's own lodge (name, title, what it's on, when, its terminal).
+def wolt_sessions(wolt="", earlier=False):
+    """A lodge phone: live sessions on the host's own lodge (for one wolt, or all wolts when `wolt` is empty).
     With earlier, the ones that are not running any more instead: the newest the lodge still lists, to resume."""
     try:
         with urllib.request.urlopen(LODGE_API + "/sessions?view=lodge", timeout=3) as r:
@@ -575,13 +575,33 @@ def wolt_sessions(wolt, earlier=False):
                 base = str(json.load(r).get("url") or "").rstrip("/")
     except Exception:
         return None
+    chat_by_session = {}
+    try:
+        for c in chats():
+            if not c.get("parent") and not c.get("members") and isinstance(c.get("session"), str) and c["session"]:
+                chat_by_session.setdefault(c["session"], c["thread"])
+    except Exception:
+        pass
     out = []
     for x in (d if isinstance(d, list) else d.get("sessions", [])):
+        row_wolt = str(x.get("wolt") or "")
         live = x.get("status") == "running" and x.get("alive") is not False
-        if x.get("wolt") == wolt and isinstance(x.get("name"), str) and live is not earlier:
-            out.append({"name": x["name"], "title": str(x.get("title") or "")[:120], "summary": str(x.get("summary") or "")[:240],
-                        "at": x.get("last_activity") or x.get("created_at") or 0,
-                        "terminal": f"{base}/tui?session={urllib.parse.quote(x['name'])}" if live and base.startswith("https://") else ""})
+        if (not wolt or row_wolt == wolt) and row_wolt and isinstance(x.get("name"), str) and live is not earlier:
+            item = {
+                "name": x["name"],
+                "wolt": row_wolt,
+                "title": str(x.get("title") or "")[:120],
+                "summary": str(x.get("summary") or "")[:240],
+                "at": x.get("last_activity") or x.get("created_at") or 0,
+                "terminal": f"{base}/tui?session={urllib.parse.quote(x['name'])}" if live and base.startswith("https://") else "",
+            }
+            if x.get("harness"):
+                item["harness"] = str(x["harness"])[:40]
+            if x.get("model"):
+                item["model"] = str(x["model"])[:80]
+            if x["name"] in chat_by_session:
+                item["chat"] = chat_by_session[x["name"]]
+            out.append(item)
     return sorted(out, key=lambda s: -s["at"])
 
 
@@ -646,6 +666,8 @@ def create_wolt(name, kind):
 def stop_session(wolt, name):
     """A lodge phone: its owner stops one of a wolt's live sessions. Only a session the lodge lists as that wolt's own and
     running; a stopped session keeps its work and can be resumed."""
+    if not isinstance(wolt, str) or not wolt:
+        return 404, {"error": "no such live session"}
     live = wolt_sessions(wolt)
     if live is None:
         return 502, {"error": "the lodge isn't answering"}
@@ -820,6 +842,8 @@ def lodge_change(path, timeout, failed):
 def resume_session(wolt, name):
     """A lodge phone: its owner wakes one of a wolt's earlier sessions. Only a session the lodge lists as that wolt's
     own and not running; it comes back with its work, as a live session to talk to."""
+    if not isinstance(wolt, str) or not wolt:
+        return 404, {"error": "no such earlier session"}
     earlier = wolt_sessions(wolt, earlier=True)
     if earlier is None:
         return 502, {"error": "the lodge isn't answering"}
