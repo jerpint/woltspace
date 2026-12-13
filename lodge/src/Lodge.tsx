@@ -297,7 +297,7 @@ const greeting = () => { const h = new Date().getHours(); return h < 6 ? "the lo
 // Under the quote, on a computer, when the lodge itself serves this page: the way back to the earlier home, still at
 // /classic.
 function ClassicLink() {
-  return <a href="/classic" className="relative z-[1] mt-3 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full font-mono text-caption text-dim no-underline hover:text-acc transition-colors"><ChevronLeft size={12} />Back to classic lodge</a>;
+  return <a href="/classic" className="relative z-[1] mt-3 inline-flex items-center gap-1 pl-2 pr-3 py-1 rounded-full border border-line bg-paper-glass font-mono text-small text-ink-soft no-underline cursor-pointer hover:border-acc hover:text-acc transition-colors"><ChevronLeft size={13} />Back to classic lodge</a>;
 }
 // a line of lodge lore under the greeting, a new one every few seconds
 function Quote() {
