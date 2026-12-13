@@ -28,7 +28,7 @@ SOCKET = SPACE_DIR / "run" / "connectors" / "phone.page.sock"
 # (/api/...) are routed in app.py, after the lodge's own /api routes.
 PAGE_FILES = frozenset({
     "/", "/sw.js", "/sealed.html", "/manifest.webmanifest", "/theme-tokens.json",
-    "/icon-180.png", "/icon-512.png", "/room-icon.png",
+    "/icon-180.png", "/icon-192.png", "/icon-512.png", "/room-icon.png",
 })
 PAGE_FOLDERS = ("/assets/", "/files/", "/voice/")
 

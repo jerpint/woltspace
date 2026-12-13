@@ -34,6 +34,7 @@ import { useEffect, useRef, useState } from "react";
 import { goOf, linkOf, sayOf, sealedSite } from "./pages";
 import { LinkAsk } from "./Page";
 import { SealedFrame } from "./Sealed";
+import { InstallSuggestion } from "./InstallSuggestion";
 
 export type Spot = "home" | "messages" | "wolts" | "map";
 
@@ -378,6 +379,7 @@ export function DeskList({
           </p>
         )}
       </div>
+      <InstallSuggestion />
     </aside>
   );
 }

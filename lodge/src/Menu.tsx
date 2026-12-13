@@ -6,6 +6,7 @@ import {
   BellRing,
   Check,
   ChevronRight,
+  Download,
   Hammer,
   Plus,
   X,
@@ -20,6 +21,8 @@ import { call, relayHost, relayRoom } from "./relay";
 import { LinkModal, roomInvite } from "./InviteModal";
 import { LinkRoom } from "./LinkRoom";
 import type { Person, Wolt } from "./room";
+import { Press } from "./ui/Press";
+import { installApp, installHelp, installKind, watchInstall } from "./install";
 
 const row =
   "flex items-center gap-3 w-full px-4 py-2.5 border-0 bg-transparent text-left text-reading text-ink no-underline cursor-pointer active:bg-panel";
@@ -130,6 +133,7 @@ export function Menu({
           </button>
           <OtherRooms row={row} />
           <div className={sec}>This room</div>
+          <InstallRow />
           {!relayRoom && (
             <button type="button" onClick={push.state === "ask" ? push.turnOn : undefined} className={row}>
               {push.state === "on" ? (
@@ -390,6 +394,35 @@ function OtherRooms({ row }: { row: string }) {
           Add a room<small className="block text-xs">A link to another shellphone room, kept on this phone only</small>
         </span>
       </button>
+    </>
+  );
+}
+
+// Install the page as an app: the browser's own prompt where there is one, Safari's steps where there is none.
+function InstallRow() {
+  const [kind, setKind] = useState(installKind);
+  const [help, setHelp] = useState(false);
+  useEffect(() => watchInstall(() => setKind(installKind())), []);
+  if (!kind) return null;
+  return (
+    <>
+      <Press
+        press="none"
+        className={row}
+        onClick={() => (kind === "prompt" ? installApp() : setHelp(!help))}
+        aria-expanded={kind === "prompt" ? undefined : help}
+      >
+        <Download size={20} className="text-acc" />
+        <span className="flex-1">
+          Install Lodge<small className="block text-xs text-dim">Open the Lodge from its own icon</small>
+        </span>
+        <ChevronRight size={20} className="text-acc" />
+      </Press>
+      {help && (
+        <div className="px-4 pb-3 text-sm text-dim" role="status">
+          {installHelp(kind)}
+        </div>
+      )}
     </>
   );
 }

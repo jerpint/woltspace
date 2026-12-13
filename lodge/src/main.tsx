@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import "./install"; // catches the browser's install prompt at load, before anything shows
 import { App } from "./App";
 import "./index.css";
 
