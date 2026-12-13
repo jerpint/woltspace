@@ -6,8 +6,26 @@ import React, { act } from "react";
 import { createServer } from "vite";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://lodge.example/" });
-for (const key of ["window", "document", "navigator", "HTMLElement", "Node", "Event", "MouseEvent", "localStorage"])
-  Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true });
+// the last ones are what a dialog needs under it (Radix: focus, presence, scroll lock)
+const GLOBALS = ["window", "document", "navigator", "HTMLElement", "Node", "Event", "MouseEvent", "localStorage"];
+GLOBALS.push(
+  "Element",
+  "KeyboardEvent",
+  "CustomEvent",
+  "FocusEvent",
+  "MutationObserver",
+  "NodeFilter",
+  "getComputedStyle",
+  "DocumentFragment",
+);
+for (const key of GLOBALS)
+  Object.defineProperty(globalThis, key, {
+    value:
+      typeof dom.window[key] === "function" && key === "getComputedStyle"
+        ? dom.window[key].bind(dom.window)
+        : dom.window[key],
+    configurable: true,
+  });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { createRoot } = await import("react-dom/client");
 const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
@@ -51,14 +69,20 @@ test("the link prompt shows the destination and cancel closes it", async (t) => 
     t,
     React.createElement(LinkAsk, { url: "https://example.org/a?q=1", close: () => closed++ }),
   );
-  const dialog = host.querySelector('[role="dialog"]');
+  assert.equal(host.querySelector('[role="dialog"]'), null); // it is drawn over the page, not inside the screen that asked
+  const dialog = document.querySelector('[role="dialog"]');
   assert.match(dialog.textContent, /example\.org/);
+  assert.ok(dialog.contains(document.activeElement), "focus starts inside the dialog");
   const link = dialog.querySelector("a");
   assert.equal(link.href, "https://example.org/a?q=1");
   assert.equal(link.target, "_blank");
   assert.equal(link.rel, "noopener noreferrer");
   await click(dialog.querySelector("button"));
   assert.equal(closed, 1);
+  await act(async () =>
+    dialog.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })),
+  );
+  assert.equal(closed, 2, "Escape closes it");
 });
 
 // Exercise the actual shared React store with two simultaneous subscribers, as a dock and a tray do.

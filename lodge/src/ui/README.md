@@ -11,6 +11,9 @@ Start here before writing a new card, sheet or list. One look, used everywhere.
 - **Sheet** (`Sheet.tsx`): the bottom sheet that opens at half height (`size="tall"` for a long list or a form),
   follows your finger up to tall and down to close; a centred dialog on a wide screen (`width`, default 560). Leave
   `head` out for just the grabber. Swipe, scrim and the slide-out live here: don't hand-write another sheet.
+- **Dialog** (`Dialog.tsx`): a box over the page that wants an answer (`at` center or bottom). Radix underneath: Tab
+  stays inside, Escape and a tap outside close it, focus goes back where it came from. Give it a `label` and what goes
+  in the box. Don't hand-write `role="dialog"`. (`Sheet` is the one you drag.)
 - **Press** (`Press.tsx`): the one press feel, agreed with astre (motionStyle.ts `pressScale` + `spring`, off with
   reduced motion). A `motion.button` that passes everything through (props, ref, disabled, accessible name);
   `press="none"` for a button that must not move (a drag handle, a list row). `GentleButton` is now a thin wrapper over it, kept for its callers.
