@@ -195,6 +195,19 @@ export function mockLodge(root, at = Date.now()) {
     who: { c1: { rocky: "in" }, c3: { birch: "in" }, c5: { nell: "in" } },
     active: ["rocky", "birch", "pip", "nell", "shadow"],
   };
+  // one made-up app, running and shared (birch's own woodshop app, already named in its role above), so the
+  // tray's AppDetail sheet (Tray.tsx) has something to show: Open, Restart, Stop, Stop sharing and Logs all render
+  const apps = [
+    {
+      name: "woodshop",
+      description: "Tracks lumber, cuts and the weekly plan.",
+      emoji: "🪵",
+      keeper: "birch",
+      running: true,
+      url: "https://woodshop.example.test/",
+      shared: "https://woodshop.example.test/s/abc123",
+    },
+  ];
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     const json = (value) => {
@@ -216,6 +229,11 @@ export function mockLodge(root, at = Date.now()) {
         link: "https://shellphone.example/room/owner-own-link",
         fixed: false,
       });
+    if (req.method === "GET" && url.pathname === "/api/apps") return json({ apps });
+    if (req.method === "GET" && url.pathname === "/api/apps/logs") {
+      const a = apps.find((x) => x.name === url.searchParams.get("name"));
+      return json({ lines: a ? [`${a.name}: started`, `${a.name}: watching the lumber log`] : [] });
+    }
     if (req.method === "GET" && url.pathname.startsWith("/mock-files/")) {
       const f = MOCK_FILES[url.pathname.slice("/mock-files/".length)];
       if (!f) {
@@ -244,6 +262,17 @@ export function mockLodge(root, at = Date.now()) {
       // "Add an agent" (AddAgent.tsx): a fresh invite message to show, instead of its error state
       if (url.pathname === "/api/agent-invite")
         return json({ text: "shellphone join --code sunlit-otter-4821", minutes: 15 });
+      if (url.pathname === "/api/apps/change") {
+        const body = JSON.parse(text || "{}");
+        const a = apps.find((x) => x.name === body.name);
+        if (!a) return json({ error: "no such app" });
+        if (body.change === "start") a.running = true;
+        if (body.change === "stop") a.running = false;
+        if (body.change === "share") a.shared = "https://woodshop.example.test/s/abc123";
+        if (body.change === "unshare") a.shared = undefined;
+        // "restart" changes nothing an app list cares about
+        return json({ app: a });
+      }
       return json({ ok: true });
     }
     if (url.pathname.startsWith("/api/")) return json({});
