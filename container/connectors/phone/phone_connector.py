@@ -215,11 +215,7 @@ def most_recent_chat(candidates: list[dict]) -> dict | None:
 
 def _can_auto_resume(item: dict) -> bool:
     """Whether an earlier session is eligible for automatic `session="recent"` resume."""
-    return (
-        item.get("status") not in {"stopped", "stopping", "ended"}
-        and item.get("openable") is not False
-        and item.get("resumable") is not False
-    )
+    return item.get("status") in {"resting", "orphaned"} and item.get("openable") is not False
 
 
 def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | dict]:
@@ -237,15 +233,11 @@ def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | 
             return 502, {"error": "the lodge isn't answering"}
         if live:
             return 200, live[0]["name"]
-        try:
-            earlier = wolt_sessions(wolt, earlier=True, auto_resumable_only=True)
-        except TypeError:
-            earlier = wolt_sessions(wolt, earlier=True)
+        earlier = wolt_sessions(wolt, earlier=True, auto_resumable_only=True)
         if earlier is None:
             return 502, {"error": "the lodge isn't answering"}
-        candidates = [s for s in earlier if _can_auto_resume(s)]
-        if candidates:
-            target = candidates[0]["name"]
+        if earlier:
+            target = earlier[0]["name"]
             code, _resp = resume_session(wolt, target)
             return (200, target) if code == 200 else (200, "")
         return 200, ""

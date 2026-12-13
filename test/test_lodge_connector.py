@@ -2167,7 +2167,7 @@ def test_the_lodge_lists_a_wolts_earlier_sessions_apart_from_its_live_ones(phone
 
 def test_the_owner_resumes_only_an_earlier_session_of_that_wolt(phone, monkeypatch):
     earlier = {"softie": [{"name": "softie-c-d-222222"}], "commie": [{"name": "commie-g-h-444444"}]}
-    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt, earlier=False, rows=earlier: rows.get(wolt, []) if earlier else [{"name": "softie-a-b-123456"}])
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt, earlier=False, auto_resumable_only=False, rows=earlier: rows.get(wolt, []) if earlier else [{"name": "softie-a-b-123456"}])
     asked = _asked_lodge(phone, monkeypatch, b'{"status": "running"}')
     assert phone.resume_session("softie", "softie-c-d-222222") == (200, {"ok": True})
     assert asked == [("POST", phone.LODGE_API + "/sessions/softie-c-d-222222/resume")]
@@ -2355,10 +2355,16 @@ def test_explicit_switch_via_on_edit_clears_working_and_emits_notice(phone):
 
 def test_recent_skips_unresumable_and_falls_back_on_resume_error(phone, monkeypatch):
     s_stopped = "softie-stop-den-000001"
+    s_archived = "softie-arch-den-000004"
+    s_completed = "softie-done-den-000005"
+    s_failed = "softie-fail-den-000006"
     s_unopen = "softie-nop-den-000002"
     s_rest = "softie-rest-den-000003"
     rows = [
-        {"name": s_stopped, "wolt": "softie", "status": "stopped", "openable": True, "last_activity": 300},
+        {"name": s_stopped, "wolt": "softie", "status": "stopped", "openable": True, "last_activity": 600},
+        {"name": s_archived, "wolt": "softie", "status": "archived", "openable": True, "last_activity": 500},
+        {"name": s_completed, "wolt": "softie", "status": "completed", "openable": True, "last_activity": 400},
+        {"name": s_failed, "wolt": "softie", "status": "failed", "openable": True, "last_activity": 300},
         {"name": s_unopen, "wolt": "softie", "status": "resting", "openable": False, "last_activity": 200},
         {"name": s_rest, "wolt": "softie", "status": "resting", "openable": True, "last_activity": 100},
     ]
