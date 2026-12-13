@@ -213,6 +213,11 @@ def most_recent_chat(candidates: list[dict]) -> dict | None:
     return candidates[-1]
 
 
+def _can_auto_resume(item: dict) -> bool:
+    """Whether an earlier session is eligible for automatic `session="recent"` resume."""
+    return item.get("status") in {"resting", "orphaned"} and item.get("openable") is not False
+
+
 def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | dict]:
     """Resolve optional `session` target ("new", "recent", or exact session name) before row write."""
     if session_spec is None or session_spec == "":
@@ -228,13 +233,13 @@ def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | 
             return 502, {"error": "the lodge isn't answering"}
         if live:
             return 200, live[0]["name"]
-        earlier = wolt_sessions(wolt, earlier=True)
+        earlier = wolt_sessions(wolt, earlier=True, auto_resumable_only=True)
         if earlier is None:
             return 502, {"error": "the lodge isn't answering"}
         if earlier:
             target = earlier[0]["name"]
-            code, resp = resume_session(wolt, target)
-            return (200, target) if code == 200 else (code, resp)
+            code, _resp = resume_session(wolt, target)
+            return (200, target) if code == 200 else (200, "")
         return 200, ""
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", spec):
         return 400, {"error": "invalid session name"}
@@ -646,7 +651,7 @@ def wolt_site(wolt, page=""):
 _status_cache = (0, {})
 
 
-def wolt_sessions(wolt, earlier=False):
+def wolt_sessions(wolt, earlier=False, *, auto_resumable_only=False):
     """A lodge phone: the wolt's live sessions on the host's own lodge (name, title, what it's on, when, its terminal).
     With earlier, the ones that are not running any more instead: the newest the lodge still lists, to resume."""
     try:
@@ -662,6 +667,8 @@ def wolt_sessions(wolt, earlier=False):
     for x in (d if isinstance(d, list) else d.get("sessions", [])):
         live = x.get("status") == "running" and x.get("alive") is not False
         if x.get("wolt") == wolt and isinstance(x.get("name"), str) and live is not earlier:
+            if auto_resumable_only and not _can_auto_resume(x):
+                continue
             out.append({"name": x["name"], "title": str(x.get("title") or "")[:120], "summary": str(x.get("summary") or "")[:240],
                         "at": x.get("last_activity") or x.get("created_at") or 0,
                         "terminal": f"{base}/tui?session={urllib.parse.quote(x['name'])}" if live and base.startswith("https://") else ""})
@@ -1803,7 +1810,13 @@ def delivery_failed(t: str) -> bool:
             or (t.startswith("🪵 your mail for ") and "can't wake now:" in t))
 
 
-def lodge_line(c: dict, text: str) -> tuple[str, str]:
+def lodge_line(
+    c: dict,
+    text: str,
+    *,
+    preserve_working: bool = False,
+    initial_bind: bool = False,
+) -> tuple[str, str]:
     """The lodge's own status lines, as one short line and its kind ("new", "switch" or ""): which session this chat
     talks to is the lodge's word, remembered here for the page."""
     t = text.strip()
@@ -1845,6 +1858,8 @@ def lodge_line(c: dict, text: str) -> tuple[str, str]:
                 keep(c["thread"], c["wolt"], opener_pending=None, opener_guide_mark=None)
                 return f"{name} was notified; this chat still talks to {before}.", "lodge"
             changes = {"session": name, "terminal": link if link.startswith("https://") else "", "next": None}
+            if current.get("origin_sent_session") == "__fresh__":
+                changes["origin_sent_session"] = name
             if name in (current.get("opener_expected"), current.get("next")):
                 changes["switch_uncertain"] = None
                 changes["opener_waiting_wake"] = None
@@ -1862,7 +1877,12 @@ def lodge_line(c: dict, text: str) -> tuple[str, str]:
         name, before = found.group(1), c.get("session") or ""
         if not name.startswith(c["wolt"] + "-") or not TAIL.search(name):
             return text, ""
-        keep(c["thread"], c["wolt"], session=name, next=None, working_until=None, switch_uncertain=None)
+        changes: dict = {"session": name, "next": None, "switch_uncertain": None}
+        if not preserve_working:
+            changes["working_until"] = None
+        keep(c["thread"], c["wolt"], **changes)
+        if initial_bind and not before:
+            return "", ""
         return (f"Now talking to {name}", "switch") if name != before else ("", "")  # said once, however often the lodge says it
     return ("" if PICKED.fullmatch(t) else text), ""
 
@@ -1940,6 +1960,8 @@ async def on_say(frame: dict) -> None:
                 current = chat(c["thread"]) or c
                 # Admission reserves this session. Do not replace a later user choice.
                 changes = {"opener_notice": event, "opener_expected": name}
+                if current.get("origin_sent_session") == "__fresh__":
+                    changes["origin_sent_session"] = name
                 if (current.get("opener_pending") or current.get("switch_uncertain")) and not (current.get("session") or current.get("next") or current.get("switch_event")):
                     changes.update(next=name, opener_pending=None, opener_started=None, opener_waiting_wake=True, opener_wake_started=time.time(), switch_uncertain=None)
                 keep(c["thread"], c["wolt"], **changes)
@@ -1952,9 +1974,17 @@ async def on_say(frame: dict) -> None:
         said(chat(c["thread"]), text + " Send the message again when ready.", {"via": "lodge phone"})
         return
     keep(c["thread"], c["wolt"], choices=actions or None)
+    internal_talk = event.endswith(":talk")
     note = ""
     if not actions:
-        text, note = announced(*lodge_line(c, text))
+        text, note = announced(
+            *lodge_line(
+                c,
+                text,
+                preserve_working=internal_talk,
+                initial_bind=internal_talk and not bool(c.get("session")),
+            )
+        )
     if text:
         said(chat(c["thread"]), text, {"via": "lodge reply", **noted(text, note)})
     end_session_switch(c, event)
@@ -1970,8 +2000,17 @@ async def on_ack(frame: dict) -> None:
         if (c.get("switch_event") or c.get("switch_uncertain")) and event != c.get("switch_event"):
             if NEW_SESSION.fullmatch(text) or SWITCHED.fullmatch(text) or TALKING.fullmatch(text):
                 return
-        keep(c["thread"], c["wolt"], working_until=None)  # a pick is answered by the lodge, no wolt is working on it
-        line, note = announced(*lodge_line(c, text))
+        internal_talk = event.endswith(":talk")
+        if not internal_talk:
+            keep(c["thread"], c["wolt"], working_until=None)  # a pick is answered by the lodge, no wolt is working on it
+        line, note = announced(
+            *lodge_line(
+                c,
+                text,
+                preserve_working=internal_talk,
+                initial_bind=internal_talk and not bool(c.get("session")),
+            )
+        )
         if line:
             said(chat(c["thread"]), line, {"via": "lodge (a pick's answer)", **noted(line, note)})
         end_session_switch(c, str(frame.get("event") or ""))
