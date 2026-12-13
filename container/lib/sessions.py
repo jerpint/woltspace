@@ -204,6 +204,11 @@ def _lodge_record(raw: dict) -> dict:
             record[field] = raw[field]
     if hold_active(raw, int(time.time())):
         record["hold"] = public_hold(raw["hold"])
+    if raw.get("status") == "running" and raw.get("native"):
+        from native_adapters import engine_report  # one small file read; only engines that report their turns
+        report = engine_report(raw)
+        if report:
+            record["engine"], record["engine_since"] = report
     record["openable"] = bool(
         raw.get("harness_session_id") or raw.get("claude_session_id")
     )
@@ -778,6 +783,8 @@ class SessionRegistry:
             row["alive"] = alive
             if row.get("status") == "running" and not alive:
                 row["status"] = "orphaned"
+                row.pop("engine", None)  # its window is gone: what its engine last wrote says nothing now
+                row.pop("engine_since", None)
 
         selected.sort(
             key=lambda row: (

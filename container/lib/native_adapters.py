@@ -132,6 +132,24 @@ def engine_state(directory: str | Path) -> str:
     return "busy" if state_.get("busy") is True else "idle"
 
 
+def engine_report(record: dict) -> tuple[str, float] | None:
+    """(busy | idle | unknown, since) for a running session whose engine reports its turns (claude, codex), from its
+    current attempt only; None when it reports nothing (other engines, no native path, not running, retired)."""
+    native = record.get("native")
+    if (record.get("status") != "running" or not isinstance(native, dict)
+            or native.get("kind") not in (KINDS["claude"], KINDS["codex"])
+            or not native.get("attempt") or native.get("attempt") != record.get("attempt")):
+        return None
+    directory = Path(native.get("addr") or "")
+    if not native.get("addr") or (directory / RETIRED).exists():
+        return None
+    try:
+        since = float(json.loads((directory / STATE).read_text()).get("since") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        since = 0.0
+    return engine_state(directory), since
+
+
 def is_busy(directory: str | Path) -> bool:
     return engine_state(directory) == "busy"
 
