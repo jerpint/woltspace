@@ -14,7 +14,8 @@ Start here before writing a new card, sheet or list. One look, used everywhere.
 - **Dialog** (`Dialog.tsx`): a box over the page that wants an answer. `kind="prompt"` is a short question rising
   from the bottom ("Send this?"); `kind="window"` is a small window in the middle (the invite); `kind="card"` is a card
   from the bottom on a phone and in the middle on a wide screen, whose whole box the caller draws (who reacted, message
-  info; with `layer="context"`, over everything). Radix underneath: Tab
+  info; with `layer="context"`, over everything); `kind="full"` is the whole screen with no veil, drawn by the caller
+  (the file viewer). Radix underneath: Tab
   stays inside, Escape and a tap outside close it, focus goes back where it came from. Give it a `label`, its width,
   and what goes in the box. Don't hand-write `role="dialog"`. (`Sheet` is the one you drag.)
 - **Press** (`Press.tsx`): the one press feel, agreed with astre (motionStyle.ts `pressScale` + `spring`, off with

@@ -6,7 +6,8 @@ import type { ReactNode, SyntheticEvent } from "react";
 
 // prompt: a short question that rises from the bottom over a light veil. window: a small window in the middle, over a
 // deeper, blurred veil; it brings its own padding. card: a card from the bottom on a phone, in the middle on a wide
-// screen, over a deep veil; the caller draws the whole box (background, corners, padding, grabber).
+// screen, over a deep veil; the caller draws the whole box (background, corners, padding, grabber). full: the whole
+// screen, no veil, nothing outside it to tap; the caller draws it (a file opened to read).
 const KIND = {
   prompt: {
     at: "items-end",
@@ -23,14 +24,23 @@ const KIND = {
     veil: "bg-scrim-deep animate-[fadein_.15s_ease-out]",
     box: "",
   },
+  full: {
+    at: "items-stretch",
+    veil: "",
+    box: "w-full",
+  },
 } as const;
 // viewer: over an opened page or picture. modal: an invite over another dialog. context: about one message, over all.
 const LAYER = { dialog: "z-dialog", modal: "z-modal", viewer: "z-viewer", context: "z-context" } as const;
 // a dialog is drawn in a portal, but React still bubbles its events to the parent that opened it: a card opened from a
 // message keeps its taps and touches from reaching the message (a touch there would start a hold). Stopping the click
 // also hides it from Radix, which closes on a touch only at its click: so a tap on the card's veil closes it here.
+// A full screen keeps its touches, as the file viewer always did, and lets its clicks go.
 const stop = (e: SyntheticEvent) => e.stopPropagation();
-const own = { onClick: stop, onTouchStart: stop, onTouchEnd: stop };
+const OWN = {
+  card: { onClick: stop, onTouchStart: stop, onTouchEnd: stop },
+  full: { onTouchStart: stop, onTouchMove: stop, onTouchEnd: stop },
+} as const;
 
 export function Dialog({
   label,
@@ -48,17 +58,17 @@ export function Dialog({
   children: ReactNode;
 }) {
   const k = KIND[kind],
-    keep = kind === "card" ? own : {},
+    keep = kind === "card" || kind === "full" ? OWN[kind] : {},
     veil =
       kind === "card"
         ? {
-            ...own,
+            ...keep,
             onClick: (e: SyntheticEvent) => {
               e.stopPropagation();
               onClose();
             },
           }
-        : {};
+        : keep;
   return (
     <Base.Root open onOpenChange={(open) => !open && onClose()}>
       <Base.Portal>
