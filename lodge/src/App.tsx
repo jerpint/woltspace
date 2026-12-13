@@ -2808,6 +2808,7 @@ export function App() {
               place("wolts");
             }}
             onApps={() => setAppsOpen(true)}
+            onWolves={state.lodge ? () => setWolves({}) : undefined}
             onMenu={() => setMenu(!menu)}
           />
         )}
