@@ -13,10 +13,10 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 
 | Call | Method | What it is |
 |---|---|---|
-| `/api/state` | GET | The room: members, chats, and the messages after `after` (at most 500 an answer, oldest first) |
-| `/api/messages` | POST | Say something in a chat |
-| `/api/files` | POST | Send a file |
-| `/api/voice` | POST | Send a voice note |
+| `/api/state` | GET | The room: members, chats, thread sessions/origins, and the messages after `after` (at most 500 an answer, oldest first) |
+| `/api/messages` | POST | Say something in a chat (or open a new chat with optional `session` and `origin`) |
+| `/api/files` | POST | Send a file (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`) |
+| `/api/voice` | POST | Send a voice note (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`) |
 | `/api/react` | POST | React to a message |
 | `/api/read` | POST | Say which messages were read, so every device shows the same chats as read |
 | `/api/rename` | POST | Rename a chat |
