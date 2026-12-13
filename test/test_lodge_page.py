@@ -181,6 +181,11 @@ class TestPassingThePageOn:
         lp = self.lodge_page()
         for path in ("/", "/sw.js", "/assets/index-abc.js", "/files/k.png", "/voice/k.webm", "/manifest.webmanifest"):
             assert lp.serves(path), path
+        # every icon the app's manifest names reaches the page, or installing it shows a blank icon
+        manifest = json.loads((ROOT / "lodge/public/manifest.webmanifest").read_text())
+        for icon in manifest["icons"]:
+            assert lp.serves("/" + icon["src"].split("?")[0]), icon["src"]
+            assert (ROOT / "lodge/public" / icon["src"].split("?")[0]).is_file(), icon["src"]
         for path in ("/settings", "/wolt/x/site/", "/static/style.css", "/assetsX", "/tui", "/classic"):
             assert not lp.serves(path), path
 

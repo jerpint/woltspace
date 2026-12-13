@@ -2,6 +2,7 @@
 and what its page may ask."""
 
 import asyncio
+import base64
 import gc
 import http.client
 import http.server
@@ -381,6 +382,22 @@ def test_on_its_own_computer_the_phone_opens_with_no_key(door):
         assert ask("POST", "/api/messages", {"text": "hi", "who": {"softie": "in"}}, **{"Sec-Fetch-Site": other})[0] == 403
         assert ask("GET", "/", **{"Sec-Fetch-Site": other})[0] == 200  # a link from anywhere still opens the page
     assert phone.after(0) == []
+
+
+def test_the_install_icons_are_served_and_travel_inside_the_manifest(door):
+    phone, ask = door
+    icons = {name: name.encode() for name in ("icon-180.png", "icon-192.png", "icon-512.png")}
+    for name, data in icons.items():
+        (phone.DIST / name).write_bytes(data)
+    (phone.DIST / "manifest.webmanifest").write_bytes(
+        (SOURCE.parents[3] / "lodge/public/manifest.webmanifest").read_bytes())
+    for name, data in icons.items():
+        status, _, body = ask("GET", "/" + name)
+        assert status == 200 and body == data, name
+    status, _, body = ask("GET", "/manifest.webmanifest")
+    assert status == 200
+    srcs = [i["src"] for i in json.loads(body)["icons"]]
+    assert srcs == ["data:image/png;base64," + base64.b64encode(d).decode() for d in icons.values()]
 
 
 def test_another_site_in_the_same_browser_cannot_write(door):
