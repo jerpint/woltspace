@@ -38,6 +38,17 @@ GET /harnesses
 Returns, per engine: its `label`, the default `models` per tier, and the full selectable
 `catalog` of `{id, label}`. The `model` you pin must be an `id` from that engine's catalog.
 
+If a harness supports model discovery and its list is stale, refresh it now:
+
+```sh
+woltspace harness refresh codex
+```
+
+The equivalent API is `POST /harnesses/codex/refresh`. It returns the catalog
+only after discovery succeeds; on failure the previous cache is kept. A harness
+without discovery reports that refresh is unsupported. An owner-configured
+catalog overlay still takes precedence over the discovered list.
+
 ## The one rule worth knowing
 
 A model pin is **engine-scoped** — `opus` means nothing to Codex, `gpt-5.6-sol` means
