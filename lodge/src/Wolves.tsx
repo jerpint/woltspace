@@ -337,7 +337,7 @@ function WolfRow({
         : "";
   return (
     <div className="rounded-2xl border border-line bg-white p-3 mb-2">
-      <div className="font-mono text-ui-lg font-semibold">{scheduleWords(e)}</div>
+      <div className="font-mono text-ui-lg font-semibold">{scheduleWords(e, tz)}</div>
       {e.prompt && <div className="mt-0.5 text-small text-dim line-clamp-2">{e.prompt}</div>}
       <div className="flex items-center justify-between mt-2 gap-2">
         <span className={`text-meta font-mono ${e.error ? "text-acc" : "text-dim"}`}>{meta}</span>

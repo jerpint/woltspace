@@ -2331,6 +2331,12 @@ def test_wolf_add_sends_only_the_recognised_fields(phone, monkeypatch):
                         "catch_up": False, "name": "digest"}
 
 
+def test_adding_a_wolf_is_502_when_the_lodge_s_200_has_no_usable_cron(phone, monkeypatch):
+    _asked_lodge(phone, monkeypatch, b'{"ok": true}')  # 200, but not a cron (no wolt/name)
+    assert phone.wolf_add({"wolt": "softie", "schedule": "0 8 * * *", "prompt": "x"}) == (
+        502, {"error": "the lodge isn't answering"})
+
+
 def test_the_owner_edits_or_moves_a_wolf_wake_up(phone, monkeypatch):
     asked = _asked_lodge(phone, monkeypatch, json.dumps(
         {"wolt": "commie", "name": "digest", "schedule": "0 9 * * *", "prompt": "write the digest"}).encode())
@@ -2346,6 +2352,12 @@ def test_the_owner_edits_or_moves_a_wolf_wake_up(phone, monkeypatch):
     _asked_lodge(phone, monkeypatch, refuse=(404, "softie has no cron named 'digest'"))
     assert phone.wolf_edit({"wolt": "softie", "name": "digest", "prompt": "x"}) == (
         404, {"error": "softie has no cron named 'digest'"})
+
+
+def test_editing_a_wolf_is_502_when_the_lodge_s_200_has_no_usable_cron(phone, monkeypatch):
+    _asked_lodge(phone, monkeypatch, b'{"ok": true}')  # 200, but not a cron (no wolt/name)
+    assert phone.wolf_edit({"wolt": "softie", "name": "digest", "prompt": "x"}) == (
+        502, {"error": "the lodge isn't answering"})
 
 
 def test_the_owner_removes_a_wolf_wake_up(phone, monkeypatch):

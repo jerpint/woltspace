@@ -58,6 +58,13 @@ test("the sentence in words, in classic's voice", () => {
   assert.match(scheduleWords({ schedule: "*/5 * * * *" }), /custom schedule/);
 });
 
+test("a one-off's date in words, in the lodge's own zone", () => {
+  assert.equal(scheduleWords({ at: "2026-03-22T14:30" }, "America/Toronto"), "Once, on Sun, Mar 22 at 2:30pm");
+  // near midnight, 14 hours from UTC: a naive parse (treating the wall time as UTC, or the test runner's own
+  // zone) would roll this over to Jan 2; read as the lodge's own wall clock, it stays on Jan 1
+  assert.equal(scheduleWords({ at: "2026-01-01T23:45" }, "Pacific/Kiritimati"), "Once, on Thu, Jan 1 at 11:45pm");
+});
+
 test("a lodge-local naive stamp names the same wall clock in the lodge's zone, whatever the viewer's own zone is", () => {
   const t = localEpoch("2026-06-15T09:30:00", "America/New_York");
   const seen = new Intl.DateTimeFormat("en-US", {

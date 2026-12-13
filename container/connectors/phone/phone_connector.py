@@ -1029,7 +1029,9 @@ def wolf_add(data):
     if code not in (200, 201):
         return code, said
     cron = _wolf_cron_fields(said)
-    return 200, {"ok": True, "cron": cron} if cron else (502, {"error": "the lodge isn't answering"})
+    if not cron:
+        return 502, {"error": "the lodge isn't answering"}
+    return 200, {"ok": True, "cron": cron}
 
 
 def wolf_edit(data):
@@ -1051,7 +1053,9 @@ def wolf_edit(data):
     if code != 200:
         return code, said
     cron = _wolf_cron_fields(said)
-    return 200, {"ok": True, "cron": cron} if cron else (502, {"error": "the lodge isn't answering"})
+    if not cron:
+        return 502, {"error": "the lodge isn't answering"}
+    return 200, {"ok": True, "cron": cron}
 
 
 def wolf_remove(data):

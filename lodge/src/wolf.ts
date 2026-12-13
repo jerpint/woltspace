@@ -132,14 +132,18 @@ export const ord = (n: number) =>
   `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`;
 
 // The cron's sentence, read-only, for a list row: "Every weekday at 9:00am". A one-off or a custom schedule says so.
-export function scheduleWords(c: { schedule?: string | null; at?: string | null }): string {
+// `tz` (the lodge's own zone) turns a one-off's date into "Tue, Jan 20" — without it, the bare "2026-01-20".
+export function scheduleWords(c: { schedule?: string | null; at?: string | null }, tz?: string): string {
   const p = toPills(c);
   const time12 = (() => {
     const [h, m] = p.time.split(":").map(Number);
     const hour = h % 12 || 12;
     return `${hour}:${String(m).padStart(2, "0")}${h < 12 ? "am" : "pm"}`;
   })();
-  if (p.repeat === "once") return `Once, on ${p.date} at ${time12}`;
+  if (p.repeat === "once") {
+    const day = c.at && tz ? dayLabel(localEpoch(c.at, tz), tz) : p.date;
+    return `Once, on ${day} at ${time12}`;
+  }
   if (p.repeat === "custom") return `On a custom schedule (${p.custom || c.schedule || ""})`;
   if (p.repeat === "daily") return `Every day at ${time12}`;
   if (p.repeat === "weekdays") return `Every weekday at ${time12}`;
@@ -178,6 +182,13 @@ export function localEpoch(stamp: string, tz: string): number {
   return m ? wallToEpoch(+m[1], +m[2], +m[3], +m[4], +m[5], tz) : Number.NaN;
 }
 
+// "Tue, Jan 20" for an epoch, in a given zone.
+function dayLabel(t: number, tz: string): string {
+  return new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric" }).format(
+    new Date(t),
+  );
+}
+
 // An instant (an ISO string with its own offset, or a lodge-local epoch) in the lodge's own words: "today at 3:00 PM".
 export function friendlyWhen(when: string | number, tz: string): string {
   const t = typeof when === "number" ? when : Date.parse(when);
@@ -185,13 +196,7 @@ export function friendlyWhen(when: string | number, tz: string): string {
   const dayFmt = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "numeric", day: "numeric" });
   const sameDay = (a: number, b: number) => dayFmt.format(new Date(a)) === dayFmt.format(new Date(b));
   const now = Date.now();
-  const label = sameDay(t, now)
-    ? "today"
-    : sameDay(t, now + 86400e3)
-      ? "tomorrow"
-      : new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric" }).format(
-          new Date(t),
-        );
+  const label = sameDay(t, now) ? "today" : sameDay(t, now + 86400e3) ? "tomorrow" : dayLabel(t, tz);
   const time = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(
     new Date(t),
   );

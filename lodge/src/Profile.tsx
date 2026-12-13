@@ -753,7 +753,7 @@ function WoltAbout({ w, onWolves }: { w: Wolt; onWolves?: (wolt: string) => void
           {wolves.slice(0, 3).map((c) => (
             <Row
               key={c.name}
-              title={scheduleWords(c)}
+              title={scheduleWords(c, tz)}
               line={c.error || c.prompt}
               aside={c.next_run ? friendlyWhen(c.next_run, tz) : c.at ? "already ran" : ""}
               onClick={() => onWolves(w.wolt)}
