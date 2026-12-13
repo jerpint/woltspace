@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Section } from "./ui/parts";
 import { Button } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
 import { Pill } from "./ui/Pill";
 import { Markdown } from "./Markdown";
 import {
@@ -18,6 +19,42 @@ import {
 const NO_NAMES = new Set<string>();
 const field =
   "min-w-0 h-9 px-3 rounded-field border border-line bg-white text-note text-ink outline-none focus:border-acc";
+const label = "block text-small text-dim mb-1";
+const TIERS = ["raccoon", "beaver", "otter"] as const;
+
+// Switching engines isn't a tap to shrug off on a phone: it changes what the wolt thinks with. Changing a model is
+// lighter (the engine stays the same) and applies directly, as it always did.
+function EngineConfirm({
+  wolt,
+  harness,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  wolt: string;
+  harness: Harness;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Dialog label="Change the engine?" onClose={onCancel} className="w-full max-w-sm m-2">
+      <div className="text-lead font-semibold">
+        Run {wolt} on {harness.label}
+        {harness.experimental ? " (experimental)" : ""}?
+      </div>
+      <div className="mt-1 text-ui text-dim">Applies from its next session.</div>
+      <div className="flex gap-2 mt-3.5">
+        <Button press="none" size="lg" onClick={onCancel} className="flex-1">
+          Cancel
+        </Button>
+        <Button press="none" size="lg" tone="main" disabled={busy} onClick={onConfirm} className="flex-1">
+          Run
+        </Button>
+      </div>
+    </Dialog>
+  );
+}
 
 // Mount this with `key={w.wolt}` (Profile.tsx does): a fresh wolt starts fresh state, with no effect needed to
 // reset it, and a rename you typed stays in the box even after the lodge echoes the display name back.
@@ -25,6 +62,7 @@ export function WoltSettings({ w }: { w: Wolt }) {
   const [name, setName] = useState(w.display_name || w.wolt);
   const [picker, setPicker] = useState<{ default: string; harnesses: Harness[] } | null>(null);
   const [freeform, setFreeform] = useState(w.model || "");
+  const [confirmHarness, setConfirmHarness] = useState<Harness | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -36,6 +74,12 @@ export function WoltSettings({ w }: { w: Wolt }) {
   }, []);
   const harness = w.harness || picker?.default || "";
   const chosen = picker?.harnesses.find((h) => h.id === harness);
+  const tier = (TIERS as readonly string[]).includes(w.creature) ? (w.creature as (typeof TIERS)[number]) : undefined;
+  const pinned = w.model || "";
+  // unpinned: what the lodge would actually run (its per-tier default for this engine), honestly — not guessed when
+  // the picker can't say (an unknown tier, or a harness the picker never named a default for)
+  const defaultModel = !pinned && tier ? chosen?.models?.[tier] : undefined;
+  const defaultInCatalog = !!defaultModel && !!chosen?.catalog.some((m) => m.id === defaultModel);
   async function apply(patch: WoltSettingsPatch, applied: string) {
     setBusy(true);
     const r = await saveWoltSettings(w.wolt, patch);
@@ -48,6 +92,7 @@ export function WoltSettings({ w }: { w: Wolt }) {
   }
   return (
     <Section title="Settings">
+      <span className={label}>Name</span>
       <form
         className="flex gap-2 mb-2"
         onSubmit={(e) => {
@@ -72,13 +117,14 @@ export function WoltSettings({ w }: { w: Wolt }) {
         <p className="text-small text-dim">…</p>
       ) : (
         <>
+          <span className={label}>Engine</span>
           <div className="flex flex-wrap gap-1.5 mb-2">
             {picker.harnesses.map((h) => (
               <Pill
                 key={h.id}
                 on={h.id === harness}
                 disabled={busy}
-                onClick={() => apply({ harness: h.id }, "Applies from the next session.")}
+                onClick={() => h.id !== harness && setConfirmHarness(h)}
               >
                 {h.emoji ? `${h.emoji} ` : ""}
                 {h.label}
@@ -87,19 +133,32 @@ export function WoltSettings({ w }: { w: Wolt }) {
             ))}
           </div>
           {chosen && chosen.catalog.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 mb-2">
-              {chosen.catalog.map((m) => (
-                <Pill
-                  key={m.id}
-                  on={w.model === m.id}
-                  disabled={busy}
-                  onClick={() => apply({ model: m.id }, "Applies from the next session.")}
-                >
-                  {m.label}
-                </Pill>
-              ))}
-            </div>
+            <>
+              <span className={label}>Model</span>
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {chosen.catalog.map((m) => {
+                  const isDefault = defaultInCatalog && defaultModel === m.id;
+                  return (
+                    <Pill
+                      key={m.id}
+                      on={pinned === m.id || isDefault}
+                      disabled={busy}
+                      onClick={() => apply({ model: m.id }, "Applies from the next session.")}
+                    >
+                      {m.label}
+                      {isDefault ? " · lodge default" : ""}
+                    </Pill>
+                  );
+                })}
+              </div>
+            </>
           )}
+          {!pinned && defaultModel && !defaultInCatalog && (
+            <p className="text-label text-dim mb-2">
+              Model: <span className="text-ink">{defaultModel}</span> · lodge default
+            </p>
+          )}
+          {!pinned && !defaultModel && <p className="text-label text-dim mb-2">Model: lodge default</p>}
           {chosen?.freeform_model && (
             <form
               className="flex gap-2 mb-2"
@@ -126,6 +185,19 @@ export function WoltSettings({ w }: { w: Wolt }) {
         </>
       )}
       {note && <p className="mt-1 text-label text-dim">{note}</p>}
+      {confirmHarness && (
+        <EngineConfirm
+          wolt={w.wolt}
+          harness={confirmHarness}
+          busy={busy}
+          onCancel={() => setConfirmHarness(null)}
+          onConfirm={() => {
+            const h = confirmHarness;
+            setConfirmHarness(null);
+            apply({ harness: h.id }, "Applies from the next session.");
+          }}
+        />
+      )}
     </Section>
   );
 }

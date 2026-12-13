@@ -217,7 +217,7 @@ export function Profile({
                         className="font-mono text-note font-semibold"
                         style={{ color: woltColor(x.wolt, state.members.wolts) }}
                       >
-                        {x.wolt}
+                        {x.display_name || x.wolt}
                       </span>
                       <span className={`font-mono text-label ${xm.busy ? "lore font-semibold" : "text-dim"}`}>
                         {xm.busy ? "gnawing…" : xm.word}

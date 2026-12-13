@@ -48,6 +48,15 @@ const SCREENS = [
     },
   },
   {
+    // tapping an engine pill to something other than the wolt's own asks first (EngineConfirm, WoltSettings.tsx)
+    name: "wolt-engine-confirm",
+    go: async (page, w) => {
+      await openWoltCard(page, w);
+      await tap(page, w, page.getByRole("button", { name: /OpenCode/ }));
+      await page.getByRole("dialog", { name: "Change the engine?" }).waitFor();
+    },
+  },
+  {
     // the read-only Memory part, further down the same card (WoltSettings.tsx)
     name: "wolt-memory",
     go: async (page, w) => {

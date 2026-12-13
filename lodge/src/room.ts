@@ -17,6 +17,11 @@ export type Wolt = {
   emoji?: string;
   display_name?: string;
 }; // a lodge phone: from the wolt's wolt.json  // paused: off, the room hands it nothing
+
+// a wolt's name, wherever one is shown: its own rename if it has one, else its folder name
+export const woltName = (id: string | undefined, wolts: Wolt[]): string =>
+  (id && wolts.find((w) => w.wolt === id)?.display_name) || id || "";
+
 export type FileInfo = { name: string; type: string; url: string; size: number };
 export type CardNode = { type: string; props?: Record<string, any>; children?: CardNode[] };
 export type PageRef = { id: string; title: string; line?: string; v: number }; // a page an agent posted (Page.tsx)
@@ -163,6 +168,7 @@ export type Harness = {
   freeform_model: boolean;
   experimental: boolean;
   catalog: { id: string; label: string }[];
+  models: Partial<Record<"raccoon" | "beaver" | "otter", string>>;
 };
 export async function fetchHarnesses(): Promise<{ default: string; harnesses: Harness[] } | null> {
   try {

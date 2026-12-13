@@ -611,9 +611,13 @@ def set_look(wolt, look):
     return 200, {"ok": True}
 
 
+_PICKER_TIERS = ("raccoon", "beaver", "otter")
+
+
 def harnesses_for_picker():
     """A lodge phone: the engines a wolt can run on, for the card's Settings. Only what a picker draws: id, label,
-    emoji, icon, whether its model is free text, and its catalog of model id+label."""
+    emoji, icon, whether its model is free text, its catalog of model id+label, and the model each of the three
+    sizes gets when nothing is pinned (the lodge's own per-tier default, so the card can say what is in force)."""
     try:
         with urllib.request.urlopen(LODGE_API + "/harnesses", timeout=5) as r:
             d = json.load(r)
@@ -627,10 +631,13 @@ def harnesses_for_picker():
             continue
         catalog = [{"id": str(m["id"])[:160], "label": str(m.get("label") or m["id"])[:120]}
                    for m in h.get("catalog", []) if isinstance(m, dict) and isinstance(m.get("id"), str)]
+        models = h.get("models") if isinstance(h.get("models"), dict) else {}
         out.append({"id": h["id"][:40], "label": str(h.get("label") or h["id"])[:60],
                     "emoji": str(h.get("emoji") or "")[:8], "icon": str(h.get("icon") or "")[:300],
                     "freeform_model": bool(h.get("freeform_model")), "experimental": bool(h.get("experimental")),
-                    "catalog": catalog[:300]})
+                    "catalog": catalog[:300],
+                    "models": {tier: str(models[tier])[:160] for tier in _PICKER_TIERS
+                               if isinstance(models.get(tier), str) and models[tier]}})
     default = d.get("default")
     return {"default": default[:40] if isinstance(default, str) else "", "harnesses": out}
 

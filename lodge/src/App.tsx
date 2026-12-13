@@ -158,12 +158,12 @@ function Gnaw({
                 ? {}
                 : {
                     "data-tap": true,
-                    title: `${w.wolt}'s terminal`,
-                    "aria-label": `${w.wolt} is working: open its terminal`,
+                    title: `${w.display_name || w.wolt}'s terminal`,
+                    "aria-label": `${w.display_name || w.wolt} is working: open its terminal`,
                   })}
               className={`gnaw-row flex-[0_1_300px] min-w-0 flex items-center gap-1.5 pl-[3px] pr-[9px] py-[3px] bg-panel-glass border border-line rounded-lg font-mono font-semibold text-xs text-left whitespace-nowrap no-underline ${Tag === "div" ? "" : "cursor-pointer hover:border-acc"}`}
             >
-              <WorkingLore wolt={w.wolt} creature={w.creature} away={!!away[w.wolt]} />
+              <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
             </Tag>
           );
         })}

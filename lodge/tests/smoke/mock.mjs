@@ -242,6 +242,7 @@ export function mockLodge(root, at = Date.now()) {
             icon: "",
             freeform_model: false,
             experimental: false,
+            models: { raccoon: "opus", beaver: "sonnet", otter: "haiku" },
             catalog: [
               { id: "opus", label: "Opus" },
               { id: "sonnet", label: "Sonnet" },
@@ -255,6 +256,7 @@ export function mockLodge(root, at = Date.now()) {
             icon: "",
             freeform_model: true,
             experimental: true,
+            models: { raccoon: "anthropic/claude-sonnet-4-5", beaver: "anthropic/claude-sonnet-4-5" },
             catalog: [{ id: "anthropic/claude-sonnet-4-5", label: "anthropic/claude-sonnet-4-5" }],
           },
         ],

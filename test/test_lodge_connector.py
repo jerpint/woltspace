@@ -1152,6 +1152,7 @@ def test_wolt_harnesses_route_trims_to_what_a_picker_draws(door, monkeypatch):
         data = {"default": "claude", "harnesses": [
             {"id": "claude", "label": "Claude", "emoji": "🤖", "icon": "/i.svg", "freeform_model": False,
              "experimental": False, "secret": "nope",
+             "models": {"raccoon": "opus", "beaver": "sonnet", "otter": "", "rodent": "sonnet", "wolf": 7},
              "catalog": [{"id": "opus", "label": "Opus"}, {"id": "haiku"}, {"label": "no id"}]}]}
         return io.BytesIO(json.dumps(data).encode())
     monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
@@ -1161,7 +1162,8 @@ def test_wolt_harnesses_route_trims_to_what_a_picker_draws(door, monkeypatch):
     assert status == 200
     assert got == {"default": "claude", "harnesses": [
         {"id": "claude", "label": "Claude", "emoji": "🤖", "icon": "/i.svg", "freeform_model": False,
-         "experimental": False, "catalog": [{"id": "opus", "label": "Opus"}, {"id": "haiku", "label": "haiku"}]}]}
+         "experimental": False, "models": {"raccoon": "opus", "beaver": "sonnet"},  # an empty or unknown tier drops
+         "catalog": [{"id": "opus", "label": "Opus"}, {"id": "haiku", "label": "haiku"}]}]}
 
 
 def test_wolt_harnesses_route_when_the_lodge_is_quiet(door, monkeypatch):
