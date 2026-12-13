@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { MessageCircle, SquarePen } from "lucide-react";
 import { Sheet, Grabber } from "./ui/Sheet";
 import { Action, Actions, Chip, Row, Section, Dot } from "./ui/parts";
-import { IconButton } from "./ui/Button";
+import { Button, IconButton, LinkButton } from "./ui/Button";
 import { Face } from "./ui/Face";
 import type { Wolt } from "./room";
 import { Play, Plus, Square, SquareTerminal, X } from "lucide-react";
@@ -249,23 +249,16 @@ export function Profile({
           <div className={sec}>Chats {name === "you" ? "" : "they're in"}</div>
           {rows.length === 0 && <p className="text-sm text-dim py-2">No chats yet.</p>}
           {rows.map(([id, x]) => (
-            <button
-              type="button"
+            <Row
               key={id}
+              lead={<ThreadHat id={id} className="flex-none w-6 h-6" />}
+              title={threadTitle(byId.get(id))}
+              line={(x.text || (x.audio ? "voice note" : x.files?.length || x.file ? "a file" : ""))
+                .replace(/\s+/g, " ")
+                .slice(0, 90)}
+              aside={ago(x.at)}
               onClick={() => onOpen(id)}
-              className="w-full flex items-center gap-2.5 py-2 border-0 border-t border-line bg-transparent text-left cursor-pointer"
-            >
-              <ThreadHat id={id} className="flex-none w-6 h-6" />
-              <span className="flex-1 min-w-0">
-                <span className="block truncate font-mono text-ui font-semibold">{threadTitle(byId.get(id))}</span>
-                <span className="block truncate text-small text-dim">
-                  {(x.text || (x.audio ? "voice note" : x.files?.length || x.file ? "a file" : ""))
-                    .replace(/\s+/g, " ")
-                    .slice(0, 90)}
-                </span>
-              </span>
-              <span className="flex-none font-mono text-label text-dim">{ago(x.at)}</span>
-            </button>
+            />
           ))}
           {lodge && mayHat && (
             <>
@@ -467,13 +460,9 @@ function Earlier({
   };
   if (!open)
     return (
-      <button
-        type="button"
-        onClick={show}
-        className="mt-2 p-0 border-0 bg-transparent text-small text-dim underline cursor-pointer"
-      >
+      <LinkButton tone="quiet" underline onClick={show} className="mt-2">
         Earlier sessions
-      </button>
+      </LinkButton>
     );
   return (
     <div className="mt-3">
@@ -541,13 +530,9 @@ function ArchiveWolt({ wolt, done }: { wolt: string; done: () => void }) {
   return (
     <div className="mt-6 pt-3 border-t border-line">
       {!asking ? (
-        <button
-          type="button"
-          onClick={() => setAsking(true)}
-          className="p-0 border-0 bg-transparent text-small text-dim underline cursor-pointer"
-        >
+        <LinkButton tone="quiet" underline onClick={() => setAsking(true)}>
           Archive {wolt}
-        </button>
+        </LinkButton>
       ) : (
         <>
           <p className="m-0 text-small text-dim">
@@ -555,22 +540,12 @@ function ArchiveWolt({ wolt, done }: { wolt: string; done: () => void }) {
             back from the new-wolt sheet, under Archived wolts.
           </p>
           <div className="mt-2 flex gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={go}
-              className="h-10 px-3 rounded-xl border border-acc bg-acc text-white text-ui font-semibold cursor-pointer disabled:opacity-50"
-            >
+            <Button size="tool" tone="main" press="none" disabled={busy} onClick={go}>
               {busy ? "Archiving…" : `Archive ${wolt}`}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setAsking(false)}
-              className="h-10 px-3 rounded-xl border border-line bg-white text-ui font-semibold text-ink cursor-pointer"
-            >
+            </Button>
+            <Button size="tool" tone="plain" press="none" disabled={busy} onClick={() => setAsking(false)}>
               Keep
-            </button>
+            </Button>
           </div>
         </>
       )}
@@ -633,14 +608,16 @@ export function SessionSheet({
                 )}
               </div>
             </div>
-            <button
-              type="button"
+            <Button
+              tone="main"
+              size="lg"
+              press="none"
+              icon={<Plus size={18} />}
               onClick={onNew}
-              className="mt-2 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl border-0 bg-acc text-white font-semibold text-chat cursor-pointer active:opacity-80"
+              className="mt-2 w-full"
             >
-              <Plus size={18} />
               New session
-            </button>
+            </Button>
             <Sessions wolt={wolt} pick={onPick} current={current} />
           </div>
         </>

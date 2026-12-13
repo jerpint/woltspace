@@ -111,3 +111,57 @@ export function Row({
     <div className={cls}>{body}</div>
   );
 }
+
+// one line in a menu or a pick-list: an icon or a face, words, something on the right. Flat: no rule between lines,
+// it tints under the finger. A link when it has `href`, a button when it has `onClick`, a plain line otherwise.
+export function MenuRow({
+  lead,
+  children,
+  aside,
+  href,
+  onClick,
+  on,
+  disabled,
+  title,
+}: {
+  lead?: ReactNode;
+  children: ReactNode;
+  aside?: ReactNode;
+  href?: string;
+  onClick?: () => void;
+  on?: boolean; // the line the keyboard is on, or the one picked
+  disabled?: boolean;
+  title?: string;
+}) {
+  const cls = `flex items-center gap-3 w-full px-4 py-2.5 border-0 text-left text-reading text-ink no-underline ${on ? "bg-highlight" : "bg-transparent"}`;
+  const body = (
+    <>
+      {lead}
+      <span className="flex-1 min-w-0">{children}</span>
+      {aside}
+    </>
+  );
+  if (href)
+    return (
+      <a href={href} onClick={onClick} title={title} className={`${cls} cursor-pointer active:bg-panel`}>
+        {body}
+      </a>
+    );
+  if (onClick)
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        title={title}
+        className={`${cls} cursor-pointer active:bg-panel disabled:opacity-50 disabled:cursor-default`}
+      >
+        {body}
+      </button>
+    );
+  return (
+    <div title={title} className={cls}>
+      {body}
+    </div>
+  );
+}

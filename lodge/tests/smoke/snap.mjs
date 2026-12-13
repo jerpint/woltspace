@@ -94,10 +94,30 @@ const SCREENS = [
       await page.getByRole("heading", { name: "your wolts" }).waitFor();
     },
   },
+  {
+    // one app's detail (AppDetail, Tray.tsx): reached the same way as "wolts" above — the rail's own "Apps"
+    // button on a desk, the ☰ menu's "Apps" row on a phone — neither goes near the lodge map
+    name: "apps",
+    go: async (page, w) => {
+      if (w.phone) {
+        await tap(page, w, page.getByRole("button", { name: "Menu", exact: true }));
+        await tap(page, w, page.getByRole("button", { name: "Apps", exact: true }));
+      } else {
+        await tap(page, w, page.getByRole("button", { name: "Apps", exact: true }));
+      }
+      await page.getByRole("dialog", { name: "Apps" }).waitFor();
+      await tap(page, w, page.getByRole("button", { name: "woodshop: manage" }));
+      await page.getByRole("button", { name: "Logs" }).waitFor();
+    },
+  },
   // The lodge map (LodgeMap.tsx) is left out: opening it full screen (the menu's "The lodge map" row on a phone, or
   // the desk's own rail button) hangs the headless browser outright in this harness — the embedded map on the
   // medium-width home screen renders fine, so it is not Pixi/WebGL itself, just the full-screen open path. Confirmed
   // by hand, not chased further — see REPORT.md.
+  // The new-wolt sheet (NewWoltSheet, NewWolt.tsx) is left out for the same reason, with no way around it this
+  // time: its only opener is the "Make a new wolt" button drawn on LodgeMap.tsx itself (local `making` state,
+  // nothing lifted to App.tsx) — no command-menu entry, no Home/Wolts button, no hash/query route. Reaching it
+  // means opening the map first. See REPORT.md, Pass 3.
   {
     // the command menu (Palette, Dock.tsx, cmdk): only exists at 1100 and wider
     name: "command-menu",

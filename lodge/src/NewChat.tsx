@@ -1,5 +1,6 @@
 // Starting a chat: pick the wolt it is with (or go to the chat you already have with it), then say the first words.
 import { IconButton } from "./ui/Button";
+import { Pill } from "./ui/Pill";
 import { Sheet } from "./ui/Sheet";
 import { useRef, useState } from "react";
 import { SendHorizontal, X } from "lucide-react";
@@ -131,17 +132,19 @@ export function ToSheet({
             <div className="flex items-center">
               <b className="flex-1 font-mono text-ui text-dim tracking-wide">{group ? "NEW GROUP" : "NEW MESSAGE"}</b>
               {!only && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGroup((g) => !g);
-                    setMany(to ? [to] : []);
-                    setTo("");
-                  }}
-                  className={`h-8 px-3 mr-1 rounded-full border font-mono text-small cursor-pointer ${group ? "border-acc bg-acc text-white" : "border-line bg-white text-dim"}`}
-                >
-                  {group ? "Group ✓" : "＋ Group"}
-                </button>
+                <span className="mr-1">
+                  <Pill
+                    size="sm"
+                    on={group}
+                    onClick={() => {
+                      setGroup((g) => !g);
+                      setMany(to ? [to] : []);
+                      setTo("");
+                    }}
+                  >
+                    {group ? "Group ✓" : "＋ Group"}
+                  </Pill>
+                </span>
               )}
               <IconButton press="none" label="Cancel" size="md" icon={<X size={18} />} onClick={onClose} />
             </div>
@@ -161,14 +164,14 @@ export function ToSheet({
                       {w}
                     </b>
                     {i === 0 && <small className="text-dim text-tag">leads</small>}
-                    <button
-                      type="button"
-                      aria-label={`Not ${w}`}
+                    <IconButton
+                      size="xs"
+                      tone="plain"
+                      press="none"
+                      label={`Not ${w}`}
+                      icon={<X size={13} />}
                       onClick={() => pick(w)}
-                      className="w-6 h-6 grid place-items-center border-0 bg-transparent text-dim cursor-pointer"
-                    >
-                      <X size={13} />
-                    </button>
+                    />
                   </span>
                 );
               })}
@@ -178,14 +181,14 @@ export function ToSheet({
                 <b className="font-mono text-ui" style={{ color: woltColor(toWolt.wolt, ctx.wolts) }}>
                   {toWolt.wolt}
                 </b>
-                <button
-                  type="button"
-                  aria-label={`Not ${toWolt.wolt}`}
+                <IconButton
+                  size="xs"
+                  tone="plain"
+                  press="none"
+                  label={`Not ${toWolt.wolt}`}
+                  icon={<X size={13} />}
                   onClick={unpick}
-                  className="w-6 h-6 grid place-items-center border-0 bg-transparent text-dim cursor-pointer"
-                >
-                  <X size={13} />
-                </button>
+                />
               </span>
             ) : (
               <input
@@ -275,17 +278,18 @@ export function ToSheet({
                 borderColor: mix(ctx.person(ctx.me).color, "#ffffff", 0.5),
               }}
             />
-            <button
-              type="button"
-              aria-label="Send: starts the chat"
+            <IconButton
+              size="xl"
+              tone="accent"
+              round
+              press="none"
+              label="Send: starts the chat"
+              icon={<SendHorizontal size={22} />}
               onClick={start}
               disabled={!text.trim() || !ready}
               onPointerDown={(e) => e.preventDefault()}
               onMouseDown={(e) => e.preventDefault()}
-              className="flex-none w-[46px] h-[46px] rounded-full bg-acc grid place-items-center border-0 cursor-pointer disabled:opacity-40 disabled:cursor-default"
-            >
-              <SendHorizontal size={22} className="text-white" />
-            </button>
+            />
           </div>
         </>
       )}

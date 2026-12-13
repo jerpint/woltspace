@@ -1,6 +1,8 @@
 // A new wolt, made from the map: a name and a creature, as the lodge's own new-wolt page asks. The lodge checks both,
 // makes the wolt and starts its first session; it then walks onto the map with the next update.
 import { useEffect, useState } from "react";
+import { Button, LinkButton } from "./ui/Button";
+import { Pill } from "./ui/Pill";
 import { Sheet } from "./ui/Sheet";
 
 type Kind = { id: string; emoji: string };
@@ -43,13 +45,9 @@ function Archived() {
   };
   if (!open)
     return (
-      <button
-        type="button"
-        onClick={show}
-        className="mt-3 p-0 border-0 bg-transparent text-small text-dim underline cursor-pointer"
-      >
+      <LinkButton tone="quiet" underline onClick={show} className="mt-3">
         Archived wolts
-      </button>
+      </LinkButton>
     );
   return (
     <div className="mt-4 pt-3 border-t border-line">
@@ -149,16 +147,15 @@ export function NewWoltSheet({ onClose, onMade }: { onClose: () => void; onMade?
               <span className="text-small text-dim">…</span>
             ) : (
               kinds.map((k) => (
-                <button
+                <Pill
                   key={k.id}
-                  type="button"
-                  aria-pressed={kind === k.id}
+                  size="lg"
+                  on={kind === k.id}
                   onClick={() => setKind(k.id)}
-                  className={`h-10 px-3 inline-flex items-center gap-1.5 rounded-full border font-mono text-ui cursor-pointer ${kind === k.id ? "border-acc bg-acc text-white" : "border-line bg-white text-ink"}`}
+                  icon={<span aria-hidden="true">{k.emoji}</span>}
                 >
-                  <span aria-hidden="true">{k.emoji}</span>
                   {k.id}
-                </button>
+                </Pill>
               ))
             )}
           </div>
@@ -167,13 +164,9 @@ export function NewWoltSheet({ onClose, onMade }: { onClose: () => void; onMade?
               {error}
             </p>
           )}
-          <button
-            type="submit"
-            disabled={!ready}
-            className="mt-4 w-full h-11 rounded-xl border-0 bg-acc text-white font-semibold text-chat cursor-pointer disabled:opacity-50 disabled:cursor-default"
-          >
+          <Button type="submit" tone="main" size="lg" press="none" disabled={!ready} className="mt-4 w-full">
             {busy ? "Making it…" : "Make the wolt"}
-          </button>
+          </Button>
           <p className="mt-2 mb-0 text-small text-dim">It wakes up with its first session; its chat opens here.</p>
           <Archived />
         </form>

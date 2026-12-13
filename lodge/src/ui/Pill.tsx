@@ -10,6 +10,7 @@ export function Pill({
   children,
   title,
   disabled,
+  size = "sm",
 }: {
   on?: boolean;
   onClick: () => void;
@@ -17,6 +18,7 @@ export function Pill({
   children: ReactNode;
   title?: string;
   disabled?: boolean;
+  size?: "sm" | "lg"; // lg: a choice you make with a thumb in a form (a creature, a group)
 }) {
   return (
     <Press
@@ -24,7 +26,7 @@ export function Pill({
       title={title}
       disabled={disabled}
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full border font-mono text-caption font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50 ${on ? "bg-acc border-acc text-white" : "bg-white border-line text-ink hover:border-acc"}`}
+      className={`inline-flex items-center gap-1.5 ${size === "lg" ? "h-9 px-3 text-note" : "h-[26px] px-2.5 text-caption"} rounded-full border font-mono font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50 ${on ? "bg-acc border-acc text-white" : "bg-white border-line text-ink hover:border-acc"}`}
     >
       {icon}
       {children}

@@ -1,6 +1,6 @@
 // Handing a link over: a small window with the link, Copy, and Share (the phone's own share sheet, where there is one).
 // Used for "Invite humans" from the menu and from the chat list, and for the host's own link.
-import { IconButton } from "./ui/Button";
+import { Button, IconButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { useEffect, useState } from "react";
 import { Check, Copy, Share, UserPlus, X } from "lucide-react";
@@ -100,32 +100,19 @@ export function LinkModal({
               {url}
             </div>
             <div className="flex gap-2 mt-3">
-              <button
-                type="button"
+              <Button
+                tone="main"
+                size="lg"
                 onClick={copy}
-                className="flex-1 flex items-center justify-center gap-2 h-11 rounded-xl border-0 bg-acc text-white font-semibold text-reading cursor-pointer hover:brightness-110 active:scale-[.98] transition"
+                className="flex-1"
+                icon={copied ? <Check size={18} /> : <Copy size={18} />}
               >
-                {copied ? (
-                  <>
-                    <Check size={18} />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy size={18} />
-                    Copy link
-                  </>
-                )}
-              </button>
+                {copied ? "Copied" : "Copy link"}
+              </Button>
               {"share" in navigator && (
-                <button
-                  type="button"
-                  onClick={share}
-                  className="flex-1 flex items-center justify-center gap-2 h-11 rounded-xl border border-line bg-white text-ink font-semibold text-reading cursor-pointer hover:border-acc active:scale-[.98] transition"
-                >
-                  <Share size={18} />
+                <Button tone="plain" size="lg" onClick={share} className="flex-1" icon={<Share size={18} />}>
                   Share
-                </button>
+                </Button>
               )}
             </div>
             {note && <p className="mt-3 mb-0 text-small text-dim leading-snug">{note}</p>}
