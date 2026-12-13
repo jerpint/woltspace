@@ -1,0 +1,15 @@
+{
+  "name": "phone",
+  "title": "The Lodge",
+  "protocol": 1,
+  "command": ["{python}", "phone_connector.py"],
+  "default_enabled": true,
+  "needs": ["dist/index.html"],
+  "needs_remedy": "The Lodge page is built at release. From a checkout: npm ci && npm run build in lodge/. Until then the earlier home page answers at /.",
+  "capabilities": ["text", "sender_session", "files", "images", "voice_in", "voice_out"],
+  "command_input": ["text"],
+  "command_prefix": "/",
+  "events": ["message", "command", "selection", "attachment"],
+  "route": [["chat_id", "[A-Za-z0-9][A-Za-z0-9_-]{0,63}"]],
+  "help": ["• Each chat is its own session", "• /sessions, /new, /kill: as on Telegram", "• Answer a list with its number"]
+}

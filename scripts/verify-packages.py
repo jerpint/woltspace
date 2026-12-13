@@ -31,6 +31,11 @@ with zipfile.ZipFile(DIST / f'woltspace-{python_version}-py3-none-any.whl') as w
         relative = source.relative_to(ROOT).as_posix()
         assert wheel.read(f'woltspace/_bundle/{relative}') == source.read_bytes(), relative
     assert (wheel.getinfo('woltspace/_bundle/container/bin/notify').external_attr >> 16) & 0o111
+    # The Lodge page is built before the wheel (npm run build in lodge/), not committed: a wheel
+    # without it would ship a lodge whose home page cannot open.
+    page = 'woltspace/_bundle/container/connectors/phone/dist/'
+    assert page + 'index.html' in wheel.namelist(), 'the Lodge page is not built into the wheel'
+    assert any(name.startswith(page + 'assets/') and name.endswith('.js') for name in wheel.namelist())
 
 with tarfile.open(DIST / f'woltspace-{python_version}.tar.gz') as sdist:
     for source in [*required, ROOT / 'pyproject.toml', ROOT / 'container/Dockerfile']:

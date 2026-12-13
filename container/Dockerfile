@@ -212,9 +212,13 @@ RUN if [ -n "$WOLTSPACE_CLAUDE_MANAGED_SETTINGS" ]; then \
 #
 # The local path packs the tui tarball first: `npm install -g <dir>` only links
 # the directory, and this build deletes it.
+# It also builds the Lodge page (lodge/) before the wheel, as the release build
+# does: the page is not committed, and the wheel carries what that build writes.
 RUN set -eux; \
     if [ "$USE_LOCAL" = "true" ]; then \
       echo "installing woltspace from the local tree"; \
+      (cd /tmp/local-src/lodge && npm ci --no-audit --no-fund && npm run build); \
+      rm -rf /tmp/local-src/lodge/node_modules; \
       uv tool install --python "$(command -v python3)" "/tmp/local-src"; \
       (cd /tmp/local-src/tui && npm pack --pack-destination /tmp); \
       npm install -g /tmp/woltspace-tui-*.tgz; \

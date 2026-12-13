@@ -1,0 +1,78 @@
+{
+ "bench": {
+  "atlas_id": 574854,
+  "caption": "sagging walnut workbench"
+ },
+ "bed": {
+  "atlas_id": 1078537,
+  "caption": "yellow bunk bed with a staircase"
+ },
+ "fire0": {
+  "atlas_id": 394677,
+  "caption": "campfire with a stone ring"
+ },
+ "fire1": {
+  "atlas_id": 792269,
+  "caption": "bonfire with stacked planks in bright colors"
+ },
+ "fire2": {
+  "atlas_id": 395891,
+  "caption": "stacked bonfire with bold shading"
+ },
+ "fire3": {
+  "atlas_id": 659616,
+  "caption": "dying campfire with a stone circle in high contrast"
+ },
+ "shelf": {
+  "atlas_id": 1322950,
+  "caption": "bookshelf with packed books"
+ },
+ "mug": {
+  "atlas_id": 46216,
+  "caption": "cream mug"
+ },
+ "envelope": {
+  "atlas_id": 733030,
+  "caption": "envelope-style yellow sealed document with a torn corner"
+ },
+ "lantern": {
+  "atlas_id": 998040,
+  "caption": "side-view round lantern with caged sides"
+ },
+ "phone": {
+  "atlas_id": 676281,
+  "caption": "top-down slanted red desk telephone"
+ },
+ "door": {
+  "atlas_id": 4587,
+  "caption": "weathered wooden door"
+ },
+ "mailbox": {
+  "atlas_id": 1052392,
+  "caption": "front-view wooden mailbox with a raised side flag"
+ },
+ "hourglass": {
+  "atlas_id": 1399197,
+  "caption": "three-quarter-view wide-bulbed magic hourglass"
+ },
+ "bell": {
+  "atlas_id": 1228693,
+  "caption": "side-view tilted hand bell with a waist band"
+ },
+ "chest": {
+  "atlas_id": 810598,
+  "caption": "three-quarter-view small walnut toy chest with a hinged lid"
+ },
+ "log": {
+  "atlas_id": 1191875,
+  "caption": "knotty half log with an axe notch in flat colors"
+ },
+ "laptop": {
+  "atlas_id": 1300474,
+  "caption": "sleek laptop with a fan vent"
+ },
+ "ladder": {
+  "atlas_id": 898774,
+  "caption": "short wooden ladder"
+ }
+}

@@ -115,7 +115,7 @@ const sessionActivityText = sessionStateText;
 function showView(name) {
   const target = document.getElementById(name + '-view');
   if (!target) {
-    window.location.href = name === 'home' ? '/' : '/?view=' + encodeURIComponent(name);
+    window.location.href = name === 'home' ? '/classic' : '/?view=' + encodeURIComponent(name);
     return;
   }
   currentView = name;
@@ -123,7 +123,7 @@ function showView(name) {
   target.classList.add('active');
   document.querySelectorAll('.sidebar-nav-item').forEach(n => n.classList.remove('active'));
   document.getElementById('nav-' + name)?.classList.add('active');
-  history.replaceState(null, '', name === 'home' ? '/' : '/?view=' + encodeURIComponent(name));
+  history.replaceState(null, '', name === 'home' ? '/classic' : '/?view=' + encodeURIComponent(name));
   closeSidebar();
 }
 

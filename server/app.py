@@ -127,6 +127,7 @@ from site_shell import inject_shell, load_site_config, memory_payload, shell_man
 from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
 from . import team_message, team_settings, teams_owner
+from . import lodge_page
 import team_room
 from notify_prompt import session_send_reply_instruction
 from starlette.concurrency import run_in_threadpool
@@ -3642,16 +3643,47 @@ async def placeholder_page():
     return resp or PlainTextResponse("placeholder.html not found", status_code=500)
 
 
+# --- The Lodge page ---
+
+@app.api_route("/api/{path:path}", methods=["GET", "POST"])
+async def lodge_page_call(path: str, request: Request):
+    """The Lodge page's own calls. The lodge's own /api routes are declared above and win,
+    under every method: a method the lodge does not take there is refused, never passed on."""
+    if any(getattr(route, "endpoint", None) is not lodge_page_call
+           and getattr(route, "path", "").startswith("/api/")
+           and route.path_regex.match(request.url.path)
+           for route in app.router.routes):
+        return JSONResponse({"detail": "Method Not Allowed"}, status_code=405)
+    if not lodge_page.running():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return await lodge_page.forward(request)
+
+
+def _classic_home(request: Request):
+    return templates.TemplateResponse(request, "home.html", context={
+        "active_nav": "home",
+        "cache_bust": int(time.time()),
+    })
+
+
+@app.get("/classic")
+async def classic_home(request: Request):
+    """The home page from before the Lodge."""
+    return _classic_home(request)
+
+
 # --- Catch-all: static files ---
 
 @app.get("/{path:path}")
 async def catch_all(path: str, request: Request):
-    # Root → home template (Jinja2)
+    # Root → the Lodge page. The earlier home answers at /classic, at its own
+    # views (/?view=wolts), and at the root while the Lodge page is off.
     if path == "" or path == "/":
-        return templates.TemplateResponse(request, "home.html", context={
-            "active_nav": "home",
-            "cache_bust": int(time.time()),
-        })
+        if lodge_page.running() and "view" not in request.query_params:
+            return await lodge_page.forward(request)
+        return _classic_home(request)
+    if lodge_page.serves(f"/{path}") and lodge_page.running():
+        return await lodge_page.forward(request)
 
     # Try wolt site first, then platform public dir
     resp = await _serve_static(f"/{path}", request)

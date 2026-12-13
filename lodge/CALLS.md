@@ -1,0 +1,46 @@
+# The calls the page makes
+
+The page talks to its backend only through these calls, at the address it was opened at. Nothing else
+joins the two: no server-side templating, no values baked into the HTML. A backend that answers this
+list can serve the page, which is what lets the page be lifted out of this repository and reused.
+
+`test/test_lodge_page.py` keeps this file true: a call the page makes, or one the lodge's connector
+answers, that is not listed here fails the tests.
+
+Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-Site: same-origin`).
+
+## Answered by the lodge (`container/connectors/phone/`)
+
+| Call | Method | What it is |
+|---|---|---|
+| `/api/state` | GET | The room: members, chats, and the messages after `after` (at most 500 an answer, oldest first) |
+| `/api/messages` | POST | Say something in a chat |
+| `/api/files` | POST | Send a file |
+| `/api/voice` | POST | Send a voice note |
+| `/api/react` | POST | React to a message |
+| `/api/read` | POST | Say which messages were read, so every device shows the same chats as read |
+| `/api/rename` | POST | Rename a chat |
+| `/api/page` | GET, POST | A page card's sealed content, and its key |
+| `/api/push` | GET, POST | Notifications: the key, and a device's subscription |
+| `/api/site` | GET | A wolt's site page, as a sealed copy |
+| `/api/look` | POST | Put a hat on a wolt |
+| `/api/creatures` | GET | What a new wolt can be |
+| `/api/wolts/new` | POST | Make a wolt |
+| `/api/wolts/archive` | POST | Archive a wolt |
+| `/api/wolts/archived` | GET | The archived wolts |
+| `/api/wolts/unarchive` | POST | Bring an archived wolt back |
+| `/api/sessions` | GET | A wolt's live sessions; with `earlier=1`, the ones that stopped |
+| `/api/sessions/talk` | POST | Point a chat at another live session |
+| `/api/sessions/new` | POST | Start a fresh session for a chat |
+| `/api/sessions/stop` | POST | Stop a live session |
+| `/api/sessions/resume` | POST | Wake an earlier session |
+| `/api/apps` | GET | The lodge's apps |
+| `/api/apps/change` | POST | Start, stop, restart, share or unshare an app |
+| `/api/apps/logs` | GET | An app's last lines |
+
+## Only in a shared room (not answered by the lodge)
+
+The same page also runs shared rooms, where people join by invitation. These calls are made only
+there; in a lodge the page never reaches them.
+
+`/api/invite`, `/api/agent-invite`, `/api/guest`, `/api/guest-agents`, `/api/link`, `/api/face`

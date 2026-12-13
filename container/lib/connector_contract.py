@@ -233,6 +233,13 @@ class ConnectorSpec:
     owner_pattern: str = ""
     # An environment name holding the route a notification takes when nothing else names one.
     default_route_env: str = ""
+    # A bundled connector that runs with no settings at all (the lodge's own page). The data root's
+    # channels.<name>.enabled = false still turns it off; its owner defaults to the computer's user.
+    default_enabled: bool = False
+    # Files the program cannot run without, relative to its folder (a page built at release), and
+    # what to tell a person when one is missing. Without them the connector is not started.
+    needs: tuple[str, ...] = ()
+    needs_remedy: str = ""
 
     @property
     def name(self) -> str:

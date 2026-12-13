@@ -156,6 +156,9 @@ jobs:
           test/test_telegram_idle.py
           test/test_telegram_holds.py
           test/test_channel_connectors.py
+          test/test_lodge_page.py
+          test/test_lodge_connector.py
+          test/test_lodge_theme.py
           test/test_whatsapp_connector.py
           test/test_whatsapp_setup.py
           test/test_transcription_settings.py
@@ -180,6 +183,12 @@ jobs:
           python -m pytest -q test/test_notify_cli.py test/test_iwcl_cli.py
       - name: Node suite
         run: npm test
+      - name: Lodge page
+        working-directory: lodge
+        run: |
+          npm ci
+          npm run build
+          npm test
 
   packages:
     runs-on: ubuntu-latest
@@ -194,6 +203,13 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
+      - name: Build the Lodge page
+        # Not committed: the wheel carries what this step writes into
+        # container/connectors/phone/dist, and the verify step below requires it.
+        working-directory: lodge
+        run: |
+          npm ci
+          npm run build
       - name: Build packages
         run: |
           python -m pip install build twine
