@@ -24,8 +24,8 @@ Start here before writing a new card, sheet or list. One look, used everywhere.
   `press="none"` for a button that must not move (a drag handle, a list row). `GentleButton` is now a thin wrapper over it, kept for its callers.
 - **Buttons** (`Button.tsx`): the whole set. Pick one of these; do not write a new shape.
   - `Button` (words): `size` sm 36 / md 40 (the mono pill of a card's actions), `tool` (a 40px box in a row of
-    tools: Restart · Logs), `lg` (the 44px box of a decision: Cancel / Send). `tone` main (filled) / plain / quiet /
-    warm / on. `float` lifts it off the page (the one button over a list).
+    tools: Restart · Logs), `lg` (the 44px box of a decision: Cancel / Send), `float` (the pill lifted off the page,
+    the one button over a list). `tone` main (filled) / plain / quiet / warm / on.
   - `IconButton` (an icon alone; `label` is required and becomes its aria-label and tooltip): `size` xs 24 (a ✕ in a
     chip) / sm 32 / md 36 / lg 40 / xl 46 (the round send), `tone` plain / outline / accent, `round`.
   - `LinkButton` (words with no box: "Earlier sessions"): `tone` quiet / warm, `underline`.

@@ -19,11 +19,12 @@ const TONE = {
   on: "bg-acc-selected border border-acc text-acc",
 } as const;
 // sm / md: the mono pill of a card's row of actions. tool: a box in a row of tools (Restart · Logs).
-// lg: the big plain-type button of a decision (Cancel / Send)
+// float: the plain-type pill lifted off the page (+ Chat). lg: the big plain-type button of a decision (Cancel / Send)
 const SIZE = {
   sm: "h-9 px-3 rounded-full font-mono text-note",
   md: "h-10 px-4 rounded-full font-mono text-ui",
   tool: "h-10 px-3 rounded-action text-ui",
+  float: "h-10 pl-3 pr-4 rounded-full text-body shadow-raise hover:brightness-110", // the one button over a list
   lg: "h-11 px-4 rounded-action text-reading",
 } as const;
 
@@ -59,7 +60,6 @@ export function Button({
   tone = "plain",
   size = "md",
   icon,
-  float,
   children,
   className = "",
   ...rest
@@ -67,13 +67,12 @@ export function Button({
   tone?: keyof typeof TONE;
   size?: keyof typeof SIZE;
   icon?: ReactNode;
-  float?: boolean; // lifted off the page with a shadow: the one button that floats over a list
   children: ReactNode;
 }) {
   return (
     <Press
       {...rest}
-      className={`inline-flex items-center justify-center gap-1.5 ${SIZE[size]} font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-default ${TONE[tone]} ${float ? "shadow-raise hover:brightness-110" : ""} ${className}`}
+      className={`inline-flex items-center justify-center gap-1.5 ${SIZE[size]} font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-default ${TONE[tone]} ${className}`}
     >
       {icon}
       {children}

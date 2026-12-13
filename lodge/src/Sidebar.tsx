@@ -202,8 +202,7 @@ export function Sidebar({
         title="New chat"
         onClick={onNew}
         tone="main"
-        size="md"
-        float
+        size="float"
         icon={<Plus size={18} strokeWidth={2.6} />}
         className="absolute right-3 bottom-[calc(14px+env(safe-area-inset-bottom))] z-10"
       >
