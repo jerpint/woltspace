@@ -26,6 +26,8 @@ Start here before writing a new card, sheet or list. One look, used everywhere.
   own tabs. Arrow keys move; optional `count`.
 - **Face** (`Face.tsx`): a wolt's sprite or a person's avatar, round, pixel-crisp; `size` xs/sm/md/lg, optional
   `ring` colour and state dot. Pass the picture in (`woltFace` / `personAvatar`).
+- **QuoteCard** (`QuoteCard.tsx`): a site page path and an optional quoted passage selected on it, clamped with a
+  "Show more" toggle (or `compact`), optional `onOpenPage`, and an `IconButton` `onDismiss` for drafts.
 - **The wolt card** (`Profile.tsx`) is built from these. Tap a wolt anywhere (map, strip, Home, Wolts, a face in a
   chat) and this one card opens.
 
