@@ -140,10 +140,19 @@ const doc = {
 doc.body.contains = () => true;
 let selection = null;
 const parentPosts = [], parentWin = { postMessage: (m, o) => parentPosts.push([m, o]) };
-const vvListeners = {}, vv = { height: 800, offsetTop: 0, addEventListener: (t, f) => on(vvListeners, t, f) };
+const vvListeners = {}, vv = { height: 800, offsetTop: 0, scale: 1, addEventListener: (t, f) => on(vvListeners, t, f) };
+const coarseMedia = { matches: false };
+const store = {};
+if (process.env.BOOT_STORE) {
+  for (const [k, v] of Object.entries(JSON.parse(process.env.BOOT_STORE))) store[k] = typeof v === 'string' ? v : JSON.stringify(v);
+}
+const sessionStorage = {
+  getItem: k => (k in store ? store[k] : null),
+  setItem: (k, v) => { store[k] = String(v); },
+};
 global.window = { addEventListener: (t, f) => on(listeners, t, f), removeEventListener: (t, f) => {
-    listeners[t] = (listeners[t] || []).filter(g => g !== f); }, matchMedia: () => ({ matches: false }),
-  innerWidth: 1280, innerHeight: 800, visualViewport: vv, getSelection: () => selection };
+    listeners[t] = (listeners[t] || []).filter(g => g !== f); }, matchMedia: () => coarseMedia,
+  innerWidth: 1280, innerHeight: 800, visualViewport: vv, sessionStorage, getSelection: () => selection };
 window.parent = process.env.PARENT ? parentWin : window;
 global.document = doc;
 global.location = { origin: 'http://lodge.test', pathname: '/wolt/alpha/site/my%20notes.html' };
@@ -152,6 +161,13 @@ if (process.env.NO_WOLT) { assert.equal(body.children.length, 0); console.log('o
 const root = body.children[0].shadow, [, ask, pill, drawer] = root.children;
 const all = n => [n, ...(n.children || []).flatMap(all)];
 const frame = () => all(drawer).find(n => n.tagName === 'IFRAME');
+if (process.env.BOOT_STORE) {
+  assert.equal(drawer.hidden, false);
+  assert.equal(drawer.className, 'drawer tall');
+  assert.equal(frame().src, '/lodge-embed?wolt=alpha&page=%2Fwolt%2Falpha%2Fsite%2Fmy%20notes.html&thread=srv_42');
+  console.log('ok');
+  process.exit(0);
+}
 // A selection inside a field gets no pill; one in the page does, placed above it on a desktop.
 const para = new El('p'), field = new El('textarea'); field.excluded = true;
 const pick = (el, text) => { selection = { isCollapsed: false, rangeCount: 1, toString: () => text,
@@ -201,35 +217,88 @@ const settle = () => new Promise(r => setTimeout(r, 150));
   msg({ type: 'embed-expand', expanded: false });
   assert.equal(drawer.className, 'drawer');
   // Mobile visualViewport virtual keyboard clamping lifts drawer above software keyboard
-  window.innerWidth = 390; window.innerHeight = 844; vv.height = 420; vv.offsetTop = 0;
+  window.innerWidth = 390; window.innerHeight = 844; vv.height = 420; vv.offsetTop = 0; vv.scale = 1;
   fire(vvListeners, 'resize', {});
   assert.equal(drawer.className, 'drawer kb');
   assert.equal(drawer.style.bottom, '430px');
   assert.equal(drawer.style.height, '380px');
-  vv.height = 844; fire(vvListeners, 'resize', {});
+  // B3-I1: Ask pill never overlaps open keyboard drawer or tall drawer
+  pick(para, 'overlaps keyboard drawer'); fire(docListeners, 'selectionchange'); await settle();
+  assert.equal(ask.hidden, true);
+  // B3-N1: Pinch-zoom (vv.scale = 2) is NOT treated as a keyboard
+  vv.scale = 2; fire(vvListeners, 'resize', {});
   assert.equal(drawer.className, 'drawer');
   assert.equal(drawer.style.bottom, '');
+  // Compact mobile drawer with no keyboard: upper-page selection (y 100..120) CAN show Ask, lower selection (y 500..520) hides Ask
+  vv.scale = 1; vv.height = 844; fire(vvListeners, 'resize', {});
+  selection = { isCollapsed: false, rangeCount: 1, toString: () => 'upper text',
+    getRangeAt: () => ({ commonAncestorContainer: { nodeType: 3, parentElement: para },
+                         getBoundingClientRect: () => ({ top: 100, bottom: 120, left: 40, width: 180 }) }) };
+  fire(docListeners, 'selectionchange'); await settle();
+  assert.equal(ask.hidden, false);
+  msg({ type: 'embed-expand', expanded: true });  // tall drawer covers y 142..834 -> hides Ask if no room or re-clamps
+  selection = { isCollapsed: false, rangeCount: 1, toString: () => 'under tall drawer',
+    getRangeAt: () => ({ commonAncestorContainer: { nodeType: 3, parentElement: para },
+                         getBoundingClientRect: () => ({ top: 220, bottom: 240, left: 40, width: 180 }) }) };
+  fire(docListeners, 'selectionchange'); await settle();
+  assert.equal(ask.hidden, true);
+  msg({ type: 'embed-expand', expanded: false });
+  // B3-N2: Landscape coarse-pointer phone (844x390) also clamps above software keyboard
+  window.innerWidth = 844; window.innerHeight = 390; coarseMedia.matches = true; vv.height = 200;
+  fire(vvListeners, 'resize', {});
+  assert.equal(drawer.className, 'drawer kb');
+  assert.equal(drawer.style.bottom, '196px');
+  coarseMedia.matches = false;
   window.innerWidth = 1280; window.innerHeight = 800; vv.height = 800; fire(listeners, 'resize', {});
+  // I2: embed-state persists settled thread in sessionStorage
+  msg({ type: 'embed-state', thread: 'srv_99' });
+  const saved = JSON.parse(store['wolt-lodge-chat:alpha:/wolt/alpha/site/my notes.html']);
+  assert.deepEqual(saved, { open: true, thread: 'srv_99', expanded: false });
+  // K2: iframe reload resets bar.hidden = false (and pings) until next embed-ready
+  const beforePing = posted.length;
+  fire(f.ev, 'load', {});
+  assert.equal(bar.hidden, false);
+  assert.equal(posted.length, beforePing + 1);
+  assert.equal(posted[beforePing][0].type, 'embed-ping');
+  msg({ type: 'embed-ready' });
+  assert.equal(bar.hidden, true);
+  assert.equal(posted.length, beforePing + 2);
   msg({ type: 'page-quote-ack', id: 'other' }); msg({ type: 'embed-ready' });
-  assert.equal(posted.length, 2);  // an ack for another quote keeps this one
+  assert.equal(posted.length, beforePing + 3);  // an ack for another quote keeps this one
   msg({ type: 'page-quote-ack' }); msg({ type: 'embed-ready' });  // an ack without an id is for the pending one
-  assert.equal(posted.length, 2);
+  assert.equal(posted.length, beforePing + 3);
   msg({ type: 'embed-close' });
   assert.equal(drawer.hidden, true); assert.equal(pill.hidden, false);
+  assert.equal(JSON.parse(store['wolt-lodge-chat:alpha:/wolt/alpha/site/my notes.html']).open, false);
   pill.click(); assert.equal(drawer.hidden, false); assert.equal(frame(), f);  // one frame, reused
   fire(docListeners, 'keydown', { key: 'Escape' }); assert.equal(drawer.hidden, true);
+  // N10: slow iPhone tap where selection collapses after pointerdown on Ask still delivers latched quote
+  pick(para, 'latched slow tap quote'); fire(docListeners, 'selectionchange'); await settle();
+  assert.equal(ask.hidden, false);
+  fire(ask.ev, 'pointerdown', { type: 'pointerdown' });
+  selection = null; fire(docListeners, 'selectionchange'); await settle();
+  ask.click();
+  assert.equal(posted.at(-1)[0].quote, 'latched slow tap quote');
+  fire(docListeners, 'keydown', { key: 'Escape' });
   pick(para, 'x'.repeat(3000)); fire(docListeners, 'selectionchange'); await settle(); ask.click();
-  assert.equal(posted.length, 3); assert.equal(posted[2][0].quote.length, 2048);
+  assert.equal(posted.at(-1)[0].quote.length, 2048);
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 """
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-@pytest.mark.parametrize("env", [{}, {"NO_WOLT": "1"}, {"PARENT": "ack"}, {"PARENT": "silent"}, {"PARENT": "evil"},
-                                 {"PARENT": "stranger"}],
-                         ids=["behaviour", "no-wolt-no-mount", "parent-acks", "parent-silent", "parent-wrong-origin",
-                              "ack-not-from-parent"])
+@pytest.mark.parametrize("env", [
+    {},
+    {"NO_WOLT": "1"},
+    {"PARENT": "ack"},
+    {"PARENT": "silent"},
+    {"PARENT": "evil"},
+    {"PARENT": "stranger"},
+    {"BOOT_STORE": json.dumps({"wolt-lodge-chat:alpha:/wolt/alpha/site/my notes.html": {
+        "open": True, "thread": "srv_42", "expanded": True}})},
+], ids=["behaviour", "no-wolt-no-mount", "parent-acks", "parent-silent", "parent-wrong-origin",
+        "ack-not-from-parent", "restore-from-session-storage"])
 def test_lodge_selection_js_behaviour(tmp_path, env):
     harness = tmp_path / "harness.cjs"
     harness.write_text(HARNESS)
