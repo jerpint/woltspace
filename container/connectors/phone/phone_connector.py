@@ -213,6 +213,15 @@ def most_recent_chat(candidates: list[dict]) -> dict | None:
     return candidates[-1]
 
 
+def _can_auto_resume(item: dict) -> bool:
+    """Whether an earlier session is eligible for automatic `session="recent"` resume."""
+    return (
+        item.get("status") not in {"stopped", "stopping", "ended"}
+        and item.get("openable") is not False
+        and item.get("resumable") is not False
+    )
+
+
 def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | dict]:
     """Resolve optional `session` target ("new", "recent", or exact session name) before row write."""
     if session_spec is None or session_spec == "":
@@ -228,13 +237,17 @@ def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | 
             return 502, {"error": "the lodge isn't answering"}
         if live:
             return 200, live[0]["name"]
-        earlier = wolt_sessions(wolt, earlier=True)
+        try:
+            earlier = wolt_sessions(wolt, earlier=True, auto_resumable_only=True)
+        except TypeError:
+            earlier = wolt_sessions(wolt, earlier=True)
         if earlier is None:
             return 502, {"error": "the lodge isn't answering"}
-        if earlier:
-            target = earlier[0]["name"]
-            code, resp = resume_session(wolt, target)
-            return (200, target) if code == 200 else (code, resp)
+        candidates = [s for s in earlier if _can_auto_resume(s)]
+        if candidates:
+            target = candidates[0]["name"]
+            code, _resp = resume_session(wolt, target)
+            return (200, target) if code == 200 else (200, "")
         return 200, ""
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", spec):
         return 400, {"error": "invalid session name"}
@@ -646,7 +659,7 @@ def wolt_site(wolt, page=""):
 _status_cache = (0, {})
 
 
-def wolt_sessions(wolt, earlier=False):
+def wolt_sessions(wolt, earlier=False, *, auto_resumable_only=False):
     """A lodge phone: the wolt's live sessions on the host's own lodge (name, title, what it's on, when, its terminal).
     With earlier, the ones that are not running any more instead: the newest the lodge still lists, to resume."""
     try:
@@ -662,6 +675,8 @@ def wolt_sessions(wolt, earlier=False):
     for x in (d if isinstance(d, list) else d.get("sessions", [])):
         live = x.get("status") == "running" and x.get("alive") is not False
         if x.get("wolt") == wolt and isinstance(x.get("name"), str) and live is not earlier:
+            if auto_resumable_only and not _can_auto_resume(x):
+                continue
             out.append({"name": x["name"], "title": str(x.get("title") or "")[:120], "summary": str(x.get("summary") or "")[:240],
                         "at": x.get("last_activity") or x.get("created_at") or 0,
                         "terminal": f"{base}/tui?session={urllib.parse.quote(x['name'])}" if live and base.startswith("https://") else ""})
@@ -1851,6 +1866,8 @@ def lodge_line(
                 keep(c["thread"], c["wolt"], opener_pending=None, opener_guide_mark=None)
                 return f"{name} was notified; this chat still talks to {before}.", "lodge"
             changes = {"session": name, "terminal": link if link.startswith("https://") else "", "next": None}
+            if current.get("origin_sent_session") == "__fresh__":
+                changes["origin_sent_session"] = name
             if name in (current.get("opener_expected"), current.get("next")):
                 changes["switch_uncertain"] = None
                 changes["opener_waiting_wake"] = None
@@ -1951,6 +1968,8 @@ async def on_say(frame: dict) -> None:
                 current = chat(c["thread"]) or c
                 # Admission reserves this session. Do not replace a later user choice.
                 changes = {"opener_notice": event, "opener_expected": name}
+                if current.get("origin_sent_session") == "__fresh__":
+                    changes["origin_sent_session"] = name
                 if (current.get("opener_pending") or current.get("switch_uncertain")) and not (current.get("session") or current.get("next") or current.get("switch_event")):
                     changes.update(next=name, opener_pending=None, opener_started=None, opener_waiting_wake=True, opener_wake_started=time.time(), switch_uncertain=None)
                 keep(c["thread"], c["wolt"], **changes)
