@@ -21,6 +21,8 @@ import { call, relayHost, relayRoom } from "./relay";
 import { LinkModal, roomInvite } from "./InviteModal";
 import { LinkRoom } from "./LinkRoom";
 import type { Person, Wolt } from "./room";
+import { IconButton } from "./ui/Button";
+import { MenuRow } from "./ui/parts";
 import { Press } from "./ui/Press";
 import { installApp, installHelp, installKind, watchInstall } from "./install";
 
@@ -135,37 +137,41 @@ export function Menu({
           <div className={sec}>This room</div>
           <InstallRow />
           {!relayRoom && (
-            <button type="button" onClick={push.state === "ask" ? push.turnOn : undefined} className={row}>
-              {push.state === "on" ? (
-                <BellRing size={20} className="text-acc" />
-              ) : push.state === "ask" ? (
-                <Bell size={20} className="text-acc" />
-              ) : (
-                <BellOff size={20} className="text-dim" />
-              )}
-              <span className="flex-1">
-                Notifications
-                <small className="block text-xs text-dim">
-                  {push.state === "on"
-                    ? "On for this phone"
-                    : push.state === "ask"
-                      ? "Tap to turn on for this phone"
-                      : push.state === "none"
-                        ? "This shell doesn't send notifications yet"
-                        : "Not available here (add the app to your home screen)"}
-                </small>
-              </span>
-              {push.state === "on" ? (
-                <Check size={20} className="text-go" />
-              ) : push.state === "ask" ? (
-                <span className="font-mono font-semibold text-xs text-white bg-acc rounded-lg px-2.5 py-1">
-                  turn on
-                </span>
-              ) : null}
-            </button>
+            <MenuRow
+              lead={
+                push.state === "on" ? (
+                  <BellRing size={20} className="text-acc" />
+                ) : push.state === "ask" ? (
+                  <Bell size={20} className="text-acc" />
+                ) : (
+                  <BellOff size={20} className="text-dim" />
+                )
+              }
+              onClick={push.state === "ask" ? push.turnOn : undefined}
+              aside={
+                push.state === "on" ? (
+                  <Check size={20} className="text-go" />
+                ) : push.state === "ask" ? (
+                  <span className="font-mono font-semibold text-xs text-white bg-acc rounded-lg px-2.5 py-1">
+                    turn on
+                  </span>
+                ) : undefined
+              }
+            >
+              Notifications
+              <small className="block text-xs text-dim">
+                {push.state === "on"
+                  ? "On for this phone"
+                  : push.state === "ask"
+                    ? "Tap to turn on for this phone"
+                    : push.state === "none"
+                      ? "This shell doesn't send notifications yet"
+                      : "Not available here (add the app to your home screen)"}
+              </small>
+            </MenuRow>
           )}
           {!relayRoom && <LinkRoom open={open} row={row} />}
-          {relayHost && <Invite row={row} />}
+          {relayHost && <Invite />}
           {relayRoom && !relayHost && (
             <div className={`${row} cursor-default`}>
               <UserPlus size={20} className="text-dim" />
@@ -179,39 +185,31 @@ export function Menu({
             </div>
           )}
           {!relayRoom && (
-            <button
-              type="button"
+            <MenuRow
+              lead={<Squirrel size={20} className="text-acc" />}
               onClick={() => {
                 close();
                 onAgent();
               }}
-              className={row}
+              aside={<ChevronRight size={20} className="text-acc" />}
             >
-              <Squirrel size={20} className="text-acc" />
-              <span className="flex-1">
-                Add an agent<small className="block text-xs text-dim">An invite for your wolt or any AI agent</small>
-              </span>
-              <ChevronRight size={20} className="text-acc" />
-            </button>
+              Add an agent<small className="block text-xs text-dim">An invite for your wolt or any AI agent</small>
+            </MenuRow>
           )}
           {relayRoom && guestAgents !== undefined && (relayHost || guestAgents) && (
-            <button
-              type="button"
+            <MenuRow
+              lead={<Squirrel size={20} className="text-acc" />}
               onClick={() => {
                 close();
                 onAgent();
               }}
-              className={row}
+              aside={<ChevronRight size={20} className="text-acc" />}
             >
-              <Squirrel size={20} className="text-acc" />
-              <span className="flex-1">
-                Bring your agent
-                <small className="block text-xs text-dim">Experimental: your own agent, from your computer</small>
-              </span>
-              <ChevronRight size={20} className="text-acc" />
-            </button>
+              Bring your agent
+              <small className="block text-xs text-dim">Experimental: your own agent, from your computer</small>
+            </MenuRow>
           )}
-          {relayHost && guestAgents !== undefined && <GuestAgents row={row} on={guestAgents} />}
+          {relayHost && guestAgents !== undefined && <GuestAgents on={guestAgents} />}
         </div>
       </aside>
     </>
@@ -219,18 +217,18 @@ export function Menu({
 }
 
 // The host passes the room's invite link on: a small window with the link, Copy and Share. Whoever opens it picks a name.
-function Invite({ row }: { row: string }) {
+function Invite() {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} className={row}>
-        <UserPlus size={20} className="text-acc" />
-        <span className="flex-1">
-          Invite humans
-          <small className="block text-xs text-dim break-all">Send it to a friend: they open it and pick a name</small>
-        </span>
-        <ChevronRight size={20} className="text-acc" />
-      </button>
+      <MenuRow
+        lead={<UserPlus size={20} className="text-acc" />}
+        onClick={() => setOpen(true)}
+        aside={<ChevronRight size={20} className="text-acc" />}
+      >
+        Invite humans
+        <small className="block text-xs text-dim break-all">Send it to a friend: they open it and pick a name</small>
+      </MenuRow>
       {open && (
         <LinkModal
           title="Invite humans"
@@ -244,7 +242,7 @@ function Invite({ row }: { row: string }) {
 }
 
 // The host's switch for agents that guests bring: off cuts them off at once (their keys stop working through the relay)
-function GuestAgents({ row, on }: { row: string; on: boolean }) {
+function GuestAgents({ on }: { on: boolean }) {
   const [busy, setBusy] = useState(false);
   const flip = async () => {
     setBusy(true);
@@ -252,22 +250,25 @@ function GuestAgents({ row, on }: { row: string; on: boolean }) {
     setBusy(false); // the room's next state says where it stands
   };
   return (
-    <button type="button" disabled={busy} onClick={flip} className={row}>
-      <Squirrel size={20} className={on ? "text-acc" : "text-dim"} />
-      <span className="flex-1">
-        Guests' agents
-        <small className="block text-xs text-dim">
-          {on
-            ? "Guests may bring their own agents. Tap to turn off"
-            : "Off: guests' agents can't hear or post. Tap to allow"}
-        </small>
-      </span>
-      <span
-        className={`font-mono font-semibold text-xs rounded-lg px-2.5 py-1 ${on ? "text-white bg-acc" : "text-dim bg-panel border border-line"}`}
-      >
-        {on ? "on" : "off"}
-      </span>
-    </button>
+    <MenuRow
+      lead={<Squirrel size={20} className={on ? "text-acc" : "text-dim"} />}
+      onClick={flip}
+      disabled={busy}
+      aside={
+        <span
+          className={`font-mono font-semibold text-xs rounded-lg px-2.5 py-1 ${on ? "text-white bg-acc" : "text-dim bg-panel border border-line"}`}
+        >
+          {on ? "on" : "off"}
+        </span>
+      }
+    >
+      Guests' agents
+      <small className="block text-xs text-dim">
+        {on
+          ? "Guests may bring their own agents. Tap to turn off"
+          : "Off: guests' agents can't hear or post. Tap to allow"}
+      </small>
+    </MenuRow>
   );
 }
 
@@ -378,22 +379,21 @@ function OtherRooms({ row }: { row: string }) {
             </span>
             <ChevronRight size={20} className="text-acc" />
           </a>
-          <button
-            type="button"
-            aria-label={`Remove ${r.name}`}
+          <IconButton
+            size="xs"
+            tone="plain"
+            press="none"
+            label={`Remove ${r.name}`}
+            icon={<X size={16} />}
             onClick={() => remove(r.name)}
-            className="border-0 bg-transparent p-1 text-dim cursor-pointer"
-          >
-            <X size={16} />
-          </button>
+          />
         </div>
       ))}
-      <button type="button" onClick={add} className={row}>
-        <Plus size={20} className="text-acc" />
-        <span className="flex-1 text-dim">
+      <MenuRow lead={<Plus size={20} className="text-acc" />} onClick={add}>
+        <span className="text-dim">
           Add a room<small className="block text-xs">A link to another shellphone room, kept on this phone only</small>
         </span>
-      </button>
+      </MenuRow>
     </>
   );
 }
