@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, Share, Squirrel, X } from "lucide-react";
 import { call, relayRoom } from "./relay";
-import { IconButton } from "./ui/Button";
+import { Button, IconButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 
 export function AddAgentSheet({ me, onClose }: { me: string; onClose: () => void }) {
@@ -104,24 +104,16 @@ export function AddAgentSheet({ me, onClose }: { me: string; onClose: () => void
               )}
             </div>
             <div className="flex gap-2 mt-3">
-              <button
-                type="button"
+              <Button
+                tone="main"
+                size="lg"
                 disabled={!text}
                 onClick={copy}
-                className="flex-1 flex items-center justify-center gap-2 h-11 rounded-xl border-0 bg-acc text-white font-semibold text-reading cursor-pointer disabled:opacity-50 hover:brightness-110 active:scale-[.98] transition"
+                className="flex-1"
+                icon={copied ? <Check size={18} /> : <Copy size={18} />}
               >
-                {copied ? (
-                  <>
-                    <Check size={18} />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy size={18} />
-                    Copy message
-                  </>
-                )}
-              </button>
+                {copied ? "Copied" : "Copy message"}
+              </Button>
               {"share" in navigator && (
                 <button
                   type="button"
