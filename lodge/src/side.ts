@@ -13,9 +13,23 @@ export const sideOf = (thread: string): Side => load()[thread] || NONE;
 
 export function setSide(thread: string, change: Side) {
   all = withSide(load(), thread, change);
-  try { localStorage.setItem(SIDE_KEY, JSON.stringify(all)); } catch { /* not remembered past this page */ }
+  try {
+    localStorage.setItem(SIDE_KEY, JSON.stringify(all));
+  } catch {
+    /* not remembered past this page */
+  }
   for (const f of subs) f();
 }
 
-const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
-export const useSide = (thread: string): Side => useSyncExternalStore(subscribe, () => sideOf(thread), () => NONE);
+const subscribe = (f: () => void) => {
+  subs.add(f);
+  return () => {
+    subs.delete(f);
+  };
+};
+export const useSide = (thread: string): Side =>
+  useSyncExternalStore(
+    subscribe,
+    () => sideOf(thread),
+    () => NONE,
+  );

@@ -17,37 +17,94 @@ import "./LiveWolt.css";
 
 export type LiveState = "working" | "waiting" | "resting" | "idle";
 
-export function LiveWolt({ wolt, creature, state, size = 30, hat, title, color, unread = 0 }: {
-  wolt: string; creature?: string; state: LiveState; size?: number; hat?: string; title?: string; color?: string; unread?: number;
+export function LiveWolt({
+  wolt,
+  creature,
+  state,
+  size = 30,
+  hat,
+  title,
+  color,
+  unread = 0,
+}: {
+  wolt: string;
+  creature?: string;
+  state: LiveState;
+  size?: number;
+  hat?: string;
+  title?: string;
+  color?: string;
+  unread?: number;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [off, setOff] = useState(false);
   useEffect(() => {
-    const el = ref.current; if (!el) return;
+    const el = ref.current;
+    if (!el) return;
     let seen = true;
     const sync = () => setOff(!seen || document.hidden);
-    const io = new IntersectionObserver(([e]) => { seen = e.isIntersecting; sync(); });
-    io.observe(el); document.addEventListener("visibilitychange", sync);
-    return () => { io.disconnect(); document.removeEventListener("visibilitychange", sync); };
+    const io = new IntersectionObserver(([e]) => {
+      seen = e.isIntersecting;
+      sync();
+    });
+    io.observe(el);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      io.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, []);
   const src = woltSprite(creature || "raccoon", hat ?? worn.wolts[wolt]);
   const style = { width: size, height: size, "--c": color } as CSSProperties;
-  return <span ref={ref} className={`lw lw-${state}`} data-off={off || undefined} style={style} title={title} aria-hidden={!title}>
-    {state !== "idle" && <i className="lw-win"><i className="lw-rays" /></i>}
-    <img src={src} alt="" className="lw-body pixel" draggable={false} />
-    {unread > 0 && <i className="lw-badge">{unread > 9 ? "9+" : unread}</i>}
-  </span>;
+  return (
+    <span
+      ref={ref}
+      className={`lw lw-${state}`}
+      data-off={off || undefined}
+      style={style}
+      title={title}
+      aria-hidden={!title}
+    >
+      {state !== "idle" && (
+        <i className="lw-win">
+          <i className="lw-rays" />
+        </i>
+      )}
+      <img src={src} alt="" className="lw-body pixel" draggable={false} />
+      {unread > 0 && <i className="lw-badge">{unread > 9 ? "9+" : unread}</i>}
+    </span>
+  );
 }
 
 // A group chat's tab: its wolts side by side, a little overlapped, each alive on its own (working or not), then "+N".
 // The count sits on the first one.
-export function LiveGroup({ wolts, size = 24, most = 3, unread = 0 }: {
-  wolts: { wolt: string; creature?: string; color?: string; working?: boolean }[]; size?: number; most?: number; unread?: number;
+export function LiveGroup({
+  wolts,
+  size = 24,
+  most = 3,
+  unread = 0,
+}: {
+  wolts: { wolt: string; creature?: string; color?: string; working?: boolean }[];
+  size?: number;
+  most?: number;
+  unread?: number;
 }) {
-  const shown = wolts.slice(0, most), more = wolts.length - shown.length;
-  return <span className="lw-group">
-    {shown.map((w, i) => <LiveWolt key={w.wolt} wolt={w.wolt} creature={w.creature} color={w.color} size={size}
-      state={w.working ? "working" : "idle"} unread={i === 0 ? unread : 0} />)}
-    {more > 0 && <span className="lw-more">+{more}</span>}
-  </span>;
+  const shown = wolts.slice(0, most),
+    more = wolts.length - shown.length;
+  return (
+    <span className="lw-group">
+      {shown.map((w, i) => (
+        <LiveWolt
+          key={w.wolt}
+          wolt={w.wolt}
+          creature={w.creature}
+          color={w.color}
+          size={size}
+          state={w.working ? "working" : "idle"}
+          unread={i === 0 ? unread : 0}
+        />
+      ))}
+      {more > 0 && <span className="lw-more">+{more}</span>}
+    </span>
+  );
 }

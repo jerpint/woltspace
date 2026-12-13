@@ -2,7 +2,11 @@ import type { Msg } from "./room";
 
 // Only link to the terminal for the session currently bound to this one-wolt chat.
 // `here` is the page's own address (the browser's, by default): see localTerminal.
-export function chatTerminal(list: Msg[], wolt: string, here = typeof location === "undefined" ? "" : location.href): string | undefined {
+export function chatTerminal(
+  list: Msg[],
+  wolt: string,
+  here = typeof location === "undefined" ? "" : location.href,
+): string | undefined {
   const selected = list.filter((m) => m.meta?.session).at(-1)?.meta?.session;
   const candidates = [...list].reverse().filter((m) => m.wolt === wolt && m.terminal);
   for (const m of candidates) {
@@ -12,7 +16,9 @@ export function chatTerminal(list: Msg[], wolt: string, here = typeof location =
       const session = url.searchParams.get("session");
       if (!session || (selected && session !== selected)) continue;
       return url.href;
-    } catch { /* malformed terminal URLs are not links */ }
+    } catch {
+      /* malformed terminal URLs are not links */
+    }
   }
   return selected ? localTerminal(selected, wolt, here) : undefined;
 }
@@ -29,5 +35,7 @@ function localTerminal(session: string, wolt: string, here: string): string | un
     const url = new URL(`http://localhost${page.port ? `:${page.port}` : ""}/tui`);
     url.searchParams.set("session", session);
     return url.href;
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
 }

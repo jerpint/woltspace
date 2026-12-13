@@ -1,9 +1,15 @@
-import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { test } from "node:test";
+import { execFileSync } from "node:child_process";
 
 // Node 22.12 supports type stripping behind a flag; later Node 22 releases enable it by default.
-test('motion eligibility and honest send handoff', () => {
-  execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+test("motion eligibility and honest send handoff", () => {
+  execFileSync(
+    process.execPath,
+    [
+      "--experimental-strip-types",
+      "--input-type=module",
+      "-e",
+      `
     import assert from 'node:assert/strict';
     import { incomingMotionEligible as eligible, markSentMotion, takeSentMotion } from './src/sentMotion.ts';
     import { sendHandoff as handoff } from './src/sendHandoff.ts';
@@ -26,5 +32,8 @@ test('motion eligibility and honest send handoff', () => {
     assert.equal(handoff('', {...p, pending: false}, 'me').phase, '');
     assert.equal(handoff('one', {...p, kind: 'wolt'}, 'me').phase, '');
     assert.equal(handoff('one', {...p, email: 'other'}, 'me').phase, '');
-  `], { cwd: new URL('..', import.meta.url), stdio: 'pipe' });
+  `,
+    ],
+    { cwd: new URL("..", import.meta.url), stdio: "pipe" },
+  );
 });

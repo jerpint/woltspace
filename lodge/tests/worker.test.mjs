@@ -8,19 +8,47 @@ import vm from "node:vm";
 const at = fileURLToPath(new URL("../../container/connectors/phone/sw.js", import.meta.url));
 
 function worker(windows) {
-  const on = {}, shown = [], opened = [], focused = [];
+  const on = {},
+    shown = [],
+    opened = [],
+    focused = [];
   const self = {
-    addEventListener: (name, fn) => { on[name] = fn; },
+    addEventListener: (name, fn) => {
+      on[name] = fn;
+    },
     skipWaiting() {},
-    registration: { scope: "https://lodge.example/", showNotification: async (title) => { shown.push(title); } },
+    registration: {
+      scope: "https://lodge.example/",
+      showNotification: async (title) => {
+        shown.push(title);
+      },
+    },
     clients: {
       claim: async () => {},
-      matchAll: async () => windows.map((w) => ({ ...w, postMessage() {}, focus: async () => { focused.push(w.url); } })),
-      openWindow: async (url) => { opened.push(url); },
+      matchAll: async () =>
+        windows.map((w) => ({
+          ...w,
+          postMessage() {},
+          focus: async () => {
+            focused.push(w.url);
+          },
+        })),
+      openWindow: async (url) => {
+        opened.push(url);
+      },
     },
   };
   vm.runInNewContext(readFileSync(at, "utf8"), { self, URL, URLSearchParams });
-  const fire = async (name, event) => { let wait; on[name]({ ...event, waitUntil: (p) => { wait = p; } }); await wait; };
+  const fire = async (name, event) => {
+    let wait;
+    on[name]({
+      ...event,
+      waitUntil: (p) => {
+        wait = p;
+      },
+    });
+    await wait;
+  };
   return { fire, shown, opened, focused };
 }
 const push = { data: { json: () => ({ title: "softie", body: "hi", id: "m1", thread: "t1" }) } };
@@ -28,7 +56,10 @@ const click = { notification: { close() {}, data: { id: "m1", thread: "t1" } } }
 
 test("the push worker", { skip: !existsSync(at) && "the lodge's connector is not beside this folder" }, async (t) => {
   await t.test("another page on the same address does not hush a notification", async () => {
-    const w = worker([{ url: "https://lodge.example/wolt/softie/site/", visibilityState: "visible" }, { url: "https://lodge.example/classic", visibilityState: "visible" }]);
+    const w = worker([
+      { url: "https://lodge.example/wolt/softie/site/", visibilityState: "visible" },
+      { url: "https://lodge.example/classic", visibilityState: "visible" },
+    ]);
     await w.fire("push", push);
     assert.deepEqual(w.shown, ["softie"]);
   });
@@ -44,7 +75,10 @@ test("the push worker", { skip: !existsSync(at) && "the lodge's connector is not
     assert.deepEqual(w.opened, ["https://lodge.example/#m=m1&t=t1"]);
   });
   await t.test("a tap goes to an open Lodge", async () => {
-    const w = worker([{ url: "https://lodge.example/classic", visibilityState: "visible" }, { url: "https://lodge.example/", visibilityState: "hidden" }]);
+    const w = worker([
+      { url: "https://lodge.example/classic", visibilityState: "visible" },
+      { url: "https://lodge.example/", visibilityState: "hidden" },
+    ]);
     await w.fire("notificationclick", click);
     assert.deepEqual(w.focused, ["https://lodge.example/"]);
     assert.deepEqual(w.opened, []);

@@ -8,5 +8,19 @@ const room = process.env.ROOM || "http://127.0.0.1:4090";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: { outDir: "../container/connectors/phone/dist", emptyOutDir: true },
-  server: { proxy: Object.fromEntries(["/api", "/voice", "/files", "/join", "/sw.js", "/manifest.webmanifest", "/icon-180.png", "/icon-512.png", "/room-icon.png"].map((p) => [p, room])) },
+  server: {
+    proxy: Object.fromEntries(
+      [
+        "/api",
+        "/voice",
+        "/files",
+        "/join",
+        "/sw.js",
+        "/manifest.webmanifest",
+        "/icon-180.png",
+        "/icon-512.png",
+        "/room-icon.png",
+      ].map((p) => [p, room]),
+    ),
+  },
 });

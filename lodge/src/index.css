@@ -11,56 +11,56 @@
   --color-go: #2e9d57;
 
   /* Surfaces */
-  --color-chrome: #d9d0c0;          /* tab strips and the dock's tab bar */
-  --color-chrome-raised: #ece6d9;   /* a chat side's tab strip, a step lighter than the dock's */
-  --color-pane-head: #f4ede2;       /* header bar of a docked pane */
-  --color-home: #ede8de;            /* the lodge home behind wolt cards */
-  --color-sidebar: #efe9de;         /* the chat list column */
-  --color-strip: #ede7df;           /* the everyone strip */
-  --color-well: #e3dacb;            /* track behind a segmented control */
-  --color-pdf: #ece6da;             /* backdrop behind PDF pages */
-  --color-stripe: #faf7f1;          /* odd table rows */
-  --color-highlight: #f6efe4;       /* keyboard-highlighted row in a list */
-  --color-paper-hover: #f5f1e866;   /* paper hover over chrome */
-  --color-paper-glass: #f5f1e8cc;   /* frosted paper pill */
+  --color-chrome: #d9d0c0; /* tab strips and the dock's tab bar */
+  --color-chrome-raised: #ece6d9; /* a chat side's tab strip, a step lighter than the dock's */
+  --color-pane-head: #f4ede2; /* header bar of a docked pane */
+  --color-home: #ede8de; /* the lodge home behind wolt cards */
+  --color-sidebar: #efe9de; /* the chat list column */
+  --color-strip: #ede7df; /* the everyone strip */
+  --color-well: #e3dacb; /* track behind a segmented control */
+  --color-pdf: #ece6da; /* backdrop behind PDF pages */
+  --color-stripe: #faf7f1; /* odd table rows */
+  --color-highlight: #f6efe4; /* keyboard-highlighted row in a list */
+  --color-paper-hover: #f5f1e866; /* paper hover over chrome */
+  --color-paper-glass: #f5f1e8cc; /* frosted paper pill */
   --color-paper-glass-strong: #f5f1e899;
-  --color-panel-glass: #fffdf6ee;   /* floating label */
-  --color-map-chip: #fffdf6e6;      /* chip over the map */
-  --color-map-button: #fffdf6f0;    /* button over the map */
-  --color-map-label: #fffdf6f2;     /* wolt name over the map */
-  --color-bubble-glass: #ffffffb8;  /* light bubble fill */
+  --color-panel-glass: #fffdf6ee; /* floating label */
+  --color-map-chip: #fffdf6e6; /* chip over the map */
+  --color-map-button: #fffdf6f0; /* button over the map */
+  --color-map-label: #fffdf6f2; /* wolt name over the map */
+  --color-bubble-glass: #ffffffb8; /* light bubble fill */
   --color-sidebar-row-hover: #ffffff90;
   --color-sidebar-button-hover: #ffffff80;
 
   /* Ink */
-  --color-ink-soft: #5c4d3c;        /* secondary text */
-  --color-ink-mid: #4a4038;         /* code-ish text, between ink and ink-soft */
-  --color-ink-bubble: #1d1611;      /* text on a light bubble */
+  --color-ink-soft: #5c4d3c; /* secondary text */
+  --color-ink-mid: #4a4038; /* code-ish text, between ink and ink-soft */
+  --color-ink-bubble: #1d1611; /* text on a light bubble */
   --color-ink-tinted-code: #2a231c; /* code on a tinted bubble */
 
   /* Lines */
-  --color-line-strong: #c4b89e;     /* borders on chrome */
+  --color-line-strong: #c4b89e; /* borders on chrome */
   --color-line-deep: #b3a68c;
 
   /* Accent tints */
-  --color-acc-soft: #fbe9df;        /* soft accent fill */
-  --color-acc-selected: #f6e2d6;    /* selected row */
-  --color-acc-tab: #f0d5c8;         /* current chat tab */
-  --color-acc-mine: #fff4ec;        /* your own reaction */
+  --color-acc-soft: #fbe9df; /* soft accent fill */
+  --color-acc-selected: #f6e2d6; /* selected row */
+  --color-acc-tab: #f0d5c8; /* current chat tab */
+  --color-acc-mine: #fff4ec; /* your own reaction */
 
   /* States */
-  --color-working: #2f9e5b;         /* a wolt working: rings, dots, labels */
-  --color-online: #3aa45b;          /* switch on, someone online */
-  --color-working-ink: #3a6644;     /* "working" label */
-  --color-waiting: #d99a1e;         /* waiting on you: dots, rings */
+  --color-working: #2f9e5b; /* a wolt working: rings, dots, labels */
+  --color-online: #3aa45b; /* switch on, someone online */
+  --color-working-ink: #3a6644; /* "working" label */
+  --color-waiting: #d99a1e; /* waiting on you: dots, rings */
   --color-waiting-ink: #b9800f;
   --color-waiting-label: #c98b2a;
   --color-waiting-line: #ecd9a8;
-  --color-resting: #c9bfae;         /* presence dot, resting */
-  --color-state-waiting: #d9a13a;   /* Face state dot */
+  --color-resting: #c9bfae; /* presence dot, resting */
+  --color-state-waiting: #d9a13a; /* Face state dot */
   --color-state-resting: #5a6aa8;
   --color-state-off: #c8bba6;
-  --color-person-chip: #efe6f7;     /* a person picked in a new chat */
+  --color-person-chip: #efe6f7; /* a person picked in a new chat */
 
   /* The lodge's dark rail */
   --color-rail: #18100a;
@@ -70,24 +70,24 @@
 
   /* Terminal and viewer */
   --color-terminal: #14110e;
-  --color-viewer: #000e;            /* full-screen image viewer */
+  --color-viewer: #000e; /* full-screen image viewer */
   --color-viewer-button: #000c;
-  --color-photo-badge: #000a;       /* label over a picture */
+  --color-photo-badge: #000a; /* label over a picture */
 
   /* derived from ink / acc: computed from them in the @supports block below; this hex is the fallback */
-  --color-wash-faint: #18100a08;    /* lightest hover */
-  --color-wash: #18100a0d;          /* hover / press */
+  --color-wash-faint: #18100a08; /* lightest hover */
+  --color-wash: #18100a0d; /* hover / press */
   --color-wash-mid: #18100a0f;
-  --color-wash-strong: #18100a14;   /* stronger hover, selected */
+  --color-wash-strong: #18100a14; /* stronger hover, selected */
   --color-bubble-line: #18100a18;
   --color-line-faint: #18100a26;
-  --color-scrim-light: #18100a40;   /* behind palette, page notes */
-  --color-scrim: #18100a55;         /* behind phone sheets and menus */
-  --color-scrim-deep: #18100a59;    /* behind wide dialogs */
+  --color-scrim-light: #18100a40; /* behind palette, page notes */
+  --color-scrim: #18100a55; /* behind phone sheets and menus */
+  --color-scrim-deep: #18100a59; /* behind wide dialogs */
   --color-acc-wash: #c4531e14;
   --color-acc-tint: #c4531e1a;
   --color-acc-select: #c4531e1f;
-  --color-acc-drop: #c4531e2e;      /* drop target, landed message */
+  --color-acc-drop: #c4531e2e; /* drop target, landed message */
   --color-acc-edge: #c4531e33;
 
   /* Type scale (font size only) */
@@ -114,7 +114,7 @@
   --radius-tile: 9px;
   --radius-field: 10px;
   --radius-bubble-sm: 11px;
-  --radius-action: 12px;        /* the big button of a decision (Button size lg) */
+  --radius-action: 12px; /* the big button of a decision (Button size lg) */
   --radius-card: 14px;
   --radius-frame: 16px;
   --radius-sheet: 18px;
@@ -122,7 +122,7 @@
 
   /* Shadows */
   --shadow-hairline: 0 1px 2px #18100a1f;
-  --shadow-seg: 0 1px 2px #18100a1a;   /* active segment / tab */
+  --shadow-seg: 0 1px 2px #18100a1a; /* active segment / tab */
   --shadow-card: 0 1px 2px #3025180d, 0 4px 14px #3025180a;
   --shadow-raise: 0 2px 10px #18100a1f;
   --shadow-pop: 0 6px 24px #18100a2e;
@@ -136,19 +136,19 @@
   --shadow-dialog: 0 24px 70px #18100a59;
 
   /* Layers, bottom to top (local stacking inside a component stays 0-50) */
-  --z-index-page: 1500;          /* a page over the chat on a phone */
-  --z-index-overlay: 1600;       /* full-screen phone sheets, map, error and mic notes */
-  --z-index-sheet: 1650;         /* bottom sheets */
-  --z-index-menu: 1700;          /* menu scrim, app tray, cover screens */
-  --z-index-menu-panel: 1710;    /* the menu itself */
-  --z-index-menu-button: 1720;   /* the button that closes the menu */
-  --z-index-popover: 2000;       /* listening, dock menus */
+  --z-index-page: 1500; /* a page over the chat on a phone */
+  --z-index-overlay: 1600; /* full-screen phone sheets, map, error and mic notes */
+  --z-index-sheet: 1650; /* bottom sheets */
+  --z-index-menu: 1700; /* menu scrim, app tray, cover screens */
+  --z-index-menu-panel: 1710; /* the menu itself */
+  --z-index-menu-button: 1720; /* the button that closes the menu */
+  --z-index-popover: 2000; /* listening, dock menus */
   --z-index-palette-scrim: 2400;
-  --z-index-palette: 2500;       /* command palette */
-  --z-index-dialog: 2900;        /* dialogs and page viewers */
-  --z-index-modal: 2950;         /* invites over dialogs */
-  --z-index-viewer: 3000;        /* image/file viewer, notes over a page */
-  --z-index-context: 3100;       /* message actions and reactions */
+  --z-index-palette: 2500; /* command palette */
+  --z-index-dialog: 2900; /* dialogs and page viewers */
+  --z-index-modal: 2950; /* invites over dialogs */
+  --z-index-viewer: 3000; /* image/file viewer, notes over a page */
+  --z-index-context: 3100; /* message actions and reactions */
 
   --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -175,106 +175,570 @@
   }
 }
 
-html, body { margin: 0; height: 100%; background: var(--color-paper); color: var(--color-ink); overflow: hidden; font-family: var(--font-sans); }
-body { position: fixed; inset: 0; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  overflow: hidden;
+  font-family: var(--font-sans);
+}
+body {
+  position: fixed;
+  inset: 0;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
 /* On a phone, holding something opens our own menu (Copy is in it), so the phone's own text selection and long-press
    callout stay out of the way; without this, iOS can select the whole screen under a held message. Typing still selects. */
 @media (hover: none) {
-  body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  input,
+  textarea,
+  [contenteditable="true"] {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
 }
-#root { height: var(--vh, 100dvh); }
-.pixel { image-rendering: pixelated; }
+#root {
+  height: var(--vh, 100dvh);
+}
+.pixel {
+  image-rendering: pixelated;
+}
 
-@keyframes cook { to { background-position: -300% 0; } }
-@keyframes chew { 50% { transform: scaleY(.9) translateY(1px); } }
-@keyframes bob { 50% { translate: 0 -2px; } }
-@keyframes glow { 50% { box-shadow: 0 0 0 1px #c4531e44, 0 2px 12px #c4531e22; } }
-@keyframes step { from { transform: translateY(6px); opacity: 0; } }
-@keyframes landed { 0%, 45% { background: var(--color-acc-drop); } }
-.landed { animation: landed 3s ease-out; }
-@keyframes slidein { from { transform: translateX(40%); opacity: .6; } }
-@keyframes fadein { from { opacity: 0; transform: translateY(4px); } }
-@keyframes rise { from { transform: translateY(40px); opacity: 0; } }
-@keyframes blink { 50% { opacity: 0; } }
-@keyframes pulse-soft { 50% { opacity: .45; } }
-@keyframes quiet { from { transform: scaleY(.1); } to { transform: scaleY(.5); } }
+@keyframes cook {
+  to {
+    background-position: -300% 0;
+  }
+}
+@keyframes chew {
+  50% {
+    transform: scaleY(0.9) translateY(1px);
+  }
+}
+@keyframes bob {
+  50% {
+    translate: 0 -2px;
+  }
+}
+@keyframes glow {
+  50% {
+    box-shadow:
+      0 0 0 1px #c4531e44,
+      0 2px 12px #c4531e22;
+  }
+}
+@keyframes step {
+  from {
+    transform: translateY(6px);
+    opacity: 0;
+  }
+}
+@keyframes landed {
+  0%,
+  45% {
+    background: var(--color-acc-drop);
+  }
+}
+.landed {
+  animation: landed 3s ease-out;
+}
+@keyframes slidein {
+  from {
+    transform: translateX(40%);
+    opacity: 0.6;
+  }
+}
+@keyframes fadein {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes rise {
+  from {
+    transform: translateY(40px);
+    opacity: 0;
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes pulse-soft {
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes quiet {
+  from {
+    transform: scaleY(0.1);
+  }
+  to {
+    transform: scaleY(0.5);
+  }
+}
 
-.lore { background: linear-gradient(90deg, #c4531e, #b8862b, #3a6644, #8a4f9e, #2f8a7a, #c4531e) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: cook 2.4s linear infinite; }
-.lore.new { animation: cook 2.4s linear infinite, step .25s ease-out; }
-.gnaw-row { animation: fadein .25s ease-out, glow 2.4s ease-in-out infinite; }
-.gnaw-img { animation: chew .35s steps(2) infinite, bob .9s ease-in-out infinite; }
-.idle-bob { animation: bob 2.8s ease-in-out infinite; }
-.snooze { animation: pulse-soft 2s ease-in-out infinite; }
-@keyframes drift { from { transform: translateX(-60px); } to { transform: translateX(var(--far)); } }
-.cloud { animation: drift linear infinite; }
+.lore {
+  background: linear-gradient(90deg, #c4531e, #b8862b, #3a6644, #8a4f9e, #2f8a7a, #c4531e) 0 0 / 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: cook 2.4s linear infinite;
+}
+.lore.new {
+  animation:
+    cook 2.4s linear infinite,
+    step 0.25s ease-out;
+}
+.gnaw-row {
+  animation:
+    fadein 0.25s ease-out,
+    glow 2.4s ease-in-out infinite;
+}
+.gnaw-img {
+  animation:
+    chew 0.35s steps(2) infinite,
+    bob 0.9s ease-in-out infinite;
+}
+.idle-bob {
+  animation: bob 2.8s ease-in-out infinite;
+}
+.snooze {
+  animation: pulse-soft 2s ease-in-out infinite;
+}
+@keyframes drift {
+  from {
+    transform: translateX(-60px);
+  }
+  to {
+    transform: translateX(var(--far));
+  }
+}
+.cloud {
+  animation: drift linear infinite;
+}
 /* still most of the time, then a quick little wiggle */
-@keyframes jiggle { 0%, 88%, 100% { transform: rotate(0) scale(1); } 90% { transform: rotate(-8deg) scale(1.04, .94); } 92% { transform: rotate(7deg) scale(.97, 1.05); } 94% { transform: rotate(-5deg); } 96% { transform: rotate(3deg); } }
-.mushroom { animation: jiggle 6.5s ease-in-out infinite; transform-origin: 50% 100%; }
+@keyframes jiggle {
+  0%,
+  88%,
+  100% {
+    transform: rotate(0) scale(1);
+  }
+  90% {
+    transform: rotate(-8deg) scale(1.04, 0.94);
+  }
+  92% {
+    transform: rotate(7deg) scale(0.97, 1.05);
+  }
+  94% {
+    transform: rotate(-5deg);
+  }
+  96% {
+    transform: rotate(3deg);
+  }
+}
+.mushroom {
+  animation: jiggle 6.5s ease-in-out infinite;
+  transform-origin: 50% 100%;
+}
 /* the sky above the scene: a balloon that bobs and sways, things that fly across, stars that twinkle, a star that shoots now and then */
-@keyframes sway { 0%, 100% { transform: translate(0, 0) rotate(-2deg); } 50% { transform: translate(-14px, -8px) rotate(2deg); } }
-.balloon { animation: sway 9s ease-in-out infinite; }
-.flyby { left: 0; animation: drift linear infinite; }
-@keyframes twinkle { 50% { opacity: .25; } }
-.twinkle { animation: twinkle 3s ease-in-out infinite; }
-@keyframes shoot { 0%, 82% { opacity: 0; transform: translate(0, 0); } 84% { opacity: 1; } 96% { opacity: 1; } 100% { opacity: 0; transform: translate(-180px, 110px); } }
-.shoot { animation: shoot 7s ease-in infinite; }
-.cursor::after { content: "_"; color: var(--color-acc); animation: blink 1s steps(1) infinite; }
-.wave.quiet i { animation: quiet 1.4s ease-in-out infinite alternate; }
-@media (prefers-reduced-motion: reduce) { .gnaw-img, .gnaw-row, .idle-bob, .snooze, .cloud, .mushroom, .balloon, .flyby, .twinkle, .shoot, .lore { animation: none; } }
+@keyframes sway {
+  0%,
+  100% {
+    transform: translate(0, 0) rotate(-2deg);
+  }
+  50% {
+    transform: translate(-14px, -8px) rotate(2deg);
+  }
+}
+.balloon {
+  animation: sway 9s ease-in-out infinite;
+}
+.flyby {
+  left: 0;
+  animation: drift linear infinite;
+}
+@keyframes twinkle {
+  50% {
+    opacity: 0.25;
+  }
+}
+.twinkle {
+  animation: twinkle 3s ease-in-out infinite;
+}
+@keyframes shoot {
+  0%,
+  82% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  84% {
+    opacity: 1;
+  }
+  96% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-180px, 110px);
+  }
+}
+.shoot {
+  animation: shoot 7s ease-in infinite;
+}
+.cursor::after {
+  content: "_";
+  color: var(--color-acc);
+  animation: blink 1s steps(1) infinite;
+}
+.wave.quiet i {
+  animation: quiet 1.4s ease-in-out infinite alternate;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gnaw-img,
+  .gnaw-row,
+  .idle-bob,
+  .snooze,
+  .cloud,
+  .mushroom,
+  .balloon,
+  .flyby,
+  .twinkle,
+  .shoot,
+  .lore {
+    animation: none;
+  }
+}
 
 /* how far the everyone strip is open, 0 to 1: registered so it springs along with the strip instead of jumping */
-@property --p { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --p {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
 
 /* your own bubbles on a computer screen are in the chat's colour: tags and links on them stay readable */
-.tinted .text-acc { color: #fff; } .tinted b.text-acc { text-decoration: underline; text-underline-offset: 2px; } .tinted code { color: var(--color-ink-tinted-code); }
+.tinted .text-acc {
+  color: #fff;
+}
+.tinted b.text-acc {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.tinted code {
+  color: var(--color-ink-tinted-code);
+}
 
-@keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
-@keyframes whirl { 0% { transform: translateY(-60px) rotate(0) scale(.4); opacity: 0; } 18% { transform: translateY(0) rotate(240deg) scale(1.15); opacity: 1; } 100% { transform: translateY(0) rotate(1440deg) scale(1); } }
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes whirl {
+  0% {
+    transform: translateY(-60px) rotate(0) scale(0.4);
+    opacity: 0;
+  }
+  18% {
+    transform: translateY(0) rotate(240deg) scale(1.15);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) rotate(1440deg) scale(1);
+  }
+}
 
 /* A chat docked on a wide screen: what's said keeps a readable width in the middle, while the scrolling still spans the pane. */
-.column [data-feed] > div { padding-inline: max(0px, calc((100% - 860px) / 2)); }
-.column [data-composer] { padding-inline: max(10px, calc((100% - 860px) / 2)); }
+.column [data-feed] > div {
+  padding-inline: max(0px, calc((100% - 860px) / 2));
+}
+.column [data-composer] {
+  padding-inline: max(10px, calc((100% - 860px) / 2));
+}
 /* The lodge's own look, for a lodge phone's home on a wide screen. */
-.lodge-title { font-family: "Preahvihear", var(--font-sans); font-weight: 400; letter-spacing: -.01em; }
+.lodge-title {
+  font-family: "Preahvihear", var(--font-sans);
+  font-weight: 400;
+  letter-spacing: -0.01em;
+}
 /* The lodge's landscape behind that home (LodgeScene.tsx): its own drawing and motion, sized to the pane it is in. */
-.ls-scene { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; container-type: inline-size; }
-.ls-scene img { image-rendering: pixelated; }
-@keyframes ls-river { to { transform: translateX(60px); } }
-.ls-shimmer { position: absolute; bottom: 0; left: -60px; width: calc(100% + 120px); height: 40px; animation: ls-river 1.4s linear infinite;
-  background: repeating-linear-gradient(90deg, transparent 0, transparent 10px, rgba(144,212,232,.18) 10px, rgba(144,212,232,.18) 15px); }
-@keyframes ls-a { 0%, 49.9% { opacity: 1; } 50%, 100% { opacity: 0; } }
-@keyframes ls-b { 0%, 49.9% { opacity: 0; } 50%, 100% { opacity: 1; } }
-.ls-frm-a { animation: ls-a .38s steps(1, end) infinite; }
-.ls-frm-b { animation: ls-b .38s steps(1, end) infinite; }
-@keyframes ls-walk { 50% { transform: translateY(-10px); } }
-.ls-bob-fast { animation: ls-walk .45s ease-in-out infinite; }
-.ls-bob { animation: ls-walk .5s ease-in-out infinite; }
-@keyframes ls-swim { 0% { transform: translateX(55cqw) scaleX(-1); } 44% { transform: translateX(5cqw) scaleX(-1); } 44.1% { transform: translateX(5cqw); }
-  88% { transform: translateX(55cqw); } 88.1%, 100% { transform: translateX(55cqw) scaleX(-1); } }
-@keyframes ls-wander { 0% { transform: translateX(12cqw); } 44% { transform: translateX(62cqw); } 44.1% { transform: translateX(62cqw) scaleX(-1); }
-  88% { transform: translateX(12cqw) scaleX(-1); } 88.1%, 100% { transform: translateX(12cqw); } }
-.ls-beaver { position: absolute; bottom: 62px; left: 0; animation: ls-swim 65s linear infinite; }
-.ls-raccoon { position: absolute; bottom: 50px; left: 0; animation: ls-wander 55s linear infinite; }
-@keyframes ls-logbob { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-9px) rotate(3deg); } }
-.ls-log { position: absolute; bottom: 42px; right: 190px; animation: ls-logbob 4.2s ease-in-out infinite; }
-@keyframes ls-ripple { 0% { transform: translate(-50%, -50%) scale(.1); opacity: .5; } 100% { transform: translate(-50%, -50%) scale(1); opacity: 0; } }
-.ls-ripples { position: absolute; bottom: 28px; right: 60px; width: 90px; height: 50px; }
-.ls-ripples i { position: absolute; top: 50%; left: 50%; width: 70px; height: 36px; border: 2px solid rgba(74,139,168,.4); border-radius: 50%; animation: ls-ripple 3.2s ease-out infinite; }
-.ls-ripples i:nth-child(2) { animation-delay: 1.1s; }
-.ls-ripples i:nth-child(3) { animation-delay: 2.2s; }
-@keyframes ls-leaf { 0% { transform: translate(0, 0) rotate(0); opacity: 0; } 6%, 94% { opacity: .8; } 100% { transform: translate(80px, 60cqh) rotate(480deg); opacity: 0; } }
-.ls-leaf { position: absolute; top: 48%; right: 28%; opacity: 0; animation: ls-leaf 14s ease-in infinite; }
-@keyframes ls-peek { 0% { transform: translateY(120%); } 18%, 82% { transform: translateY(-4%); } 100% { transform: translateY(120%); } }
-.ls-peek { position: absolute; bottom: 0; animation: ls-peek 5s ease-in-out forwards; }
-@keyframes ls-fish { 0% { transform: translateY(0) rotate(0); opacity: 0; } 10% { opacity: 1; } 40% { transform: translateY(-110px) rotate(-28deg); opacity: 1; }
-  80% { transform: translateY(12px) rotate(50deg); opacity: .4; } 100% { transform: translateY(0) rotate(0); opacity: 0; } }
-.ls-fish { position: absolute; bottom: 8px; animation: ls-fish 2.5s ease-in-out forwards; }
-@keyframes ls-float { to { transform: translateY(-90px); opacity: 0; } }
-.ls-float { position: absolute; opacity: .7; animation: ls-float 3.2s ease-out forwards; }
-@keyframes ls-cloud { from { transform: translateX(calc(100cqw + 400px)); } to { transform: translateX(-400px); } }
-.ls-cloud { position: absolute; left: 0; opacity: .88; animation: ls-cloud linear infinite; }
-@media (prefers-reduced-motion: reduce) { .ls-scene *, .ls-shimmer { animation: none !important; } .ls-cloud, .ls-leaf { display: none; } }
+.ls-scene {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+  container-type: inline-size;
+}
+.ls-scene img {
+  image-rendering: pixelated;
+}
+@keyframes ls-river {
+  to {
+    transform: translateX(60px);
+  }
+}
+.ls-shimmer {
+  position: absolute;
+  bottom: 0;
+  left: -60px;
+  width: calc(100% + 120px);
+  height: 40px;
+  animation: ls-river 1.4s linear infinite;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0,
+    transparent 10px,
+    rgba(144, 212, 232, 0.18) 10px,
+    rgba(144, 212, 232, 0.18) 15px
+  );
+}
+@keyframes ls-a {
+  0%,
+  49.9% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes ls-b {
+  0%,
+  49.9% {
+    opacity: 0;
+  }
+  50%,
+  100% {
+    opacity: 1;
+  }
+}
+.ls-frm-a {
+  animation: ls-a 0.38s steps(1, end) infinite;
+}
+.ls-frm-b {
+  animation: ls-b 0.38s steps(1, end) infinite;
+}
+@keyframes ls-walk {
+  50% {
+    transform: translateY(-10px);
+  }
+}
+.ls-bob-fast {
+  animation: ls-walk 0.45s ease-in-out infinite;
+}
+.ls-bob {
+  animation: ls-walk 0.5s ease-in-out infinite;
+}
+@keyframes ls-swim {
+  0% {
+    transform: translateX(55cqw) scaleX(-1);
+  }
+  44% {
+    transform: translateX(5cqw) scaleX(-1);
+  }
+  44.1% {
+    transform: translateX(5cqw);
+  }
+  88% {
+    transform: translateX(55cqw);
+  }
+  88.1%,
+  100% {
+    transform: translateX(55cqw) scaleX(-1);
+  }
+}
+@keyframes ls-wander {
+  0% {
+    transform: translateX(12cqw);
+  }
+  44% {
+    transform: translateX(62cqw);
+  }
+  44.1% {
+    transform: translateX(62cqw) scaleX(-1);
+  }
+  88% {
+    transform: translateX(12cqw) scaleX(-1);
+  }
+  88.1%,
+  100% {
+    transform: translateX(12cqw);
+  }
+}
+.ls-beaver {
+  position: absolute;
+  bottom: 62px;
+  left: 0;
+  animation: ls-swim 65s linear infinite;
+}
+.ls-raccoon {
+  position: absolute;
+  bottom: 50px;
+  left: 0;
+  animation: ls-wander 55s linear infinite;
+}
+@keyframes ls-logbob {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-9px) rotate(3deg);
+  }
+}
+.ls-log {
+  position: absolute;
+  bottom: 42px;
+  right: 190px;
+  animation: ls-logbob 4.2s ease-in-out infinite;
+}
+@keyframes ls-ripple {
+  0% {
+    transform: translate(-50%, -50%) scale(0.1);
+    opacity: 0.5;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0;
+  }
+}
+.ls-ripples {
+  position: absolute;
+  bottom: 28px;
+  right: 60px;
+  width: 90px;
+  height: 50px;
+}
+.ls-ripples i {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 70px;
+  height: 36px;
+  border: 2px solid rgba(74, 139, 168, 0.4);
+  border-radius: 50%;
+  animation: ls-ripple 3.2s ease-out infinite;
+}
+.ls-ripples i:nth-child(2) {
+  animation-delay: 1.1s;
+}
+.ls-ripples i:nth-child(3) {
+  animation-delay: 2.2s;
+}
+@keyframes ls-leaf {
+  0% {
+    transform: translate(0, 0) rotate(0);
+    opacity: 0;
+  }
+  6%,
+  94% {
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate(80px, 60cqh) rotate(480deg);
+    opacity: 0;
+  }
+}
+.ls-leaf {
+  position: absolute;
+  top: 48%;
+  right: 28%;
+  opacity: 0;
+  animation: ls-leaf 14s ease-in infinite;
+}
+@keyframes ls-peek {
+  0% {
+    transform: translateY(120%);
+  }
+  18%,
+  82% {
+    transform: translateY(-4%);
+  }
+  100% {
+    transform: translateY(120%);
+  }
+}
+.ls-peek {
+  position: absolute;
+  bottom: 0;
+  animation: ls-peek 5s ease-in-out forwards;
+}
+@keyframes ls-fish {
+  0% {
+    transform: translateY(0) rotate(0);
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  40% {
+    transform: translateY(-110px) rotate(-28deg);
+    opacity: 1;
+  }
+  80% {
+    transform: translateY(12px) rotate(50deg);
+    opacity: 0.4;
+  }
+  100% {
+    transform: translateY(0) rotate(0);
+    opacity: 0;
+  }
+}
+.ls-fish {
+  position: absolute;
+  bottom: 8px;
+  animation: ls-fish 2.5s ease-in-out forwards;
+}
+@keyframes ls-float {
+  to {
+    transform: translateY(-90px);
+    opacity: 0;
+  }
+}
+.ls-float {
+  position: absolute;
+  opacity: 0.7;
+  animation: ls-float 3.2s ease-out forwards;
+}
+@keyframes ls-cloud {
+  from {
+    transform: translateX(calc(100cqw + 400px));
+  }
+  to {
+    transform: translateX(-400px);
+  }
+}
+.ls-cloud {
+  position: absolute;
+  left: 0;
+  opacity: 0.88;
+  animation: ls-cloud linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ls-scene *,
+  .ls-shimmer {
+    animation: none !important;
+  }
+  .ls-cloud,
+  .ls-leaf {
+    display: none;
+  }
+}
 
 /* The dock trial: dockview's light theme, with the lodge's colours put on its own variables (nothing of its layout is touched). */
 .lodge-dock .dockview-theme-light {
@@ -300,23 +764,73 @@ body { position: fixed; inset: 0; -webkit-tap-highlight-color: transparent; touc
   --dv-icon-hover-background-color: var(--color-wash-strong);
   --dv-paneview-active-outline-color: var(--color-acc);
 }
-.lodge-dock .dv-tabs-and-actions-container { border-bottom: 1px solid var(--color-line-strong); padding: 0 8px; align-items: flex-end; }
-.lodge-dock .dv-tab { padding: 0; height: 34px; overflow: visible; }
-.lodge-dock .dv-tab.dv-active-tab { box-shadow: inset 0 2px 0 var(--color-acc); border: 1px solid var(--color-line-strong); border-bottom: 0; height: 35px; margin-bottom: -1px; }
-.lodge-dock .dv-tab.dv-inactive-tab:hover { background: var(--color-paper-hover); }
+.lodge-dock .dv-tabs-and-actions-container {
+  border-bottom: 1px solid var(--color-line-strong);
+  padding: 0 8px;
+  align-items: flex-end;
+}
+.lodge-dock .dv-tab {
+  padding: 0;
+  height: 34px;
+  overflow: visible;
+}
+.lodge-dock .dv-tab.dv-active-tab {
+  box-shadow: inset 0 2px 0 var(--color-acc);
+  border: 1px solid var(--color-line-strong);
+  border-bottom: 0;
+  height: 35px;
+  margin-bottom: -1px;
+}
+.lodge-dock .dv-tab.dv-inactive-tab:hover {
+  background: var(--color-paper-hover);
+}
 
 /* Inside a chat's tab, the strip over what the wolt shows you is a step lighter than the dock's own tab strip,
    so the two read as two levels: tabs of the dock above, tabs of this chat's side below. */
-.lodge-side [role="tablist"] { background: var(--color-chrome-raised); border-bottom-color: var(--color-line); }
+.lodge-side [role="tablist"] {
+  background: var(--color-chrome-raised);
+  border-bottom-color: var(--color-line);
+}
 
 /* In the lodge's dock the notes under a sealed page or site are not shown: they speak of pages from outside
    agents, and here everything shown is from your own wolts. The seal itself is unchanged. */
-.lodge-dock [data-seal-note] { display: none; }
+.lodge-dock [data-seal-note] {
+  display: none;
+}
 /* nor the bar over a wolt's site (its name, reload, new tab): the tab already says whose site it is */
-.lodge-dock [data-site-bar] { display: none; }
+.lodge-dock [data-site-bar] {
+  display: none;
+}
 
 /* A Lodge-shaped activity cue changes shape only while squeezed to a point. */
-.chat-working-glyph { position:absolute; left:50%; bottom:-12px; transform:translateX(-50%); display:grid; place-items:center; width:17px; height:14px; border-radius:var(--radius-badge); background:var(--color-paper); }
-.chat-working-glyph-icon { animation:chat-glyph 2.4s ease-in-out infinite; transform-origin:center; }
-@keyframes chat-glyph { 0%,100% { transform:scale(.1); } 50% { transform:scale(1); } }
-@media (prefers-reduced-motion:reduce) { .chat-working-glyph-icon { animation:none; transform:none; } }
+.chat-working-glyph {
+  position: absolute;
+  left: 50%;
+  bottom: -12px;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 14px;
+  border-radius: var(--radius-badge);
+  background: var(--color-paper);
+}
+.chat-working-glyph-icon {
+  animation: chat-glyph 2.4s ease-in-out infinite;
+  transform-origin: center;
+}
+@keyframes chat-glyph {
+  0%,
+  100% {
+    transform: scale(0.1);
+  }
+  50% {
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-working-glyph-icon {
+    animation: none;
+    transform: none;
+  }
+}
