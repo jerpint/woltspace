@@ -1059,9 +1059,11 @@ export function App() {
   };
   // a chat's terminal, by the one rule (opener.ts terminalFor), and opened where opener.ts says: framed in its dock tab
   // when the lodge allows it, else in the browser (medium and phone always)
-  const lodgeBase = wrapper.on ? elsewhere(state.lodge_url) : "";
-  // the lodge's own page: its terminal page is at this address, and the page's lock lets it frame its own address
+  // never beside a terminal framed from this page's own address: a site framed with its scripts could send its frame
+  // to a wolt's site here, which the lock then lets through, and that site would reach this page
   const termHere = state.terminal_here && framesOwn ? location.origin : "";
+  const lodgeBase = wrapper.on && !termHere ? elsewhere(state.lodge_url) : "";
+  // (termHere, above: the lodge's own page, its terminal page at this address, and a lock that lets it frame that)
   const chatTerm = (id: string, wolt: string) => terminalFor(msgs.filter((m) => m.id === id || m.thread === id), wolt, lodgeBase, termHere);
   // the whole site of a one-wolt chat's wolt, at the https address its terminal is at (else the lodge's own)
   const siteUrl = (id: string, wolt: string) => {

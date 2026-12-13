@@ -575,7 +575,8 @@ def test_the_index_gets_the_lodge_frame_policy_and_other_sites_no_wrapper(door, 
     page.write_bytes(locked)
     monkeypatch.setattr(phone, "LODGE_URL", "https://lodge.example")
     assert ask("GET", "/sealed.html", **OTHER_SITE)[0] == 404
-    assert b"frame-src 'self' https://lodge.example" in ask("GET", "/", Cookie=cookie)[2]
+    index = ask("GET", "/", Cookie=cookie)[2]
+    assert b"""content="frame-src 'self'">""" in index and b"lodge.example" not in index  # its own address, no other
     status, headers, body = ask("GET", "/sealed.html", Cookie=cookie)
     assert status == 200 and b'inner.setAttribute("sandbox", "allow-scripts")' in body
     assert "frame-src 'none'" in headers["Content-Security-Policy"]

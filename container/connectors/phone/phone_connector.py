@@ -2367,12 +2367,13 @@ class Page(http.server.BaseHTTPRequestHandler):
             page = with_icon(page)
         if file.resolve() == (DIST / "index.html").resolve():
             # The page is served at the lodge's own address, where the lodge's terminal page is: it may frame its own
-            # address, for a chat's terminal (and a written-down lodge address, as before). With the lock no longer
-            # at 'none', a sealed page goes one frame further in, through /sealed.html, which may frame nothing.
+            # address, for a chat's terminal, and no other. A written-down lodge address is not added: a site framed
+            # from there with its scripts could send its frame to a wolt's site at this address, which 'self' lets
+            # through, and that site's script would then reach this page. With the lock no longer at 'none', a sealed
+            # page goes one frame further in, through /sealed.html, which may frame nothing.
             locked = b"content=\"frame-src 'none'\""
             if page.count(locked) == 1:
-                allowed = "frame-src 'self'" + (f" {origin}" if (origin := lodge_origin()) else "")
-                page = page.replace(locked, f"content=\"{allowed}\"".encode())
+                page = page.replace(locked, b"content=\"frame-src 'self'\"")
         return self.answer(200, page, mimetypes.guess_type(file.name)[0] or "application/octet-stream")
 
     def do_POST(self):
