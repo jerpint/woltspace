@@ -654,11 +654,13 @@ def wolt_memory(wolt):
         return 502, {"error": "the lodge isn't answering"}
     if not isinstance(d, dict):
         return 502, {"error": "the lodge isn't answering"}
-    lines = lambda k: d.get(k) if isinstance(d.get(k), int) else 0
-    return 200, {"identity": str(d.get("identity") or "")[:40_000],
-                "context": str(d.get("context") or "")[:40_000], "context_lines": lines("context_lines"),
-                "learnings": str(d.get("learnings") or "")[:40_000], "learnings_lines": lines("learnings_lines"),
-                "archive": [str(x)[:120] for x in d.get("archive", []) if isinstance(x, str)][:200]}
+    # the memory page's own fields, read by name in one place (its "archive" is a list of files, not a lodge setting)
+    text, count, files = ("identity", "context", "learnings"), ("context_lines", "learnings_lines"), ("archive",)
+    out = {k: str(d.get(k) or "")[:40_000] for k in text}
+    out.update({k: d.get(k) if isinstance(d.get(k), int) else 0 for k in count})
+    out.update({k: [str(x)[:120] for x in (d.get(k) if isinstance(d.get(k), list) else []) if isinstance(x, str)][:200]
+                for k in files})
+    return 200, out
 
 
 _HARNESS_ID = re.compile(r"[a-z][a-z0-9_-]{0,39}")
