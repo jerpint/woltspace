@@ -51,3 +51,7 @@ These look hand-written and are meant to stay so; moving them would change how t
   No kit size is that big, and the recorder is not the place to restyle.
 - **The chat list's tiny faces** (`Threads.tsx`): 20px faces overlapping in a row, framed in the panel colour, and
   inline busy faces; wrapping them in `Face` shifts the row's baseline.
+- **Buttons drawn over art or in a wolt's own colours**: the map's buttons (`LodgeMap.tsx`, translucent so they read
+  over the scene), the choices under a wolt's question (`Message.tsx`, tinted per wolt), the buttons on a wolt-written
+  card (`Card.tsx`), a page tile and its overlay (`Page.tsx`), the quick-reaction bar (`React.tsx`, its own grow and
+  shrink) and the hat grid (`HatShop.tsx`, fluid squares). Each is one of a kind; a kit shape would flatten it.
