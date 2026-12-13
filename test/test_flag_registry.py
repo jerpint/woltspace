@@ -59,7 +59,7 @@ def _configs():
     yield "{not json", fr.UNREADABLE
     yield "[" * 100_000 + "]" * 100_000, fr.UNREADABLE
     yield json.dumps([1]), [1]
-    for section in ("inbox", "teams", "conversation_log", "sessions"):
+    for section in ("inbox", "teams", "conversation_log", "sessions", "page_lodge_chat"):
         yield json.dumps({section: "on"}), {section: "on"}
         yield json.dumps({section: {}}), {section: {}}
         for leaf in ("enabled", "native_hints", "discovery", "archive", "keep_days"):
@@ -86,6 +86,7 @@ READERS = [
     ("teams.discovery", team_roster.discovery_enabled),
     ("conversation_log.enabled", conversation_log.enabled),
     ("sessions.archive", session_archive.enabled),
+    ("page_lodge_chat.enabled", lambda d: __import__("site_shell").lodge_chat_configured(d)),
 ]
 
 
@@ -502,6 +503,7 @@ def test_idle_timeout_and_permission_level_parsers_match_their_readers(tmp_path,
 
 ENV_READERS = {
     "WOLTSPACE_SITE_SHELL": lambda: not __import__("site_shell").shell_disabled_for_lodge(),
+    "WOLTSPACE_PAGE_LODGE_CHAT": lambda: not __import__("site_shell").lodge_chat_switched_off(),
     "DEV_MODE": lambda: __import__("woltspace.container_entrypoint").container_entrypoint.is_truthy(
         os.environ.get("DEV_MODE")),
     "WOLTSPACE_ALLOW_SHARED_DATA_ROOT": lambda: __import__("woltspace.doctor").doctor._sharing_allowed(),
