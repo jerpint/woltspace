@@ -50,6 +50,7 @@ import {
 } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
 import { ChatView, LinkPill, type TermLink } from "./App";
+import { InstallCommand } from "./InstallSuggestion";
 import { DeskList, LodgeHome, Members, Rail, TrayRail, TrayTabs, WoltsPage, titled, waits } from "./Lodge";
 import { LiveGroup, LiveWolt } from "./LiveWolt";
 import * as Popover from "@radix-ui/react-popover";
@@ -1000,6 +1001,7 @@ function Palette({
             <MessageSquare size={15} className="text-dim" />
             New chat
           </Command.Item>
+          <InstallCommand className={item} done={() => onOpen(false)} />
         </Command.Group>
       </Command.List>
     </Command.Dialog>

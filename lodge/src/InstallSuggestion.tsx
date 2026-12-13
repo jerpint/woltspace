@@ -2,6 +2,7 @@
 // stays away; the ☰ menu keeps its row.
 import { useEffect, useState } from "react";
 import { Download, X } from "lucide-react";
+import { Command } from "cmdk";
 import { Button, IconButton } from "./ui/Button";
 import { installApp, installHelp, installKind, watchInstall } from "./install";
 
@@ -54,5 +55,30 @@ export function InstallSuggestion() {
         </div>
       </div>
     </section>
+  );
+}
+
+// The same offer in the dock's command menu (⌘K), where the ☰ menu's row can't be reached. With the browser's prompt,
+// Enter installs; Safari has none, so the line says how instead.
+export function InstallCommand({ className, done }: { className: string; done: () => void }) {
+  const [kind, setKind] = useState(installKind);
+  useEffect(() => watchInstall(() => setKind(installKind())), []);
+  if (!kind) return null;
+  return (
+    <Command.Item
+      className={className}
+      value="install lodge app add to dock home screen"
+      onSelect={() => {
+        if (kind !== "prompt") return; // nothing to do but read the line
+        done();
+        installApp();
+      }}
+    >
+      <Download size={15} className="text-acc" />
+      Install Lodge
+      <span className="min-w-0 flex-1 truncate text-dim" title={kind === "prompt" ? undefined : installHelp(kind)}>
+        {kind === "prompt" ? "in its own window" : installHelp(kind)}
+      </span>
+    </Command.Item>
   );
 }
