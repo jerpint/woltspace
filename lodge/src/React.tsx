@@ -183,7 +183,7 @@ export function Reactable({ m, ctx, mine, children }: { m: Msg; ctx: Ctx; mine: 
           ),
           document.body,
         )}
-      {info && createPortal(<InfoSheet m={m} onClose={() => setInfo(false)} />, document.body)}
+      {info && <InfoSheet m={m} onClose={() => setInfo(false)} />}
     </div>
   );
 }
@@ -477,47 +477,37 @@ function InfoSheet({ m, onClose }: { m: Msg; onClose: () => void }) {
     ["this chat talks to", m.meta?.from ? m.meta?.session || "" : ""],
   ];
   return (
-    <div
-      role="dialog"
-      aria-label="Message info"
-      className="fixed inset-0 z-context flex items-end [@media(min-width:900px)]:items-center justify-center animate-[fadein_.15s_ease-out]"
-      onClick={(e) => {
-        e.stopPropagation();
-        onClose();
-      }}
-      onTouchStart={(e) => e.stopPropagation()}
-      onTouchEnd={(e) => e.stopPropagation()}
+    <Dialog
+      label="Message info"
+      onClose={onClose}
+      kind="card"
+      layer="context"
+      className="w-full max-h-[70vh] [@media(min-width:900px)]:w-[440px] flex flex-col bg-white rounded-t-pane [@media(min-width:900px)]:rounded-sheet shadow-float pb-[calc(12px+var(--sab,0px))] animate-[pop_.18s_ease-out]"
     >
-      <div className="absolute inset-0 bg-scrim-deep" />
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-h-[70vh] [@media(min-width:900px)]:w-[440px] flex flex-col bg-white rounded-t-pane [@media(min-width:900px)]:rounded-sheet shadow-float pb-[calc(12px+var(--sab,0px))] animate-[pop_.18s_ease-out]"
-      >
-        <div className="mx-auto mt-2 w-10 h-1 rounded-full bg-line [@media(min-width:900px)]:hidden" />
-        <div className="px-5 pt-3 pb-2 text-[20px] font-semibold">Info</div>
-        {m.terminal && (
-          <a
-            href={m.terminal}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
-            className="mx-5 mb-2 h-12 flex items-center justify-center gap-2 rounded-xl bg-acc text-white text-title font-medium no-underline active:opacity-80"
-          >
-            <SquareTerminal size={19} />
-            Open terminal
-          </a>
-        )}
-        <dl className="overflow-y-auto px-5 pb-2 m-0">
-          {rows
-            .filter(([, v]) => v)
-            .map(([k, v]) => (
-              <div key={k} className="py-1.5 border-b border-line last:border-0">
-                <dt className="text-small text-dim font-mono">{k}</dt>
-                <dd className="m-0 text-reading break-all select-text">{v}</dd>
-              </div>
-            ))}
-        </dl>
-      </div>
-    </div>
+      <div className="mx-auto mt-2 w-10 h-1 rounded-full bg-line [@media(min-width:900px)]:hidden" />
+      <div className="px-5 pt-3 pb-2 text-[20px] font-semibold">Info</div>
+      {m.terminal && (
+        <a
+          href={m.terminal}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="mx-5 mb-2 h-12 flex items-center justify-center gap-2 rounded-xl bg-acc text-white text-title font-medium no-underline active:opacity-80"
+        >
+          <SquareTerminal size={19} />
+          Open terminal
+        </a>
+      )}
+      <dl className="overflow-y-auto px-5 pb-2 m-0">
+        {rows
+          .filter(([, v]) => v)
+          .map(([k, v]) => (
+            <div key={k} className="py-1.5 border-b border-line last:border-0">
+              <dt className="text-small text-dim font-mono">{k}</dt>
+              <dd className="m-0 text-reading break-all select-text">{v}</dd>
+            </div>
+          ))}
+      </dl>
+    </Dialog>
   );
 }
