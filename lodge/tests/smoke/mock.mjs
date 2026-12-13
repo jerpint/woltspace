@@ -3,9 +3,10 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { join, normalize } from "node:path";
 
-export function mockLodge(root) {
+// `at` (ms) fixes "now" for pictures that must come out the same on every run.
+export function mockLodge(root, at = Date.now()) {
   const me = "owner@example.com",
-    now = Date.now() / 1000 - 3600;
+    now = at / 1000 - 3600;
   const messages = [
     { id: "c1", n: 1, at: now, kind: "human", email: me, text: "hey raccoon, status?" },
     {

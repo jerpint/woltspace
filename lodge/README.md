@@ -168,6 +168,12 @@ of animation callbacks, and keep anything a theme may override to colours, type,
   with `npm ci --prefix tests/smoke`, then use `(cd tests/smoke && npx playwright install chromium)` or the
   matching Playwright container image. Playwright is separate so the normal `npm ci` does not install it. It uses only loopback and blocks
   external browser requests. It does not need a running lodge.
+- `npm run snap` takes pictures: it builds to a temporary directory, serves the page from the same made-up lodge, and
+  saves each screen at 390, 1000 and 1400 wide into `.snaps/` (not committed). `-- --only chat` takes the screens with
+  "chat" in their name; `-- --out DIR` saves elsewhere. The clock, the place and chance are fixed, so two runs in one
+  place give the same pictures, byte for byte. Fonts differ between machines: for a PR, take the before and the after
+  in the Playwright container that matches the pinned version (`mcr.microsoft.com/playwright:v<version>-noble`), and
+  compare only pictures taken there. A new screen is one entry in `SCREENS` in `tests/smoke/snap.mjs`.
 - A test never writes to a real lodge: no sending, no session changes, no saved pages.
 
 ## The built page
