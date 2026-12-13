@@ -173,6 +173,15 @@ function snapshot(): { state: State; msgs: Msg[] } | null {
 // keeps no history steps of its own and its swipe is the only one.
 export const iosApp = typeof navigator !== "undefined" && (navigator as { standalone?: boolean }).standalone === true;
 
+// A late field for an already-shown message: a page card's new version, a voice note's words once
+// heard (arrives after the bubble, from chat_lodge's optional transcribed hook), or an audio url.
+export function applyPatch(msg: Msg, patch: Msg): Msg {
+  return {
+    ...msg,
+    ...(patch.page ? { page: patch.page } : patch.text !== undefined ? { text: patch.text } : { audio: patch.audio }),
+  };
+}
+
 export function useRoom() {
   const [snap] = useState(snapshot);
   const [state, setState] = useState<State>(() =>
@@ -320,7 +329,7 @@ export function useRoom() {
             const all = [...kept, ...added.filter((m) => !have.has(m.id))].sort((a, b) => a.n - b.n);
             for (const p of patches) {
               const target = all.findIndex((m) => m.id === p.of);
-              if (target >= 0) all[target] = { ...all[target], ...(p.page ? { page: p.page } : { audio: p.audio }) };
+              if (target >= 0) all[target] = applyPatch(all[target], p);
             }
             return patches.length ? all.map((m) => ({ ...m })) : all;
           });

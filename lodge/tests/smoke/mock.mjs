@@ -154,6 +154,19 @@ export function mockLodge(root, at = Date.now()) {
       thread: "c6",
       text: "I'll check everyone's free evenings.",
     },
+    // a voice note, its words heard a beat after the bubble (the real lodge patches this in once
+    // chat_lodge's optional transcribed hook answers; here it is just already on the record)
+    {
+      id: "m10",
+      n: 14,
+      at: now - 90,
+      kind: "human",
+      email: me,
+      thread: "c3",
+      audio: "voice1.ogg",
+      seconds: 6.4,
+      text: "Sounds great, go ahead and order the second coat of varnish too.",
+    },
   ];
   const state = {
     version: "mock",
@@ -216,6 +229,10 @@ export function mockLodge(root, at = Date.now()) {
     };
     if (req.method === "GET" && url.pathname === "/api/state")
       return json({ ...state, messages: messages.filter((m) => m.n > Number(url.searchParams.get("after") || 0)) });
+    if (req.method === "GET" && url.pathname === "/voice/voice1.ogg") {
+      res.writeHead(200, { "content-type": "audio/ogg" });
+      return res.end(Buffer.from("OggS-mock"));
+    }
     if (req.method === "GET" && url.pathname === "/api/page")
       return json({ v: 1, title: "Plan", by: "rocky", html: "<h1>Plan page</h1>", changes: [] });
     // a room that is shared, so the menu's "Share" row offers "Invite humans" (InviteModal.tsx)
