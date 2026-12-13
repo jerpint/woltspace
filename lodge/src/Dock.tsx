@@ -181,10 +181,11 @@ function PageTab({ params, api }: IDockviewPanelProps<{ page: string }>) {
 // The lodge's home and the page of your wolts, as tabs: the rail opens them here, among the chats.
 function HomeTab() {
   const d = useContext(Live)!, to = useContext(Open)!;
-  // served by the lodge itself, the earlier home is still there at /classic: one line on top leads back to it
+  // served by the lodge itself, the earlier home is still there at /classic: a small link in the corner leads back to it
   return <div className="h-full min-h-0 flex flex-col overflow-hidden bg-paper">
-    {d.state.terminal_here && <a href="/classic" className="flex-none flex items-center justify-center gap-1.5 px-3 py-1.5 border-b border-line bg-pane-head font-mono text-small text-ink-soft no-underline hover:text-acc hover:bg-acc-soft transition-colors">
-      <ChevronLeft size={14} />Back to classic lodge</a>}
+    {d.state.terminal_here && <div className="flex-none flex justify-end px-3 pt-1.5">
+      <a href="/classic" className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full font-mono text-caption text-dim no-underline hover:text-acc hover:bg-wash transition-colors">
+        <ChevronLeft size={12} />Back to classic lodge</a></div>}
     <div className="flex-1 min-h-0 flex overflow-hidden"><LodgeHome state={d.state} chats={d.chats} onOpen={to.chat} onWolt={d.card} /></div>
   </div>;
 }
