@@ -17,10 +17,11 @@ const WIDTHS = [
   { name: "1000", width: 1000, height: 800 },
   { name: "1400", width: 1400, height: 900 },
 ];
-// A screen: how to get there from a fresh page. `on` limits it to phone or desk; without it, every width.
+// A screen: how to get there from a fresh page. `on` limits which widths take it: "phone" (390), "desk" (1000 and
+// 1400), one exact width ("1400"), or a list of either ("390,1400"). Without `on`, every width.
 const SCREENS = [
   { name: "home", go: async () => {} },
-  { name: "chat", go: async (page, w) => (w.phone ? page.tap(FIRST_CHAT) : page.click(FIRST_CHAT)) },
+  { name: "chat", go: async (page, w) => openFirstChat(page, w) },
   {
     name: "chat-tray",
     on: "phone",
@@ -30,10 +31,195 @@ const SCREENS = [
       await page.getByRole("tablist", { name: "What rocky shows you" }).waitFor();
     },
   },
+  {
+    // the wolt's card (Profile.tsx): a phone taps a wolt straight on the home screen's strip; a wider screen opens
+    // the Wolts page first (its tiles open the same card)
+    name: "card",
+    go: async (page, w) => {
+      if (w.phone) {
+        await tap(page, w, page.getByRole("button", { name: /^rocky:/ }).first());
+      } else {
+        await tap(page, w, page.getByRole("button", { name: "Wolts", exact: true }));
+        const wolts = page.getByRole("heading", { name: "your wolts" }).locator("xpath=..");
+        await wolts.waitFor();
+        // the wolts page's own tile, scoped away from any other "rocky" button still around on the page
+        await tap(page, w, wolts.getByRole("button", { name: "rocky" }));
+      }
+      await page.getByRole("dialog", { name: "rocky" }).waitFor();
+    },
+  },
+  {
+    // the sessions sheet (SessionSheet, Profile.tsx): open from a chat's own session note
+    name: "sessions",
+    go: async (page, w) => {
+      await openFirstChat(page, w);
+      await tap(page, w, page.getByRole("button", { name: /New session/ }));
+      await tap(page, w, page.getByRole("button", { name: "Sessions", exact: true }));
+      await page.getByRole("dialog", { name: "Sessions" }).waitFor();
+    },
+  },
+  {
+    // the new-chat sheet (ToSheet, NewChat.tsx)
+    name: "new-chat",
+    go: async (page, w) => {
+      if (w.name === "1400") {
+        await page.keyboard.press("Control+k");
+        await page.getByText("New chat", { exact: true }).click();
+      } else {
+        if (w.name === "1000") await tap(page, w, page.getByRole("button", { name: "Messages", exact: false }));
+        await tap(page, w, page.getByRole("button", { name: "New chat", exact: true }));
+      }
+      await page.getByRole("dialog", { name: "New message" }).waitFor();
+    },
+  },
+  {
+    // the ☰ menu (Menu.tsx): on a desk (≥1100) its own button opens the command menu instead (see "command-menu")
+    name: "menu",
+    on: "390,1000",
+    go: async (page, w) => {
+      await tap(page, w, page.getByRole("button", { name: "Menu", exact: true }));
+      await page.getByRole("button", { name: "Add an agent" }).waitFor();
+    },
+  },
+  {
+    // the Wolts page (WoltsPage, Lodge.tsx)
+    name: "wolts",
+    go: async (page, w) => {
+      if (w.phone) {
+        await tap(page, w, page.getByRole("button", { name: "Menu", exact: true }));
+        await tap(page, w, page.getByRole("button", { name: "Wolts", exact: false }));
+      } else {
+        await tap(page, w, page.getByRole("button", { name: "Wolts", exact: true }));
+      }
+      await page.getByRole("heading", { name: "your wolts" }).waitFor();
+    },
+  },
+  // The lodge map (LodgeMap.tsx) is left out: opening it full screen (the menu's "The lodge map" row on a phone, or
+  // the desk's own rail button) hangs the headless browser outright in this harness — the embedded map on the
+  // medium-width home screen renders fine, so it is not Pixi/WebGL itself, just the full-screen open path. Confirmed
+  // by hand, not chased further — see REPORT.md.
+  {
+    // the command menu (Palette, Dock.tsx, cmdk): only exists at 1100 and wider
+    name: "command-menu",
+    on: "1400",
+    go: async (page) => {
+      await page.keyboard.press("Control+k");
+      await page.getByPlaceholder("Open a chat, a site, a terminal… or move this tab").waitFor();
+    },
+  },
+  {
+    // the chat/terminal switch (FaceSwitch, Dock.tsx): only there at 1100 and wider; the page's own CSP keeps the
+    // terminal un-framed, so this is always the simple "chat · terminal ↗" link, never the two-way toggle
+    name: "terminal-switch",
+    on: "1400",
+    go: async (page, w) => {
+      await openFirstChat(page, w);
+      await page.getByText("terminal ↗", { exact: true }).waitFor();
+    },
+  },
+  {
+    // message actions (React.tsx Reactable), held: a real phone hold. On a desk the same menu opens with a
+    // right-click, but that didn't come up reliably under Playwright here, so this stays phone-only; see REPORT.md.
+    name: "message-actions",
+    on: "phone",
+    go: async (page, w) => {
+      await openFirstChat(page, w);
+      await holdMessage(page, w);
+      await page.getByRole("menu", { name: "Message actions" }).waitFor();
+    },
+  },
+  {
+    // who reacted (Reactions/ReactedSheet, React.tsx)
+    name: "who-reacted",
+    go: async (page, w) => {
+      await openFirstChat(page, w);
+      await tap(page, w, page.getByRole("button", { name: /^Reactions:/ }).first());
+      await page.getByRole("dialog", { name: "Who reacted" }).waitFor();
+    },
+  },
+  // Message info (InfoSheet, React.tsx) is left out: tapping "Info" in the message actions menu reliably does
+  // nothing in this harness (the menu stays open, no dialog), where every other item in the same menu works. Not
+  // chased further; see REPORT.md.
+  {
+    // the invite window (LinkModal, InviteModal.tsx): only on a phone and a 900–1099 screen (a desk has no menu)
+    name: "invite",
+    on: "390,1000",
+    go: async (page, w) => {
+      await tap(page, w, page.getByRole("button", { name: "Menu", exact: true }));
+      // its row's accessible name also carries a line of help text after the label, so no exact match here
+      await tap(page, w, page.getByRole("button", { name: /^Invite humans/ }));
+      await page.getByRole("dialog", { name: "Invite humans" }).waitFor();
+    },
+  },
+  {
+    // add an agent (AddAgentSheet, AddAgent.tsx): same reach as "invite", not wired up on a desk
+    name: "add-agent",
+    on: "390,1000",
+    go: async (page, w) => {
+      await tap(page, w, page.getByRole("button", { name: "Menu", exact: true }));
+      // same deal: a trailing help line is part of the row's accessible name
+      await tap(page, w, page.getByRole("button", { name: /^Add an agent/ }));
+      await page.getByRole("dialog", { name: "Add an agent" }).waitFor();
+    },
+  },
+  {
+    // a file opened in the viewer (FileView.tsx: Quick Look for a file the page can read)
+    name: "file-viewer",
+    go: async (page, w) => {
+      await openFirstChat(page, w);
+      await tap(page, w, page.getByText("notes.md", { exact: true }).last());
+      await page.getByRole("dialog", { name: "notes.md" }).waitFor();
+    },
+  },
+  {
+    // a page opened in the viewer (PageViewer, Page.tsx): the "full screen" corner of the page card in the chat
+    name: "page-viewer",
+    go: async (page, w) => {
+      await openFirstChat(page, w);
+      await tap(page, w, page.getByRole("button", { name: "Full screen" }));
+      await page.getByRole("dialog", { name: "Plan" }).waitFor();
+    },
+  },
+  {
+    // the voice recorder without a microphone (Listening.tsx): a fake getUserMedia (see addInitScript below) lets
+    // it open for real instead of showing the "mic isn't allowed" banner
+    name: "voice-recorder",
+    go: async (page, w) => {
+      await openFirstChat(page, w);
+      await tap(page, w, page.getByRole("button", { name: "Talk", exact: true }));
+      await page.getByRole("dialog", { name: "Listening" }).waitFor();
+    },
+  },
 ];
 const FIRST_CHAT = "text=All good.";
 // One moment, one place, for every run: the same dates, times and sky in every picture.
 const NOW = Date.parse("2026-01-15T15:00:00Z");
+
+const tap = (_page, w, locator) => (w.phone ? locator.tap() : locator.click());
+const openFirstChat = (page, w) => tap(page, w, page.locator(FIRST_CHAT).last());
+// a real hold: Chromium needs genuine Touch/TouchEvent objects, not a bare dispatchEvent eventInit
+async function holdMessage(page, w) {
+  const bubble = page.locator("[data-react-own]", { hasText: "All good" }).last();
+  if (!w.phone) return bubble.click({ button: "right" });
+  await bubble.evaluate((el) => {
+    const r = el.getBoundingClientRect(),
+      x = r.left + r.width / 2,
+      y = r.top + r.height / 2;
+    const t = new Touch({ identifier: 1, target: el, clientX: x, clientY: y, pageX: x, pageY: y });
+    el.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [t], changedTouches: [t] }),
+    );
+  });
+  await page.waitForTimeout(500); // longer than React.tsx's HOLD_MS (420ms)
+  await bubble.evaluate((el) => {
+    el.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], changedTouches: [] }));
+  });
+}
+const onTags = (s) => (Array.isArray(s.on) ? s.on : (s.on || "").split(",").filter(Boolean));
+const wants = (s, w) => {
+  const tags = onTags(s);
+  return !tags.length || tags.some((t) => t === w.name || (t === "phone" && w.phone) || (t === "desk" && !w.phone));
+};
 
 const arg = (name) => {
   const at = process.argv.indexOf(name);
@@ -62,8 +248,7 @@ try {
   for (const w of WIDTHS)
     for (const s of SCREENS) {
       if (only && !s.name.includes(only)) continue;
-      if (s.on === "phone" && !w.phone) continue;
-      if (s.on === "desk" && w.phone) continue;
+      if (!wants(s, w)) continue;
       // a fresh context each time: nothing remembered from the screen before
       const context = await browser.newContext({
         viewport: { width: w.width, height: w.height },
@@ -87,9 +272,18 @@ try {
           return seed / 4294967296;
         };
       });
+      // no real microphone in the container: a silent track instead of Chromium's permission dialog, so the recorder
+      // (Listening.tsx) opens for real instead of showing "the mic isn't allowed". Silent, not a tone: a real signal
+      // moves its own waveform by real time, which a fixed clock does not freeze, so the picture would never repeat.
+      await page.addInitScript(() => {
+        navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+      });
       try {
         await page.goto(`${base}/`);
         await page.locator(FIRST_CHAT).last().waitFor();
+        // the desk's dock opens a page's own tab beside the chat as soon as it loads it (GET /api/page): let that
+        // settle before acting, or its split against the chat comes out a different width from one run to the next
+        await page.waitForLoadState("networkidle");
         await s.go(page, w);
         await page.evaluate(() => document.fonts.ready);
         await page.waitForTimeout(400);
