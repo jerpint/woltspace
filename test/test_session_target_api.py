@@ -656,3 +656,17 @@ def test_antigravity_callback_ignores_an_id_for_a_different_cwd_or_engine(tmp_pa
     registry.create("another-session", wolt="maple", dir=str(repo), harness="antigravity")
     capture_id("another-session", {"conversation_id": conversation, "cwd": str(repo)})
     assert not registry.get("another-session", check_alive=False).get("harness_session_id")
+
+
+def test_harness_refresh_api_reports_actual_outcome(tmp_path, monkeypatch):
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+    monkeypatch.setitem(harnesses.HARNESSES["codex"], "discover_models", lambda: [{"id": "new-model", "label": "New"}])
+    response = asyncio.run(_request("POST", "/harnesses/codex/refresh"))
+    assert response.status_code == 200
+    assert response.json()["catalog"][0]["id"] == "new-model"
+    monkeypatch.setitem(harnesses.HARNESSES["codex"], "discover_models", lambda: [])
+    response = asyncio.run(_request("POST", "/harnesses/codex/refresh"))
+    assert response.status_code == 502
+    assert response.json()["status"] == "failed"
+    assert harnesses._read_model_cache("codex")[0][0]["id"] == "new-model"
+    assert asyncio.run(_request("POST", "/harnesses/not-an-engine/refresh")).status_code == 404
