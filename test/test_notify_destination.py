@@ -1,5 +1,6 @@
 """A file, a voice note or a spoken message goes only to the lodge's own chats. Text goes anywhere."""
 
+import dataclasses
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -123,7 +124,7 @@ def phone(lodge, monkeypatch):
 
     real = connector_registry.load_folder(ROOT / "container" / "connectors" / "phone", bundled=True)
     spec = SimpleNamespace(name="phone", manifest=real.manifest, codec=real.codec,
-                           default_route_env="", launchable=True)
+                           default_route_env="", launchable=True, bundled=real.bundled)
     declared = notify._declared
     monkeypatch.setattr(notify, "_declared", lambda adapter: spec if adapter == "phone" else declared(adapter))
     monkeypatch.setitem(notify.SENDERS, "phone", Plugin(
@@ -144,6 +145,65 @@ async def test_a_voice_note_goes_to_the_sender_s_own_wolt_route_on_the_phone(pho
     assert sent.destination == {"chat_id": "pal"}
     assert [a.kind for a in sent.message.attachments] == ["voice"]
     assert phone.spoken == [WORDS["text"]]
+
+
+GROUP_THREAD = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.asyncio
+async def test_a_file_to_a_chat_route_naming_the_sender_s_wolt_goes_on_the_phone(phone):
+    # A group of the owner's: the wolt's seat in it is c_<thread>_<wolt>, not its own DM.
+    route = f"c_{GROUP_THREAD}_pal"
+    await notify.send_notification(PHONE_SESSION, "a picture\n", {"adapter": "phone", "route": route},
+                                   _file(phone))
+
+    (sent,) = phone.sent
+    assert sent.destination == {"chat_id": route}
+    assert [a.kind for a in sent.message.attachments] == ["file"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", [
+    f"c_{GROUP_THREAD}_other-wolt",   # another wolt's seat
+    f"c_{GROUP_THREAD}_pal-x",        # a name that only starts like the sender's
+    f"c_{GROUP_THREAD[:-1]}_pal",     # not a chat route
+])
+async def test_a_file_to_a_chat_route_naming_another_wolt_is_refused_on_the_phone(phone, route):
+    with pytest.raises(notify.AttachmentError) as error:
+        await notify.send_notification(PHONE_SESSION, "hi\n", {"adapter": "phone", "route": route},
+                                       _file(phone))
+
+    assert error.value.reason == "attachment_destination"
+    assert phone.sent == []
+    assert _left_in_the_outbox(phone) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"bundled": False},                     # a folder connector that says sender_session (guests, say)
+    {"manifest": "without sender_session"},  # a bundled connector that does not
+])
+@pytest.mark.parametrize("route", ["pal", f"c_{GROUP_THREAD}_pal"])
+async def test_a_wolt_route_is_not_the_owner_s_on_another_kind_of_connector(phone, monkeypatch, change, route):
+    spec = notify._declared("phone")
+    fields = {**vars(spec), **change}
+    if "manifest" in change:
+        fields["manifest"] = dataclasses.replace(
+            spec.manifest, capabilities=spec.manifest.capabilities - {"sender_session"})
+    monkeypatch.setattr(notify, "_declared", lambda adapter: SimpleNamespace(**fields))
+    with pytest.raises(notify.AttachmentError):
+        await notify.send_notification(PHONE_SESSION, "hi\n", {"adapter": "phone", "route": route},
+                                       _file(phone))
+    assert phone.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_file_to_a_chat_route_from_a_session_that_is_not_the_wolt_s_is_refused(phone):
+    phone.routing = {"name": "someone-else-1a2b", "wolt": "pal", "adapter": "lodge"}
+    with pytest.raises(notify.AttachmentError):
+        await notify.send_notification(PHONE_SESSION, "hi\n",
+                                       {"adapter": "phone", "route": f"c_{GROUP_THREAD}_pal"}, _file(phone))
+    assert phone.sent == []
 
 
 @pytest.mark.asyncio
