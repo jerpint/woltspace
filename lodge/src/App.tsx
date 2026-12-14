@@ -2557,9 +2557,13 @@ export function App() {
     if (sheetOn) setTray({ on: false, at: "" });
     draftChat(wolt, true, false, { session: defaultSes, origin });
   };
-  // a wolt's site, drawn one way everywhere: live from the lodge's own address when this page may frame it, else sealed
+  // a wolt's site, drawn one way everywhere: live from the lodge's own address when this page may frame it, else sealed.
+  // On the lodge's own page (its lock lets it frame its own address, termHere) the site is framed live from that same
+  // address: the owner's own wolts' pages run with their scripts, as they do in a tab of their own. The lodge trusts
+  // its own wolts here; a stricter pass gives sites an address of their own.
+  const liveHere = Boolean(termHere) && Boolean(state.lodge);
   const siteFor = (wolt: string, answer?: (text: string) => void, full?: string) =>
-    lodgeBase ? (
+    lodgeBase || liveHere ? (
       <TrustedSite
         key={wolt}
         base={lodgeBase}
