@@ -119,6 +119,7 @@ export function GroupChatRow({
 export function DirectChatRow({
   chat,
   live,
+  title,
   ctx,
   selected,
   compact,
@@ -127,6 +128,7 @@ export function DirectChatRow({
 }: {
   chat: Chat;
   live?: EnrichedSession;
+  title?: string;
   ctx: Ctx;
   selected: boolean;
   compact?: boolean;
@@ -137,6 +139,7 @@ export function DirectChatRow({
   const working = live?.state === "working";
   const dot = waiting ? "waiting" : working ? "working" : undefined;
   const line = cleanPreview(preview(chat.last));
+  const showTitle = Boolean(title && title !== line);
   const pad = compact ? "px-3 py-2.5 gap-2.5" : "px-4 py-3 gap-3";
   const nameSize = compact ? "text-body" : "text-reading";
   const bodySize = compact ? "text-ui" : "text-body";
@@ -159,7 +162,10 @@ export function DirectChatRow({
           {chat.tag && <span className="min-w-0 truncate font-mono text-small text-dim">{chat.tag}</span>}
           <small className="ml-auto flex-none text-small text-dim">{sessionAgo(chat.last.at)}</small>
         </span>
-        <span className={`block truncate ${bodySize} ${chat.fresh ? "text-ink font-medium" : "text-dim"}`}>
+        {showTitle && <span className={`block truncate ${bodySize} font-medium text-ink`}>{title}</span>}
+        <span
+          className={`block truncate ${bodySize} ${chat.fresh ? (showTitle ? "text-ink" : "text-ink font-medium") : "text-dim"}`}
+        >
           {chat.last.kind === "human" ? "You: " : ""}
           {line}
         </span>

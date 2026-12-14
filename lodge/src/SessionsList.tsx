@@ -10,6 +10,7 @@ import { SessionInspectSheet } from "./SessionInspectSheet";
 import { DirectChatRow, EarlierSessionRow, GroupChatRow, LiveSessionRow } from "./SessionRows";
 import {
   buildSessionItems,
+  explicitChatTitle,
   filterAndSortSessions,
   filterChats,
   groupSessionsByWolt,
@@ -143,15 +144,16 @@ export function SessionsList({
   };
 
   const titleOf = useCallback((chat: Chat) => threadTitle(chat.root), []);
+  const explicitNameOf = useCallback((chat: Chat) => state.names?.[chat.id] || chat.root.title || "", [state.names]);
   const creatureOf = useCallback((name: string) => ctx.wolts.find((w) => w.wolt === name)?.creature, [ctx.wolts]);
 
   const enrichedLive = useMemo(
-    () => buildSessionItems(live || [], chats, state, { chatTitle: titleOf }),
-    [live, chats, state, titleOf],
+    () => buildSessionItems(live || [], chats, state, { chatTitle: explicitNameOf }),
+    [live, chats, state, explicitNameOf],
   );
   const enrichedEarlier = useMemo(
-    () => buildSessionItems(earlier || [], chats, state, { earlier: true, chatTitle: titleOf }),
-    [earlier, chats, state, titleOf],
+    () => buildSessionItems(earlier || [], chats, state, { earlier: true, chatTitle: explicitNameOf }),
+    [earlier, chats, state, explicitNameOf],
   );
   const liveByChatId = useMemo(() => {
     const map = new Map<string, EnrichedSession>();
@@ -164,7 +166,14 @@ export function SessionsList({
   const woltCounts = useMemo(() => liveWoltCounts(enrichedLive), [enrichedLive]);
   const activeWolt = embedded || wolt === "all" || !woltCounts.some((x) => x.wolt === wolt) ? "all" : wolt;
 
-  const visibleChats = useMemo(() => filterChats(chats, { query, chatTitle: titleOf }), [chats, query, titleOf]);
+  const visibleChats = useMemo(
+    () =>
+      filterChats(chats, {
+        query,
+        chatTitle: (c) => explicitChatTitle(c, liveByChatId.get(c.id), state.names) || titleOf(c),
+      }),
+    [chats, query, liveByChatId, state.names, titleOf],
+  );
   const visibleLive = useMemo(
     () => filterAndSortSessions(enrichedLive, { query, wolt: activeWolt, sort }),
     [enrichedLive, query, activeWolt, sort],
@@ -366,6 +375,7 @@ export function SessionsList({
                 key={c.id}
                 chat={c}
                 live={liveByChatId.get(c.id)}
+                title={explicitChatTitle(c, liveByChatId.get(c.id), state.names)}
                 ctx={ctx}
                 selected={c.id === current}
                 compact={compact}
