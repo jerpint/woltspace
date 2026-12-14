@@ -368,9 +368,9 @@ def test_input_ready_timeout_is_90s_for_antigravity_and_15s_for_others(monkeypat
     assert sessions._input_ready_timeout("codex") == 15
     assert sessions._input_ready_timeout("opencode") == 15
 
-    # Explicit test override of INPUT_READY_TIMEOUT still wins for every harness
+    # Fallback INPUT_READY_TIMEOUT applies to harnesses without a per-harness override
     monkeypatch.setattr(sessions, "INPUT_READY_TIMEOUT", 0)
-    assert sessions._input_ready_timeout("antigravity") == 0
+    assert sessions._input_ready_timeout("antigravity") == 90
     assert sessions._input_ready_timeout("claude") == 0
 
 
@@ -462,6 +462,14 @@ def test_pending_boot_prompt_blocks_paste_and_suppresses_queued_not_ready_within
             inbox_wake._TIMERS.discard(key)
             inbox_wake._lane(fake_store, reg, str(tmp_path), "pal", None, False, {}, {"upto": 1}, 0)
         assert len(notices) == 1 and notices[0][0][2] == "queued_not_ready"
+
+        # 5. Missing at/created_at never traps _boot_waiting in True forever.
+        assert sessions._boot_waiting({"pending_boot_prompt": "/woltspace-start-chat phone pal"}) is False
+        assert sessions._boot_waiting({"pending_boot_prompt": "/woltspace-start-chat phone pal", "at": 0, "created_at": 0}) is False
+        reg.update("pal-boot", wolt="pal", at=0, created_at=0)
+        missing_ts = reg.get("pal-boot", wolt="pal", check_alive=False)
+        assert missing_ts is not None
+        assert inbox_wake._paste(None, reg, "pal", missing_ts, None) == ("pending", "not_ready")
     finally:
         inbox_wake._TIMERS.discard(key)
         inbox_wake._RECHECKS.pop(key, None)
@@ -596,3 +604,16 @@ def test_deliver_boot_prompt_includes_inbox_start_when_mail_queued_and_sets_wake
     assert pasted[1].count("woltspace inbox fetch") == 1
     updated2 = reg.get("pal-photo", wolt="pal", check_alive=False)
     assert updated2 is not None and updated2["ag_wake_attempt"] == "att-photo"
+
+    # Slash-first prompt keeps the leading slash command first (appends START after it)
+    # and does not prepend a Teams block.
+    monkeypatch.setattr(sessions, "_boot_teams", lambda claim, room: "[Your teams] should-not-prepend")
+    reg.update("pal-photo", wolt="pal", ag_wake_attempt=None,
+               pending_boot_prompt="/woltspace-start-chat phone pal")
+    frames3 = iter(["", ">\n? for shortcuts"])
+    monkeypatch.setattr(sessions, "_tmux_capture", lambda name, start=None: next(frames3))
+    assert sessions.deliver_boot_prompt("pal-photo", timeout=5) is True
+    assert len(pasted) == 3
+    assert pasted[2].startswith(" /woltspace-start-chat phone pal\n\n")
+    assert "woltspace inbox fetch" in pasted[2]
+    assert "should-not-prepend" not in pasted[2]

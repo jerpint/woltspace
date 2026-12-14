@@ -261,8 +261,7 @@ _AGENT_POLL_INTERVAL = 0.4
 # How long a message waits for an agent that is up to start taking input
 # before it is refused instead of pasted (see _await_input_ready). Generous on
 # purpose: running out turns a Telegram message into a fresh session.
-_DEFAULT_INPUT_READY_TIMEOUT = 15
-INPUT_READY_TIMEOUT = _DEFAULT_INPUT_READY_TIMEOUT
+INPUT_READY_TIMEOUT = 15
 BOOT_PROMPT_TIMEOUT = 90
 _INPUT_READY_POLL = 0.25
 # How old the agent process must be before a paste. This is the readiness
@@ -1119,12 +1118,7 @@ def _has_input_marker(handle: RuntimeHandle, marker: str) -> bool:
 
 
 def _input_ready_timeout(harness: str | None) -> float:
-    """Per-harness input-ready wait ceiling, falling back to INPUT_READY_TIMEOUT.
-
-    If a test overrides INPUT_READY_TIMEOUT from its default, that override wins.
-    """
-    if INPUT_READY_TIMEOUT != _DEFAULT_INPUT_READY_TIMEOUT:
-        return INPUT_READY_TIMEOUT
+    """Per-harness input-ready wait ceiling, falling back to INPUT_READY_TIMEOUT."""
     configured = get_harness(harness).get("input_ready_timeout")
     return INPUT_READY_TIMEOUT if configured is None else configured
 
@@ -1397,7 +1391,7 @@ def _boot_waiting(record: dict) -> bool:
     if not (record.get("pending_boot_prompt") or "").strip():
         return False
     at = record.get("at") or record.get("created_at") or 0
-    return not at or (time.time() - at) < BOOT_PROMPT_TIMEOUT
+    return bool(at) and (time.time() - at) < BOOT_PROMPT_TIMEOUT
 
 
 def hint_live_agent(registry: "SessionRegistry", seen: dict, text: str) -> tuple[str | None, str]:
@@ -2244,10 +2238,7 @@ def deliver_boot_prompt(name: str, timeout: int = BOOT_PROMPT_TIMEOUT) -> bool:
         if not prompt:
             return False
         start_line = _boot_inbox_start(registry.wolts_dir, wolt, name, prompt)
-        if start_line:
-            body = f"{start_line}\n\n{prompt}" if _slash_first(prompt) else f"{prompt}\n\n{start_line}"
-        else:
-            body = prompt
+        body = f"{prompt}\n\n{start_line}" if start_line else prompt
         updates: dict = {"pending_boot_prompt": ""}
         if (harness == "antigravity" and "woltspace inbox fetch" in body
                 and claim.get("attempt") and claim.get("inbox_adapter") == "native"):
