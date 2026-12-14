@@ -1,7 +1,8 @@
 // Pure data model for SessionsList: joins lodge-wide sessions with phone chats, classifies shadow vs. linked sessions,
 // and handles search, wolt filtering, sorting and grouping. Zero DOM or React dependencies.
 import type { Chat } from "./Home";
-import type { LodgeSession, State } from "./room";
+import type { State } from "./room";
+import type { LodgeSession } from "./sessionsApi";
 
 export type ListTab = "chats" | "sessions";
 export type SessionSort = "recent" | "status" | "wolt";

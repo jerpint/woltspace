@@ -3,7 +3,7 @@
 import { MessageCircle, Square, SquareTerminal } from "lucide-react";
 import { useState } from "react";
 import { woltColor, woltFace, type Ctx } from "./Message";
-import { stopLodgeSession, type LodgeSession } from "./room";
+import { stopLodgeSession, type LodgeSession } from "./sessionsApi";
 import { sessionAgo, type EnrichedSession } from "./sessionsListModel";
 import { Button } from "./ui/Button";
 import { Face } from "./ui/Face";

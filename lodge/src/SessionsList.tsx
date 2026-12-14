@@ -4,7 +4,8 @@ import { ChevronDown, ChevronRight, PanelLeftClose, RotateCw, Search, SquarePen,
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import type { Chat } from "./Home";
 import { woltColor, woltFace, type Ctx } from "./Message";
-import { fetchSessions, resumeLodgeSession, type LodgeSession, type State } from "./room";
+import type { State } from "./room";
+import { fetchSessions, resumeLodgeSession, type LodgeSession } from "./sessionsApi";
 import { SessionInspectSheet } from "./SessionInspectSheet";
 import { DirectChatRow, EarlierSessionRow, GroupChatRow, LiveSessionRow } from "./SessionRows";
 import {
