@@ -193,13 +193,15 @@ def test_wagy_sets_home_seeds_once_and_updates_trust(tmp_path: Path) -> None:
 def test_wagy_replaces_symlinks_but_keeps_real_dir_content(tmp_path: Path) -> None:
     env_paths = _setup_wagy_env(tmp_path)
     wolt = env_paths["wolt"]
-    (wolt / ".gemini").symlink_to(env_paths["seed"])
+    (wolt / ".gemini").mkdir(parents=True)
+    (wolt / ".gemini" / "antigravity-cli").symlink_to(env_paths["seed"] / "antigravity-cli")
     (wolt / ".config").mkdir(parents=True)
     (wolt / ".config" / "antigravity").symlink_to(env_paths["seed"] / "antigravity-config")
 
     res = _run_wagy(env_paths, cwd=wolt)
     assert res.returncode == 0, res.stderr
     assert (wolt / ".gemini").is_dir() and not (wolt / ".gemini").is_symlink()
+    assert (wolt / ".gemini" / "antigravity-cli").is_dir() and not (wolt / ".gemini" / "antigravity-cli").is_symlink()
     assert (wolt / ".config" / "antigravity").is_dir() and not (wolt / ".config" / "antigravity").is_symlink()
 
     # Real dir with content stays intact on subsequent runs.
@@ -208,6 +210,35 @@ def test_wagy_replaces_symlinks_but_keeps_real_dir_content(tmp_path: Path) -> No
     res2 = _run_wagy(env_paths, cwd=wolt)
     assert res2.returncode == 0
     assert marker.read_text(encoding="utf-8") == "keep"
+
+
+def test_wagy_refuses_symlinked_config_or_gemini_parent(tmp_path: Path) -> None:
+    env_paths = _setup_wagy_env(tmp_path)
+    wolt = env_paths["wolt"]
+    image_home = env_paths["image_home"]
+    (env_paths["seed"] / "antigravity-config").mkdir(parents=True, exist_ok=True)
+    (image_home / ".config").mkdir(parents=True, exist_ok=True)
+    shared_cfg_link = image_home / ".config" / "antigravity"
+    shared_cfg_link.symlink_to(env_paths["seed"] / "antigravity-config")
+
+    # Case 1: wolt/.config symlinked to fake image .config -> refuse, leave image link untouched.
+    (wolt / ".config").symlink_to(image_home / ".config")
+    res1 = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res1.returncode == 0
+    assert f"HOME={image_home}" in res1.stdout
+    assert "refusing per-wolt agy setup" in res1.stderr
+    assert shared_cfg_link.is_symlink()
+    assert shared_cfg_link.resolve() == (env_paths["seed"] / "antigravity-config").resolve()
+
+    # Case 2: wolt/.gemini symlinked to shared seed -> refuse, leave symlink untouched.
+    (wolt / ".config").unlink()
+    (wolt / ".gemini").symlink_to(env_paths["seed"])
+    res2 = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res2.returncode == 0
+    assert f"HOME={image_home}" in res2.stdout
+    assert "refusing per-wolt agy setup" in res2.stderr
+    assert (wolt / ".gemini").is_symlink()
+    assert (wolt / ".gemini").resolve() == env_paths["seed"].resolve()
 
 
 def test_wagy_pwd_guard_and_bare_login(tmp_path: Path) -> None:
@@ -306,8 +337,40 @@ def test_wagy_refuses_invalid_wolt_home_and_preserves_shared_link(tmp_path: Path
         res = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": bad})
         assert res.returncode == 0, res.stderr
         assert f"HOME={image_home}" in res.stdout
+        assert "--add-dir" not in res.stdout
         assert (image_home / ".gemini").is_symlink()
         assert (image_home / ".gemini").resolve() == env_paths["seed"].resolve()
+
+
+def test_wagy_real_image_guard_and_pwd_via_symlink(tmp_path: Path) -> None:
+    env_paths = _setup_wagy_env(tmp_path)
+    wolts = env_paths["wolts"]
+    wolt = env_paths["wolt"]
+
+    # real_image check: even if image_home is inside wolts with wolt/wolt.json, it is refused.
+    image_in_wolts = wolts / "img-node"
+    (image_in_wolts / "wolt").mkdir(parents=True)
+    (image_in_wolts / "wolt" / "wolt.json").write_text('{"name":"img-node"}\n', encoding="utf-8")
+    (image_in_wolts / ".gemini").symlink_to(env_paths["seed"])
+    img_script = tmp_path / "wagy-img"
+    img_script.write_text(
+        WAGY.read_text(encoding="utf-8").replace("IMAGE_HOME=/home/node", f"IMAGE_HOME={image_in_wolts}"),
+        encoding="utf-8",
+    )
+    img_script.chmod(0o755)
+    img_env_paths = {**env_paths, "image_home": image_in_wolts, "script": img_script}
+    res_img = _run_wagy(img_env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(image_in_wolts)})
+    assert res_img.returncode == 0, res_img.stderr
+    assert f"HOME={image_in_wolts}" in res_img.stdout
+    assert "--add-dir" not in res_img.stdout
+    assert (image_in_wolts / ".gemini").is_symlink()
+
+    # PWD reached through a symlink outside wolts resolves to the wolt home.
+    pwd_link = tmp_path / "link-to-pal"
+    pwd_link.symlink_to(wolt)
+    res_link = _run_wagy(env_paths, cwd=pwd_link)
+    assert res_link.returncode == 0, res_link.stderr
+    assert f"HOME={wolt.resolve()}" in res_link.stdout
 
 
 def test_wagy_reseeds_token_when_shared_is_newer(tmp_path: Path) -> None:
@@ -381,10 +444,14 @@ def test_wagy_cleans_stale_seed_files_on_start(tmp_path: Path) -> None:
     cli.mkdir(parents=True)
     stale = cli / ".seed.leftover"
     stale.write_text("partial-token", encoding="utf-8")
+    os.utime(stale, (1_700_000_000, 1_700_000_000))
+    fresh = cli / ".seed.inflight"
+    fresh.write_text("in-flight", encoding="utf-8")
 
     res = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
     assert res.returncode == 0, res.stderr
     assert not stale.exists()
+    assert fresh.exists()
     assert (cli / "antigravity-oauth-token").read_text(encoding="utf-8") == "seed-token-1"
 
 

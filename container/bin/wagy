@@ -5,9 +5,9 @@
 # In external isolation, each wolt runs with HOME=<wolt> and its own real
 # ~/.gemini and ~/.config/antigravity directories, seeded from the shared
 # login. Each wolt owns its token refresh once seeded; when the shared token
-# is newer (after a re-sign-in), it replaces the wolt's copy automatically.
-# Deleting <wolt>/.gemini/antigravity-cli/antigravity-oauth-token still forces
-# a re-seed.
+# is newer (after a re-sign-in, or if agy refreshed it under the image home,
+# which is harmless), it replaces the wolt's copy automatically. Deleting
+# <wolt>/.gemini/antigravity-cli/antigravity-oauth-token still forces a re-seed.
 set -eu
 
 IMAGE_HOME=/home/node
@@ -55,7 +55,14 @@ replace_file_atomic() {
 }
 
 ensure_real_dir() {
-    local dir="$1"
+    local dir="$1" wolt_home="$2"
+    local parent real_parent
+    parent="$(dirname "$dir")"
+    real_parent="$(readlink -m "$parent" 2>/dev/null || true)"
+    case "$real_parent" in
+        "$wolt_home"|"$wolt_home"/*) ;;
+        *) return 1 ;;
+    esac
     if [ -L "$dir" ]; then
         rm -f "$dir" || return 1
     fi
@@ -153,9 +160,14 @@ PY
 setup_wolt_home() {
     local wolt_home="$1" seed_gemini="$2"
 
-    if ! ensure_real_dir "$wolt_home/.gemini" \
-        || ! ensure_real_dir "$wolt_home/.gemini/antigravity-cli" \
-        || ! ensure_real_dir "$wolt_home/.config/antigravity"; then
+    if [ -L "$wolt_home/.gemini" ] || [ -L "$wolt_home/.config" ]; then
+        printf 'wagy: warning: refusing per-wolt agy setup under %s (.gemini or .config is a symlink)\n' "$wolt_home" >&2
+        return 0
+    fi
+
+    if ! ensure_real_dir "$wolt_home/.gemini" "$wolt_home" \
+        || ! ensure_real_dir "$wolt_home/.gemini/antigravity-cli" "$wolt_home" \
+        || ! ensure_real_dir "$wolt_home/.config/antigravity" "$wolt_home"; then
         printf 'wagy: warning: failed to prepare per-wolt agy directories under %s\n' "$wolt_home" >&2
         return 0
     fi
@@ -169,10 +181,11 @@ setup_wolt_home() {
     ensure_gitignore "$wolt_home/.gemini"
     ensure_gitignore "$wolt_home/.config/antigravity"
 
-    # Clean up stale .seed.* temp files left by a killed seed.
-    rm -f "$wolt_home/.gemini/antigravity-cli"/.seed.* \
-          "$wolt_home/.gemini/antigravity-cli/cache"/.seed.* \
-          "$wolt_home/.gemini/config"/.seed.* 2>/dev/null || true
+    # Clean up stale .seed.* temp files left by a killed seed (older than 5 min so parallel starts are untouched).
+    find "$wolt_home/.gemini/antigravity-cli" \
+         "$wolt_home/.gemini/antigravity-cli/cache" \
+         "$wolt_home/.gemini/config" \
+         -maxdepth 1 -type f -name '.seed.*' -mmin +5 -delete 2>/dev/null || true
 
     local token_src="$seed_gemini/antigravity-cli/antigravity-oauth-token"
     local token_dst="$wolt_home/.gemini/antigravity-cli/antigravity-oauth-token"
@@ -201,7 +214,7 @@ setup_wolt_home() {
     local onboarding_src="$seed_gemini/antigravity-cli/cache/onboarding.json"
     local onboarding_dst="$wolt_home/.gemini/antigravity-cli/cache/onboarding.json"
     if [ ! -e "$onboarding_dst" ] && [ -f "$onboarding_src" ]; then
-        if ensure_real_dir "$wolt_home/.gemini/antigravity-cli/cache"; then
+        if ensure_real_dir "$wolt_home/.gemini/antigravity-cli/cache" "$wolt_home"; then
             seed_file_once "$onboarding_src" "$onboarding_dst" 600 \
                 || printf 'wagy: warning: could not seed cache/onboarding.json\n' >&2
         else
@@ -239,11 +252,11 @@ resolve_valid_wolt_home() {
     esac
 }
 
+RESOLVED_WOLT=""
 if [ "${WOLTSPACE_ISOLATION:-external}" != "host" ] && [ -L "$IMAGE_HOME/.gemini" ]; then
     SEED_GEMINI="$(readlink -f "$IMAGE_HOME/.gemini" 2>/dev/null || readlink "$IMAGE_HOME/.gemini" || true)"
     REAL_WOLTS="$(readlink -f "$WOLTS_ROOT" 2>/dev/null || true)"
     REAL_IMAGE="$(readlink -f "$IMAGE_HOME" 2>/dev/null || true)"
-    RESOLVED_WOLT=""
     if [ -n "${WOLTSPACE_WOLT_HOME:-}" ]; then
         RESOLVED_WOLT="$(resolve_valid_wolt_home "$WOLTSPACE_WOLT_HOME" "$REAL_WOLTS" "$REAL_IMAGE" || true)"
     elif [ -n "$REAL_WOLTS" ]; then
@@ -267,7 +280,11 @@ if [ "${WOLTSPACE_ISOLATION:-external}" != "host" ] && [ -L "$IMAGE_HOME/.gemini
     fi
 fi
 
-if [ -n "${WOLTSPACE_WOLT_HOME:-}" ] && [ ! "$PWD" -ef "$WOLTSPACE_WOLT_HOME" ]; then
-    set -- --add-dir "$WOLTSPACE_WOLT_HOME" "$@"
+if [ "${WOLTSPACE_ISOLATION:-external}" = "host" ]; then
+    if [ -n "${WOLTSPACE_WOLT_HOME:-}" ] && [ ! "$PWD" -ef "$WOLTSPACE_WOLT_HOME" ]; then
+        set -- --add-dir "$WOLTSPACE_WOLT_HOME" "$@"
+    fi
+elif [ -n "$RESOLVED_WOLT" ] && [ ! "$PWD" -ef "$RESOLVED_WOLT" ]; then
+    set -- --add-dir "$RESOLVED_WOLT" "$@"
 fi
 exec agy "$@"
