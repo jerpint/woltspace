@@ -192,21 +192,17 @@ def test_wagy_sets_home_seeds_once_and_updates_trust(tmp_path: Path) -> None:
     assert token.read_text(encoding="utf-8") == "refreshed-token"
 
 
-def test_wagy_replaces_symlinks_but_keeps_real_dir_content(tmp_path: Path) -> None:
+def test_wagy_replaces_legacy_gemini_symlink(tmp_path: Path) -> None:
     env_paths = _setup_wagy_env(tmp_path)
     wolt = env_paths["wolt"]
-    # Legacy links pointing at the shared seed are replaced by real dirs without touching the seed.
     before_hashes = _tree_hashes(env_paths["seed"])
     (wolt / ".gemini").symlink_to(env_paths["seed"])
-    (wolt / ".config").mkdir(parents=True)
-    (wolt / ".config" / "antigravity").symlink_to(env_paths["seed"] / "antigravity-config")
 
     res = _run_wagy(env_paths, cwd=wolt)
     assert res.returncode == 0, res.stderr
     assert f"HOME={wolt.resolve()}" in res.stdout
     assert (wolt / ".gemini").is_dir() and not (wolt / ".gemini").is_symlink()
     assert (wolt / ".gemini" / "antigravity-cli").is_dir() and not (wolt / ".gemini" / "antigravity-cli").is_symlink()
-    assert (wolt / ".config" / "antigravity").is_dir() and not (wolt / ".config" / "antigravity").is_symlink()
     assert _tree_hashes(env_paths["seed"]) == before_hashes
 
     # Real dir with content stays intact on subsequent runs.
@@ -215,6 +211,20 @@ def test_wagy_replaces_symlinks_but_keeps_real_dir_content(tmp_path: Path) -> No
     res2 = _run_wagy(env_paths, cwd=wolt)
     assert res2.returncode == 0
     assert marker.read_text(encoding="utf-8") == "keep"
+
+
+def test_wagy_replaces_legacy_config_antigravity_symlink(tmp_path: Path) -> None:
+    env_paths = _setup_wagy_env(tmp_path)
+    wolt = env_paths["wolt"]
+    before_hashes = _tree_hashes(env_paths["seed"])
+    (wolt / ".config").mkdir(parents=True)
+    (wolt / ".config" / "antigravity").symlink_to(env_paths["seed"] / "antigravity-config")
+
+    res = _run_wagy(env_paths, cwd=wolt)
+    assert res.returncode == 0, res.stderr
+    assert f"HOME={wolt.resolve()}" in res.stdout
+    assert (wolt / ".config" / "antigravity").is_dir() and not (wolt / ".config" / "antigravity").is_symlink()
+    assert _tree_hashes(env_paths["seed"]) == before_hashes
 
 
 def test_wagy_refuses_symlinked_config_or_gemini_parent(tmp_path: Path) -> None:
@@ -545,6 +555,28 @@ def test_migration_refuses_symlinked_config_or_non_legacy_gemini(
     assert res2 == {}
     assert "agy-migrate: pal error:" in out2
     assert not (outside / "antigravity-cli").exists()
+
+    # Non-legacy .config/antigravity symlink -> skipped with one log line.
+    (pal / ".gemini").unlink()
+    (pal / ".config").mkdir()
+    (pal / ".config" / "antigravity").symlink_to(outside)
+    res3 = agy_migrate.migrate_agy_homes(wolts, seed)
+    out3 = capsys.readouterr().out
+    assert res3 == {}
+    assert "agy-migrate: pal error:" in out3
+    assert (pal / ".config" / "antigravity").is_symlink()
+
+    # Legacy .config/antigravity symlink to shared antigravity-config -> replaced by real dir, target untouched.
+    shared_cfg = seed / "antigravity-config"
+    shared_cfg.mkdir(parents=True, exist_ok=True)
+    (shared_cfg / "keep.txt").write_text("shared", encoding="utf-8")
+    (pal / ".config" / "antigravity").unlink()
+    (pal / ".config" / "antigravity").symlink_to(shared_cfg)
+    before_hashes = _tree_hashes(seed)
+    res4 = agy_migrate.migrate_agy_homes(wolts, seed)
+    assert res4 == {"pal": (1, 0)}
+    assert (pal / ".config" / "antigravity").is_dir() and not (pal / ".config" / "antigravity").is_symlink()
+    assert _tree_hashes(seed) == before_hashes
 
 
 def test_migration_seeds_onboarding_once_and_never_overwrites(tmp_path: Path) -> None:

@@ -97,7 +97,7 @@ def seed_wolt_agy_home(wolt_dir: Path, seed_gemini: Path) -> None:
         raise ValueError(f"refusing symlinked .config under {wolt_dir}")
     if gemini_dir.is_symlink() and gemini_dir.resolve() != seed_real:
         raise ValueError(f"refusing non-legacy .gemini symlink under {wolt_dir}")
-    if cfg_dir.is_symlink() and cfg_dir.resolve() != (seed_real / "antigravity-config"):
+    if cfg_dir.is_symlink() and cfg_dir.resolve() != (seed_real / "antigravity-config").resolve():
         raise ValueError(f"refusing non-legacy .config/antigravity symlink under {wolt_dir}")
 
     _ensure_real_dir(gemini_dir, wolt_real, 0o700)
