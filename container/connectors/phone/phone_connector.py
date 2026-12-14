@@ -46,6 +46,12 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+_LIB_DIR = str(Path(__file__).resolve().parents[2] / "lib")
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+
+import page_origin
+
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 log = logging.getLogger("phone_connector")
 
@@ -188,6 +194,88 @@ def append(kind: str, cid: str | None = None, *, deliver=False, new_chat=None, p
 def after(n: int) -> list[dict]:
     with LOCK, db() as c:
         return [{"n": row[0], **json.loads(row[1])} for row in c.execute("select n, data from messages where n>? order by n limit 500", (n,))]
+
+
+def most_recent_chat(candidates: list[dict]) -> dict | None:
+    """Return the candidate chat with the newest message in `messages`."""
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    by_thread = {x["thread"]: x for x in candidates}
+    with LOCK, db() as conn:
+        rows = conn.execute("select data from messages order by n desc limit 500").fetchall()
+    for (raw,) in rows:
+        m = json.loads(raw)
+        t = m.get("thread") or m.get("id")
+        if t in by_thread:
+            return by_thread[t]
+    return candidates[-1]
+
+
+def _can_auto_resume(item: dict) -> bool:
+    """Whether an earlier session is eligible for automatic `session="recent"` resume."""
+    return item.get("status") in {"resting", "orphaned"} and item.get("openable") is not False
+
+
+def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | dict]:
+    """Resolve optional `session` target ("new", "recent", or exact session name) before row write."""
+    if session_spec is None or session_spec == "":
+        return 200, ""
+    if not isinstance(session_spec, str):
+        return 400, {"error": "invalid session target"}
+    spec = session_spec.strip()
+    if not spec or spec == "new":
+        return 200, ""
+    if spec == "recent":
+        live = wolt_sessions(wolt)
+        if live is None:
+            return 502, {"error": "the lodge isn't answering"}
+        if live:
+            return 200, live[0]["name"]
+        earlier = wolt_sessions(wolt, earlier=True, auto_resumable_only=True)
+        if earlier is None:
+            return 502, {"error": "the lodge isn't answering"}
+        if earlier:
+            target = earlier[0]["name"]
+            code, _resp = resume_session(wolt, target)
+            return (200, target) if code == 200 else (200, "")
+        return 200, ""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", spec):
+        return 400, {"error": "invalid session name"}
+    live = wolt_sessions(wolt)
+    if live is None:
+        return 502, {"error": "the lodge isn't answering"}
+    if spec in {s["name"] for s in live}:
+        return 200, spec
+    earlier = wolt_sessions(wolt, earlier=True)
+    if earlier is None:
+        return 502, {"error": "the lodge isn't answering"}
+    if spec in {s["name"] for s in earlier}:
+        code, resp = resume_session(wolt, spec)
+        return (200, spec) if code == 200 else (code, resp)
+    return 404, {"error": "no such session"}
+
+
+def prepare_new_chat(wolt: str, session_spec: object = None, origin_raw: object = None) -> tuple[int, dict]:
+    """Validate wolt, optional origin, and optional session target for a new 1:1 chat."""
+    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+        return 400, {"error": "a new chat is with one of your wolts"}
+    origin = None
+    if origin_raw is not None:
+        try:
+            origin = page_origin.validate_origin(origin_raw, wolt)
+        except (TypeError, ValueError) as exc:
+            return 400, {"error": str(exc)}
+    code, target = resolve_session_target(wolt, session_spec)
+    if code != 200:
+        return code, target if isinstance(target, dict) else {"error": "could not resolve session"}
+    details: dict = {}
+    if target:
+        details["next"] = target
+    if origin:
+        details["origin"] = origin
+    return 200, {"wolt": wolt, "details": details, "origin": origin, "session": target}
 
 
 def chat(thread: str) -> dict | None:
@@ -563,7 +651,7 @@ def wolt_site(wolt, page=""):
 _status_cache = (0, {})
 
 
-def wolt_sessions(wolt, earlier=False):
+def wolt_sessions(wolt, earlier=False, *, auto_resumable_only=False):
     """A lodge phone: the wolt's live sessions on the host's own lodge (name, title, what it's on, when, its terminal).
     With earlier, the ones that are not running any more instead: the newest the lodge still lists, to resume."""
     try:
@@ -579,6 +667,8 @@ def wolt_sessions(wolt, earlier=False):
     for x in (d if isinstance(d, list) else d.get("sessions", [])):
         live = x.get("status") == "running" and x.get("alive") is not False
         if x.get("wolt") == wolt and isinstance(x.get("name"), str) and live is not earlier:
+            if auto_resumable_only and not _can_auto_resume(x):
+                continue
             out.append({"name": x["name"], "title": str(x.get("title") or "")[:120], "summary": str(x.get("summary") or "")[:240],
                         "at": x.get("last_activity") or x.get("created_at") or 0,
                         "terminal": f"{base}/tui?session={urllib.parse.quote(x['name'])}" if live and base.startswith("https://") else ""})
@@ -1197,6 +1287,10 @@ def state(n: int, rx: int = 0) -> dict:
         "layout": [{"type": "strip"}, {"type": "search"}, {"type": "waiting", "title": "Waiting on you"},
                    {"type": "chats", "title": "Recent", "limit": 30}],
         "who": {c["thread"]: dict.fromkeys(c.get("members", [c["wolt"]]), "in") for c in all_chats if not c.get("parent")},
+        "sessions": {c["thread"]: (c.get("session") or c.get("next")) for c in all_chats
+                     if not c.get("parent") and (c.get("session") or c.get("next"))},
+        "origins": {c["thread"]: page_origin.origin_preview(c["origin"]) for c in all_chats
+                    if not c.get("parent") and isinstance(c.get("origin"), dict) and c["origin"].get("page")},
         "active": sorted({c["wolt"] for c in all_chats if c.get("session")}),
         "messages": messages,
     }
@@ -1501,6 +1595,16 @@ async def hand_in(c: dict, m: dict) -> None:
             raise
 
 
+def _origin_prefix_for(c: dict, target_session: str) -> str:
+    origin = c.get("origin")
+    if not isinstance(origin, dict) or not origin.get("page"):
+        return ""
+    sent_to = c.get("origin_sent_session") or ""
+    if not sent_to or (target_session and sent_to != target_session):
+        return page_origin.format_origin_prefix(origin)
+    return ""
+
+
 async def _hand_in(c: dict, m: dict) -> None:
     """Your message in one chat, to the lodge, on that chat's own route."""
     route, sender, text = {"chat_id": route_of(c)}, m["email"], str(m.get("text") or "").strip()
@@ -1521,10 +1625,13 @@ async def _hand_in(c: dict, m: dict) -> None:
         keep(c["thread"], c["wolt"], opener_event=eid, opener_pending=True, opener_failed=None,
              opener_started=c.get("opener_started") or time.time())
         hint = opener_guide(c)
-        await send_event("message", route, sender, {"text": text[:8000 - len(hint)] + hint, "fresh_wolt": c["wolt"], "guard_session": True}, eid)
+        prefix = _origin_prefix_for(c, "")
+        await send_event("message", route, sender, {"text": (prefix + text)[:8000 - len(hint)] + hint, "fresh_wolt": c["wolt"], "guard_session": True}, eid)
         current = chat(c["thread"]) or c
         if current.get("opener_failed") == eid:
             return  # the lodge already said admission failed; do not leave this chat waiting
+        if prefix:
+            keep(c["thread"], c["wolt"], origin_sent_session=current.get("session") or current.get("next") or "__fresh__")
         keep(c["thread"], c["wolt"], chosen=True, opener_pending=not bool(current.get("session") or current.get("next")))
         finish_opener_guide(chat(c["thread"]), current.get("session") or current.get("next") or "")
         if not (current.get("session") or current.get("next")):
@@ -1609,18 +1716,25 @@ async def _hand_in(c: dict, m: dict) -> None:
             keep(c["thread"], c["wolt"], next=None)
     picked = plan["choices"] or []
     reply = {"reply_to": {"from_bot": True, "text": FOOTER + "\nsession=" + to}} if to and n is not None else {}
+    prefix = _origin_prefix_for(c, to or "")
     if m.get("audio"):
         path = DATA / "uploads" / m["audio"]
+        if prefix:
+            await send_event("message", route, sender, {"text": prefix.rstrip(), **reply}, eid + ":origin")
         body = {"media": "voice", "path": str(path.resolve()), "name": path.name, "size": path.stat().st_size,
                 "mime": VOICE_TYPES[path.suffix[1:]], "caption": "", **reply}
         await send_event("attachment", route, sender, body, eid)
+        if prefix:
+            keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
     elif m.get("files"):
         for index, f in enumerate(m["files"]):
             path = DATA / "uploads" / Path(f["url"]).name
             body = {"media": "image" if f["type"] in PICTURES else "file", "path": str(path.resolve()),
                     "size": f["size"], "name": f["name"], "mime": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
-                    "caption": text if index == 0 else "", **reply}
+                    "caption": (prefix + text) if index == 0 else "", **reply}
             await send_event("attachment", route, sender, body, f"{eid}:file:{index}")
+        if prefix:
+            keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
     elif c.get("parent"):
         group = chat(c["parent"])
         if not member_now(c):  # checked again here, the last step before it goes to the lodge
@@ -1669,7 +1783,9 @@ async def _hand_in(c: dict, m: dict) -> None:
                 raise AwaitReceipt("waiting for the lodge connection")
             guard = "session_follow_guard" in (welcome.get("features") or [])
         hint = guide_hint(to)
-        await send_event("message", route, sender, {"text": text[:8000 - len(hint)] + hint, **({"guard_session": True} if guard else {}), **reply}, eid)
+        await send_event("message", route, sender, {"text": (prefix + text)[:8000 - len(hint)] + hint, **({"guard_session": True} if guard else {}), **reply}, eid)
+        if prefix:
+            keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
 
 
 def render(reply) -> tuple[str, list[str]]:
@@ -1694,7 +1810,13 @@ def delivery_failed(t: str) -> bool:
             or (t.startswith("🪵 your mail for ") and "can't wake now:" in t))
 
 
-def lodge_line(c: dict, text: str) -> tuple[str, str]:
+def lodge_line(
+    c: dict,
+    text: str,
+    *,
+    preserve_working: bool = False,
+    initial_bind: bool = False,
+) -> tuple[str, str]:
     """The lodge's own status lines, as one short line and its kind ("new", "switch" or ""): which session this chat
     talks to is the lodge's word, remembered here for the page."""
     t = text.strip()
@@ -1712,8 +1834,16 @@ def lodge_line(c: dict, text: str) -> tuple[str, str]:
         # A display name or engine label may contain spaces; trust only a session of this chat's wolt.
         if not name or not name.startswith(c["wolt"] + "-") or not TAIL.search(name):
             return text, ""
-        keep(c["thread"], c["wolt"], session=name, terminal=found.group(2) if found.group(2).startswith("https://") else "", next=None, switch_uncertain=None)
+        origin_update = {"origin_sent_session": name} if c.get("origin_sent_session") == "__fresh__" else {}
+        keep(c["thread"], c["wolt"], session=name, terminal=found.group(2) if found.group(2).startswith("https://") else "", next=None, switch_uncertain=None, **origin_update)
         finish_opener_guide(c, name)
+        dead_before = before or c.get("next") or ""
+        if "couldn't be woken" in t and dead_before and dead_before != name:
+            for sib in chats():
+                if (sib["thread"] != c["thread"] and sib["wolt"] == c["wolt"]
+                        and not sib.get("parent") and not sib.get("members")
+                        and (sib.get("session") == dead_before or sib.get("next") == dead_before)):
+                    keep(sib["thread"], sib["wolt"], session=name, next=None)
         if "new session for" in t or "couldn't be woken" in t:
             return (f"New session: {name}" if name else ""), "new"
         return (f"Now talking to {name}" if before and name and name != before else ""), "switch"
@@ -1728,6 +1858,8 @@ def lodge_line(c: dict, text: str) -> tuple[str, str]:
                 keep(c["thread"], c["wolt"], opener_pending=None, opener_guide_mark=None)
                 return f"{name} was notified; this chat still talks to {before}.", "lodge"
             changes = {"session": name, "terminal": link if link.startswith("https://") else "", "next": None}
+            if current.get("origin_sent_session") == "__fresh__":
+                changes["origin_sent_session"] = name
             if name in (current.get("opener_expected"), current.get("next")):
                 changes["switch_uncertain"] = None
                 changes["opener_waiting_wake"] = None
@@ -1745,7 +1877,12 @@ def lodge_line(c: dict, text: str) -> tuple[str, str]:
         name, before = found.group(1), c.get("session") or ""
         if not name.startswith(c["wolt"] + "-") or not TAIL.search(name):
             return text, ""
-        keep(c["thread"], c["wolt"], session=name, next=None, working_until=None, switch_uncertain=None)
+        changes: dict = {"session": name, "next": None, "switch_uncertain": None}
+        if not preserve_working:
+            changes["working_until"] = None
+        keep(c["thread"], c["wolt"], **changes)
+        if initial_bind and not before:
+            return "", ""
         return (f"Now talking to {name}", "switch") if name != before else ("", "")  # said once, however often the lodge says it
     return ("" if PICKED.fullmatch(t) else text), ""
 
@@ -1823,6 +1960,8 @@ async def on_say(frame: dict) -> None:
                 current = chat(c["thread"]) or c
                 # Admission reserves this session. Do not replace a later user choice.
                 changes = {"opener_notice": event, "opener_expected": name}
+                if current.get("origin_sent_session") == "__fresh__":
+                    changes["origin_sent_session"] = name
                 if (current.get("opener_pending") or current.get("switch_uncertain")) and not (current.get("session") or current.get("next") or current.get("switch_event")):
                     changes.update(next=name, opener_pending=None, opener_started=None, opener_waiting_wake=True, opener_wake_started=time.time(), switch_uncertain=None)
                 keep(c["thread"], c["wolt"], **changes)
@@ -1835,9 +1974,17 @@ async def on_say(frame: dict) -> None:
         said(chat(c["thread"]), text + " Send the message again when ready.", {"via": "lodge phone"})
         return
     keep(c["thread"], c["wolt"], choices=actions or None)
+    internal_talk = event.endswith(":talk")
     note = ""
     if not actions:
-        text, note = announced(*lodge_line(c, text))
+        text, note = announced(
+            *lodge_line(
+                c,
+                text,
+                preserve_working=internal_talk,
+                initial_bind=internal_talk and not bool(c.get("session")),
+            )
+        )
     if text:
         said(chat(c["thread"]), text, {"via": "lodge reply", **noted(text, note)})
     end_session_switch(c, event)
@@ -1853,8 +2000,17 @@ async def on_ack(frame: dict) -> None:
         if (c.get("switch_event") or c.get("switch_uncertain")) and event != c.get("switch_event"):
             if NEW_SESSION.fullmatch(text) or SWITCHED.fullmatch(text) or TALKING.fullmatch(text):
                 return
-        keep(c["thread"], c["wolt"], working_until=None)  # a pick is answered by the lodge, no wolt is working on it
-        line, note = announced(*lodge_line(c, text))
+        internal_talk = event.endswith(":talk")
+        if not internal_talk:
+            keep(c["thread"], c["wolt"], working_until=None)  # a pick is answered by the lodge, no wolt is working on it
+        line, note = announced(
+            *lodge_line(
+                c,
+                text,
+                preserve_working=internal_talk,
+                initial_bind=internal_talk and not bool(c.get("session")),
+            )
+        )
         if line:
             said(chat(c["thread"]), line, {"via": "lodge (a pick's answer)", **noted(line, note)})
         end_session_switch(c, str(frame.get("event") or ""))
@@ -2005,7 +2161,9 @@ async def on_send(frame: dict) -> dict:
             return {"status": "delivered" if frame.get("method") == "message" else "refused", "message_id": sent["id"]}
     if not c and session:
         mine = [x for x in chats() if x["wolt"] == wolt and not x.get("parent") and not x.get("members")]
-        c = next((x for x in mine if x.get("session") == session), None) or next((x for x in mine if x.get("next") == session), None)
+        by_session = [x for x in mine if x.get("session") == session]
+        by_next = [x for x in mine if x.get("next") == session]
+        c = most_recent_chat(by_session) or most_recent_chat(by_next)
     if c and not session and not wolt and frame.get("method") not in ("document", "voice", "audio"):  # the lodge's own line about this chat (which session took the mail), not a wolt's words
         line, note = lodge_line(c, body)
         if line and line == body and not note and body.strip().startswith("\U0001fab5") and not delivery_failed(body.strip()):
@@ -2395,8 +2553,12 @@ class Page(http.server.BaseHTTPRequestHandler):
         if url.path in ("/api/files", "/api/voice"):
             q = urllib.parse.parse_qs(url.query, keep_blank_values=True)
             thread = q.get("thread", [""])[0]
-            c = chat(thread)
-            if not c or c.get("parent"):
+            cid = q.get("cid", [""])[0][:64] or None
+            c = chat(thread) if thread else None
+            if thread and (not c or c.get("parent")):
+                return self.answer(400, {"error": "open a chat before sending files"})
+            wolt_q = q.get("wolt", [""])[0].strip() if not thread else ""
+            if not thread and not wolt_q:
                 return self.answer(400, {"error": "open a chat before sending files"})
             names = q.get("name", [])
             try:
@@ -2420,25 +2582,50 @@ class Page(http.server.BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             if len(body) != length:
                 return self.answer(400, {"error": "incomplete upload"})
-            cid = q.get("cid", [""])[0][:64] or None
+            if cid:
+                with LOCK, db() as conn:
+                    old = conn.execute("select n, data from messages where cid=?", (cid,)).fetchone()
+                if old:
+                    prev = {"n": old[0], **json.loads(old[1])}
+                    if (thread and prev.get("thread") != thread) or not prev.get("audio" if voice else "files"):
+                        return self.answer(409, {"error": "upload id already used"})
+                    existing = chat(prev.get("thread") or prev["id"]) if not thread else None
+                    sess = (existing.get("session") or existing.get("next")) if existing else ""
+                    return self.answer(200, {**prev, **({"session": sess} if sess else {})})
+            prep = None
+            if not thread:
+                page_q = q.get("page", [""])[0]
+                origin_raw = {"page": page_q, "quote": q.get("quote", [""])[0]} if page_q else None
+                code, prep = prepare_new_chat(wolt_q, q.get("session", [""])[0] or None, origin_raw)
+                if code != 200:
+                    return self.answer(code, prep)
             files, offset, m = [], 0, None
             try:
                 for name, size in zip(names, sizes):
                     files.append(save_file(name, body[offset:offset + size]))
                     offset += size
                 fields = {"audio": Path(files[0]["url"]).name, "seconds": seconds} if voice else {"files": files}
-                m = append("human", cid, email=owners()[0], text=q.get("text", [""])[0][:8000], thread=thread, deliver=True, **fields)
+                if prep is not None:
+                    m = append("human", cid, email=owners()[0], text=q.get("text", [""])[0][:8000], deliver=True,
+                               new_chat=(prep["wolt"], prep["details"]), origin=prep["origin"], **fields)
+                else:
+                    m = append("human", cid, email=owners()[0], text=q.get("text", [""])[0][:8000], thread=thread, deliver=True, **fields)
             finally:
                 # append atomically returns the winning row on a duplicate cid.
                 if m is None or any(m.get(k) != v for k, v in fields.items()):
                     for f in files:
                         (DATA / "uploads" / Path(f["url"]).name).unlink(missing_ok=True)
             if any(m.get(k) != v for k, v in fields.items()):
-                if m.get("thread") != thread or not m.get("audio" if voice else "files"):
+                if (thread and m.get("thread") != thread) or not m.get("audio" if voice else "files"):
                     return self.answer(409, {"error": "upload id already used"})
-                return self.answer(200, m)
-            asyncio.run_coroutine_threadsafe(drain_thread(c["thread"]), LOOP)
-            return self.answer(200, m)
+                existing = chat(m.get("thread") or m["id"]) if not thread else None
+                sess = (existing.get("session") or existing.get("next")) if existing else ""
+                return self.answer(200, {**m, **({"session": sess} if sess else {})})
+            target_thread = m.get("thread") or m["id"]
+            if LOOP:
+                asyncio.run_coroutine_threadsafe(drain_thread(target_thread), LOOP)
+            sess = prep["session"] if prep is not None else ""
+            return self.answer(200, {**m, **({"session": sess} if sess else {})})
         try:
             data = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 200_000)) or b"{}")
         except ValueError:
@@ -2509,26 +2696,44 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(200, m)
         if thread and (not c or c.get("parent")):
             return self.answer(404, {"error": "there's no such chat"})
+        resolved_session = ""
         if not c:  # a new chat: it says which one wolt is in it
             ins = [w for w, st in (data.get("who") or {}).items() if st == "in"] if isinstance(data.get("who"), dict) else []
             group = data.get("group") is True
             if not (2 <= len(ins) <= 8 if group else len(ins) == 1) or not set(ins) <= {w["wolt"] for w in wolts()}:
                 return self.answer(400, {"error": "a new chat is with one of your wolts"})
-            details = {"members": ins, "lead": ins[0], "closed": False} if group else {}
+            if group:
+                details = {"members": ins, "lead": ins[0], "closed": False}
+                origin = None
+            else:
+                existing_cid = None
+                if cid:
+                    with LOCK, db() as conn:
+                        existing_cid = conn.execute("select n, data from messages where cid=?", (cid,)).fetchone()
+                if existing_cid:
+                    details, origin = {}, None
+                else:
+                    code, prep = prepare_new_chat(ins[0], data.get("session"), data.get("origin"))
+                    if code != 200:
+                        return self.answer(code, prep)
+                    details, origin, resolved_session = prep["details"], prep["origin"], prep["session"]
             m = append("human", cid, email=me, text=text, title=" ".join(str(data.get("title") or "").split())[:80],
-                       deliver=True, new_chat=(ins[0], details))
+                       deliver=True, new_chat=(ins[0], details), origin=origin)
             if m.get("thread"):
                 return self.answer(409, {"error": "message id already used in another chat"})
             with LOCK:
                 c = chat(m["id"]) or keep(m["id"], ins[0], **details)
             if c.get("members", [c["wolt"]]) != ins:
                 return self.answer(409, {"error": "message id already used with different members"})
+            if not resolved_session:
+                resolved_session = c.get("session") or c.get("next") or ""
         else:
             m = append("human", cid, email=me, text=text, thread=thread, deliver=True)
             if m.get("thread") != thread:
                 return self.answer(409, {"error": "message id already used in another chat"})
-        asyncio.run_coroutine_threadsafe(drain_thread(c["thread"]), LOOP)
-        return self.answer(200, m)
+        if LOOP:
+            asyncio.run_coroutine_threadsafe(drain_thread(c["thread"]), LOOP)
+        return self.answer(200, {**m, **({"session": resolved_session} if resolved_session else {})})
 
 
 class Unread:

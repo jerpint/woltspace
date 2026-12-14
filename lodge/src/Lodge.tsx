@@ -26,7 +26,8 @@ import { GentleButton } from "./GentleButton";
 import { mood } from "./WoltStrip";
 import { threadTitle } from "./Threads";
 import type { ReactNode } from "react";
-import type { State } from "./room";
+import type { PageOrigin, State } from "./room";
+import { parsePageQuoteMessage } from "./SessionStream";
 import { preview, type Chat } from "./Home";
 import { LodgeScene } from "./LodgeScene";
 import { LodgeMap } from "./LodgeMap";
@@ -718,22 +719,51 @@ export function SayAsk({
 // anything else they load, reloading as the wolt edits them. Trusted, as the lodge itself shows a wolt's site: what
 // runs there runs as the host does on their lodge. It keeps its own login there and can't take this page anywhere.
 // answer: where words the site offers to send go (SayAsk); the site asks with parent.postMessage({ shellphone: 1, type: "say", text }).
-export function TrustedSite({ base, wolt, answer }: { base: string; wolt: string; answer?: (text: string) => void }) {
+export function TrustedSite({
+  base,
+  wolt,
+  answer,
+  onQuote,
+}: {
+  base: string;
+  wolt: string;
+  answer?: (text: string) => void;
+  onQuote?: (origin: PageOrigin) => void;
+}) {
   const [n, setN] = useState(0),
     [say, setSay] = useState("");
   const frame = useRef<HTMLIFrameElement>(null);
   const url = `${base}/wolt/${encodeURIComponent(wolt)}/site/`;
   useEffect(() => {
-    if (!answer) return;
+    if (!answer && !onQuote) return;
+    let frameOrigin = location.origin;
+    try {
+      if (base) frameOrigin = new URL(base, location.origin).origin;
+    } catch {
+      frameOrigin = location.origin;
+    }
     const hear = (e: MessageEvent) => {
-      if (frame.current && e.source === frame.current.contentWindow && e.data?.shellphone === 1) {
+      if (!frame.current || e.source !== frame.current.contentWindow || e.data?.shellphone !== 1) return;
+      if (e.origin !== location.origin && e.origin !== frameOrigin) return;
+      if (onQuote) {
+        const q = parsePageQuoteMessage(e.data, wolt);
+        if (q) {
+          frame.current.contentWindow?.postMessage(
+            { shellphone: 1, type: "page-quote-ack", ...(q.id !== undefined ? { id: q.id } : {}) },
+            e.origin,
+          );
+          onQuote({ page: q.page, quote: q.quote });
+          return;
+        }
+      }
+      if (answer) {
         const words = sayOf(e.data);
         if (words) setSay(words);
       }
     }; // only this site's frame
     addEventListener("message", hear);
     return () => removeEventListener("message", hear);
-  }, [!!answer]);
+  }, [answer, onQuote, base, wolt]);
   const b =
     "flex-none h-7 px-2 inline-flex items-center gap-1 rounded-md border-0 bg-transparent font-mono text-caption text-dim cursor-pointer no-underline hover:bg-wash-strong hover:text-ink";
   return (
