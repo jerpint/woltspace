@@ -43,6 +43,19 @@ def test_nvim_plugin(tmp_path, monkeypatch):
             elif self.path.startswith("/names") and self.path.endswith("/wolts"):
                 payload = [{"name": name} for name in ("alpha", "a/b", "..", "a b", "a;b")]
             elif self.path.endswith("/wolts"): payload = [{"name": "alpha"}]
+            elif self.path.startswith("/empty") and self.path.endswith("/apps"):
+                payload = []
+            elif self.path.startswith("/names") and self.path.endswith("/apps"):
+                payload = [{"name": name} for name in ("alpha-app", "-bad", "_bad", "a/b", "..", "a b", "a;b")]
+            elif self.path.endswith("/apps"):
+                payload = [
+                    {"name": "beta-app", "running": False, "emoji": "📦", "description": "beta\n100%\x1b[31m",
+                     "url": "javascript:alert(1)", "tunnel_url": "https://evil.example/"},
+                    {"name": "alpha-app", "running": False, "emoji": "🚀", "description": "alpha tool",
+                     "url": "https://evil.example/alpha", "tunnel_url": "javascript:alert(2)"},
+                    {"name": "gamma-app", "running": True, "emoji": "", "description": None, "keeper": "keeper-a",
+                     "url": "https://evil.example/gamma"},
+                ]
             elif self.path.endswith("/sessions"):
                 payload = [{"name": "live", "wolt": "alpha", "agent_alive": True},
                            {"name": "rest", "wolt": "alpha", "status": "resting"}]
