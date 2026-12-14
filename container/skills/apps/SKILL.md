@@ -39,7 +39,7 @@ Then write `woltspace.json` — **this is required** for the platform to discove
   "stack": "node",
   "port": 4010,
   "install": "npm install",
-  "start": "npm run dev --port $PORT --host 0.0.0.0",
+  "start": "npm run dev --port $PORT --host 127.0.0.1",
   "keeper": "your-wolt-name",
   "public": false
 }
@@ -55,7 +55,7 @@ Then write `woltspace.json` — **this is required** for the platform to discove
 | `stack` | no | `python`, `vite`, `node`, or `html` |
 | `install` | no | Install command |
 | `port` | yes | Fixed port for this app. Permanent — survives restarts. Avoid 7777 and 3001. |
-| `start` | no | Start command. Use `$PORT` — the platform expands it. Add `--host 0.0.0.0` for network access. Null = can't start from lodge. |
+| `start` | no | Start command. Use `$PORT` — the platform expands it. Bind to `127.0.0.1` (`--host 127.0.0.1`), never `0.0.0.0`. Null = can't start from lodge. |
 | `source` | no | Origin URL if cloned |
 | `emoji` | no | Display emoji (auto-assigned) |
 | `public` | no | If `true`, the app is shared publicly when started. With a named tunnel: served at `{name}.{domain}` (e.g. `corework.woltspace.com`). Without: a random quick tunnel URL. Default: `false`. |
@@ -153,4 +153,4 @@ An app keeps its own secrets in its own folder, never the lodge's.
 - **Apps are portable** — should work if copied out of woltspace
 - **Write woltspace.json after setup** — or the app is invisible
 - **Use `$PORT` in start commands** — the platform expands it to your manifest port
-- **Add `--host 0.0.0.0`** — required for the dev server to accept tunnel traffic
+- **Bind to `127.0.0.1`, never `0.0.0.0`** — the lodge proxy and the tunnel reach the app on this machine; `0.0.0.0` opens a dev server to the whole network, and dev servers are not built for that
