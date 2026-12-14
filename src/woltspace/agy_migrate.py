@@ -100,12 +100,11 @@ def seed_wolt_agy_home(wolt_dir: Path, seed_gemini: Path) -> None:
         cli_dir / "settings.json",
         0o600,
     )
-    for name in ("config.json", "mcp_config.json"):
-        _seed_file_once(
-            seed_gemini / "config" / name,
-            gemini_dir / "config" / name,
-            0o600,
-        )
+    _seed_file_once(
+        seed_gemini / "config" / "config.json",
+        gemini_dir / "config" / "config.json",
+        0o600,
+    )
 
 
 def _read_owned_conversations(lodge_db: Path) -> tuple[dict[str, list[str]], set[str]] | None:

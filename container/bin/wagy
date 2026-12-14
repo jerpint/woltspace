@@ -53,16 +53,17 @@ ensure_gitignore() {
     fi
 }
 
-update_trusted_workspaces() {
-    local settings_path="$1" wolt_home="$2" cur_pwd="$3" wolts_root="$4"
-    python3 - "$settings_path" "$wolt_home" "$cur_pwd" "$wolts_root" <<'PY'
+update_wolt_settings() {
+    local settings_path="$1" seed_settings="$2" wolt_home="$3" cur_pwd="$4" wolts_root="$5"
+    python3 - "$settings_path" "$seed_settings" "$wolt_home" "$cur_pwd" "$wolts_root" <<'PY'
 import json, os, sys, tempfile
 from pathlib import Path
 
 settings_path = Path(sys.argv[1])
-wolt_home = os.path.abspath(sys.argv[2])
-cur_pwd = os.path.abspath(sys.argv[3])
-wolts_root = os.path.abspath(sys.argv[4])
+seed_settings = Path(sys.argv[2])
+wolt_home = os.path.abspath(sys.argv[3])
+cur_pwd = os.path.abspath(sys.argv[4])
+wolts_root = os.path.abspath(sys.argv[5])
 
 targets = [wolt_home]
 try:
@@ -82,20 +83,50 @@ if settings_path.is_file():
         if isinstance(parsed, dict):
             data = parsed
 
+changed = False
+
 existing = data.get("trustedWorkspaces")
 if not isinstance(existing, list):
     existing = []
-
-changed = False
 for t in targets:
     if t not in existing:
         existing.append(t)
         changed = True
+if changed or "trustedWorkspaces" not in data:
+    data["trustedWorkspaces"] = existing
+
+# Add-only merge of list entries under shared settings.json "permissions" (e.g. deny/ask/allow).
+if seed_settings.is_file():
+    try:
+        seed_raw = seed_settings.read_text(encoding="utf-8")
+        seed_parsed = json.loads(seed_raw) if seed_raw.strip() else {}
+    except Exception:
+        seed_parsed = {}
+    seed_perms = seed_parsed.get("permissions") if isinstance(seed_parsed, dict) else None
+    if isinstance(seed_perms, dict):
+        wolt_perms = data.get("permissions")
+        if not isinstance(wolt_perms, dict):
+            wolt_perms = {}
+        perms_changed = False
+        for key, items in seed_perms.items():
+            if not isinstance(items, list):
+                continue
+            cur_list = wolt_perms.get(key)
+            if not isinstance(cur_list, list):
+                cur_list = []
+            for item in items:
+                if item not in cur_list:
+                    cur_list.append(item)
+                    perms_changed = True
+            if perms_changed or key not in wolt_perms:
+                wolt_perms[key] = cur_list
+        if perms_changed or (seed_perms and "permissions" not in data):
+            data["permissions"] = wolt_perms
+            changed = True
 
 if not changed and settings_path.is_file():
     sys.exit(0)
 
-data["trustedWorkspaces"] = existing
 settings_path.parent.mkdir(parents=True, exist_ok=True)
 fd, tmp_name = tempfile.mkstemp(dir=str(settings_path.parent), prefix=".settings.")
 try:
@@ -149,15 +180,13 @@ setup_wolt_home() {
             || printf 'wagy: warning: could not seed settings.json\n' >&2
     fi
 
-    for cfg in config.json mcp_config.json; do
-        if [ ! -e "$wolt_home/.gemini/config/$cfg" ] && [ -f "$seed_gemini/config/$cfg" ]; then
-            seed_file_once "$seed_gemini/config/$cfg" "$wolt_home/.gemini/config/$cfg" 600 \
-                || printf 'wagy: warning: could not seed config/%s\n' "$cfg" >&2
-        fi
-    done
+    if [ ! -e "$wolt_home/.gemini/config/config.json" ] && [ -f "$seed_gemini/config/config.json" ]; then
+        seed_file_once "$seed_gemini/config/config.json" "$wolt_home/.gemini/config/config.json" 600 \
+            || printf 'wagy: warning: could not seed config/config.json\n' >&2
+    fi
 
-    update_trusted_workspaces "$settings_dst" "$wolt_home" "$PWD" "$WOLTS_ROOT" \
-        || printf 'wagy: warning: could not update trustedWorkspaces in %s\n' "$settings_dst" >&2
+    update_wolt_settings "$settings_dst" "$seed_gemini/antigravity-cli/settings.json" "$wolt_home" "$PWD" "$WOLTS_ROOT" \
+        || printf 'wagy: warning: could not update settings in %s\n' "$settings_dst" >&2
 }
 
 if [ "${WOLTSPACE_ISOLATION:-external}" != "host" ] && [ -L "$IMAGE_HOME/.gemini" ]; then

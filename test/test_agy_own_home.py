@@ -166,7 +166,7 @@ def test_wagy_sets_home_seeds_once_and_updates_trust(tmp_path: Path) -> None:
     assert token.read_text(encoding="utf-8") == "seed-token-1"
     assert stat.S_IMODE(token.stat().st_mode) == 0o600
     assert (gemini / "config" / "config.json").is_file()
-    assert (gemini / "config" / "mcp_config.json").is_file()
+    assert not (gemini / "config" / "mcp_config.json").exists()
     assert not (cli / "history.jsonl").exists()
     assert not (cli / "conversation_summaries.db").exists()
 
@@ -299,6 +299,50 @@ def test_wagy_cleans_stale_seed_files_on_start(tmp_path: Path) -> None:
     assert res.returncode == 0, res.stderr
     assert not stale.exists()
     assert (cli / "antigravity-oauth-token").read_text(encoding="utf-8") == "seed-token-1"
+
+
+def test_wagy_merges_shared_permissions_add_only(tmp_path: Path) -> None:
+    env_paths = _setup_wagy_env(tmp_path)
+    wolt = env_paths["wolt"]
+    seed_settings = env_paths["seed"] / "antigravity-cli" / "settings.json"
+    wolt_settings = wolt / ".gemini" / "antigravity-cli" / "settings.json"
+
+    # First run seeds settings.json
+    assert _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)}).returncode == 0
+    assert not (wolt / ".gemini" / "config" / "mcp_config.json").exists()
+
+    # Customize wolt's settings.json
+    wdata = json.loads(wolt_settings.read_text(encoding="utf-8"))
+    wdata["customKey"] = "keep-me"
+    wdata["permissions"] = {"deny": ["Bash(custom:*)"]}
+    wolt_settings.write_text(json.dumps(wdata), encoding="utf-8")
+
+    # Update shared settings.json with new permissions + different theme
+    seed_settings.write_text(
+        json.dumps({
+            "theme": "light",
+            "permissions": {
+                "deny": ["Bash(rm -rf:*)", "Bash(custom:*)"],
+                "ask": ["Write(/etc/*)"],
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    res = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res.returncode == 0, res.stderr
+    merged = json.loads(wolt_settings.read_text(encoding="utf-8"))
+    assert merged["theme"] == "dark"
+    assert merged["customKey"] == "keep-me"
+    assert merged["permissions"]["deny"] == ["Bash(custom:*)", "Bash(rm -rf:*)"]
+    assert merged["permissions"]["ask"] == ["Write(/etc/*)"]
+
+    # Removing from shared does not remove from wolt (add-only)
+    seed_settings.write_text(json.dumps({"permissions": {"deny": []}}), encoding="utf-8")
+    res2 = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res2.returncode == 0, res2.stderr
+    after = json.loads(wolt_settings.read_text(encoding="utf-8"))
+    assert after["permissions"]["deny"] == ["Bash(custom:*)", "Bash(rm -rf:*)"]
 
 
 def test_migration_output_distinguishes_counts_and_unreadable_db(
