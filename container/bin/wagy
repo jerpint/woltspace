@@ -8,7 +8,7 @@
 # shared login, delete <wolt>/.gemini/antigravity-cli/antigravity-oauth-token.
 set -eu
 
-IMAGE_HOME="${WOLTSPACE_IMAGE_HOME:-/home/node}"
+IMAGE_HOME=/home/node
 WOLTS_ROOT="${WOLTSPACE_WOLTS_DIR:-/workspace/wolts}"
 
 seed_file_once() {
@@ -67,7 +67,8 @@ wolts_root = os.path.abspath(sys.argv[4])
 targets = [wolt_home]
 try:
     rel = os.path.relpath(cur_pwd, wolts_root)
-    if rel != ".." and not rel.startswith(".." + os.sep):
+    first_part = rel.split(os.sep, 1)[0]
+    if rel != "." and rel != ".." and not rel.startswith(".." + os.sep) and not first_part.startswith("."):
         if cur_pwd not in targets:
             targets.append(cur_pwd)
 except ValueError:
@@ -114,17 +115,18 @@ PY
 
 setup_wolt_home() {
     local wolt_home="$1" seed_gemini="$2"
-    export HOME="$wolt_home"
-
-    if [ -z "${GIT_CONFIG_GLOBAL:-}" ] && [ -f "$IMAGE_HOME/.gitconfig" ]; then
-        export GIT_CONFIG_GLOBAL="$IMAGE_HOME/.gitconfig"
-    fi
 
     if ! ensure_real_dir "$wolt_home/.gemini" \
         || ! ensure_real_dir "$wolt_home/.gemini/antigravity-cli" \
         || ! ensure_real_dir "$wolt_home/.config/antigravity"; then
         printf 'wagy: warning: failed to prepare per-wolt agy directories under %s\n' "$wolt_home" >&2
         return 0
+    fi
+
+    export HOME="$wolt_home"
+
+    if [ -z "${GIT_CONFIG_GLOBAL:-}" ] && [ -f "$IMAGE_HOME/.gitconfig" ]; then
+        export GIT_CONFIG_GLOBAL="$IMAGE_HOME/.gitconfig"
     fi
 
     ensure_gitignore "$wolt_home/.gemini"

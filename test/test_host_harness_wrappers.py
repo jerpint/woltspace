@@ -285,12 +285,14 @@ def _wagy_in(tmp_path):
     (image_home / ".config").mkdir(parents=True)
     (image_home / ".gemini").symlink_to(mount)
     (image_home / ".config" / "antigravity").symlink_to(mount / "antigravity-config")
-    script = ROOT / "container" / "bin" / "wagy"
+    script = tmp_path / "wagy"
+    script.write_text((ROOT / "container" / "bin" / "wagy").read_text().replace(
+        "IMAGE_HOME=/home/node", f"IMAGE_HOME={image_home}"))
+    script.chmod(0o755)
 
     def run(home, isolation="external"):
         env = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
                "HOME": str(home), "WOLTSPACE_ISOLATION": isolation,
-               "WOLTSPACE_IMAGE_HOME": str(image_home),
                "WOLTSPACE_WOLT_HOME": str(home)}
         return subprocess.Popen([str(script)], env=env, cwd=home,
                                 stderr=subprocess.PIPE, text=True)

@@ -67,12 +67,20 @@ def _setup_wagy_env(tmp_path: Path) -> dict[str, Path]:
     bin_dir = tmp_path / "bin"
     _make_fake_agy(bin_dir)
 
+    script = tmp_path / "wagy"
+    script.write_text(
+        WAGY.read_text(encoding="utf-8").replace("IMAGE_HOME=/home/node", f"IMAGE_HOME={image_home}"),
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
     return {
         "wolts": wolts,
         "seed": seed,
         "image_home": image_home,
         "wolt": wolt,
         "bin_dir": bin_dir,
+        "script": script,
     }
 
 
@@ -80,7 +88,6 @@ def _run_wagy(env_paths: dict[str, Path], *, cwd: Path, extra_env: dict[str, str
     env = os.environ.copy()
     env["PATH"] = f"{env_paths['bin_dir']}:{env.get('PATH', '')}"
     env["HOME"] = str(env_paths["image_home"])
-    env["WOLTSPACE_IMAGE_HOME"] = str(env_paths["image_home"])
     env["WOLTSPACE_WOLTS_DIR"] = str(env_paths["wolts"])
     env.pop("WOLTSPACE_WOLT_HOME", None)
     env.pop("WOLTSPACE_ISOLATION", None)
@@ -92,7 +99,7 @@ def _run_wagy(env_paths: dict[str, Path], *, cwd: Path, extra_env: dict[str, str
             else:
                 env[k] = v
     return subprocess.run(
-        [str(WAGY), *(args or [])],
+        [str(env_paths["script"]), *(args or [])],
         cwd=str(cwd),
         env=env,
         capture_output=True,
@@ -249,6 +256,35 @@ def test_wagy_host_isolation_untouched(tmp_path: Path) -> None:
     assert res.returncode == 0
     assert f"HOME={env_paths['image_home']}" in res.stdout
     assert not (wolt / ".gemini").exists()
+
+
+def test_wagy_trust_skips_wolts_root_and_dot_folders(tmp_path: Path) -> None:
+    env_paths = _setup_wagy_env(tmp_path)
+    wolt = env_paths["wolt"]
+    wolts = env_paths["wolts"]
+    dot_dir = wolts / ".gemini"
+
+    for bad_cwd in (wolts, dot_dir):
+        res = _run_wagy(env_paths, cwd=bad_cwd, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+        assert res.returncode == 0, res.stderr
+
+    settings = json.loads((wolt / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8"))
+    trusted = settings["trustedWorkspaces"]
+    assert str(wolt.resolve()) in trusted
+    assert str(wolts.resolve()) not in trusted
+    assert str(dot_dir.resolve()) not in trusted
+
+
+def test_wagy_keeps_image_home_when_folder_prep_fails(tmp_path: Path) -> None:
+    env_paths = _setup_wagy_env(tmp_path)
+    wolt = env_paths["wolt"]
+    # Regular file blocks mkdir -p for .gemini
+    (wolt / ".gemini").write_text("blocker", encoding="utf-8")
+
+    res = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res.returncode == 0
+    assert f"HOME={env_paths['image_home']}" in res.stdout
+    assert "failed to prepare per-wolt agy directories" in res.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +464,48 @@ def test_migration_handles_missing_db_and_hash_mismatch(tmp_path: Path, monkeypa
     res = agy_migrate.migrate_agy_homes(wolts, seed)
     assert res == {"pal": (0, 1)}
     assert not (pal / ".gemini" / "antigravity-cli" / "conversations" / f"{cid}.db").exists()
+
+
+def test_migration_replaces_old_gemini_symlink_and_preserves_shared(tmp_path: Path) -> None:
+    wolts = tmp_path / "wolts"
+    seed = wolts / ".gemini"
+    src_cli = seed / "antigravity-cli"
+    (src_cli / "conversations").mkdir(parents=True)
+    (src_cli / "antigravity-oauth-token").write_text("seed-tok", encoding="utf-8")
+
+    pal = wolts / "pal"
+    (pal / "wolt").mkdir(parents=True)
+    (pal / "wolt" / "wolt.json").write_text('{"name":"pal"}\n', encoding="utf-8")
+    (pal / ".gemini").symlink_to(seed)
+
+    cid = "99999999-9999-9999-9999-999999999999"
+    _make_sqlite_db(src_cli / "conversations" / f"{cid}.db", "symlink-case")
+    _init_lodge_db(wolts, [("pal", "antigravity", cid)])
+
+    before_hashes = _tree_hashes(seed)
+    res = agy_migrate.migrate_agy_homes(wolts, seed)
+    assert res == {"pal": (1, 0)}
+    assert _tree_hashes(seed) == before_hashes
+    assert (pal / ".gemini").is_dir() and not (pal / ".gemini").is_symlink()
+    assert (pal / ".gemini" / "antigravity-cli" / "conversations" / f"{cid}.db").is_file()
+
+
+def test_migration_exception_does_not_abort_and_entrypoint_hooks_migrate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Exception inside _read_owned_conversations must be caught, never raised.
+    def _boom(_db: Path):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(agy_migrate, "_read_owned_conversations", _boom)
+    assert agy_migrate.migrate_agy_homes(tmp_path) == {}
+
+    # Verify container_entrypoint.run_node_phase invokes migrate_agy_homes right after ensure_engine_homes.
+    entrypoint_src = (REPO_ROOT / "src" / "woltspace" / "container_entrypoint.py").read_text(encoding="utf-8")
+    idx_homes = entrypoint_src.index("ensure_engine_homes(wolts_dir, os.environ)")
+    idx_mig = entrypoint_src.index("migrate_agy_homes(wolts_dir)", idx_homes)
+    idx_tmux = entrypoint_src.index("open_tmux_window(", idx_mig)
+    assert idx_homes < idx_mig < idx_tmux
 
 
 # ---------------------------------------------------------------------------
