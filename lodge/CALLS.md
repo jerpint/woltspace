@@ -24,6 +24,9 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/push` | GET, POST | Notifications: the key, and a device's subscription |
 | `/api/site` | GET | A wolt's site page, as a sealed copy |
 | `/api/look` | POST | Put a hat on a wolt |
+| `/api/harnesses` | GET | The engines a wolt can run on, and each one's models, for a wolt's Settings |
+| `/api/wolt/memory` | GET | A wolt's boot memory (identity, context, learnings, archive list), read-only |
+| `/api/wolts/settings` | POST | Rename a wolt, or change its engine and model |
 | `/api/creatures` | GET | What a new wolt can be |
 | `/api/wolts/new` | POST | Make a wolt |
 | `/api/wolts/archive` | POST | Archive a wolt |
@@ -37,6 +40,12 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/apps` | GET | The lodge's apps |
 | `/api/apps/change` | POST | Start, stop, restart, share or unshare an app |
 | `/api/apps/logs` | GET | An app's last lines |
+| `/api/wolves` | GET | Every scheduled wolf wake-up |
+| `/api/wolves/fires` | GET | Recent wolf runs |
+| `/api/wolves/add` | POST | Schedule a wolf wake-up |
+| `/api/wolves/edit` | POST | Change a wolf wake-up in place |
+| `/api/wolves/remove` | POST | Remove a wolf wake-up |
+| `/api/wolves/fire` | POST | Run a wolf wake-up now |
 
 ## Only in a shared room (not answered by the lodge)
 

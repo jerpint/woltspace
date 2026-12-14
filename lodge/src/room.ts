@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, needsName, onRelayNews, relayRoom } from "./relay";
 import { incomingMotionEligible, markSentMotion } from "./sentMotion";
+import { applyPatch } from "./patch";
 
 export type Person = { email: string; name: string; color: string; guest?: boolean }; // guest: came in with the invite link, name not checked
 export type Wolt = {
@@ -15,7 +16,13 @@ export type Wolt = {
   role?: string;
   description?: string;
   emoji?: string;
+  display_name?: string;
 }; // a lodge phone: from the wolt's wolt.json  // paused: off, the room hands it nothing
+
+// a wolt's name, wherever one is shown: its own rename if it has one, else its folder name
+export const woltName = (id: string | undefined, wolts: Wolt[]): string =>
+  (id && wolts.find((w) => w.wolt === id)?.display_name) || id || "";
+
 export type FileInfo = { name: string; type: string; url: string; size: number };
 export type CardNode = { type: string; props?: Record<string, any>; children?: CardNode[] };
 export type PageRef = { id: string; title: string; line?: string; v: number }; // a page an agent posted (Page.tsx)
@@ -381,7 +388,7 @@ export function useRoom() {
             const all = [...kept, ...added.filter((m) => !have.has(m.id))].sort((a, b) => a.n - b.n);
             for (const p of patches) {
               const target = all.findIndex((m) => m.id === p.of);
-              if (target >= 0) all[target] = { ...all[target], ...(p.page ? { page: p.page } : { audio: p.audio }) };
+              if (target >= 0) all[target] = applyPatch(all[target], p);
             }
             return patches.length ? all.map((m) => ({ ...m })) : all;
           });

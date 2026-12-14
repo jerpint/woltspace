@@ -33,6 +33,7 @@ import { Sidebar } from "./Sidebar";
 import { LinkModal, roomInvite } from "./InviteModal";
 import { Profile, SessionSheet } from "./Profile";
 import { AppsSheet, appLink } from "./Tray";
+import { WolvesSheet } from "./Wolves";
 import { AddAgentSheet } from "./AddAgent";
 import { ToSheet } from "./NewChat";
 import { Home, chatsByWolt, type Chat } from "./Home";
@@ -177,12 +178,12 @@ function Gnaw({
                 ? {}
                 : {
                     "data-tap": true,
-                    title: `${w.wolt}'s terminal`,
-                    "aria-label": `${w.wolt} is working: open its terminal`,
+                    title: `${w.display_name || w.wolt}'s terminal`,
+                    "aria-label": `${w.display_name || w.wolt} is working: open its terminal`,
                   })}
               className={`gnaw-row flex-[0_1_300px] min-w-0 flex items-center gap-1.5 pl-[3px] pr-[9px] py-[3px] bg-panel-glass border border-line rounded-lg font-mono font-semibold text-xs text-left whitespace-nowrap no-underline ${Tag === "div" ? "" : "cursor-pointer hover:border-acc"}`}
             >
-              <WorkingLore wolt={w.wolt} creature={w.creature} away={!!away[w.wolt]} />
+              <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
             </Tag>
           );
         })}
@@ -1822,6 +1823,7 @@ export function App() {
   const [termOver, setTermOver] = useState<{ url: string; wolt: string } | null>(null); // a terminal over the whole page (phone, narrow window)
   const [sessions, setSessions] = useState<{ wolt: string; current: string; terminal?: string } | null>(null); // a lodge phone: the session sheet
   const [appsOpen, setAppsOpen] = useState(false); // a lodge phone: the ⚡ tray's apps (an app opens in its own tab)
+  const [wolves, setWolves] = useState<{ wolt?: string } | null>(null); // a lodge phone: the wolves sheet, optionally one wolt's own
   const roots = main.filter((m) => replies.has(m.id) || m.kind === "human" || m.kind === "wolt");
   const [only, setOnly] = useState(""); // a lodge phone: the new chat is a DM with this wolt
   const toWolt = (w: string) => {
@@ -2645,6 +2647,7 @@ export function App() {
       if (termOver) setTermOver(null);
       else if (paging) setPaging("");
       else if (appsOpen) setAppsOpen(false);
+      else if (wolves) setWolves(null);
       else if (sessions) setSessions(null);
       else if (who) setWho("");
       else if (starting) setStarting(false);
@@ -2655,7 +2658,7 @@ export function App() {
     };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
-  }, [viewing, paging, appsOpen, sessions, who, starting, adding, menu]);
+  }, [viewing, paging, appsOpen, wolves, sessions, who, starting, adding, menu]);
   const deskChats = chatsByWolt(roots, replies, state, seen),
     deskTabs = tabs.map((id) => deskChats.find((c) => c.id === id)).filter((c) => !!c);
   keys.current.ids = deskOrder(deskChats).map((c) => c.id);
@@ -2864,6 +2867,7 @@ export function App() {
           }}
         />
       )}
+      {wolves && <WolvesSheet wolts={state.members.wolts} focusWolt={wolves.wolt} onClose={() => setWolves(null)} />}
       {starting && (
         <ToSheet
           ctx={ctx}
@@ -2957,6 +2961,7 @@ export function App() {
               place("wolts");
             }}
             onApps={() => setAppsOpen(true)}
+            onWolves={state.lodge ? () => setWolves({}) : undefined}
             onMenu={() => setMenu(!menu)}
           />
         )}
@@ -3150,11 +3155,16 @@ export function App() {
                     setAppsOpen(true);
                     return;
                   }
+                  if (to === "wolves") {
+                    setWolves({});
+                    return;
+                  }
                   setThread("");
                   setMob(to);
                 },
                 waiting: chatsByWolt(roots, replies, state, seen).filter((c) => c.fresh && c.last.kind === "wolt")
                   .length,
+                lodge: state.lodge,
               }
             : undefined
         }
@@ -3204,6 +3214,10 @@ export function App() {
             closeLodgeMap();
             setMob("chats");
             draftChat(wolt, true);
+          }}
+          onWolves={(wolt) => {
+            setWho("");
+            setWolves({ wolt });
           }}
           onOpen={(t) => {
             setWho("");
@@ -3280,6 +3294,7 @@ export function App() {
               thread={thread}
               newChat={() => setStarting(true)}
               apps={() => setAppsOpen(true)}
+              wolves={state.lodge ? () => setWolves({}) : undefined}
               push={push}
               toWolt={toWolt}
               newWith={(w) => draftChat(w, true)}

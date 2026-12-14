@@ -27,9 +27,13 @@ OWNER, CHAT, LIVE = "111", "4242", "pal-live-grove-000001"
 class Out:
     def __init__(self):
         self.said = []
+        self.transcribed_calls = []
 
     async def say(self, reply, photo=None):
         self.said.append(reply.text)
+
+    async def transcribed(self, text):
+        self.transcribed_calls.append(text)
 
 
 @pytest.fixture
@@ -140,6 +144,41 @@ def test_a_voice_transcript_is_queued(lodge):
     handle(lodge, kind="attachment", body={"media": "voice", "path": str(uploads / "note.ogg")})
     [(_, _, priority, body, _)] = queued(lodge)
     assert priority == inbox.HUMAN
+    assert "]: [voice message] heard note.ogg\n" in body.decode()
+
+
+def _voice_event(lodge, event_id):
+    uploads = lodge.uploads_dir
+    uploads.mkdir(parents=True, exist_ok=True)
+    (uploads / "note.ogg").write_bytes(b"dummy")
+    return {"id": event_id, "sender": OWNER, "kind": "attachment", "route": {"chat_id": CHAT},
+            "body": {"media": "voice", "path": str(uploads / "note.ogg")}}
+
+
+def test_a_voice_transcript_is_handed_back_to_the_connector(lodge):
+    out = Out()
+    asyncio.run(lodge.handle(_voice_event(lodge, "e-voice"), out))
+    assert out.transcribed_calls == ["heard note.ogg"]
+
+
+def test_a_misconfigured_transcription_is_not_handed_back_as_words_heard(lodge, monkeypatch):
+    import chat_lodge
+    monkeypatch.setattr(chat_lodge, "transcribe_audio",
+                        lambda path: "[voice message — no OPENAI_API_KEY set for transcription]")
+    out = Out()
+    asyncio.run(lodge.handle(_voice_event(lodge, "e-voice-misconfigured"), out))
+    assert out.transcribed_calls == []
+    [(_, _, _, body, _)] = queued(lodge)  # the wolt still hears about it, as before this hook existed
+    assert "no OPENAI_API_KEY set" in body.decode()
+
+
+def test_a_broken_transcript_hook_does_not_stop_the_mail(lodge):
+    class BrokenTranscribeOut(Out):
+        async def transcribed(self, text):
+            raise OSError("connector disconnected")
+    out = BrokenTranscribeOut()
+    asyncio.run(lodge.handle(_voice_event(lodge, "e-voice-broken"), out))
+    [(_, _, _, body, _)] = queued(lodge)
     assert "]: [voice message] heard note.ogg\n" in body.decode()
 
 
