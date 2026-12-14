@@ -1872,6 +1872,38 @@ async def on_edit(frame: dict) -> None:
         await on_say({**frame, "route": {"chat_id": route_of(c)}})
 
 
+def store_transcript(mid: str, text: str) -> dict | None:
+    """The lodge's words for one of our own voice notes, once: the patch other open tabs of the
+    page pick up (the page already draws `m.text` under a voice bubble; it was just always
+    empty). Only the owner's own, still-wordless voice message with this id; anything else (a
+    stale event, a message that already has words, one that isn't a voice note at all) is a
+    quiet no-op, since the lodge may call this more than once or late."""
+    with LOCK, db() as conn:
+        row = conn.execute("select data from messages where id=?", (mid,)).fetchone()
+        if not row:
+            return None
+        m = json.loads(row[0])
+        if m.get("kind") != "human" or not m.get("audio") or m.get("text"):
+            return None
+        m["text"] = text
+        conn.execute("update messages set data=? where id=?", (json.dumps(m), mid))
+        patch = {"kind": "patch", "id": uuid.uuid4().hex, "at": time.time(), "of": mid, "text": text}
+        conn.execute("insert into messages(id,at,data) values(?,?,?)", (patch["id"], patch["at"], json.dumps(patch)))
+        return patch
+
+
+async def on_transcribed(frame: dict) -> None:
+    """The lodge's own transcript of a voice note we sent it (chat_lodge.on_attachment), handed
+    back after the fact: optional on our side too, since the event id may be a stray from before
+    a restart or (in a group) not ours to begin with."""
+    parts = str(frame.get("event") or "").split(":")
+    if len(parts) < 3 or parts[0] != NAME:
+        return
+    text = str(frame.get("text") or "")[:8000]
+    if text:
+        store_transcript(parts[2], text)
+
+
 def plain(text: str, wolt: str) -> str:
     """A wolt's words as it wrote them: the lodge puts the wolt's face and name in front for chats that can't show who
     is writing. This one shows it."""
@@ -2566,7 +2598,8 @@ async def main() -> None:
     os.chmod(at, 0o600)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log.info("the Lodge page: %s (built page from %s)", at, DIST)
-    CLIENT = connector_client.Client(NAME, on_say=on_say, on_edit=on_edit, on_ack=on_ack, on_send=on_send)
+    CLIENT = connector_client.Client(NAME, on_say=on_say, on_edit=on_edit, on_ack=on_ack, on_send=on_send,
+                                     on_transcribed=on_transcribed)
     delay = 0.5
     while True:
         try:

@@ -23,6 +23,12 @@ const SCREENS = [
   { name: "home", go: async () => {} },
   { name: "chat", go: async (page, w) => openFirstChat(page, w) },
   {
+    // a voice note whose words arrived (Voice in Message.tsx): birch's thread, not rocky's, so it is
+    // never the "chat" screen above by coincidence of which chat is newest
+    name: "chat-voice",
+    go: async (page, w) => tap(page, w, page.locator("text=Sounds great").last()),
+  },
+  {
     name: "chat-tray",
     on: "phone",
     go: async (page) => {
