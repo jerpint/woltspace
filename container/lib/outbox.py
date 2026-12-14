@@ -65,7 +65,8 @@ def credential_rule(path: Path) -> str | None:
         return "claude-credentials"
     if parent == ".codex" and name == "auth.json":
         return "codex-auth"
-    if (name == "antigravity-oauth-token" and parent == "antigravity-cli"
+    if ((name == "antigravity-oauth-token" or name.startswith(".seed."))
+            and parent == "antigravity-cli"
             and path.parent.parent.name == ".gemini"):
         return "antigravity-auth"
     if name == "credential-user-scope" and (

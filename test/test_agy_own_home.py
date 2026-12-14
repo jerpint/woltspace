@@ -287,6 +287,37 @@ def test_wagy_keeps_image_home_when_folder_prep_fails(tmp_path: Path) -> None:
     assert "failed to prepare per-wolt agy directories" in res.stderr
 
 
+def test_wagy_cleans_stale_seed_files_on_start(tmp_path: Path) -> None:
+    env_paths = _setup_wagy_env(tmp_path)
+    wolt = env_paths["wolt"]
+    cli = wolt / ".gemini" / "antigravity-cli"
+    cli.mkdir(parents=True)
+    stale = cli / ".seed.leftover"
+    stale.write_text("partial-token", encoding="utf-8")
+
+    res = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res.returncode == 0, res.stderr
+    assert not stale.exists()
+    assert (cli / "antigravity-oauth-token").read_text(encoding="utf-8") == "seed-token-1"
+
+
+def test_migration_output_distinguishes_counts_and_unreadable_db(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Missing lodge.db prints one line.
+    assert agy_migrate.migrate_agy_homes(tmp_path / "missing") == {}
+    out = capsys.readouterr().out
+    assert "lodge.db not found" in out
+
+    # Unreadable lodge.db (corrupt) prints one line.
+    bad_root = tmp_path / "corrupt"
+    (bad_root / ".space").mkdir(parents=True)
+    (bad_root / ".space" / "lodge.db").write_text("not a sqlite db", encoding="utf-8")
+    assert agy_migrate.migrate_agy_homes(bad_root) == {}
+    out2 = capsys.readouterr().out
+    assert "lodge.db unreadable" in out2
+
+
 # ---------------------------------------------------------------------------
 # migration tests
 # ---------------------------------------------------------------------------
@@ -515,6 +546,7 @@ def test_migration_exception_does_not_abort_and_entrypoint_hooks_migrate(
 def test_backup_and_outbox_skip_per_wolt_agy_credentials() -> None:
     paths = [
         ("pal/.gemini/antigravity-cli/antigravity-oauth-token", "antigravity-auth"),
+        ("pal/.gemini/antigravity-cli/.seed.abc123", "antigravity-auth"),
         ("pal/.gemini/antigravity-config/credential-user-scope", "antigravity-credential"),
         ("pal/.config/antigravity/credential-user-scope", "antigravity-credential"),
     ]

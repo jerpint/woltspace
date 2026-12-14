@@ -108,12 +108,17 @@ def seed_wolt_agy_home(wolt_dir: Path, seed_gemini: Path) -> None:
         )
 
 
-def _read_owned_conversations(lodge_db: Path) -> dict[str, list[str]]:
-    """Return {wolt_name: [conversation_uuid, ...]} for uniquely owned agy chats."""
+def _read_owned_conversations(lodge_db: Path) -> tuple[dict[str, list[str]], set[str]] | None:
+    """Return ({wolt_name: [cid, ...]}, multi_owner_cids) or None if lodge.db unreadable."""
     if not lodge_db.is_file():
-        return {}
+        print(f"agy-migrate: lodge.db not found at {lodge_db}; skipped")
+        return None
     owners_by_cid: dict[str, set[str]] = defaultdict(set)
-    conn = sqlite3.connect(f"file:{lodge_db}?mode=ro", uri=True)
+    try:
+        conn = sqlite3.connect(f"file:{lodge_db}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        print(f"agy-migrate: lodge.db unreadable ({exc}); skipped")
+        return None
     try:
         cur = conn.execute(
             "SELECT wolt, harness_session_id FROM sessions "
@@ -129,17 +134,21 @@ def _read_owned_conversations(lodge_db: Path) -> dict[str, list[str]]:
             if not _UUID_RE.match(cid_str):
                 continue
             owners_by_cid[cid_str].add(wolt_str)
-    except sqlite3.OperationalError:
-        return {}
+    except sqlite3.Error as exc:
+        print(f"agy-migrate: lodge.db unreadable ({exc}); skipped")
+        return None
     finally:
         conn.close()
 
     by_wolt: dict[str, list[str]] = defaultdict(list)
+    multi_owner: set[str] = set()
     for cid, owners in sorted(owners_by_cid.items()):
         if len(owners) == 1:
             owner = next(iter(owners))
             by_wolt[owner].append(cid)
-    return dict(by_wolt)
+        elif len(owners) > 1:
+            multi_owner.add(cid)
+    return dict(by_wolt), multi_owner
 
 
 def _is_valid_wolt_dir(wolts_dir: Path, wolt_name: str) -> Path | None:
@@ -197,12 +206,14 @@ def _move_without_overwrite(src: Path, dst: Path) -> None:
     os.replace(src, dst)
 
 
-def _migrate_one_chat(src_cli: Path, dst_cli: Path, cid: str) -> bool:
-    """Copy and verify one conversation into dst_cli. Returns True if copied."""
+def _migrate_one_chat(src_cli: Path, dst_cli: Path, cid: str) -> str:
+    """Copy and verify one conversation into dst_cli. Returns 'copied', 'exists', 'missing', or 'failed'."""
     src_db = src_cli / "conversations" / f"{cid}.db"
     dst_db = dst_cli / "conversations" / f"{cid}.db"
-    if dst_db.exists() or not src_db.is_file():
-        return False
+    if dst_db.exists():
+        return "exists"
+    if not src_db.is_file():
+        return "missing"
 
     staging = dst_cli / _STAGING_DIR_NAME / cid
     if staging.exists():
@@ -213,7 +224,7 @@ def _migrate_one_chat(src_cli: Path, dst_cli: Path, cid: str) -> bool:
         staged_conv_dir = staging / "conversations"
         staged_db = staged_conv_dir / f"{cid}.db"
         if not _copy_and_verify_file(src_db, staged_db):
-            return False
+            return "failed"
 
         companions_present = False
         for suffix in _SQLITE_COMPANIONS:
@@ -221,13 +232,13 @@ def _migrate_one_chat(src_cli: Path, dst_cli: Path, cid: str) -> bool:
             if comp_src.is_file():
                 companions_present = True
                 if not _copy_and_verify_file(comp_src, staged_conv_dir / f"{cid}.db{suffix}"):
-                    return False
+                    return "failed"
 
         final_staged_db = staged_db
         if companions_present:
             folded_db = staged_conv_dir / f"{cid}.folded.db"
             if not _fold_staged_sqlite(staged_db, folded_db):
-                return False
+                return "failed"
             # Remove un-folded copy and companions so no -wal/-shm enters the wolt.
             for suffix in ("", *_SQLITE_COMPANIONS):
                 p = staged_conv_dir / f"{cid}.db{suffix}"
@@ -240,7 +251,7 @@ def _migrate_one_chat(src_cli: Path, dst_cli: Path, cid: str) -> bool:
         staged_brain = staging / "brain" / cid
         if src_brain.is_dir() and not src_brain.is_symlink():
             if not _copy_and_verify_tree(src_brain, staged_brain):
-                return False
+                return "failed"
 
         # Copy annotations/<id>* if present
         src_ann_dir = src_cli / "annotations"
@@ -252,11 +263,11 @@ def _migrate_one_chat(src_cli: Path, dst_cli: Path, cid: str) -> bool:
                     continue
                 if entry.is_dir():
                     if not _copy_and_verify_tree(entry, staged_ann_dir / entry.name):
-                        return False
+                        return "failed"
                     ann_names.append(entry.name)
                 elif entry.is_file():
                     if not _copy_and_verify_file(entry, staged_ann_dir / entry.name):
-                        return False
+                        return "failed"
                     ann_names.append(entry.name)
 
         # Move pieces into place; conversations/<id>.db goes LAST as the done marker.
@@ -265,9 +276,9 @@ def _migrate_one_chat(src_cli: Path, dst_cli: Path, cid: str) -> bool:
         for name in ann_names:
             _move_without_overwrite(staged_ann_dir / name, dst_cli / "annotations" / name)
         _move_without_overwrite(final_staged_db, dst_db)
-        return True
+        return "copied"
     except Exception:
-        return False
+        return "failed"
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -279,8 +290,23 @@ def migrate_agy_homes(wolts_dir: Path, seed_gemini: Path | None = None) -> dict[
         seed = seed_gemini or (wolts_dir / ".gemini")
         src_cli = seed / "antigravity-cli"
         lodge_db = wolts_dir / ".space" / "lodge.db"
-        by_wolt = _read_owned_conversations(lodge_db)
+        parsed = _read_owned_conversations(lodge_db)
+        if parsed is None:
+            return results
+        by_wolt, multi_owner = parsed
+
+        owned_cids = {cid for cids in by_wolt.values() for cid in cids}
+        conv_dir = src_cli / "conversations"
+        no_owner = 0
+        if conv_dir.is_dir():
+            for entry in conv_dir.iterdir():
+                if entry.suffix == ".db" and entry.is_file():
+                    if entry.stem not in owned_cids:
+                        no_owner += 1
+
         if not by_wolt:
+            if no_owner:
+                print(f"agy-migrate: no_owner={no_owner} (multi_owner={len(multi_owner)})")
             return results
 
         for wolt_name, cids in sorted(by_wolt.items()):
@@ -296,20 +322,33 @@ def migrate_agy_homes(wolts_dir: Path, seed_gemini: Path | None = None) -> dict[
                     shutil.rmtree(staging_root, ignore_errors=True)
 
                 copied = 0
-                skipped = 0
+                already_there = 0
+                failed = 0
+                missing = 0
                 for cid in cids:
-                    if _migrate_one_chat(src_cli, dst_cli, cid):
+                    status = _migrate_one_chat(src_cli, dst_cli, cid)
+                    if status == "copied":
                         copied += 1
+                    elif status == "exists":
+                        already_there += 1
+                    elif status == "missing":
+                        missing += 1
                     else:
-                        skipped += 1
+                        failed += 1
 
                 if staging_root.exists():
                     shutil.rmtree(staging_root, ignore_errors=True)
 
-                results[wolt_name] = (copied, skipped)
-                print(f"agy-migrate: {wolt_name} copied={copied} skipped={skipped}")
+                results[wolt_name] = (copied, already_there + missing + failed)
+                print(
+                    f"agy-migrate: {wolt_name} copied={copied} "
+                    f"already_there={already_there} failed={failed} missing={missing}"
+                )
             except Exception as exc:
                 print(f"agy-migrate: {wolt_name} error: {exc}")
+
+        if no_owner:
+            print(f"agy-migrate: no_owner={no_owner} (multi_owner={len(multi_owner)})")
     except Exception as exc:
         print(f"agy-migrate: skipped due to error: {exc}")
     return results

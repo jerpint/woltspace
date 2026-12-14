@@ -132,6 +132,10 @@ setup_wolt_home() {
     ensure_gitignore "$wolt_home/.gemini"
     ensure_gitignore "$wolt_home/.config/antigravity"
 
+    # Clean up stale .seed.* temp files left by a killed seed.
+    rm -f "$wolt_home/.gemini/antigravity-cli"/.seed.* \
+          "$wolt_home/.gemini/config"/.seed.* 2>/dev/null || true
+
     local token_dst="$wolt_home/.gemini/antigravity-cli/antigravity-oauth-token"
     if [ ! -e "$token_dst" ]; then
         if ! seed_file_once "$seed_gemini/antigravity-cli/antigravity-oauth-token" "$token_dst" 600; then
