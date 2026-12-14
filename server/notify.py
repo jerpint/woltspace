@@ -140,6 +140,9 @@ class _Outbound:
     bound_chat: Callable[[dict], str | None] | None = None
     # A connector told who sends (sender_session) puts a route naming the
     # sender's own wolt in that wolt's chat with the owner: its own chat.
+    # This assumes such a connector's chat ids are wolt names (true for the
+    # phone today); a connector whose chat ids are something else must not
+    # turn it on, or a wolt name could match a real chat.
     sender_wolt_route: bool = False
 
 
