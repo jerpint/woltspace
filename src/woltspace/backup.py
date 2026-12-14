@@ -130,7 +130,7 @@ SLIM_CONTEXT_PREFIXES = (
     ".agents/skills/", "skills/", ".claude/file-history/", ".claude/todos/",
     ".claude-state/file-history/", ".claude-state/todos/", ".codex/sessions/",
     ".codex/archived_sessions/", ".codex/state_", ".codex/memories_", ".codex/goals_",
-    ".codex/queue_", ".local/share/opencode/",
+    ".codex/queue_", ".local/share/opencode/", ".gemini/antigravity-cli/brain/",
 )
 #: Session transcripts: reproducibility is the point, so a slim backup keeps
 #: every one, even inside a directory it otherwise drops (a checkout, a cache,
@@ -138,7 +138,7 @@ SLIM_CONTEXT_PREFIXES = (
 #: transcripts only; the rest of it is listed as left out.
 SLIM_TRANSCRIPT_PREFIXES = (
     ".claude/projects/", ".claude-state/projects/", ".codex/sessions/",
-    ".codex/archived_sessions/", ".local/share/opencode/",
+    ".codex/archived_sessions/", ".local/share/opencode/", ".gemini/antigravity-cli/brain/",
 )
 #: ... and at the data root, the lodge's own config and state, `lodge.db`
 #: included (it is the lodge, not an app's database). Logs are not context.
@@ -201,7 +201,7 @@ SECRET_RULES = (
     ("claude-credentials", ".credentials.json* directly inside a .claude directory"),
     ("codex-auth", "auth.json directly inside a .codex directory"),
     ("antigravity-auth", "antigravity-oauth-token directly inside a .gemini/antigravity-cli directory"),
-    ("antigravity-credential", "credential-user-scope directly inside a .gemini/antigravity-config directory"),
+    ("antigravity-credential", "credential-user-scope directly inside a .gemini/antigravity-config or .config/antigravity directory"),
     ("platform-config", ".space/platform/config.json at the data root (bot tokens)"),
 )
 
@@ -236,8 +236,10 @@ def secret_rule(rel: str) -> str | None:
     if (name == "antigravity-oauth-token" and parent == "antigravity-cli"
             and path.parent.parent.name == ".gemini"):
         return "antigravity-auth"
-    if (name == "credential-user-scope" and parent == "antigravity-config"
-            and path.parent.parent.name == ".gemini"):
+    if name == "credential-user-scope" and (
+        (parent == "antigravity-config" and path.parent.parent.name == ".gemini")
+        or (parent == "antigravity" and path.parent.parent.name == ".config")
+    ):
         return "antigravity-credential"
     if rel == ".space/platform/config.json":
         return "platform-config"

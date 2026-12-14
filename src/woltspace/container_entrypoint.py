@@ -579,6 +579,8 @@ def run_node_phase() -> int:
     print(f"setup complete: wolt={wolt_name} dir={wolt_dir} dev={dev_mode}")
 
     ensure_engine_homes(wolts_dir, os.environ)
+    from .agy_migrate import migrate_agy_homes
+    migrate_agy_homes(wolts_dir)
 
     open_tmux_window(wolt_name, wolt_dir, wolts_dir)
     start_tunnel_report(wolts_dir, dict(os.environ))

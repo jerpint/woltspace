@@ -1,22 +1,185 @@
 #!/bin/bash
 # Use the owner's Google CLI login and keep the chosen project as the cwd.
 # agy reads AGENTS.md and .agents/skills from every workspace folder.
+#
+# In external isolation, each wolt runs with HOME=<wolt> and its own real
+# ~/.gemini and ~/.config/antigravity directories, seeded once from the shared
+# login. Each wolt owns its token refresh once seeded; to re-seed after a new
+# shared login, delete <wolt>/.gemini/antigravity-cli/antigravity-oauth-token.
 set -eu
 
-# In the container agy signs in through two folders of the image home, both
-# linked into the mount: ~/.gemini and ~/.config/antigravity. A wolt session's
-# HOME is its wolt folder, so give that folder the same two links.
-IMAGE_HOME=/home/node
-if [ "${WOLTSPACE_ISOLATION:-external}" != "host" ] && [ -n "${HOME:-}" ] \
-        && [ "$HOME" != "$IMAGE_HOME" ]; then
-    for rel in .gemini .config/antigravity; do
-        if [ -L "$IMAGE_HOME/$rel" ] && [ ! -e "$HOME/$rel" ] && [ ! -L "$HOME/$rel" ]; then
-            mkdir -p "$(dirname "$HOME/$rel")"
-            # -T: never descend into a link another session made a moment ago.
-            ln -sT "$(readlink "$IMAGE_HOME/$rel")" "$HOME/$rel" 2>/dev/null \
-                || [ -L "$HOME/$rel" ]
+IMAGE_HOME="${WOLTSPACE_IMAGE_HOME:-/home/node}"
+WOLTS_ROOT="${WOLTSPACE_WOLTS_DIR:-/workspace/wolts}"
+
+seed_file_once() {
+    local src="$1" dst="$2" mode="$3"
+    [ -e "$dst" ] && return 0
+    [ -f "$src" ] || return 1
+    local dir tmp
+    dir="$(dirname "$dst")"
+    mkdir -p "$dir" || return 1
+    tmp="$(mktemp "$dir/.seed.XXXXXX")" || return 1
+    if cp "$src" "$tmp" && chmod "$mode" "$tmp"; then
+        if ln "$tmp" "$dst" 2>/dev/null; then
+            rm -f "$tmp"
+            return 0
+        fi
+        # Another parallel start won the race, or fs lacks hardlinks: fall back to mv -n.
+        if [ -e "$dst" ]; then
+            rm -f "$tmp"
+            return 0
+        fi
+        if mv -n "$tmp" "$dst" 2>/dev/null && [ -e "$dst" ]; then
+            rm -f "$tmp"
+            return 0
+        fi
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+ensure_real_dir() {
+    local dir="$1"
+    if [ -L "$dir" ]; then
+        rm -f "$dir" || return 1
+    fi
+    mkdir -p "$dir" && chmod 700 "$dir"
+}
+
+ensure_gitignore() {
+    local dir="$1"
+    if [ ! -e "$dir/.gitignore" ]; then
+        printf '*\n' > "$dir/.gitignore" 2>/dev/null || true
+    fi
+}
+
+update_trusted_workspaces() {
+    local settings_path="$1" wolt_home="$2" cur_pwd="$3" wolts_root="$4"
+    python3 - "$settings_path" "$wolt_home" "$cur_pwd" "$wolts_root" <<'PY'
+import json, os, sys, tempfile
+from pathlib import Path
+
+settings_path = Path(sys.argv[1])
+wolt_home = os.path.abspath(sys.argv[2])
+cur_pwd = os.path.abspath(sys.argv[3])
+wolts_root = os.path.abspath(sys.argv[4])
+
+targets = [wolt_home]
+try:
+    rel = os.path.relpath(cur_pwd, wolts_root)
+    if rel != ".." and not rel.startswith(".." + os.sep):
+        if cur_pwd not in targets:
+            targets.append(cur_pwd)
+except ValueError:
+    pass
+
+data = {}
+if settings_path.is_file():
+    raw = settings_path.read_text(encoding="utf-8")
+    if raw.strip():
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            data = parsed
+
+existing = data.get("trustedWorkspaces")
+if not isinstance(existing, list):
+    existing = []
+
+changed = False
+for t in targets:
+    if t not in existing:
+        existing.append(t)
+        changed = True
+
+if not changed and settings_path.is_file():
+    sys.exit(0)
+
+data["trustedWorkspaces"] = existing
+settings_path.parent.mkdir(parents=True, exist_ok=True)
+fd, tmp_name = tempfile.mkstemp(dir=str(settings_path.parent), prefix=".settings.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.chmod(tmp_name, 0o600)
+    os.replace(tmp_name, settings_path)
+except Exception:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+PY
+}
+
+setup_wolt_home() {
+    local wolt_home="$1" seed_gemini="$2"
+    export HOME="$wolt_home"
+
+    if [ -z "${GIT_CONFIG_GLOBAL:-}" ] && [ -f "$IMAGE_HOME/.gitconfig" ]; then
+        export GIT_CONFIG_GLOBAL="$IMAGE_HOME/.gitconfig"
+    fi
+
+    if ! ensure_real_dir "$wolt_home/.gemini" \
+        || ! ensure_real_dir "$wolt_home/.gemini/antigravity-cli" \
+        || ! ensure_real_dir "$wolt_home/.config/antigravity"; then
+        printf 'wagy: warning: failed to prepare per-wolt agy directories under %s\n' "$wolt_home" >&2
+        return 0
+    fi
+
+    ensure_gitignore "$wolt_home/.gemini"
+    ensure_gitignore "$wolt_home/.config/antigravity"
+
+    local token_dst="$wolt_home/.gemini/antigravity-cli/antigravity-oauth-token"
+    if [ ! -e "$token_dst" ]; then
+        if ! seed_file_once "$seed_gemini/antigravity-cli/antigravity-oauth-token" "$token_dst" 600; then
+            printf 'wagy: warning: could not seed antigravity-oauth-token from %s (each wolt owns its token refresh once seeded; to re-seed after a new shared login, delete %s)\n' "$seed_gemini" "$token_dst" >&2
+        fi
+    fi
+
+    local settings_dst="$wolt_home/.gemini/antigravity-cli/settings.json"
+    if [ ! -e "$settings_dst" ] && [ -f "$seed_gemini/antigravity-cli/settings.json" ]; then
+        seed_file_once "$seed_gemini/antigravity-cli/settings.json" "$settings_dst" 600 \
+            || printf 'wagy: warning: could not seed settings.json\n' >&2
+    fi
+
+    for cfg in config.json mcp_config.json; do
+        if [ ! -e "$wolt_home/.gemini/config/$cfg" ] && [ -f "$seed_gemini/config/$cfg" ]; then
+            seed_file_once "$seed_gemini/config/$cfg" "$wolt_home/.gemini/config/$cfg" 600 \
+                || printf 'wagy: warning: could not seed config/%s\n' "$cfg" >&2
         fi
     done
+
+    update_trusted_workspaces "$settings_dst" "$wolt_home" "$PWD" "$WOLTS_ROOT" \
+        || printf 'wagy: warning: could not update trustedWorkspaces in %s\n' "$settings_dst" >&2
+}
+
+if [ "${WOLTSPACE_ISOLATION:-external}" != "host" ] && [ -L "$IMAGE_HOME/.gemini" ]; then
+    SEED_GEMINI="$(readlink -f "$IMAGE_HOME/.gemini" 2>/dev/null || readlink "$IMAGE_HOME/.gemini" || true)"
+    RESOLVED_WOLT=""
+    if [ -n "${WOLTSPACE_WOLT_HOME:-}" ] && [ -d "$WOLTSPACE_WOLT_HOME" ]; then
+        RESOLVED_WOLT="$WOLTSPACE_WOLT_HOME"
+    else
+        case "$PWD/" in
+            "$WOLTS_ROOT"/*)
+                rel="${PWD#"$WOLTS_ROOT"/}"
+                wolt_name="${rel%%/*}"
+                case "$wolt_name" in
+                    ""|.*) ;;
+                    *)
+                        cand="$WOLTS_ROOT/$wolt_name"
+                        if [ -f "$cand/wolt/wolt.json" ]; then
+                            RESOLVED_WOLT="$cand"
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+    fi
+
+    if [ -n "$RESOLVED_WOLT" ] && [ -n "$SEED_GEMINI" ]; then
+        setup_wolt_home "$RESOLVED_WOLT" "$SEED_GEMINI"
+    fi
 fi
 
 if [ -n "${WOLTSPACE_WOLT_HOME:-}" ] && [ ! "$PWD" -ef "$WOLTSPACE_WOLT_HOME" ]; then
