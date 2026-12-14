@@ -65,9 +65,15 @@ def credential_rule(path: Path) -> str | None:
         return "claude-credentials"
     if parent == ".codex" and name == "auth.json":
         return "codex-auth"
-    if (name == "antigravity-oauth-token" and parent == "antigravity-cli"
+    if ((name == "antigravity-oauth-token" or name.startswith(".seed."))
+            and parent == "antigravity-cli"
             and path.parent.parent.name == ".gemini"):
         return "antigravity-auth"
+    if name == "credential-user-scope" and (
+        (parent == "antigravity-config" and path.parent.parent.name == ".gemini")
+        or (parent == "antigravity" and path.parent.parent.name == ".config")
+    ):
+        return "antigravity-credential"
     # Read without regard to case: on a Mac `ID_RSA` is `id_rsa`.
     lowered = name.lower()
     if any(part.lower() == ".ssh" for part in path.parts[:-1]) and not (

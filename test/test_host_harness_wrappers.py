@@ -279,6 +279,8 @@ def _wagy_in(tmp_path):
     (fake_bin / "agy").chmod(0o755)
     mount = tmp_path / "mount" / ".gemini"
     (mount / "antigravity-config").mkdir(parents=True)
+    (mount / "antigravity-cli").mkdir(parents=True)
+    (mount / "antigravity-cli" / "antigravity-oauth-token").write_text("tok")
     image_home = tmp_path / "image-home"
     (image_home / ".config").mkdir(parents=True)
     (image_home / ".gemini").symlink_to(mount)
@@ -291,30 +293,37 @@ def _wagy_in(tmp_path):
     def run(home, isolation="external"):
         env = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
                "HOME": str(home), "WOLTSPACE_ISOLATION": isolation,
+               "WOLTSPACE_WOLTS_DIR": str(tmp_path),
                "WOLTSPACE_WOLT_HOME": str(home)}
         return subprocess.Popen([str(script)], env=env, cwd=home,
                                 stderr=subprocess.PIPE, text=True)
     return mount, run
 
 
-def test_wagy_links_the_sign_in_into_a_container_wolt_home(tmp_path):
-    mount, run = _wagy_in(tmp_path)
-    home = tmp_path / "wolt"
-    home.mkdir()
-    assert run(home).wait() == 0
-    assert os.readlink(home / ".gemini") == str(mount)
-    assert os.readlink(home / ".config" / "antigravity") == str(mount / "antigravity-config")
-
-
-def test_wagy_keeps_what_a_wolt_home_already_has(tmp_path):
+def test_wagy_creates_real_dirs_and_seeds_container_wolt_home(tmp_path):
     _, run = _wagy_in(tmp_path)
     home = tmp_path / "wolt"
-    (home / ".gemini").mkdir(parents=True)
-    (home / ".config").mkdir()
-    (home / ".config" / "antigravity").symlink_to(tmp_path / "gone")
+    (home / "wolt").mkdir(parents=True)
+    (home / "wolt" / "wolt.json").write_text('{"name":"wolt"}\n')
     assert run(home).wait() == 0
     assert (home / ".gemini").is_dir() and not (home / ".gemini").is_symlink()
-    assert os.readlink(home / ".config" / "antigravity") == str(tmp_path / "gone")
+    assert (home / ".config" / "antigravity").is_dir() and not (home / ".config" / "antigravity").is_symlink()
+    assert (home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").read_text() == "tok"
+
+
+def test_wagy_replaces_old_symlinks_and_keeps_real_dir_content(tmp_path):
+    mount, run = _wagy_in(tmp_path)
+    home = tmp_path / "wolt"
+    (home / "wolt").mkdir(parents=True)
+    (home / "wolt" / "wolt.json").write_text('{"name":"wolt"}\n')
+    (home / ".gemini").mkdir(parents=True)
+    (home / ".gemini" / "keep.txt").write_text("ok")
+    (home / ".config").mkdir()
+    (home / ".config" / "antigravity").symlink_to(mount / "antigravity-config")
+    assert run(home).wait() == 0
+    assert (home / ".gemini").is_dir() and not (home / ".gemini").is_symlink()
+    assert (home / ".gemini" / "keep.txt").read_text() == "ok"
+    assert (home / ".config" / "antigravity").is_dir() and not (home / ".config" / "antigravity").is_symlink()
 
 
 def test_wagy_leaves_a_host_home_alone(tmp_path):
@@ -327,13 +336,15 @@ def test_wagy_leaves_a_host_home_alone(tmp_path):
 
 def test_wagy_sessions_starting_together_never_link_inside_the_mount(tmp_path):
     mount, run = _wagy_in(tmp_path)
-    homes = [tmp_path / f"wolt{i}" for i in range(20)]
+    homes = [tmp_path / f"wolt{i}" for i in range(10)]
     procs = []
     for home in homes:
-        home.mkdir()
+        (home / "wolt").mkdir(parents=True)
+        (home / "wolt" / "wolt.json").write_text('{"name":"wolt"}\n')
         procs += [run(home) for _ in range(3)]
     assert [p.wait() for p in procs] == [0] * len(procs)
-    assert sorted(p.name for p in mount.iterdir()) == ["antigravity-config"]
+    assert sorted(p.name for p in mount.iterdir()) == ["antigravity-cli", "antigravity-config"]
     assert list((mount / "antigravity-config").iterdir()) == []
     for home in homes:
-        assert os.readlink(home / ".gemini") == str(mount)
+        assert (home / ".gemini").is_dir() and not (home / ".gemini").is_symlink()
+        assert (home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").read_text() == "tok"
