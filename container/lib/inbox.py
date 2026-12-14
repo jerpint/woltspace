@@ -548,18 +548,24 @@ class Store:
         return Delivery(row["seq"], sender, row["priority"], body, claim, repeated)
 
     def ack(self, token: str, seq: int, claim: int) -> Status:
+        return self.ack_for_wake(token, seq, claim)[0]
+
+    def ack_for_wake(self, token: str, seq: int, claim: int) -> tuple[Status, str | None]:
         """Receipt, by the claiming reader only: the body goes, its usage is
         freed and the event written, in one commit. Again: no change."""
         reader, now = _hash(token), time.time()
         with self._write() as conn:
             row = self._claimed(conn, reader, seq, claim, ("claimed", "acknowledged"))
-            if row["state"] == "claimed":
+            changed = row["state"] == "claimed"
+            if changed:
                 conn.execute("UPDATE inbox_messages SET state='acknowledged', body=NULL, acked_at=?"
                              " WHERE seq=?", (now, seq))
                 conn.execute("UPDATE inbox_readers SET acks=acks+1 WHERE hash=?", (reader,))
                 self._charge(conn, row["mailbox"], -1, -row["size"], 0)
                 self._event(conn, seq, "acknowledged", None)
-            return self._status(conn, "m.seq=?", (seq,))
+            status = self._status(conn, "m.seq=?", (seq,))
+            session = conn.execute("SELECT session FROM inbox_readers WHERE hash=?", (reader,)).fetchone()[0]
+            return status, session if changed else None
 
     def release(self, token: str, seq: int, claim: int) -> Status:
         """Give an unhandled claim back: queued again, for any reader."""

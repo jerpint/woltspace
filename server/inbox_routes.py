@@ -166,7 +166,7 @@ async def inbox_call(verb: str, request: Request):
     call = {
         "send": lambda: store.send(token, body.get("to"), body.get("key"), body.get("text"), body.get("session")),
         "fetch": lambda: store.fetch(token),
-        "ack": lambda: store.ack(token, body.get("seq"), body.get("claim")),
+        "ack": lambda: store.ack_for_wake(token, body.get("seq"), body.get("claim")),
         "release": lambda: store.release(token, body.get("seq"), body.get("claim")),
         "status": lambda: store.status(token, body.get("key")),
         "history": lambda: store.history(token, body.get("before"), body.get("limit", 20),
@@ -180,6 +180,10 @@ async def inbox_call(verb: str, request: Request):
                             status_code=_HTTP[exc.code])
     except inbox.InboxError as exc:
         return _error(exc.code)
+    if verb == "ack":
+        result, session = result
+        if session is not None:
+            await run_in_threadpool(inbox_wake.notify_acked, WOLTS_DIR, result.to, session)
     if verb == "send":  # committed: wake the recipient (never blocks or raises)
         await run_in_threadpool(inbox_wake.notify_admitted, WOLTS_DIR, result)
     return {"ok": True, "result": dataclasses.asdict(result) if dataclasses.is_dataclass(result) else result}

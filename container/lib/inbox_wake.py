@@ -78,7 +78,7 @@ START = ("You have lodge inbox mail{sender}. Fetch your inbox (`woltspace inbox 
 HINT = ("New inbox mail{sender}. Fetch your inbox (`woltspace inbox fetch`). ACK each message once received into "
         "your context (`woltspace inbox ack <seq> <claim>`); ACK confirms receipt, not task completion. "
         "Release a claim if you cannot accept it (`woltspace inbox release <seq> <claim>`). Fetch again "
-        "for the next message (nonce {nonce}).")
+        "for the next message, until fetch returns nothing (null) (nonce {nonce}).")
 BUSY_RETRIES, BUSY_PAUSE = 5, 2.0
 QUIET, QUIET_CAP = 2.0, 5.0  # paste mode: seconds with no keystroke; the most one pass defers for typing
 SENDERS = 3  # names in a hint; more are counted
@@ -108,6 +108,16 @@ def notify_admitted(wolts_dir, status) -> None:
             _schedule(str(wolts_dir), status.to, lane=getattr(status, "session", None))
     except Exception:
         log.exception("inbox wake not scheduled")
+
+
+def notify_acked(wolts_dir, wolt: str, session: str) -> None:
+    """After a new receipt, recheck only the lanes this reader can fetch."""
+    try:
+        if inbox.enabled(wolts_dir):
+            for lane in (None, session):
+                _schedule(str(wolts_dir), wolt, lane=lane)
+    except Exception:
+        log.exception("inbox wake after ack not scheduled")
 
 
 def ready(wolts_dir, token: str, session: str, attempt: str, kind: str = "ready") -> bool:
