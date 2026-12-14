@@ -90,7 +90,8 @@ def test_idle_shows_the_window_and_marks_the_current_choice(adapter, monkeypatch
     args, kwargs = update.message.reply_text.await_args
     assert args[0] == "Idle sessions rest after 4 hours (whole lodge)."
     assert _buttons(kwargs["reply_markup"]) == [[
-        ("Never", "idle:never"), ("1 hour", "idle:3600"), ("✓ 4 hours", "idle:14400"), ("1 day", "idle:86400"),
+        ("Never", "idle:never"), ("1 hour", "idle:3600"), ("✓ 4 hours", "idle:14400"),
+        ("12 hours", "idle:43200"), ("1 day", "idle:86400"),
     ]]
     assert lodge.calls == [("GET", f"{API}/settings/session-expiry", None)]
 
@@ -130,3 +131,9 @@ def test_a_stranger_gets_nothing(adapter, monkeypatch):
     asyncio.run(adapter.handle_callback(tap, MagicMock()))
     query.edit_message_text.assert_not_called()
     assert lodge.calls == []
+
+
+def test_a_window_set_by_hand_is_said_in_hours():
+    import lodge_commands
+    assert lodge_commands.idle_text(36 * 3600) == "Idle sessions rest after 36 hours (whole lodge)."
+    assert lodge_commands.idle_text(43200, "now") == "Idle sessions now rest after 12 hours."

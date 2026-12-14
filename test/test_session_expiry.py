@@ -76,12 +76,28 @@ def test_policy_defaults_to_a_day_and_round_trips(tmp_path, monkeypatch):
 
 def test_policy_rejects_unknown_duration(tmp_path, monkeypatch):
     monkeypatch.setattr(session_expiry, "_config_path", lambda: tmp_path / "woltspace.json")
-    try:
-        session_expiry.set_idle_timeout(12)
-    except ValueError as exc:
-        assert "3600" in str(exc)
-    else:
-        raise AssertionError("invalid duration accepted")
+    # not whole hours, under an hour, over a year, or not a number at all
+    for bad in (12, 0, -3600, 5400, 3600.5, 8761 * 3600, True, "3600", [3600]):
+        try:
+            session_expiry.set_idle_timeout(bad)
+        except ValueError as exc:
+            assert "whole number of hours" in str(exc), bad
+        else:
+            raise AssertionError(f"invalid duration accepted: {bad!r}")
+
+
+def test_policy_takes_any_whole_number_of_hours(tmp_path, monkeypatch):
+    path = tmp_path / "woltspace.json"
+    monkeypatch.setattr(session_expiry, "_config_path", lambda: path)
+    for hours in (1, 2, 12, 36, 8760):
+        assert session_expiry.set_idle_timeout(hours * 3600) == hours * 3600
+        assert session_expiry.get_idle_timeout() == hours * 3600
+    # written by hand: whole hours are read as they are, anything else is the one-day default
+    path.write_text('{"sessions": {"idle_timeout_seconds": 43200}}')
+    assert session_expiry.get_idle_timeout() == 43200
+    for bad in ("5", "5400", "31539600", "true", '"43200"'):
+        path.write_text('{"sessions": {"idle_timeout_seconds": %s}}' % bad)
+        assert session_expiry.get_idle_timeout() == 86400, bad
 
 
 def test_setting_route_is_the_write_authority(monkeypatch):
