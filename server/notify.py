@@ -138,6 +138,9 @@ class _Outbound:
     # The session record's own destination, in the form `destination` returns
     # it; None means its record's chat_id, as for the built-ins.
     bound_chat: Callable[[dict], str | None] | None = None
+    # A connector told who sends (sender_session) puts a route naming the
+    # sender's own wolt in that wolt's chat with the owner: its own chat.
+    sender_wolt_route: bool = False
 
 
 def _tunnel_url() -> str:
@@ -252,6 +255,7 @@ def _declared_outbound(spec) -> _Outbound:
         history_subdir=spec.name,
         bound_chat=lambda record: (codec.format(codec.from_record(record))
                                    if codec.from_record(record) else None),
+        sender_wolt_route=spec.manifest.can("sender_session"),
     )
 
 
@@ -458,18 +462,22 @@ def _own_chats(adapter: str, session: str, session_record: dict | None) -> set[s
     """The chats that are this lodge's own: the ones it is set up with, and the session's.
 
     A session's chats are the one it started from, and any chat the owner now
-    talks to it from (a reply routed into a lodge or wolf session, say).
+    talks to it from (a reply routed into a lodge or wolf session, say), and on
+    the phone the route naming its own wolt.
     """
-    chats = set(_outbound(adapter).owner_chats())
+    outbound = _outbound(adapter)
+    chats = set(outbound.owner_chats())
     if session and session_record:
         chats |= chat_state.chats_of(WOLTS_DIR, adapter, session)
     if session_record and session_record.get("adapter") == adapter:
-        outbound = _outbound(adapter)
         if outbound.bound_chat is not None:
             # A declared connector's own route, read by its codec: exact, all fields.
             chats.add(outbound.bound_chat(session_record) or "")
         else:
             chats.add(str(session_record.get("chat_id") or ""))
+    if outbound.sender_wolt_route and session and session_record and session_record.get("name") == session:
+        # phone:<wolt> from that wolt's own session; another wolt's name stays a stranger's.
+        chats.add(str(session_record.get("wolt") or ""))
     chats.discard("")
     return chats
 

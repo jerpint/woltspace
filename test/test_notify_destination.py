@@ -112,6 +112,61 @@ async def _refused(lodge, explicit, attachments=(), speak=None) -> notify.Attach
     return error.value
 
 
+# --- The Lodge app: phone:<wolt> is the sender's own chat ------------------------
+
+PHONE_SESSION = "pal-quiet-fox-1a2b"
+
+
+@pytest.fixture
+def phone(lodge, monkeypatch):
+    import connector_registry
+
+    real = connector_registry.load_folder(ROOT / "container" / "connectors" / "phone", bundled=True)
+    spec = SimpleNamespace(name="phone", manifest=real.manifest, codec=real.codec,
+                           default_route_env="", launchable=True)
+    declared = notify._declared
+    monkeypatch.setattr(notify, "_declared", lambda adapter: spec if adapter == "phone" else declared(adapter))
+    monkeypatch.setitem(notify.SENDERS, "phone", Plugin(
+        "phone", _recorder(lodge.sent, "phone"), max_attachment_bytes=50 * 1024 * 1024,
+        speech_format="opus",
+    ))
+    lodge.env["PHONE_BOT_TOKEN"] = "up"  # the fixture's "connected" switch
+    lodge.routing = {"name": PHONE_SESSION, "wolt": "pal", "adapter": "lodge"}
+    return lodge
+
+
+@pytest.mark.asyncio
+async def test_a_voice_note_goes_to_the_sender_s_own_wolt_route_on_the_phone(phone):
+    await notify.send_notification(PHONE_SESSION, "check-in\n", {"adapter": "phone", "route": "pal"},
+                                   (), WORDS)
+
+    (sent,) = phone.sent
+    assert sent.destination == {"chat_id": "pal"}
+    assert [a.kind for a in sent.message.attachments] == ["voice"]
+    assert phone.spoken == [WORDS["text"]]
+
+
+@pytest.mark.asyncio
+async def test_a_file_to_another_wolt_s_route_on_the_phone_is_refused(phone):
+    with pytest.raises(notify.AttachmentError) as error:
+        await notify.send_notification(PHONE_SESSION, "hi\n", {"adapter": "phone", "route": "other-wolt"},
+                                       _file(phone))
+
+    assert error.value.reason == "attachment_destination"
+    assert str(error.value) == _refusal("phone", "other-wolt")
+    assert phone.sent == [] and phone.spoken == []
+    assert _left_in_the_outbox(phone) == []
+
+
+@pytest.mark.asyncio
+async def test_a_wolt_name_is_still_a_stranger_s_telegram_chat(lodge):
+    lodge.routing = {"name": "test-session", "wolt": "999", "adapter": "lodge"}
+
+    error = await _refused(lodge, _telegram("999"), _file(lodge))
+
+    assert str(error) == _refusal("telegram", "999")
+
+
 # --- Telegram: the chats a file may go to -------------------------------------
 
 @pytest.mark.parametrize("allowed, chat", [
