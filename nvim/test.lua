@@ -247,8 +247,9 @@ local width = vim.api.nvim_win_get_width(wolt_w)
 vim.fn.maparg('<M-=>', 'n', false, true).callback(); assert(vim.api.nvim_win_get_width(wolt_w) == width + 10)
 M.resize(-10); assert(vim.api.nvim_win_get_width(wolt_w) == width)
 M.resize(-1000); assert(vim.api.nvim_win_get_width(wolt_w) == 20)
--- keys = false: a wolt buffer gets no Alt+w either
+-- keys = false: a wolt buffer gets no Alt+w or Alt+G either, and global <leader>WA / <M-G> stay unmapped
 assert(vim.api.nvim_buf_call(vim.fn.bufnr 'wolt://home/live', function() return vim.fn.maparg('<M-w>', 't') end) == '')
+assert(vim.api.nvim_buf_call(vim.fn.bufnr 'wolt://home/live', function() return vim.fn.maparg('<M-G>', 't') end) == '')
 target = 'live'; pick('/drop', true); ask('@sample.lua#L1-2')
 wait(function() return notices[#notices]:find('delivery not confirmed', 1, true) end)
 assert(vim.fn.getreg('"'):find('quotes', 1, true))
@@ -365,7 +366,7 @@ remote(
   vim.ui.select = function(items, opts, cb)
     table.insert(t.prompts, opts.prompt)
     for _, item in ipairs(items) do
-      if item.name == 'live' or (item.wolt and item.wolt.name == 'alpha') then return cb(item) end
+      if item.name == 'live' or (item.wolt and item.wolt.name == 'alpha') or (item.app and item.app.name == 'alpha-app') then return cb(item) end
     end
     cb(nil)
   end
@@ -391,11 +392,28 @@ wait(function() return mode() == 't' and #remote 'return t.opened' == 1 end)
 assert(vim.deep_equal(remote 'return t.opened', { url .. '/wolt/alpha/site/' }))
 assert(vim.deep_equal(remote 'return t.prompts', { 'wolt', ' alpha on home', 'wolt site' }), vim.inspect(remote 'return t.prompts'))
 assert(vim.deep_equal(remote 'return t.state()', before))
+vim.rpcrequest(child, 'nvim_input', '<M-G>')
+wait(function() return mode() == 't' and #remote 'return t.opened' == 2 end)
+assert(vim.deep_equal(remote 'return t.opened', { url .. '/wolt/alpha/site/', url .. '/app/alpha-app/' }))
+assert(vim.deep_equal(remote 'return t.prompts', { 'wolt', ' alpha on home', 'wolt site', 'lodge app' }), vim.inspect(remote 'return t.prompts'))
+assert(vim.deep_equal(remote 'return t.state()', before))
 vim.fn.jobstop(child)
--- Alt+g only in wolt terminals; <M-g> in normal mode is global
+-- keys = false in a fresh child: <leader>WA and <M-G> remain unmapped in normal mode
+local child_nokeys = jobstart({ vim.v.progpath, '--embed', '--headless', '-u', 'NONE', '-i', 'NONE' }, { rpc = true })
+local nokeys_maps = vim.rpcrequest(child_nokeys, 'nvim_exec_lua', [[
+  vim.opt.runtimepath:append(...)
+  require('wolts').setup { keys = false }
+  return { wa = vim.fn.maparg('<leader>WA', 'n'), mg = vim.fn.maparg('<M-G>', 'n') }
+]], { root })
+assert(nokeys_maps.wa == '' and nokeys_maps.mg == '', vim.inspect(nokeys_maps))
+vim.fn.jobstop(child_nokeys)
+-- Alt+g and Alt+G only in wolt terminals; <M-g> and <M-G> in normal mode are global
 assert(vim.fn.maparg('<M-g>', 't', false, true).buffer == 1)
 assert(vim.api.nvim_buf_call(vim.api.nvim_create_buf(false, true), function() return vim.fn.maparg('<M-g>', 't') end) == '')
 assert(vim.fn.maparg('<M-g>', 'n') ~= '')
+assert(vim.fn.maparg('<M-G>', 't', false, true).buffer == 1)
+assert(vim.api.nvim_buf_call(vim.api.nvim_create_buf(false, true), function() return vim.fn.maparg('<M-G>', 't') end) == '')
+assert(vim.fn.maparg('<M-G>', 'n') ~= '')
 -- trailing slashes: the same URL
 _, urls = site({ lodge '//' }, 'alpha')
 assert(vim.deep_equal(urls, { url .. '/wolt/alpha/site/' }), vim.inspect(urls))
@@ -447,6 +465,135 @@ assert(#urls == 1 and errors_since(n):find('could not open ' .. url .. '/wolt/al
 vim.ui.open, open_error = function() error 'boom' end, nil
 n = #notices
 _, urls = site({ lodge '' }, 'alpha')
+assert(errors_since(n):find('could not open', 1, true) and errors_since(n):find('boom', 1, true), errors_since(n))
+-- Apps: separate dropdown, sort order, formatting, strict opt-in & URL safety
+vim.ui.open = function(u)
+  table.insert(opened, u)
+  if open_error then return nil, open_error end
+  return { wait = function() end }
+end
+local function app(lodges, choose, how, before)
+  M.setup { keys = true, lodges = lodges }
+  local select, shown, closed, count, seen = vim.ui.select, nil, false, #opened, #notices
+  vim.ui.select = function(items, opts, cb)
+    assert(opts.prompt == 'lodge app', opts.prompt)
+    shown = vim.tbl_map(opts.format_item, items)
+    local item = vim.iter(items):find(function(e) return e.app.name == choose end)
+    if item and before then before(item) end
+    cb(item)
+    vim.schedule(function() closed = true end)
+  end
+  local start = how or M.app
+  start()
+  wait(function() return closed or (#notices > seen and notices[#notices] == 'no lodge app to open') end)
+  vim.ui.select = select
+  return shown, vim.list_slice(opened, count + 1)
+end
+-- sort order (lodge -> running -> name), formatting, plain() sanitization, description -> keeper fallback, cancel
+lines, urls = app { lodge '' }
+assert(vim.deep_equal(lines, {
+  ('home    %-24s ● running  keeper-a'):format 'gamma-app',
+  ('home  🚀 %-24s alpha tool'):format 'alpha-app',
+  ('home  📦 %-24s beta 100%% [31m'):format 'beta-app',
+}), vim.inspect(lines))
+assert(#urls == 0)
+unchanged()
+-- two lodges: lodge 1 rows strictly precede lodge 2 rows even when lodge 2 has a running app
+lines, urls = app { lodge('', { name = 'home' }), lodge('', { name = 'box' }) }
+assert(vim.deep_equal(lines, {
+  ('home    %-24s ● running  keeper-a'):format 'gamma-app',
+  ('home  🚀 %-24s alpha tool'):format 'alpha-app',
+  ('home  📦 %-24s beta 100%% [31m'):format 'beta-app',
+  ('box     %-24s ● running  keeper-a'):format 'gamma-app',
+  ('box   🚀 %-24s alpha tool'):format 'alpha-app',
+  ('box   📦 %-24s beta 100%% [31m'):format 'beta-app',
+}), vim.inspect(lines))
+assert(#urls == 0)
+unchanged()
+-- picking opens <lodge url>/app/<name>/ (ignoring untrusted url/tunnel_url)
+_, urls = app({ lodge '' }, 'alpha-app')
+assert(vim.deep_equal(urls, { url .. '/app/alpha-app/' }), vim.inspect(urls))
+unchanged()
+-- cursor restored even if picker moved windows
+local app_other
+_, urls = app({ lodge '' }, 'beta-app', nil, function()
+  vim.cmd 'new'
+  app_other = vim.api.nvim_get_current_win()
+end)
+assert(vim.deep_equal(urls, { url .. '/app/beta-app/' }) and app_other ~= wolt_win)
+unchanged()
+vim.api.nvim_win_close(app_other, true)
+-- :Wolts app, <leader>WA, <M-G> (normal mode), completion & desc
+for _, how in ipairs {
+  function() vim.cmd 'Wolts app' end,
+  function() vim.fn.maparg('<leader>WA', 'n', false, true).callback() end,
+  function() vim.fn.maparg('<M-G>', 'n', false, true).callback() end,
+} do
+  _, urls = app({ lodge '' }, 'alpha-app', how)
+  assert(vim.deep_equal(urls, { url .. '/app/alpha-app/' }), vim.inspect(urls))
+  unchanged()
+end
+assert(vim.fn.maparg('<leader>WA', 'n', false, true).desc == 'Wolts: open a lodge [A]pp in the browser')
+assert(vim.tbl_contains(vim.fn.getcompletion('Wolts ', 'cmdline'), 'app'))
+-- trailing slashes normalized
+_, urls = app({ lodge '//' }, 'alpha-app')
+assert(vim.deep_equal(urls, { url .. '/app/alpha-app/' }), vim.inspect(urls))
+-- bad app names refused
+for _, bad in ipairs { '-bad', '_bad', 'a/b', '..', 'a b', 'a;b' } do
+  local m = #notices
+  lines, urls = app({ lodge '/names' }, bad)
+  assert(#lines == 7 and #urls == 0, bad)
+  assert(errors_since(m):find('not a plain name', 1, true), bad)
+end
+-- container strict opt-in: nil, false, 'true', 1, and site = true without apps = true all refused
+for _, container in ipairs { true, 'woltspace-box' } do
+  for _, extra in ipairs {
+    { container = container },
+    { container = container, apps = false },
+    { container = container, apps = 'true' },
+    { container = container, apps = 1 },
+    { container = container, site = true },
+  } do
+    local m = #notices
+    lines, urls = app({ lodge('', extra) }, 'alpha-app')
+    assert(lines == nil and #urls == 0 and notices[#notices] == 'no lodge app to open', errors_since(m))
+  end
+  _, urls = app({ lodge('', { container = container, apps = true }) }, 'alpha-app')
+  assert(vim.deep_equal(urls, { url .. '/app/alpha-app/' }), vim.inspect(urls))
+  local m = #notices
+  _, urls = app({ lodge('', { container = container, apps = true }) }, 'alpha-app', nil, function(e) e.lodge.apps = nil end)
+  assert(#urls == 0 and errors_since(m):find('apps are off', 1, true), errors_since(m))
+end
+-- partial lodge error warns while still showing healthy lodge's apps
+n = #notices
+lines, urls = app({ lodge '/deny', lodge('', { name = 'box' }) }, 'alpha-app')
+assert(#lines == 3 and vim.deep_equal(urls, { url .. '/app/alpha-app/' }), vim.inspect(lines))
+assert(errors_since(n):find('HTTP 401', 1, true), errors_since(n))
+-- empty /apps list shows 'no lodge app to open'
+n = #notices
+lines, urls = app({ lodge '/empty' }, 'alpha-app')
+assert(lines == nil and #urls == 0 and notices[#notices] == 'no lodge app to open', errors_since(n))
+-- bad lodge URLs refused
+for _, bad in ipairs {
+  'ftp://127.0.0.1',
+  'file:///etc',
+  'javascript:alert(1)',
+  'http://user:password@127.0.0.1',
+  url .. '?key=dummy-secret',
+  url .. '#x',
+  'http://',
+} do
+  local m = #notices
+  _, urls = app({ lodge '' }, 'alpha-app', nil, function(e) e.lodge.url = bad end)
+  assert(#urls == 0 and errors_since(m):find('refused the lodge url for an app', 1, true), bad .. ': ' .. errors_since(m))
+end
+-- vim.ui.open error/throw handled cleanly
+open_error, n = 'no handler for this url', #notices
+_, urls = app({ lodge '' }, 'alpha-app')
+assert(#urls == 1 and errors_since(n):find('could not open ' .. url .. '/app/alpha-app/: no handler for this url', 1, true), errors_since(n))
+vim.ui.open, open_error = function() error 'boom' end, nil
+n = #notices
+_, urls = app({ lodge '' }, 'alpha-app')
 assert(errors_since(n):find('could not open', 1, true) and errors_since(n):find('boom', 1, true), errors_since(n))
 -- the lodge key never reaches a URL that was opened
 assert(#opened > 0)
