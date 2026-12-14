@@ -40,6 +40,7 @@ KINDS = {
 LEGACY_KINDS = frozenset({"antigravity-hooks"})
 ASSETS = Path(__file__).resolve().parent / "native"
 READY, HINT, RETIRED, LISTENER, STATE = "ready.json", "hint", "retired", "listener.json", "state.json"
+STILL = "still"  # when a busy turn last showed it is still running (PostToolUse); read for display only
 BACKOFF = "backoff.json"
 BUDGET = 3.0          # deliver() never takes longer than this
 CLAIM_WAIT = 1.0      # how long a file hint waits to be taken before it counts as pending
@@ -130,6 +131,54 @@ def engine_state(directory: str | Path) -> str:
     if pid is not None and not _alive(pid) or ttl and time.time() - state_.get("since", 0) > ttl:
         return "unknown"
     return "busy" if state_.get("busy") is True else "idle"
+
+
+def stamp_turn(directory: str | Path) -> None:
+    """A mid-turn hook: if the recorded state is busy, note that the turn is still running now. Never makes busy by
+    itself and never changes what engine_state() says, so delivery sees what it saw before."""
+    directory = Path(directory)
+    try:
+        if json.loads((directory / STATE).read_text()).get("busy") is True and not (directory / RETIRED).exists():
+            _write_private(directory / STILL, str(time.time()), raw=True)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def shown_state(directory: str | Path) -> str:
+    """engine_state() for display: a busy past its ttl still counts while a mid-turn stamp of that same turn is
+    younger than the ttl (a long turn that keeps calling tools). Only the Lodge's working line reads this."""
+    said = engine_state(directory)
+    if said != "unknown":
+        return said
+    directory = Path(directory)
+    try:
+        state_ = json.loads((directory / STATE).read_text())
+        still = float((directory / STILL).read_text())
+    except (OSError, ValueError, TypeError):
+        return said
+    pid, ttl = state_.get("pid"), state_.get("ttl") or CLAUDE_BUSY_TTL
+    if state_.get("busy") is not True or pid is not None and not _alive(pid):
+        return said
+    since = state_.get("since", 0)
+    return "busy" if since <= still and time.time() - still <= ttl else said
+
+
+def engine_report(record: dict) -> tuple[str, float] | None:
+    """(busy | idle | unknown, since) for a running session whose engine reports its turns (claude, codex), from its
+    current attempt only; None when it reports nothing (other engines, no native path, not running, retired)."""
+    native = record.get("native")
+    if (record.get("status") != "running" or not isinstance(native, dict)
+            or native.get("kind") not in (KINDS["claude"], KINDS["codex"])
+            or not native.get("attempt") or native.get("attempt") != record.get("attempt")):
+        return None
+    directory = Path(native.get("addr") or "")
+    if not native.get("addr") or (directory / RETIRED).exists():
+        return None
+    try:
+        since = float(json.loads((directory / STATE).read_text()).get("since") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        since = 0.0
+    return shown_state(directory), since
 
 
 def is_busy(directory: str | Path) -> bool:

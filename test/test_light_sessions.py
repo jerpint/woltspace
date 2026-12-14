@@ -99,3 +99,53 @@ def test_single_session_route_rejects_unknown_and_unsafe_names(monkeypatch):
     assert client.get("/sessions/missing").status_code == 404
     assert client.get("/sessions/not%20safe").status_code == 404
     lookup.assert_called_once_with("missing", check_alive=True)
+
+
+def _native(root: Path, name: str, attempt: str = "a1") -> Path:
+    import native_adapters as na
+    directory = na.attempt_dir(root, name, attempt)
+    directory.mkdir(parents=True)
+    return directory
+
+
+def test_lodge_view_carries_each_running_engines_own_turn_state(tmp_path, monkeypatch):
+    import native_adapters as na
+    monkeypatch.setattr(sessions, "_tmux_sessions", Mock(return_value={"busy", "idle", "quiet", "other", "stale"}))
+    rows_in = {}
+    for name, kind in (("busy", "claude-rewake"), ("idle", "codex-app-server"), ("quiet", "claude-rewake"),
+                       ("other", "opencode-http"), ("stale", "claude-rewake"), ("gone", "claude-rewake"),
+                       ("stopped", "claude-rewake")):
+        directory = _native(tmp_path, name)
+        rows_in[name] = directory
+        _record(tmp_path, "n00b", name, status="stopped" if name == "stopped" else "running",
+                last_activity=int(time.time()), attempt="a1" if name != "stale" else "a2",
+                native={"kind": kind, "addr": str(directory), "attempt": "a1"})
+    na.write_state(rows_in["busy"], True, ttl=na.CLAUDE_BUSY_TTL)
+    na.write_state(rows_in["idle"], False)
+    for name in ("other", "stale", "gone", "stopped"):
+        na.write_state(rows_in[name], True)
+
+    rows = {row["name"]: row for row in sessions.SessionRegistry(tmp_path).list_lodge_view()["sessions"]}
+
+    assert rows["busy"]["engine"] == "busy" and rows["busy"]["engine_since"] > time.time() - 60
+    assert rows["idle"]["engine"] == "idle"
+    assert rows["quiet"]["engine"] == "unknown"  # nothing written yet: never idle
+    for name in ("other", "stale", "gone", "stopped"):  # no report, an old attempt, its window gone, not running
+        assert "engine" not in rows[name] and "engine_since" not in rows[name], name
+    assert rows["gone"]["status"] == "orphaned"
+
+
+def test_engine_report_reads_only_the_current_attempt_of_a_reporting_engine(tmp_path):
+    import native_adapters as na
+    directory = _native(tmp_path, "s")
+    record = {"status": "running", "attempt": "a1", "native": {"kind": "claude-rewake", "addr": str(directory), "attempt": "a1"}}
+    assert na.engine_report(record) == ("unknown", 0.0)
+    na.write_state(directory, False)
+    state, since = na.engine_report(record)
+    assert state == "idle" and abs(since - time.time()) < 60
+    (directory / na.STATE).write_text('{"busy": true, "since": 100, "pid": null, "ttl": 300}')
+    assert na.engine_report(record) == ("unknown", 100.0)  # a busy older than its ttl no longer counts
+    assert na.engine_report({**record, "status": "stopped"}) is None
+    assert na.engine_report({**record, "native": {**record["native"], "kind": "pi-extension"}}) is None
+    na.retire(record["native"])
+    assert na.engine_report(record) is None
