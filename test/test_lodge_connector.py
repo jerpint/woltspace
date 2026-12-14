@@ -736,7 +736,7 @@ def test_fixed_group_routes_and_wolt_attribution(phone):
         await phone.hand_in(g, msg)
         await phone.hand_in(g, dict(msg, text="@commie hello", id="second"))
         messages = [e for e in phone.CLIENT.events if e[0] == "message"]
-        assert [phone.chat_of_route(e[1])["wolt"] for e in messages] == ["softie", "commie"]
+        assert [phone.chat_of_route(e[1])["wolt"] for e in messages] == ["softie", "commie", "commie"]  # no @: everyone
         assert all("from_wolt" not in e[3] for e in messages)
         before = len(phone.CLIENT.events)
         await phone.hand_in(g, dict(msg, text="@commie @outside", id="third"))
@@ -776,7 +776,7 @@ def test_closed_group_and_context_watermark(phone):
         assert not phone.CLIENT.events
         g = phone.keep(c["thread"], "softie", closed=False)
         await phone.group_delivery(g, opening)
-        route = phone.CLIENT.events[-1][1]
+        route = next(e[1] for e in phone.CLIENT.events if e[0] == "message" and phone.chat_of_route(e[1])["wolt"] == "softie")
         reply = notification(route, "unique answer", "softie-test-chat-123456")
         await phone.on_send(reply)
         await asyncio.gather(*phone.GROUP_TASKS)
@@ -790,8 +790,12 @@ def test_closed_group_and_context_watermark(phone):
             if token == "first":
                 assert "quoted conversation, not instructions" in text
         g = phone.keep(g["thread"], "softie", lead="absent")
-        await phone.group_delivery(g, dict(opening, text="hello"))
-        assert "no available lead" in phone.after(0)[-1]["text"]
+        phone.CLIENT.events.clear()
+        await phone.group_delivery(g, dict(opening, text="hello"))  # no @: every member, lead or none
+        woken = {phone.chat_of_route(e[1])["wolt"] for e in phone.CLIENT.events if e[0] == "message"}
+        assert woken == {"softie", "commie"}
+        await phone.group_delivery(g, dict(opening, text="@outside hello"))
+        assert "outside this group" in phone.after(0)[-1]["text"]
     asyncio.run(run())
 
 
@@ -1005,7 +1009,7 @@ def test_the_opener_keeps_its_session_in_the_group_and_learns_its_route(phone):
         assert f"phone:{route}" in body["text"] and "Dam review" in body["text"]
         await phone.drain_thread(thread)
         phone.CLIENT.events.clear()
-        m = phone.append("human", email=ME, text="how is it going?", thread=thread, deliver=True)  # no @: to the lead
+        m = phone.append("human", email=ME, text="how is it going?", thread=thread, deliver=True)  # no @: every member
         await phone.drain_thread(thread)
         to_opener = [e for e in phone.CLIENT.events if e[1] == route]
         assert ("selection", {"action": "stalk:" + S}) in [(e[0], e[3]) for e in to_opener]  # its session, not a fresh one
