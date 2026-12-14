@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import mimetypes
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -143,6 +144,10 @@ class _Outbound:
     # This assumes such a connector's chat ids are wolt names (true for the
     # phone today); a connector whose chat ids are something else must not
     # turn it on, or a wolt name could match a real chat.
+    # Also its c_<thread>_<wolt> routes (see _own_chat). Only a bundled connector's: a folder
+    # connector may say sender_session too, and it may have guests whose chats are not the owner's.
+    # A bundled connector that starts declaring sender_session takes this on: review that as a
+    # decision of its own (every chat of that connector must be the owner's).
     sender_wolt_route: bool = False
 
 
@@ -258,7 +263,7 @@ def _declared_outbound(spec) -> _Outbound:
         history_subdir=spec.name,
         bound_chat=lambda record: (codec.format(codec.from_record(record))
                                    if codec.from_record(record) else None),
-        sender_wolt_route=spec.manifest.can("sender_session"),
+        sender_wolt_route=bool(getattr(spec, "bundled", False)) and spec.manifest.can("sender_session"),
     )
 
 
@@ -485,6 +490,22 @@ def _own_chats(adapter: str, session: str, session_record: dict | None) -> set[s
     return chats
 
 
+def _own_chat(adapter: str, chat_id: str, session: str, session_record: dict | None) -> bool:
+    """Whether a file may go to `chat_id`: one of the lodge's own chats (_own_chats), or, on the
+    phone, a chat route that names the sender's own wolt (c_<thread>_<wolt>: its chat with the
+    owner, or its seat in a group of the owner's). The connector still checks that the route is
+    a chat of that wolt and that the wolt is still in the group; another wolt's route stays a
+    stranger's here."""
+    if chat_id in _own_chats(adapter, session, session_record):
+        return True
+    wolt = str((session_record or {}).get("wolt") or "")
+    return bool(
+        _outbound(adapter).sender_wolt_route and session and wolt
+        and (session_record or {}).get("name") == session
+        and re.fullmatch(r"c_[a-f0-9]{32}_" + re.escape(wolt), chat_id)
+    )
+
+
 async def _send(
     adapter: str, session: str, message: str, chat_id: str,
     thread_ts: str | None = None, routing: dict | None = None,
@@ -508,8 +529,8 @@ async def _send(
         session, chat_id, thread_ts, routing, secrets,
     )
 
-    if (attachments or speech is not None) and str(chat_id) not in _own_chats(
-        adapter, sender_session if sender_session is not None else session, session_record,
+    if (attachments or speech is not None) and not _own_chat(
+        adapter, str(chat_id), sender_session if sender_session is not None else session, session_record,
     ):
         # Text may go to any chat a caller names. A file can be anything on this
         # machine, so it goes only where the lodge already talks to its human.
