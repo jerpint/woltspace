@@ -250,7 +250,7 @@ export function Composer({
               >
                 <img src={woltFace(w.wolt, w.creature)} alt="" className="pixel w-[30px] h-[30px] flex-none" />
                 <span className="flex-1 min-w-0">
-                  <span className="block font-mono font-semibold text-sm truncate">{w.wolt}</span>
+                  <span className="block font-mono font-semibold text-sm truncate">{w.display_name || w.wolt}</span>
                   <span className="block text-xs text-dim truncate">
                     {o ? `${o.email === me ? "your" : o.name + "'s"} ${w.creature || "raccoon"}` : w.creature}
                   </span>

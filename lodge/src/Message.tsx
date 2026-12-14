@@ -24,6 +24,7 @@ import { IconButton } from "./ui/Button";
 import { ShareButton } from "./Share";
 import { share } from "./sharefile.js";
 import { FileView, canPreview } from "./FileView";
+import { woltName } from "./room";
 import type { FileInfo, Msg, Person, Wolt } from "./room";
 import type { Got } from "./pages.js";
 import { personAvatar, woltAvatar } from "./sprites";
@@ -582,7 +583,7 @@ export function Message({
     wroteShort = m.wolt ? wrote.replace(`${m.wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : wrote;
   const owner = human ? m.email : m.owner,
     who = ctx.person(owner);
-  const name = human ? who.name : `${m.wolt} · ${owner === ctx.me ? "yours" : who.name + "'s"}`;
+  const name = human ? who.name : `${woltName(m.wolt, ctx.wolts)} · ${owner === ctx.me ? "yours" : who.name + "'s"}`;
   const avatar = human ? personAvatar(who.name, who.color, worn.people[m.email!]) : woltFace(m.wolt, m.creature);
   const readers = mine ? ctx.seen[m.id] || [] : [];
   const solid: CSSProperties = mine
@@ -612,7 +613,7 @@ export function Message({
                 e.stopPropagation();
                 ctx.openWho?.(human ? "p:" + m.email : "w:" + m.wolt);
               }}
-              aria-label={`${human ? who.name : m.wolt}'s card`}
+              aria-label={`${human ? who.name : woltName(m.wolt, ctx.wolts)}'s card`}
               className="flex-none self-start p-0 border-0 bg-transparent cursor-pointer hover:-translate-y-0.5 transition-transform"
             >
               <img src={avatar} alt="" className="pixel w-9 h-9" />
@@ -637,7 +638,7 @@ export function Message({
               {!mine && firstOfRun && (
                 <div className="flex items-baseline gap-1.5 mb-0.5">
                   <b className="text-ui" style={{ color: voice }}>
-                    {human ? who.name : m.wolt}
+                    {human ? who.name : woltName(m.wolt, ctx.wolts)}
                   </b>
                   {!human && owner && (
                     <span className="font-mono text-label text-dim">
@@ -732,7 +733,7 @@ export function Message({
           e.stopPropagation();
           ctx.openWho?.(human ? "p:" + m.email : "w:" + m.wolt);
         }}
-        aria-label={`${human ? who.name : m.wolt}'s card`}
+        aria-label={`${human ? who.name : woltName(m.wolt, ctx.wolts)}'s card`}
         className={`flex-none p-0 border-0 bg-transparent cursor-pointer ${firstOfRun ? "" : "invisible"}`}
       >
         <img src={avatar} alt="" className="pixel w-7 h-7 rounded-full" />

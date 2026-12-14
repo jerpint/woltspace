@@ -1123,6 +1123,30 @@ def test_voice_upload_and_playback(door):
     assert (status, headers["Content-Type"], data) == (200, "audio/ogg", b"OggS-note")
 
 
+def test_a_transcript_patches_a_voice_notes_record_once(door):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    c, _ = new_chat(phone)  # message 1: the chat's own opening "hello"
+    path = "/api/voice?seconds=2.5&cid=v2&thread=" + c["thread"]
+    headers = {"Cookie": cookie, "Content-Type": "audio/ogg"}
+    mid = json.loads(ask("POST", path, b"OggS-note", **headers)[2])["id"]  # message 2: the voice note
+    assert not phone.after(0)[-1].get("text")  # no words yet: append() drops an empty field
+    event = f"{phone.NAME}:{c['thread']}:{mid}"
+    asyncio.run(phone.on_transcribed({"event": event, "text": "hello there"}))
+    rows = phone.after(0)
+    assert len(rows) == 3  # the patch is message 3
+    voice, patch = rows[1], rows[2]
+    assert voice["id"] == mid and voice["text"] == "hello there"
+    assert patch["kind"] == "patch" and patch["of"] == mid and patch["text"] == "hello there"
+    # Words already there are not replaced by a second, later answer for the same note.
+    asyncio.run(phone.on_transcribed({"event": event, "text": "something else"}))
+    assert len(phone.after(0)) == 3 and phone.after(0)[1]["text"] == "hello there"
+    # A stray or foreign event id is a quiet no-op.
+    asyncio.run(phone.on_transcribed({"event": "telegram:1234:deadbeef", "text": "not ours"}))
+    asyncio.run(phone.on_transcribed({"event": f"{phone.NAME}:{c['thread']}:no-such-id", "text": "nothing here"}))
+    assert len(phone.after(0)) == 3
+
+
 def test_sessions_and_apps_routes(door, monkeypatch):
     import io
     phone, ask = door
@@ -1143,6 +1167,90 @@ def test_sessions_and_apps_routes(door, monkeypatch):
         return json.loads(body)
     assert read("/api/apps")["apps"][0]["url"] == "https://example.test/apps/desk"
     assert [s["name"] for s in read("/api/sessions?wolt=softie")["sessions"]] == ["one"]
+
+
+def test_wolt_harnesses_route_trims_to_what_a_picker_draws(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def fetch(url, timeout):
+        data = {"default": "claude", "harnesses": [
+            {"id": "claude", "label": "Claude", "emoji": "🤖", "icon": "/i.svg", "freeform_model": False,
+             "experimental": False, "secret": "nope",
+             "models": {"raccoon": "opus", "beaver": "sonnet", "otter": "", "rodent": "sonnet", "wolf": 7},
+             "catalog": [{"id": "opus", "label": "Opus"}, {"id": "haiku"}, {"label": "no id"}]}]}
+        return io.BytesIO(json.dumps(data).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    assert ask("GET", "/api/harnesses", **OTHER_SITE)[0] == 403
+    status, _, body = ask("GET", "/api/harnesses", Cookie=cookie)
+    got = json.loads(body)
+    assert status == 200
+    assert got == {"default": "claude", "harnesses": [
+        {"id": "claude", "label": "Claude", "emoji": "🤖", "icon": "/i.svg", "freeform_model": False,
+         "experimental": False, "models": {"raccoon": "opus", "beaver": "sonnet"},  # an empty or unknown tier drops
+         "catalog": [{"id": "opus", "label": "Opus"}, {"id": "haiku", "label": "haiku"}]}]}
+
+
+def test_wolt_harnesses_route_when_the_lodge_is_quiet(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def dead(url, timeout):
+        raise OSError("down")
+    monkeypatch.setattr(phone.urllib.request, "urlopen", dead)
+    assert ask("GET", "/api/harnesses", Cookie=cookie)[0] == 502
+
+
+def test_wolt_memory_route_is_only_a_wolt_of_this_phones(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def fetch(url, timeout):
+        assert url.endswith("/wolt/softie/_/memory.json")
+        data = {"identity": "# softie\nraccoon.", "context": "ctx", "context_lines": 12,
+                "learnings": "lrn", "learnings_lines": 3, "archive": ["old.md", 5, "older.md"]}
+        return io.BytesIO(json.dumps(data).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    assert ask("GET", "/api/wolt/memory?wolt=softie", **OTHER_SITE)[0] == 403
+    assert ask("GET", "/api/wolt/memory?wolt=nope", Cookie=cookie)[0] == 404
+    status, _, body = ask("GET", "/api/wolt/memory?wolt=softie", Cookie=cookie)
+    mem = json.loads(body)
+    assert status == 200
+    assert mem == {"identity": "# softie\nraccoon.", "context": "ctx", "context_lines": 12,
+                   "learnings": "lrn", "learnings_lines": 3, "archive": ["old.md", "older.md"]}
+
+
+def test_wolt_settings_route_bounds_every_field_before_passing_it_on(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    sent = []
+    def fetch(req, timeout):
+        sent.append((req.get_method(), req.full_url, json.loads(req.data)))
+        data = {"ok": True, "display_name": "Raccoon", "configured": {"harness": None, "model": None},
+                "applies": "now", "note": "Renamed."}
+        return io.BytesIO(json.dumps(data).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    patch = lambda wolt, settings, **headers: ask("POST", "/api/wolts/settings", {"wolt": wolt, "settings": settings}, Cookie=cookie, **headers)
+    assert patch("softie", {"display_name": "x"}, **OTHER_SITE)[0] == 403
+    assert patch("nope", {"display_name": "x"})[0] == 404
+    assert patch("softie", {})[0] == 400  # nothing to change
+    assert patch("softie", {"look": "hat"})[0] == 400  # not a settings field
+    assert patch("softie", {"display_name": "x" * 41})[0] == 400  # too long
+    assert patch("softie", {"harness": "Not Valid!"})[0] == 400
+    assert patch("softie", {"model": "../../etc"})[0] == 400
+    assert not sent  # none of the rejected patches reached the lodge
+    status, _, body = patch("softie", {"display_name": "Raccoon"})
+    saved = json.loads(body)
+    assert status == 200
+    assert saved == {"ok": True, "display_name": "Raccoon", "harness": "", "model": "", "applies": "now", "note": "Renamed."}
+    assert sent == [("PATCH", "http://127.0.0.1:7777/wolts/softie/settings", {"display_name": "Raccoon"})]
+
+
+def test_wolt_settings_route_when_the_lodge_refuses_the_model(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def refuse(req, timeout):
+        raise phone.urllib.error.HTTPError(req.full_url, 400, "bad", {}, io.BytesIO(json.dumps({"error": "model 'nope' is not valid for claude"}).encode()))
+    monkeypatch.setattr(phone.urllib.request, "urlopen", refuse)
+    status, _, body = ask("POST", "/api/wolts/settings", {"wolt": "softie", "settings": {"model": "claude/nope"}}, Cookie=cookie)
+    assert status == 400 and "not valid for claude" in json.loads(body)["error"]
 
 
 def test_phone_push_subscription_and_closed_page_delivery(door, monkeypatch):
@@ -2226,6 +2334,197 @@ def test_an_app_is_listed_with_its_path_and_its_public_link_only_while_shared(ph
     _asked_lodge(phone, monkeypatch, json.dumps(rows).encode())
     got = {a["name"]: (a["url"], a["path"], a["shared"]) for a in phone.lodge_apps()}
     assert got == {"notes": ("", "/app/notes/", "https://x.trycloudflare.com"), "draft": ("", "/app/draft/", ""), "odd": ("", "", "")}
+
+
+# --- wolves: scheduled wake-ups --------------------------------------------------------------------
+
+def test_wolves_list_is_bounded_to_what_the_page_needs(phone, monkeypatch):
+    raw = {
+        "tz": "America/New_York",
+        "channels": ["telegram", "slack", "carrier-pigeon"],
+        "crons": [
+            {"wolt": "softie", "name": "digest", "schedule": "0 8 * * *", "prompt": "write the digest",
+             "notify": "telegram", "next_run": "2026-12-14T08:00:00-05:00", "last_run": None,
+             "extra_field_the_lodge_sent": "should not reach the page"},
+            {"wolt": "commie", "name": "bad", "at": "2026-01-01T09:00", "prompt": "", "error": "at is in the past"},
+            {"not": "a cron"},
+        ],
+        "errors": [{"wolt": "astre", "error": "wolf.json is not valid JSON"}],
+        "another_top_level_field": "ignored",
+    }
+    _asked_lodge(phone, monkeypatch, json.dumps(raw).encode())
+    got = phone.wolves_list()
+    assert got == {
+        "tz": "America/New_York",
+        "channels": ["telegram", "slack"],
+        "crons": [
+            {"wolt": "softie", "name": "digest", "schedule": "0 8 * * *", "at": None, "prompt": "write the digest",
+             "notify": "telegram", "next_run": "2026-12-14T08:00:00-05:00", "last_run": None, "error": None},
+            {"wolt": "commie", "name": "bad", "schedule": None, "at": "2026-01-01T09:00", "prompt": "",
+             "notify": None, "next_run": None, "last_run": None, "error": "at is in the past"},
+        ],
+        "errors": [{"wolt": "astre", "error": "wolf.json is not valid JSON"}],
+    }
+    assert "extra_field_the_lodge_sent" not in json.dumps(got)
+
+
+def test_wolves_list_is_502_when_the_lodge_is_unreachable_or_sends_nonsense(phone, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("no route to host")
+    monkeypatch.setattr(phone.urllib.request, "urlopen", boom)
+    assert phone.wolves_list() is None
+    _asked_lodge(phone, monkeypatch, b"[1, 2, 3]")  # a list, not the expected object
+    assert phone.wolves_list() is None
+
+
+def test_wolf_fires_keeps_only_what_classic_shows_and_bounds_the_fields(phone, monkeypatch):
+    raw = {"fires": [
+        {"owner": "softie", "cron": "digest", "event": "dispatched", "ts": "2026-12-13T08:00:00",
+         "link": "https://example.test/tui?session=softie-digest-1", "secret": "drop me"},
+        {"owner": "softie", "cron": "weekly", "event": "manual", "ts": "2026-12-13T09:00:00", "link": None},
+        {"owner": "softie", "cron": "broken", "event": "manual", "ts": "2026-12-13T09:05:00", "error": "refused"},
+        {"owner": "softie", "cron": "missed", "event": "missed", "ts": "2026-12-13T09:10:00"},
+        {"not": "a fire"},
+    ]}
+    _asked_lodge(phone, monkeypatch, json.dumps(raw).encode())
+    assert phone.wolf_fires(50) == [
+        {"wolt": "softie", "name": "digest", "ts": "2026-12-13T08:00:00",
+         "link": "https://example.test/tui?session=softie-digest-1", "manual": False},
+        {"wolt": "softie", "name": "weekly", "ts": "2026-12-13T09:00:00", "link": None, "manual": True},
+    ]
+
+
+def test_wolf_fires_bounds_the_limit_and_falls_back_on_a_bad_one(phone, monkeypatch):
+    asked = _asked_lodge(phone, monkeypatch, b'{"fires": []}')
+    phone.wolf_fires(9999)
+    phone.wolf_fires("not a number")
+    phone.wolf_fires(-5)
+    assert [u for _, u in asked] == [phone.LODGE_API + "/wolf/fires?limit=200",
+                                     phone.LODGE_API + "/wolf/fires?limit=50",
+                                     phone.LODGE_API + "/wolf/fires?limit=0"]
+
+
+def test_the_owner_schedules_a_wolf_wake_up(phone, monkeypatch):
+    asked = _asked_lodge(phone, monkeypatch, json.dumps(
+        {"wolt": "softie", "name": "digest", "schedule": "0 8 * * *", "prompt": "write the digest"}).encode())
+    data = {"wolt": "softie", "schedule": "0 8 * * *", "prompt": "write the digest",
+            "junk": "must not reach the lodge", "name": "../etc/passwd"}  # a bad name is dropped, not sent
+    code, said = phone.wolf_add(data)
+    assert code == 200 and said["ok"] and said["cron"]["name"] == "digest"
+    assert asked == [("POST", phone.LODGE_API + "/wolf/crons")]
+    for bad in [{"schedule": "0 8 * * *", "prompt": "x"},  # no wolt
+                {"wolt": "nobody", "schedule": "0 8 * * *", "prompt": "x"},  # not a wolt here
+                {"wolt": "softie", "prompt": "x"},  # neither schedule nor at
+                {"wolt": "softie", "schedule": "0 8 * * *", "at": "2026-01-01T09:00", "prompt": "x"},  # both
+                {"wolt": "softie", "schedule": "0 8 * * *", "prompt": ""}]:  # empty prompt
+        assert phone.wolf_add(bad)[0] in (400, 404)
+    assert len(asked) == 1
+    _asked_lodge(phone, monkeypatch, refuse=(409, "softie already has a cron named 'digest'"))
+    assert phone.wolf_add({"wolt": "softie", "schedule": "0 8 * * *", "prompt": "x"}) == (
+        409, {"error": "softie already has a cron named 'digest'"})
+
+
+def test_wolf_add_sends_only_the_recognised_fields(phone, monkeypatch):
+    class Capture:
+        def __init__(self):
+            self.body = None
+        def __call__(self, req, timeout=None):
+            self.body = json.loads(req.data)
+            return _LodgeSays(json.dumps({"wolt": "softie", "name": "x", "prompt": "x"}).encode())
+    cap = Capture()
+    monkeypatch.setattr(phone.urllib.request, "urlopen", cap)
+    phone.wolf_add({"wolt": "softie", "schedule": "0 8 * * *", "prompt": "x", "notify": "telegram",
+                    "catch_up": False, "name": "digest", "admin": True, "owner": "someone-else"})
+    assert cap.body == {"wolt": "softie", "schedule": "0 8 * * *", "prompt": "x", "notify": "telegram",
+                        "catch_up": False, "name": "digest"}
+
+
+def test_adding_a_wolf_is_502_when_the_lodge_s_200_has_no_usable_cron(phone, monkeypatch):
+    _asked_lodge(phone, monkeypatch, b'{"ok": true}')  # 200, but not a cron (no wolt/name)
+    assert phone.wolf_add({"wolt": "softie", "schedule": "0 8 * * *", "prompt": "x"}) == (
+        502, {"error": "the lodge isn't answering"})
+
+
+def test_the_owner_edits_or_moves_a_wolf_wake_up(phone, monkeypatch):
+    asked = _asked_lodge(phone, monkeypatch, json.dumps(
+        {"wolt": "commie", "name": "digest", "schedule": "0 9 * * *", "prompt": "write the digest"}).encode())
+    code, said = phone.wolf_edit({"wolt": "softie", "name": "digest", "move_to": "commie", "schedule": "0 9 * * *"})
+    assert code == 200 and said["cron"]["wolt"] == "commie"
+    assert asked == [("PUT", f"{phone.LODGE_API}/wolf/crons/softie/digest")]
+    for bad in [{"wolt": "nobody", "name": "digest"},
+                {"wolt": "softie"},
+                {"wolt": "softie", "name": "digest", "move_to": "nobody"},
+                {"wolt": "softie", "name": "digest", "schedule": "0 9 * * *", "at": "2026-01-01T09:00"}]:
+        assert phone.wolf_edit(bad)[0] in (400, 404)
+    assert len(asked) == 1
+    _asked_lodge(phone, monkeypatch, refuse=(404, "softie has no cron named 'digest'"))
+    assert phone.wolf_edit({"wolt": "softie", "name": "digest", "prompt": "x"}) == (
+        404, {"error": "softie has no cron named 'digest'"})
+
+
+def test_editing_a_wolf_is_502_when_the_lodge_s_200_has_no_usable_cron(phone, monkeypatch):
+    _asked_lodge(phone, monkeypatch, b'{"ok": true}')  # 200, but not a cron (no wolt/name)
+    assert phone.wolf_edit({"wolt": "softie", "name": "digest", "prompt": "x"}) == (
+        502, {"error": "the lodge isn't answering"})
+
+
+def test_the_owner_removes_a_wolf_wake_up(phone, monkeypatch):
+    asked = _asked_lodge(phone, monkeypatch, b'{"deleted": true}')
+    assert phone.wolf_remove({"wolt": "softie", "name": "digest"}) == (200, {"ok": True})
+    assert asked == [("DELETE", f"{phone.LODGE_API}/wolf/crons/softie/digest")]
+    for bad in [{"wolt": "nobody", "name": "digest"}, {"wolt": "softie"}, {}]:
+        assert phone.wolf_remove(bad)[0] in (400, 404)
+    assert len(asked) == 1
+    _asked_lodge(phone, monkeypatch, refuse=(404, "softie has no cron named 'digest'"))
+    assert phone.wolf_remove({"wolt": "softie", "name": "digest"})[0] == 404
+
+
+def test_the_owner_runs_a_wolf_wake_up_now(phone, monkeypatch):
+    asked = _asked_lodge(phone, monkeypatch, json.dumps(
+        {"session": "softie-digest-trial-ab12cd", "url": "https://example.test/tui?session=softie-digest-trial-ab12cd"}).encode())
+    assert phone.wolf_fire({"wolt": "softie", "name": "digest"}) == (
+        200, {"session": "softie-digest-trial-ab12cd", "url": "https://example.test/tui?session=softie-digest-trial-ab12cd"})
+    assert asked == [("POST", f"{phone.LODGE_API}/wolf/crons/softie/digest/fire")]
+    for bad in [{"wolt": "nobody", "name": "digest"}, {"wolt": "softie"}]:
+        assert phone.wolf_fire(bad)[0] in (400, 404)
+    assert len(asked) == 1
+    _asked_lodge(phone, monkeypatch, refuse=(404, "softie has no cron named 'digest'"))
+    assert phone.wolf_fire({"wolt": "softie", "name": "digest"})[0] == 404
+
+
+def test_wolves_routes_are_owner_only_and_reach_the_lodge(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    monkeypatch.setattr(phone, "wolts", lambda: [{"wolt": "softie", "owner": ME, "creature": "raccoon"}])
+
+    def fetch(url_or_req, timeout=None):
+        if hasattr(url_or_req, "full_url"):
+            return _LodgeSays(json.dumps({"wolt": "softie", "name": "digest", "prompt": "x"}).encode())
+        return _LodgeSays(json.dumps({"tz": "UTC", "channels": [], "crons": [], "errors": []}).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+
+    assert ask("GET", "/api/wolves", **OTHER_SITE)[0] == 403
+    code, _, body = ask("GET", "/api/wolves", Cookie=cookie)
+    assert code == 200 and json.loads(body)["crons"] == []
+
+    assert ask("GET", "/api/wolves/fires", **OTHER_SITE)[0] == 403
+    code, _, body = ask("GET", "/api/wolves/fires", Cookie=cookie)
+    assert code == 200 and json.loads(body) == {"fires": []}
+
+    add = {"wolt": "softie", "schedule": "0 8 * * *", "prompt": "write the digest"}
+    assert ask("POST", "/api/wolves/add", add, **OTHER_SITE)[0] == 403
+    code, _, body = ask("POST", "/api/wolves/add", add, Cookie=cookie)
+    assert code == 200 and json.loads(body)["ok"]
+
+    edit = {"wolt": "softie", "name": "digest", "prompt": "write it earlier"}
+    assert ask("POST", "/api/wolves/edit", edit, **OTHER_SITE)[0] == 403
+    assert ask("POST", "/api/wolves/edit", edit, Cookie=cookie)[0] == 200
+
+    fire = {"wolt": "softie", "name": "digest"}
+    assert ask("POST", "/api/wolves/fire", fire, **OTHER_SITE)[0] == 403
+
+    remove = {"wolt": "softie", "name": "digest"}
+    assert ask("POST", "/api/wolves/remove", remove, **OTHER_SITE)[0] == 403
 
 
 def test_the_owner_brings_back_only_a_wolt_the_lodge_lists_as_archived(phone, monkeypatch):

@@ -154,6 +154,19 @@ export function mockLodge(root, at = Date.now()) {
       thread: "c6",
       text: "I'll check everyone's free evenings.",
     },
+    // a voice note, its words heard a beat after the bubble (the real lodge patches this in once
+    // chat_lodge's optional transcribed hook answers; here it is just already on the record)
+    {
+      id: "m10",
+      n: 14,
+      at: now - 90,
+      kind: "human",
+      email: me,
+      thread: "c3",
+      audio: "voice1.ogg",
+      seconds: 6.4,
+      text: "Sounds great, go ahead and order the second coat of varnish too.",
+    },
   ];
   const state = {
     version: "mock",
@@ -208,6 +221,47 @@ export function mockLodge(root, at = Date.now()) {
       shared: "https://woodshop.example.test/s/abc123",
     },
   ];
+  // The wolves sheet (Wolves.tsx): rocky wakes up on weekday mornings, birch has a weekly post and a one-off
+  // that failed last time (its own row shows the error, in red, under the schedule's own words).
+  const wolves = [
+    {
+      wolt: "rocky",
+      name: "rocky-morning",
+      schedule: "0 9 * * 1-5",
+      at: null,
+      prompt: "Check the overnight builds and summarize anything broken.",
+      notify: "telegram",
+      next_run: "2026-01-16T09:00:00-05:00",
+      last_run: "2026-01-15T09:00:00-05:00",
+      error: null,
+    },
+    {
+      wolt: "birch",
+      name: "birch-weekly",
+      schedule: "0 8 * * 1",
+      at: null,
+      prompt: "Post the week's lumber order to the group.",
+      notify: null,
+      next_run: "2026-01-19T08:00:00-05:00",
+      last_run: null,
+      error: null,
+    },
+    {
+      wolt: "birch",
+      name: "birch-seal",
+      schedule: null,
+      at: "2026-01-20T14:00",
+      prompt: "Remind me to seal the deck before the forecast rain.",
+      notify: "slack",
+      next_run: "2026-01-20T14:00:00-05:00",
+      last_run: null,
+      error: "the lodge couldn't reach Slack last time",
+    },
+  ];
+  const fires = [
+    { wolt: "rocky", name: "rocky-morning", ts: "2026-01-15T09:00:00", link: terminal, manual: false },
+    { wolt: "rocky", name: "rocky-morning", ts: "2026-01-14T09:00:00", link: null, manual: false },
+  ];
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     const json = (value) => {
@@ -216,6 +270,10 @@ export function mockLodge(root, at = Date.now()) {
     };
     if (req.method === "GET" && url.pathname === "/api/state")
       return json({ ...state, messages: messages.filter((m) => m.n > Number(url.searchParams.get("after") || 0)) });
+    if (req.method === "GET" && url.pathname === "/voice/voice1.ogg") {
+      res.writeHead(200, { "content-type": "audio/ogg" });
+      return res.end(Buffer.from("OggS-mock"));
+    }
     if (req.method === "GET" && url.pathname === "/api/page")
       return json({ v: 1, title: "Plan", by: "rocky", html: "<h1>Plan page</h1>", changes: [] });
     // a room that is shared, so the menu's "Share" row offers "Invite humans" (InviteModal.tsx)
@@ -230,6 +288,50 @@ export function mockLodge(root, at = Date.now()) {
         fixed: false,
       });
     if (req.method === "GET" && url.pathname === "/api/apps") return json({ apps });
+    // a wolt's card Settings: two engines, one of them free-text, so both model pickers render
+    if (req.method === "GET" && url.pathname === "/api/harnesses")
+      return json({
+        default: "claude",
+        harnesses: [
+          {
+            id: "claude",
+            label: "Claude Code",
+            emoji: "🪨",
+            icon: "",
+            freeform_model: false,
+            experimental: false,
+            models: { raccoon: "opus", beaver: "sonnet", otter: "haiku" },
+            catalog: [
+              { id: "opus", label: "Opus" },
+              { id: "sonnet", label: "Sonnet" },
+              { id: "haiku", label: "Haiku" },
+            ],
+          },
+          {
+            id: "opencode",
+            label: "OpenCode",
+            emoji: "🧭",
+            icon: "",
+            freeform_model: true,
+            experimental: true,
+            models: { raccoon: "anthropic/claude-sonnet-4-5", beaver: "anthropic/claude-sonnet-4-5" },
+            catalog: [{ id: "anthropic/claude-sonnet-4-5", label: "anthropic/claude-sonnet-4-5" }],
+          },
+        ],
+      });
+    // a wolt's card Memory: the same shape the lodge's own memory page reads, for whichever wolt asks
+    if (req.method === "GET" && url.pathname === "/api/wolt/memory")
+      return json({
+        identity: "# rocky\nI'm rocky, a raccoon who fixes decks.",
+        context: "Repairing the north deck, boards 4 and 5 replaced with fresh oak.",
+        context_lines: 40,
+        learnings: "Sand before staining, always. Let the stain cure overnight.",
+        learnings_lines: 12,
+        archive: ["2026-11-old-deck.md"],
+      });
+    if (req.method === "GET" && url.pathname === "/api/wolves")
+      return json({ tz: "America/Toronto", channels: ["telegram", "slack"], crons: wolves, errors: [] });
+    if (req.method === "GET" && url.pathname === "/api/wolves/fires") return json({ fires });
     if (req.method === "GET" && url.pathname === "/api/apps/logs") {
       const a = apps.find((x) => x.name === url.searchParams.get("name"));
       return json({ lines: a ? [`${a.name}: started`, `${a.name}: watching the lumber log`] : [] });
@@ -262,6 +364,24 @@ export function mockLodge(root, at = Date.now()) {
       // "Add an agent" (AddAgent.tsx): a fresh invite message to show, instead of its error state
       if (url.pathname === "/api/agent-invite")
         return json({ text: "shellphone join --code sunlit-otter-4821", minutes: 15 });
+      if (url.pathname === "/api/wolts/settings") {
+        const body = JSON.parse(text || "{}");
+        const w = wolts.find((x) => x.wolt === body.wolt);
+        if (!w) return json({ error: "no such wolt" });
+        const s = body.settings || {};
+        if ("display_name" in s) w.display_name = s.display_name || undefined;
+        if ("harness" in s) w.harness = s.harness || undefined;
+        if ("model" in s) w.model = s.model || undefined;
+        const renamed = "display_name" in s;
+        return json({
+          ok: true,
+          display_name: w.display_name || "",
+          harness: w.harness || "",
+          model: w.model || "",
+          applies: renamed ? "now" : "next session",
+          note: renamed ? "Renamed." : "Applies from the next session.",
+        });
+      }
       if (url.pathname === "/api/apps/change") {
         const body = JSON.parse(text || "{}");
         const a = apps.find((x) => x.name === body.name);

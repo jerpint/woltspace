@@ -189,7 +189,7 @@ export function WoltStrip({
                   worn.wolts[w.wolt],
                   mix(woltColor(w.wolt, state.members.wolts), "#ffffff", 0.78),
                 ),
-                w.wolt,
+                w.display_name || w.wolt,
                 woltColor(w.wolt, state.members.wolts),
                 mood(w, state),
                 state.main === w.wolt,

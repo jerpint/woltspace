@@ -1,9 +1,10 @@
 // A lodge phone on a wide screen: the lodge's dark rail down the left, and a home to land on when no chat is open.
 // The same panes as on a phone (chats, a chat, a page), only more of them side by side.
 import { Face } from "./ui/Face";
-import { Button } from "./ui/Button";
+import { Button, IconButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import {
+  AlarmClock,
   ChevronLeft,
   ExternalLink,
   RotateCw,
@@ -26,6 +27,7 @@ import { GentleButton } from "./GentleButton";
 import { mood } from "./WoltStrip";
 import { threadTitle } from "./Threads";
 import type { ReactNode } from "react";
+import { woltName } from "./room";
 import type { PageOrigin, State } from "./room";
 import { parsePageQuoteMessage } from "./SessionStream";
 import { preview, type Chat } from "./Home";
@@ -48,6 +50,7 @@ export function Rail({
   onWolts,
   onMap,
   onApps,
+  onWolves,
   onMenu,
 }: {
   at: Spot;
@@ -57,6 +60,7 @@ export function Rail({
   onWolts: () => void;
   onMap?: () => void;
   onApps: () => void;
+  onWolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   onMenu: () => void;
 }) {
   const b = (on: boolean) =>
@@ -115,6 +119,7 @@ export function Rail({
       <button type="button" aria-label="Apps" title="Apps" onClick={onApps} className={b(false)}>
         <Hammer size={19} />
       </button>
+      {onWolves && <IconButton size="lg" label="Wolves" icon={<AlarmClock size={19} />} onClick={onWolves} />}
       <GentleButton
         type="button"
         aria-label="Menu"
@@ -334,7 +339,7 @@ export function DeskList({
                     className={`flex-none max-w-[70%] truncate font-mono text-ui ${c.fresh ? "" : "font-semibold"}`}
                     style={c.group ? undefined : { color: woltColor(c.wolt, ctx.wolts) }}
                   >
-                    {c.group ? <Members names={c.group} ctx={ctx} /> : c.wolt}
+                    {c.group ? <Members names={c.group} ctx={ctx} /> : woltName(c.wolt, ctx.wolts)}
                   </b>
                   {c.tag && <span className="flex-none font-mono text-meta text-dim">{c.tag}</span>}
                   {titled(c) && <span className="min-w-0 truncate text-small text-dim">{titled(c)}</span>}
@@ -369,7 +374,7 @@ export function DeskList({
             <img src={woltFace(w.wolt, w.creature)} alt="" className="pixel flex-none w-8 h-8" />
             <span className="flex-1 min-w-0">
               <b className="block truncate font-mono text-ui" style={{ color: woltColor(w.wolt, ctx.wolts) }}>
-                {w.wolt}
+                {w.display_name || w.wolt}
               </b>
               <span className="block text-note text-dim">Start a chat</span>
             </span>
@@ -420,7 +425,7 @@ export function ChatTabs({
             role="tab"
             aria-selected={on}
             tabIndex={0}
-            title={c.group ? c.group.join(", ") : c.wolt}
+            title={c.group ? c.group.join(", ") : woltName(c.wolt, ctx.wolts)}
             onClick={() => onOpen(c.id)}
             onAuxClick={(e) => {
               if (e.button === 1) {
@@ -456,7 +461,7 @@ export function ChatTabs({
               className={`min-w-0 flex-1 truncate font-mono text-small ${on ? "font-semibold" : c.fresh ? "font-semibold text-ink" : "text-ink-soft"}`}
               style={on && !c.group ? { color: woltColor(c.wolt, ctx.wolts) } : undefined}
             >
-              {c.group ? <Members names={c.group} ctx={ctx} plain={!on} /> : c.wolt}
+              {c.group ? <Members names={c.group} ctx={ctx} plain={!on} /> : woltName(c.wolt, ctx.wolts)}
               {titled(c) && <span className="font-normal text-dim"> · {titled(c)}</span>}
             </span>
             <button
@@ -966,7 +971,7 @@ export function WoltsPage({
                   className={`pixel w-16 h-16 mx-auto ${m.busy ? "gnaw-img" : m.awake ? "idle-bob" : ""}`}
                 />
                 <b className="block mt-2 truncate font-mono text-ui" style={{ color }}>
-                  {w.wolt}
+                  {w.display_name || w.wolt}
                 </b>
                 <span
                   className={`block font-mono text-meta ${wait ? "text-waiting-ink" : m.busy ? "text-working" : "text-dim"}`}
@@ -1046,7 +1051,7 @@ export function LodgeHome({
   const waiting = chats.filter((c) => c.fresh && c.last.kind === "wolt");
   const busy = Object.keys(state.working || {});
   const shown = waiting.slice(0, 6),
-    names = (c: Chat) => (c.group ? c.group.join(", ") : c.wolt);
+    names = (c: Chat) => (c.group ? c.group.join(", ") : woltName(c.wolt, state.members.wolts));
   const line = [
     waiting.length
       ? `${waiting.length} ${waiting.length === 1 ? "chat waits" : "chats wait"} on you`
@@ -1109,7 +1114,7 @@ export function LodgeHome({
                   </span>
                   <span className="flex items-center gap-2 mt-1.5">
                     <img src={woltFace(w)} alt="" className="pixel w-7 h-7 flex-none" />
-                    <b className="min-w-0 truncate font-mono text-ui">{w}</b>
+                    <b className="min-w-0 truncate font-mono text-ui">{woltName(w, state.members.wolts)}</b>
                   </span>
                   <span className="mt-1 text-ui leading-snug text-ink-soft line-clamp-2 break-words">
                     {(state.status?.[w]?.now || "on something").slice(0, 200)}

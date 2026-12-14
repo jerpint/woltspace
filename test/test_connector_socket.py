@@ -365,3 +365,96 @@ def test_guarded_message_is_not_sent_to_a_lodge_without_guard_support(run_dir, m
         await client.close()
         await broker.stop()
     asyncio.run(main())
+
+
+async def _voice(event, out):
+    await out.transcribed("heard it")
+
+
+def test_a_frame_type_an_older_copy_of_this_file_never_heard_of_is_rejected_not_silently_dropped():
+    # Why `transcribed` is opt-in (hello.wants), not sent to every connection: a copy of this file
+    # from before this frame type existed has it in neither FROM_LODGE nor _CHECKS. Decoding it the
+    # way connector_client._read does (wire.decode(line, wire.FROM_LODGE - {"welcome"})) would raise
+    # FrameError there too — caught by _read's except, which then closes the connection in its
+    # `finally` (see connector_client.py): not a crash, but a dropped, working connector put offline
+    # by a frame it never asked for. Gating by hello.wants means that frame is just never sent to it.
+    frame = {"type": "transcribed", "event": "echo:1:m1", "text": "hello"}
+    old_from_lodge = wire.FROM_LODGE - {"transcribed"}  # this frame type's whole lifetime-before-now
+    with pytest.raises(wire.FrameError):
+        wire.decode(wire.encode(frame), old_from_lodge)
+
+
+def _spy_on_wire_writes(monkeypatch):
+    """Every frame type actually written to a connector's socket, server-side — the one place
+    "nothing sent" can be checked without depending on how (or whether) a client interprets it."""
+    sent = []
+    real_write = broker_mod.Broker._write
+
+    async def spy(self, name, frame):
+        sent.append(frame.get("type"))
+        return await real_write(self, name, frame)
+    monkeypatch.setattr(broker_mod.Broker, "_write", spy)
+    return sent
+
+
+def test_a_connector_whose_hello_asks_for_transcripts_gets_them(run_dir, monkeypatch):
+    sent = _spy_on_wire_writes(monkeypatch)
+
+    async def main():
+        broker = _broker(run_dir, _voice)
+        await broker.start()
+        heard = []
+
+        async def on_transcribed(frame):
+            heard.append(frame["text"])
+        client = _client(run_dir, broker_mod.new_token(run_dir, "echo"), on_transcribed=on_transcribed)
+        await client.connect()
+        assert await client.event("message", ROUTE, "1", {"text": "hi"}, "e1") == "accepted"
+        await broker.drain("echo")
+        await client.ping()
+        assert heard == ["heard it"] and "transcribed" in sent
+        await client.close()
+        await broker.stop()
+    asyncio.run(main())
+
+
+def test_a_connector_that_does_not_ask_is_sent_nothing(run_dir, monkeypatch):
+    sent = _spy_on_wire_writes(monkeypatch)
+
+    async def main():
+        broker = _broker(run_dir, _voice)
+        await broker.start()
+        client = _client(run_dir, broker_mod.new_token(run_dir, "echo"))  # no on_transcribed: did not ask
+        await client.connect()
+        assert await client.event("message", ROUTE, "1", {"text": "hi"}, "e1") == "accepted"
+        await broker.drain("echo")
+        await client.ping()
+        assert "transcribed" not in sent
+        await client.close()
+        await broker.stop()
+    asyncio.run(main())
+
+
+def test_an_old_style_hello_with_no_wants_field_at_all_is_sent_nothing(run_dir, monkeypatch):
+    # Not the Client class (which, asked nothing, already omits `wants`) but a hand-built hello, to
+    # prove the gate is the lodge's own doing and does not depend on a well-behaved client library.
+    sent = _spy_on_wire_writes(monkeypatch)
+
+    async def main():
+        broker = _broker(run_dir, _voice)
+        await broker.start()
+        token = broker_mod.new_token(run_dir, "echo")
+        reader, writer = await asyncio.open_unix_connection(
+            str(broker_mod.socket_path(run_dir, "echo")), limit=wire.MAX_FRAME_BYTES + 1)
+        writer.write(wire.encode({"type": "hello", "v": wire.VERSION, "name": "echo", "token": token}))
+        await writer.drain()
+        wire.decode(await reader.readline(), frozenset({"welcome", "bye"}))
+        writer.write(wire.encode({"type": "event", "id": "e1", "kind": "message", "route": ROUTE,
+                                  "sender": "1", "body": {"text": "hi"}}))
+        await writer.drain()
+        await reader.readline()  # the receipt
+        await broker.drain("echo")
+        assert "transcribed" not in sent
+        writer.close()
+        await broker.stop()
+    asyncio.run(main())
