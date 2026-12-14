@@ -143,6 +143,19 @@ const SCREENS = [
   // nothing lifted to App.tsx) — no command-menu entry, no Home/Wolts button, no hash/query route. Reaching it
   // means opening the map first. See REPORT.md, Pass 3.
   {
+    // the wolves sheet (WolvesSheet, Wolves.tsx): the ☰ menu's row on a phone, the rail's own icon on a desk
+    name: "wolves",
+    go: async (page, w) => {
+      if (w.phone) {
+        await tap(page, w, page.getByRole("button", { name: "Menu", exact: true }));
+        await tap(page, w, page.getByRole("button", { name: "Wolves", exact: true }));
+      } else {
+        await tap(page, w, page.getByRole("button", { name: "Wolves", exact: true }));
+      }
+      await page.getByRole("dialog", { name: "Wolves" }).waitFor();
+    },
+  },
+  {
     // the command menu (Palette, Dock.tsx, cmdk): only exists at 1100 and wider
     name: "command-menu",
     on: "1400",

@@ -1018,6 +1018,7 @@ export default function Dock({
   thread,
   newChat,
   apps,
+  wolves,
   push,
   ...data
 }: Data & {
@@ -1026,6 +1027,7 @@ export default function Dock({
   thread: string;
   newChat: () => void;
   apps: () => void;
+  wolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   push: Push;
   bridge: MutableRefObject<{ open: (s: Shown, from: From) => void } | null>;
 }) {
@@ -1299,6 +1301,7 @@ export default function Dock({
             onWolts={() => setOver("wolts")}
             onMap={() => setOver("map")}
             onApps={apps}
+            onWolves={wolves}
             onMenu={() => setPalette(true)}
           />
           {overlays}

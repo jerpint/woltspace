@@ -1,9 +1,10 @@
 // A lodge phone on a wide screen: the lodge's dark rail down the left, and a home to land on when no chat is open.
 // The same panes as on a phone (chats, a chat, a page), only more of them side by side.
 import { Face } from "./ui/Face";
-import { Button } from "./ui/Button";
+import { Button, IconButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import {
+  AlarmClock,
   ChevronLeft,
   ExternalLink,
   RotateCw,
@@ -48,6 +49,7 @@ export function Rail({
   onWolts,
   onMap,
   onApps,
+  onWolves,
   onMenu,
 }: {
   at: Spot;
@@ -57,6 +59,7 @@ export function Rail({
   onWolts: () => void;
   onMap?: () => void;
   onApps: () => void;
+  onWolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   onMenu: () => void;
 }) {
   const b = (on: boolean) =>
@@ -115,6 +118,7 @@ export function Rail({
       <button type="button" aria-label="Apps" title="Apps" onClick={onApps} className={b(false)}>
         <Hammer size={19} />
       </button>
+      {onWolves && <IconButton size="lg" label="Wolves" icon={<AlarmClock size={19} />} onClick={onWolves} />}
       <GentleButton
         type="button"
         aria-label="Menu"

@@ -1020,6 +1020,193 @@ def lodge_apps():
     return sorted(out, key=lambda a: (not a["running"], a["name"]))
 
 
+_WOLF_NAME = re.compile(r"[A-Za-z0-9_-]{1,60}")
+_WOLF_CHANNELS = ("telegram", "slack")
+
+
+def _wolf_cron_fields(c):
+    """One cron, bounded to what the page needs (never the lodge's raw row)."""
+    if not isinstance(c, dict) or not isinstance(c.get("wolt"), str) or not isinstance(c.get("name"), str):
+        return None
+    return {
+        "wolt": c["wolt"][:60], "name": c["name"][:60],
+        "schedule": str(c["schedule"])[:120] if c.get("schedule") else None,
+        "at": str(c["at"])[:40] if c.get("at") else None,
+        "prompt": str(c.get("prompt") or "")[:4000],
+        "notify": c["notify"] if c.get("notify") in _WOLF_CHANNELS else None,
+        "next_run": str(c["next_run"])[:40] if c.get("next_run") else None,
+        "last_run": str(c["last_run"])[:40] if c.get("last_run") else None,
+        "error": str(c["error"])[:300] if c.get("error") else None,
+    }
+
+
+def wolves_list():
+    """A lodge phone: every scheduled wolf wake-up (name, when, what it asks, the ping channel), for its owner."""
+    try:
+        with urllib.request.urlopen(LODGE_API + "/wolf/crons", timeout=5) as r:
+            d = json.load(r)
+    except Exception:
+        return None
+    if not isinstance(d, dict):
+        return None
+    crons = [f for f in (_wolf_cron_fields(c) for c in d.get("crons") or []) if f]
+    errors = [{"wolt": str(e.get("wolt") or "")[:60], "error": str(e.get("error") or "")[:300]}
+              for e in d.get("errors") or [] if isinstance(e, dict)]
+    channels = [c for c in d.get("channels") or [] if c in _WOLF_CHANNELS]
+    return {"tz": str(d.get("tz") or "")[:60], "channels": channels, "crons": crons, "errors": errors}
+
+
+def wolf_fires(limit):
+    """A lodge phone: recent wolf runs (who, when, a link to the session), for its owner. Only the kinds classic
+    shows: a schedule's own fire, and a manual run that did not error."""
+    try:
+        limit = max(0, min(int(limit), 200))
+    except (TypeError, ValueError):
+        limit = 50
+    try:
+        with urllib.request.urlopen(f"{LODGE_API}/wolf/fires?limit={limit}", timeout=5) as r:
+            d = json.load(r)
+    except Exception:
+        return None
+    if not isinstance(d, dict):
+        return None
+    out = []
+    for f in d.get("fires") or []:
+        if not isinstance(f, dict) or not isinstance(f.get("owner"), str) or not isinstance(f.get("cron"), str):
+            continue
+        event = f.get("event")
+        if event not in ("dispatched", "manual") or (event == "manual" and f.get("error")):
+            continue
+        out.append({"wolt": f["owner"][:60], "name": f["cron"][:60], "ts": str(f.get("ts") or "")[:40],
+                    "link": str(f["link"])[:300] if f.get("link") else None, "manual": event == "manual"})
+    return out
+
+
+def _wolf_body(data):
+    """Only the fields a cron may carry, built fresh from what the page sent — never passed through raw."""
+    body = {}
+    if isinstance(data.get("schedule"), str) and data["schedule"].strip():
+        body["schedule"] = data["schedule"].strip()[:120]
+    if isinstance(data.get("at"), str) and data["at"].strip():
+        body["at"] = data["at"].strip()[:40]
+    if isinstance(data.get("prompt"), str):
+        body["prompt"] = data["prompt"].strip()[:4000]
+    if "notify" in data:
+        body["notify"] = data["notify"] if data["notify"] in _WOLF_CHANNELS else ""
+    if isinstance(data.get("catch_up"), bool):
+        body["catch_up"] = data["catch_up"]
+    return body
+
+
+def _wolf_send(method, path, body, timeout, failed):
+    """One change to the lodge's wolf API. Its own refusal comes back in its own words; anything else is a 502."""
+    req = urllib.request.Request(f"{LODGE_API}{path}", method=method,
+                                 headers={"Content-Type": "application/json"}, data=json.dumps(body).encode())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return 200, json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            why = str(json.load(e).get("error") or "")
+        except Exception:
+            why = ""
+        return (e.code if 400 <= e.code < 500 else 502), {"error": why[:300] or failed}
+    except Exception:
+        return 502, {"error": "the lodge isn't answering"}
+
+
+def wolf_add(data):
+    """A lodge phone: its owner schedules a new wolf wake-up. `name` restores one just removed (undo); left out, the
+    lodge makes one from the prompt."""
+    if not isinstance(data, dict) or data.get("wolt") not in {w["wolt"] for w in wolts()}:
+        return 404, {"error": "no such wolt"}
+    body = {"wolt": data["wolt"], **_wolf_body(data)}
+    if not body.get("prompt"):
+        return 400, {"error": "tell the wolt what to do when it wakes up"}
+    if ("schedule" in body) == ("at" in body):
+        return 400, {"error": "give exactly one of a schedule or a date"}
+    if isinstance(data.get("name"), str) and _WOLF_NAME.fullmatch(data["name"]):
+        body["name"] = data["name"]
+    code, said = _wolf_send("POST", "/wolf/crons", body, 15, "the lodge could not schedule it")
+    if code not in (200, 201):
+        return code, said
+    cron = _wolf_cron_fields(said)
+    if not cron:
+        return 502, {"error": "the lodge isn't answering"}
+    return 200, {"ok": True, "cron": cron}
+
+
+def wolf_edit(data):
+    """A lodge phone: its owner changes a wolf wake-up in place, or moves it to another wolt (`move_to`)."""
+    if not isinstance(data, dict) or not isinstance(data.get("wolt"), str) or not isinstance(data.get("name"), str):
+        return 400, {"error": "which wolf?"}
+    wolt, name = data["wolt"], data["name"]
+    if wolt not in {w["wolt"] for w in wolts()}:
+        return 404, {"error": "no such wolt"}
+    body = _wolf_body(data)
+    if isinstance(data.get("move_to"), str) and data["move_to"] != wolt:
+        if data["move_to"] not in {w["wolt"] for w in wolts()}:
+            return 404, {"error": "no such wolt"}
+        body["wolt"] = data["move_to"]
+    if "schedule" in body and "at" in body:
+        return 400, {"error": "give exactly one of a schedule or a date"}
+    path = f"/wolf/crons/{urllib.parse.quote(wolt, safe='')}/{urllib.parse.quote(name, safe='')}"
+    code, said = _wolf_send("PUT", path, body, 15, "the lodge could not save it")
+    if code != 200:
+        return code, said
+    cron = _wolf_cron_fields(said)
+    if not cron:
+        return 502, {"error": "the lodge isn't answering"}
+    return 200, {"ok": True, "cron": cron}
+
+
+def wolf_remove(data):
+    """A lodge phone: its owner removes a wolf wake-up. Nothing is kept here: the page restores it with wolf_add
+    (undo), the same way classic does."""
+    if not isinstance(data, dict) or not isinstance(data.get("wolt"), str) or not isinstance(data.get("name"), str):
+        return 400, {"error": "which wolf?"}
+    wolt, name = data["wolt"], data["name"]
+    if wolt not in {w["wolt"] for w in wolts()}:
+        return 404, {"error": "no such wolt"}
+    try:
+        req = urllib.request.Request(
+            f"{LODGE_API}/wolf/crons/{urllib.parse.quote(wolt, safe='')}/{urllib.parse.quote(name, safe='')}",
+            method="DELETE")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return 404, {"error": "no such wolf"}
+        return 502, {"error": "the lodge could not remove it"}
+    except Exception:
+        return 502, {"error": "the lodge could not remove it"}
+    return 200, {"ok": True}
+
+
+def wolf_fire(data):
+    """A lodge phone: its owner runs a wolf's wake-up now. The schedule and last-run stamp are untouched."""
+    if not isinstance(data, dict) or not isinstance(data.get("wolt"), str) or not isinstance(data.get("name"), str):
+        return 400, {"error": "which wolf?"}
+    wolt, name = data["wolt"], data["name"]
+    if wolt not in {w["wolt"] for w in wolts()}:
+        return 404, {"error": "no such wolt"}
+    try:
+        req = urllib.request.Request(
+            f"{LODGE_API}/wolf/crons/{urllib.parse.quote(wolt, safe='')}/{urllib.parse.quote(name, safe='')}/fire",
+            data=b"", method="POST")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            d = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return 404, {"error": "no such wolf"}
+        return 502, {"error": "the lodge could not run it"}
+    except Exception:
+        return 502, {"error": "the lodge could not run it"}
+    if not isinstance(d, dict):
+        return 502, {"error": "the lodge isn't answering"}
+    return 200, {"session": str(d.get("session") or "")[:200] or None, "url": str(d.get("url") or "")[:300] or None}
+
+
 _status_refreshing = threading.Lock()
 
 
@@ -2483,6 +2670,12 @@ class Page(http.server.BaseHTTPRequestHandler):
                 if result is None:
                     return self.answer(502, {"error": "the lodge isn't answering"})
                 return self.answer(200, {"apps" if apps else "sessions": result})
+            if url.path == "/api/wolves":
+                result = wolves_list()
+                return self.answer(502, {"error": "the lodge isn't answering"}) if result is None else self.answer(200, result)
+            if url.path == "/api/wolves/fires":
+                result = wolf_fires(q.get("limit", ["50"])[0])
+                return self.answer(502, {"error": "the lodge isn't answering"}) if result is None else self.answer(200, {"fires": result})
             if url.path == "/api/site":
                 content = wolt_site(q.get("wolt", [""])[0], q.get("page", [""])[0])
                 if content is None:
@@ -2622,6 +2815,18 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, response)
         if url.path == "/api/apps/change" and isinstance(data, dict):
             code, response = change_app(data.get("name"), data.get("change"))
+            return self.answer(code, response)
+        if url.path == "/api/wolves/add" and isinstance(data, dict):
+            code, response = wolf_add(data)
+            return self.answer(code, response)
+        if url.path == "/api/wolves/edit" and isinstance(data, dict):
+            code, response = wolf_edit(data)
+            return self.answer(code, response)
+        if url.path == "/api/wolves/remove" and isinstance(data, dict):
+            code, response = wolf_remove(data)
+            return self.answer(code, response)
+        if url.path == "/api/wolves/fire" and isinstance(data, dict):
+            code, response = wolf_fire(data)
             return self.answer(code, response)
         if url.path == "/api/look" and isinstance(data, dict):
             code, response = set_look(data.get("wolt"), data.get("look"))

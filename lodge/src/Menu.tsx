@@ -1,6 +1,7 @@
 // The ☰ menu: this room's settings (people and agents live on their own cards, pulled down on the chats). It slides in from the left, like Slack's.
 import { useEffect, useState } from "react";
 import {
+  AlarmClock,
   Bell,
   BellOff,
   BellRing,
@@ -30,7 +31,7 @@ const row =
   "flex items-center gap-3 w-full px-4 py-2.5 border-0 bg-transparent text-left text-reading text-ink no-underline cursor-pointer active:bg-panel";
 const sec = "px-4 pt-4 pb-1 font-mono font-semibold text-label tracking-[.08em] uppercase text-dim";
 
-export type MenuPlace = "chats" | "home" | "wolts" | "map" | "apps";
+export type MenuPlace = "chats" | "home" | "wolts" | "map" | "apps" | "wolves";
 export function Menu({
   open,
   panel,
@@ -50,7 +51,13 @@ export function Menu({
   guestAgents,
   nav,
 }: {
-  nav?: { at: string; go: (to: Exclude<MenuPlace, "map" | "apps"> | "map" | "apps") => void; waiting: number }; // a lodge phone on a phone: the rail's places
+  // a lodge phone on a phone: the rail's places. "wolves" is left out for a shared room, which has none
+  nav?: {
+    at: string;
+    go: (to: Exclude<MenuPlace, "map" | "apps" | "wolves"> | "map" | "apps" | "wolves") => void;
+    waiting: number;
+    lodge?: boolean;
+  };
   open: boolean;
   panel: React.RefObject<HTMLElement | null>;
   scrim: React.RefObject<HTMLDivElement | null>;
@@ -104,24 +111,27 @@ export function Menu({
                   ["wolts", "Wolts", PawPrint],
                   ["map", "The lodge map", MapIcon],
                   ["apps", "Apps", Hammer],
+                  ["wolves", "Wolves", AlarmClock],
                 ] as const
-              ).map(([k, label, Icon]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => nav.go(k)}
-                  className={`${row} ${nav.at === k ? "bg-acc-selected" : ""}`}
-                >
-                  <Icon size={20} className="text-acc" />
-                  <span className="flex-1">{label}</span>
-                  {k === "chats" && nav.waiting > 0 && (
-                    <span className="min-w-5 h-5 px-1.5 grid place-items-center rounded-full bg-acc text-white font-mono text-meta">
-                      {nav.waiting}
-                    </span>
-                  )}
-                  {nav.at === k && <Check size={20} className="text-acc" />}
-                </button>
-              ))}
+              )
+                .filter(([k]) => k !== "wolves" || nav.lodge)
+                .map(([k, label, Icon]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => nav.go(k)}
+                    className={`${row} ${nav.at === k ? "bg-acc-selected" : ""}`}
+                  >
+                    <Icon size={20} className="text-acc" />
+                    <span className="flex-1">{label}</span>
+                    {k === "chats" && nav.waiting > 0 && (
+                      <span className="min-w-5 h-5 px-1.5 grid place-items-center rounded-full bg-acc text-white font-mono text-meta">
+                        {nav.waiting}
+                      </span>
+                    )}
+                    {nav.at === k && <Check size={20} className="text-acc" />}
+                  </button>
+                ))}
             </>
           )}
           <div className={sec}>Your rooms</div>

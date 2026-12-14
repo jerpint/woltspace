@@ -221,6 +221,47 @@ export function mockLodge(root, at = Date.now()) {
       shared: "https://woodshop.example.test/s/abc123",
     },
   ];
+  // The wolves sheet (Wolves.tsx): rocky wakes up on weekday mornings, birch has a weekly post and a one-off
+  // that failed last time (its own row shows the error, in red, under the schedule's own words).
+  const wolves = [
+    {
+      wolt: "rocky",
+      name: "rocky-morning",
+      schedule: "0 9 * * 1-5",
+      at: null,
+      prompt: "Check the overnight builds and summarize anything broken.",
+      notify: "telegram",
+      next_run: "2026-01-16T09:00:00-05:00",
+      last_run: "2026-01-15T09:00:00-05:00",
+      error: null,
+    },
+    {
+      wolt: "birch",
+      name: "birch-weekly",
+      schedule: "0 8 * * 1",
+      at: null,
+      prompt: "Post the week's lumber order to the group.",
+      notify: null,
+      next_run: "2026-01-19T08:00:00-05:00",
+      last_run: null,
+      error: null,
+    },
+    {
+      wolt: "birch",
+      name: "birch-seal",
+      schedule: null,
+      at: "2026-01-20T14:00",
+      prompt: "Remind me to seal the deck before the forecast rain.",
+      notify: "slack",
+      next_run: "2026-01-20T14:00:00-05:00",
+      last_run: null,
+      error: "the lodge couldn't reach Slack last time",
+    },
+  ];
+  const fires = [
+    { wolt: "rocky", name: "rocky-morning", ts: "2026-01-15T09:00:00", link: terminal, manual: false },
+    { wolt: "rocky", name: "rocky-morning", ts: "2026-01-14T09:00:00", link: null, manual: false },
+  ];
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     const json = (value) => {
@@ -288,6 +329,9 @@ export function mockLodge(root, at = Date.now()) {
         learnings_lines: 12,
         archive: ["2026-11-old-deck.md"],
       });
+    if (req.method === "GET" && url.pathname === "/api/wolves")
+      return json({ tz: "America/Toronto", channels: ["telegram", "slack"], crons: wolves, errors: [] });
+    if (req.method === "GET" && url.pathname === "/api/wolves/fires") return json({ fires });
     if (req.method === "GET" && url.pathname === "/api/apps/logs") {
       const a = apps.find((x) => x.name === url.searchParams.get("name"));
       return json({ lines: a ? [`${a.name}: started`, `${a.name}: watching the lumber log`] : [] });
