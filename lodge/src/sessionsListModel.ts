@@ -136,6 +136,14 @@ export function filterAndSortSessions(
   });
 }
 
+export function explicitChatTitle(
+  chat: Chat,
+  live: EnrichedSession | undefined,
+  names?: Record<string, string>,
+): string {
+  return cleanPreview(live?.session.title || names?.[chat.id] || chat.root.title || "");
+}
+
 // All conversations with you (1:1 chats + groups) in pure Telegram-style recency order.
 export function filterChats(chats: Chat[], opts: { query: string; chatTitle?: (chat: Chat) => string }): Chat[] {
   const q = opts.query.trim().toLowerCase();

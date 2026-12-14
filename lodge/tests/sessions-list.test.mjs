@@ -248,13 +248,22 @@ test("SessionsList defaults to clean Telegram-style Chats tab and switches clean
     }),
   );
 
-  // Chats tab: 1:1 chats + groups together, no Sort bar, no wolt pills, no un-messaged helper sessions.
+  // Chats tab: 1:1 chats + groups together, with session/rename titles, no Sort bar, no wolt pills, no helper clutter.
   assert.match(host.textContent, /group · 3/);
+  assert.match(host.textContent, /Lodge sessions list/);
   assert.match(host.textContent, /Ready to merge\?/);
   assert.doesNotMatch(host.textContent, /Reviewing Dialog focus trap/);
   assert.doesNotMatch(host.textContent, /Sort/);
   assert.doesNotMatch(host.textContent, /Background session/);
   assert.doesNotMatch(host.textContent, /no chat/i);
+
+  // Explicit renamed chat title works even without a live session title.
+  const softieChat = CHATS.find((c) => c.id === "c-softie");
+  assert.equal(
+    model.explicitChatTitle(softieChat, undefined, { "c-softie": "Renamed PR review" }),
+    "Renamed PR review",
+  );
+  assert.equal(model.explicitChatTitle(softieChat, undefined, {}), "");
 
   // Clicking a chat opens it immediately.
   const chatButtons = [...host.querySelectorAll("button")];
