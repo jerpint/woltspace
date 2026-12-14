@@ -25,12 +25,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
 from creature_types import emoji_from
 from env_compat import get_env
+import wolf_watch
 import wolfcore
 from wolfcore import CATCH_UP_WINDOW, STAMP_FORMAT, CronError, cron_matches  # noqa: F401
 
@@ -116,11 +118,13 @@ def set_last_run(owner: str, name: str, dt: datetime):
 
 # ── Actions ─────────────────────────────────────────────────────────
 
-def send_wolf_notify(message: str, channel: str | None = None):
-    """Send a 🐺 wolf notification via the server.
+def send_wolf_notify(message: str, channel: str | None = None, *,
+                     route: str | None = None) -> bool:
+    """Send a 🐺 wolf notification via the server. True when the lodge took it.
 
-    `channel` names the adapter (telegram, slack); without one the lodge's own
-    default applies, which is what failures use: those always reach someone.
+    `channel` names the adapter (telegram, slack, phone); without one the
+    lodge's own default applies, which is what failures use: those always
+    reach someone. `route` is a connector's own route text (phone: a wolt).
     """
     full_message = f"🐺 *Howl*\n\n{message}"
 
@@ -128,6 +132,8 @@ def send_wolf_notify(message: str, channel: str | None = None):
     body = {"message": full_message, "session": ""}
     if channel:
         body["adapter"] = channel
+        if route:
+            body["route"] = route
     payload = json.dumps(body)
     try:
         result = subprocess.run(
@@ -140,14 +146,58 @@ def send_wolf_notify(message: str, channel: str | None = None):
         if resp.get("ok"):
             adapter = resp.get("adapter", "?")
             print(f"[wolf] notified via {adapter}: {message}")
-        else:
-            print(f"[wolf] notify failed: {resp.get('error', result.stdout)}", file=sys.stderr)
+            return True
+        print(f"[wolf] notify failed: {resp.get('error', result.stdout)}", file=sys.stderr)
     except Exception as e:
         print(f"[wolf] notify error: {e}", file=sys.stderr)
+    return False
+
+
+def notify_cron_failure(owner: str, cron_name: str, reason: str, entry: dict | None = None) -> bool:
+    """Tell the owner a cron did not run: on the cron's own channel, else the
+    owning wolt's Lodge app chat, falling back to the lodge default."""
+    message = f"{owner}'s {cron_name} didn't run: {reason}"
+    channel = wolfcore.notify_channel((entry or {}).get("notify"))
+    if channel:
+        sent = send_wolf_notify(message, channel)
+    else:
+        sent = send_wolf_notify(message, "phone", route=owner)
+    return sent or send_wolf_notify(message)
+
+
+def stop_session_api(session_name: str) -> bool:
+    """Stop a session through the lodge. Best-effort: never raises."""
+    try:
+        result = subprocess.run(
+            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST",
+             server_url(f"/sessions/{session_name}/stop")],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        return result.stdout.strip().startswith("2")
+    except Exception as e:  # noqa: BLE001 - best-effort: a failed stop must not stop the retry
+        print(f"[wolf] stop error for {session_name}: {e}", file=sys.stderr)
+        return False
+
+
+# The session the last dispatch_session spawned, for fire_cron's watch.
+_last_dispatched_session: str | None = None
+_watcher = wolf_watch.WatchTracker()
 
 
 def dispatch_session(entry: dict) -> Optional[str]:
-    """Spawn a session for the owning wolt. Returns the session URL if available.
+    """Spawn a session for the owning wolt. Returns the session URL if available."""
+    return _dispatch_session_detail(entry)[1]
+
+
+def _take_last_dispatched() -> str | None:
+    """The session the last dispatch spawned, cleared for the next one."""
+    global _last_dispatched_session
+    session, _last_dispatched_session = _last_dispatched_session, None
+    return session
+
+
+def _dispatch_session_detail(entry: dict) -> tuple[str | None, str | None]:
+    """Spawn a session for the owning wolt: (session name, session URL), each if known.
 
     Goes through the lodge's /sessions/new/lodge, i.e. start_session() — the
     single entry point for all session creation. The session runs in the
@@ -157,10 +207,10 @@ def dispatch_session(entry: dict) -> Optional[str]:
     owner = entry.get("_owner", "")
     if not prompt:
         print(f"[wolf] {entry.get('name', '?')}: no prompt specified", file=sys.stderr)
-        return None
+        return None, None
     if not owner:
         print(f"[wolf] {entry.get('name', '?')}: no _owner set", file=sys.stderr)
-        return None
+        return None, None
 
     print(f"[wolf] dispatching session for {owner}: {prompt[:80]}")
 
@@ -174,19 +224,19 @@ def dispatch_session(entry: dict) -> Optional[str]:
         )
         print(f"[wolf] session response: {result.stdout[:200]}")
         resp = json.loads(result.stdout) if result.stdout else {}
-        session_name = resp.get("name")
+        session_name = resp.get("name") or None
         session_url = resp.get("url")
-        if session_url:
-            return session_url
-        elif session_name:
+        global _last_dispatched_session
+        _last_dispatched_session = session_name
+        if not session_url and session_name:
             tunnel_url = _get_tunnel_url()
             if tunnel_url:
-                return f"{tunnel_url}/tui?session={session_name}"
-        return None
+                session_url = f"{tunnel_url}/tui?session={session_name}"
+        return session_name, session_url or None
     except Exception as e:
         print(f"[wolf] session dispatch error: {e}", file=sys.stderr)
         send_wolf_notify(f"cron '{entry.get('name', '?')}' failed to dispatch: {e}")
-        return None
+        return None, None
 
 
 def remove_cron(wolt_name: str, cron_name: str, at: str | None = None):
@@ -223,8 +273,12 @@ def fire_cron(entry: dict):
 
     _log_job(name, "started", owner=owner)
 
-    # Dispatch session for the owning wolt
+    # Dispatch session for the owning wolt, and watch its first turn
+    _take_last_dispatched()
     link = dispatch_session(entry)
+    session = _take_last_dispatched()
+    if session:
+        _watcher.add(entry, session)
 
     _log_job(name, "dispatched", owner=owner, link=link)
 
@@ -313,8 +367,18 @@ def catch_up(crons: list[dict], now: datetime):
     check_and_fire(crons, now, catching_up=True)
 
 
+def tick_watches(now: float | None = None) -> list[str]:
+    """Advance every first-turn watch: retry a provider error once, then tell the owner."""
+    if not _watcher.has_active():
+        return []
+    return _watcher.tick(
+        time.time() if now is None else now, wolts_dir=WOLTS_DIR,
+        inspect_fn=wolf_watch.inspect_run, stop_fn=stop_session_api,
+        dispatch_fn=_dispatch_session_detail, notify_fn=notify_cron_failure, log_fn=_log_job)
+
+
 async def run_loop():
-    """Main wolf loop — checks every 30 seconds."""
+    """Main wolf loop — checks crons every 30 seconds, watches more often while any run."""
     print("[wolf] 🐺 wolf scheduler starting (distributed mode)")
     print(f"[wolf] scanning {WOLTS_DIR}/*/wolt/wolf.json")
 
@@ -331,6 +395,7 @@ async def run_loop():
         print(f"[wolf] catch-up error: {e}", file=sys.stderr)
 
     while True:
+        checked = time.monotonic()
         try:
             crons = load_schedule()
             if crons:
@@ -338,7 +403,15 @@ async def run_loop():
         except Exception as e:
             print(f"[wolf] error in run loop: {e}", file=sys.stderr)
 
-        await asyncio.sleep(30)
+        while (left := 30 - (time.monotonic() - checked)) > 0:
+            if not _watcher.has_active():
+                await asyncio.sleep(left)
+                break
+            await asyncio.sleep(min(wolf_watch.POLL_INTERVAL_SECONDS, left))
+            try:
+                tick_watches()
+            except Exception as e:  # noqa: BLE001 - a watch bug must never stop the scheduler
+                print(f"[wolf] error in first-turn watch: {e}", file=sys.stderr)
 
 
 # ── Fire by name ───────────────────────────────────────────────────

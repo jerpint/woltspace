@@ -397,6 +397,51 @@ class TestFireCron:
             assert "https://example.com/tui?session=nunu-abc" in msg
 
 
+class TestFirstTurnWiring:
+    """Unit: the notify route, the failure message, and the watch fire_cron registers."""
+
+    @staticmethod
+    def _sent(mock_run):
+        return json.loads(mock_run.call_args.args[0][mock_run.call_args.args[0].index("-d") + 1])
+
+    def test_send_wolf_notify_route_and_result(self):
+        from creatures.wolf import send_wolf_notify
+        ok = MagicMock(stdout='{"ok": true, "adapter": "phone"}')
+        with patch("creatures.wolf.subprocess.run", return_value=ok) as run:
+            assert send_wolf_notify("hi", "slack") is True
+            assert self._sent(run) == {"message": "🐺 *Howl*\n\nhi", "session": "", "adapter": "slack"}
+            send_wolf_notify("hi", "phone", route="alpha")
+            assert self._sent(run)["route"] == "alpha"
+        with patch("creatures.wolf.subprocess.run", return_value=MagicMock(stdout='{"ok": false}')):
+            assert send_wolf_notify("hi") is False
+
+    @pytest.mark.parametrize("notify, results, expected", [
+        (None, [True], [("phone", "alpha")]),
+        (None, [False, True], [("phone", "alpha"), (None, None)]),
+        ("slack", [False, True], [("slack", None), (None, None)]),
+    ])
+    def test_notify_cron_failure_routes(self, notify, results, expected):
+        from creatures.wolf import notify_cron_failure
+        with patch("creatures.wolf.send_wolf_notify", side_effect=results) as send:
+            assert notify_cron_failure("alpha", "daily-check", "HTTP 429: quota", {"notify": notify}) is True
+        assert [c.args[0] for c in send.call_args_list] == ["alpha's daily-check didn't run: HTTP 429: quota"] * len(expected)
+        assert [(c.args[1] if len(c.args) > 1 else None, c.kwargs.get("route")) for c in send.call_args_list] == expected
+
+    def test_fire_cron_watches_the_spawned_session_only(self):
+        from creatures import wolf
+        from wolf_watch import WatchTracker
+        entry = {"name": "daily-check", "prompt": "do stuff", "_owner": "alpha"}
+        spawned = MagicMock(stdout='{"name": "alpha-s1", "url": "http://x/s1"}')
+        with patch.object(wolf, "_watcher", WatchTracker()), patch("creatures.wolf._log_job"):
+            with patch("creatures.wolf.subprocess.run", return_value=spawned):
+                wolf.fire_cron(entry)
+            with patch("creatures.wolf.subprocess.run", return_value=MagicMock(stdout="{}")):
+                wolf.fire_cron(entry)
+            assert [r.session for r in wolf._watcher.runs] == ["alpha-s1"]
+            with patch("creatures.wolf.subprocess.run", return_value=spawned):
+                assert wolf._dispatch_session_detail(entry) == ("alpha-s1", "http://x/s1")
+
+
 # ---------------------------------------------------------------------------
 # CLI --fire <name>
 # ---------------------------------------------------------------------------
