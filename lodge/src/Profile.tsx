@@ -15,6 +15,7 @@ import { personAvatar, verbs } from "./sprites";
 import { NO_HAT, woltHat, worn } from "./hats";
 import { mood, type Who } from "./WoltStrip";
 import { ago, threadTitle, ThreadHat } from "./Threads";
+import { WoltSettings, WoltMemory } from "./WoltSettings";
 
 type Person = (email: string) => { name: string; color: string };
 
@@ -56,7 +57,7 @@ export function Profile({
   if (!w && !p) return null;
   const color = w ? woltColor(w.wolt, state.members.wolts) : person(p!.email).color;
   const face = w ? woltFace(w.wolt, w.creature) : personAvatar(p!.name, color, worn.people[p!.email]);
-  const name = w ? w.wolt : p!.name;
+  const name = w ? w.display_name || w.wolt : p!.name;
   const m = w ? mood(w, state) : null;
   const byId = new Map(msgs.map((x) => [x.id, x]));
   // the chats they're in: wherever they said something, newest first, with what they last said there
@@ -165,9 +166,11 @@ export function Profile({
     >
       {() => (
         <>
-          {w && lodge && <WoltMore w={w} color={color} hat={hatNow} onMessage={onMessage} onNewChat={onNewChat} />}
+          {w && lodge && <WoltMore w={w} color={color} onMessage={onMessage} onNewChat={onNewChat} />}
           {w && onSession && <Sessions wolt={w.wolt} pick={(s) => onSession(w.wolt, s)} />}
           {w && lodge && <WoltAbout w={w} />}
+          {w && lodge && mayWolt && <WoltSettings key={w.wolt} w={w} />}
+          {w && lodge && mayWolt && <WoltMemory key={w.wolt} w={w} />}
           {w && lodge && mayWolt && <ArchiveWolt wolt={w.wolt} done={onClose} />}
           {w?.paused && (
             <p className="mt-2 text-note text-dim">
@@ -214,7 +217,7 @@ export function Profile({
                         className="font-mono text-note font-semibold"
                         style={{ color: woltColor(x.wolt, state.members.wolts) }}
                       >
-                        {x.wolt}
+                        {x.display_name || x.wolt}
                       </span>
                       <span className={`font-mono text-label ${xm.busy ? "lore font-semibold" : "text-dim"}`}>
                         {xm.busy ? "gnawing…" : xm.word}
@@ -626,7 +629,7 @@ export function SessionSheet({
   );
 }
 
-// a lodge phone, the wolt's card: what drives it (harness, model), its hat, and the ways in: its chat or a new one
+// a lodge phone, the wolt's card: what drives it (harness, model) and the ways in: its chat or a new one
 export const HARNESS: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
@@ -642,13 +645,11 @@ export const MODEL: Record<string, string> = { opus: "Opus", sonnet: "Sonnet", h
 function WoltMore({
   w,
   color,
-  hat,
   onMessage,
   onNewChat,
 }: {
   w: Wolt;
   color: string;
-  hat: string;
   onMessage?: (wolt: string) => void;
   onNewChat?: (wolt: string) => void;
 }) {
@@ -656,7 +657,7 @@ function WoltMore({
     model = w.model ? MODEL[w.model] || w.model : "";
   return (
     <>
-      {(harness || model || (hat && hat !== NO_HAT)) && (
+      {(harness || model) && (
         <div className="flex flex-wrap gap-1.5 pt-1">
           {harness && (
             <Chip title="harness">
@@ -665,7 +666,6 @@ function WoltMore({
             </Chip>
           )}
           {model && <Chip title="model">{model}</Chip>}
-          {hat && hat !== NO_HAT && <Chip title="hat">🎩 {hat.replace(/-/g, " ")}</Chip>}
         </div>
       )}
       {(onMessage || onNewChat) && (

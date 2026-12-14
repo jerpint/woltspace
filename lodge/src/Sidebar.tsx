@@ -350,7 +350,7 @@ export function Sidebar({
                         key={w.wolt}
                         type="button"
                         onClick={() => onPick("w:" + w.wolt)}
-                        aria-label={`${w.wolt}: ${m.word}`}
+                        aria-label={`${w.display_name || w.wolt}: ${m.word}`}
                         className={`flex-none w-[56px] flex flex-col items-center p-0 border-0 bg-transparent cursor-pointer ${m.awake ? "" : "opacity-60"}`}
                       >
                         <span
@@ -367,7 +367,7 @@ export function Sidebar({
                           />
                         </span>
                         <span className="max-w-full truncate font-mono text-label font-semibold" style={{ color }}>
-                          {w.wolt}
+                          {w.display_name || w.wolt}
                           {state.main === w.wolt && <span className="text-acc">★</span>}
                         </span>
                         {m.busy ? (

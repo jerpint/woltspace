@@ -101,7 +101,7 @@ export function ToSheet({
             className="block truncate font-mono font-semibold text-sm"
             style={{ color: woltColor(w.wolt, ctx.wolts) }}
           >
-            {mark(w.wolt)}
+            {mark(w.display_name || w.wolt)}
           </span>
           <small className="block truncate text-xs text-dim">
             {busy(w.wolt) ? "working" + (now ? " · " + now : "") : now || "resting"}
@@ -161,14 +161,14 @@ export function ToSheet({
                   >
                     <img src={woltFace(w, x?.creature)} alt="" className="pixel w-6 h-6" />
                     <b className="font-mono text-ui" style={{ color: woltColor(w, ctx.wolts) }}>
-                      {w}
+                      {x?.display_name || w}
                     </b>
                     {i === 0 && <small className="text-dim text-tag">leads</small>}
                     <IconButton
                       size="xs"
                       tone="plain"
                       press="none"
-                      label={`Not ${w}`}
+                      label={`Not ${x?.display_name || w}`}
                       icon={<X size={13} />}
                       onClick={() => pick(w)}
                     />
@@ -179,13 +179,13 @@ export function ToSheet({
               <span className="inline-flex items-center gap-1.5 rounded-full bg-person-chip pl-0.5 pr-1 py-0.5">
                 <img src={woltFace(toWolt.wolt, toWolt.creature)} alt="" className="pixel w-6 h-6" />
                 <b className="font-mono text-ui" style={{ color: woltColor(toWolt.wolt, ctx.wolts) }}>
-                  {toWolt.wolt}
+                  {toWolt.display_name || toWolt.wolt}
                 </b>
                 <IconButton
                   size="xs"
                   tone="plain"
                   press="none"
-                  label={`Not ${toWolt.wolt}`}
+                  label={`Not ${toWolt.display_name || toWolt.wolt}`}
                   icon={<X size={13} />}
                   onClick={unpick}
                 />

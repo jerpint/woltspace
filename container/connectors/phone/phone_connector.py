@@ -250,7 +250,7 @@ def wolts() -> list[dict]:
         listed = []
     me = (owners() or [""])[0]
     # the wolt card shows what drives it and what it says it is (short strings from its wolt.json, nothing else)
-    about = lambda w: {k: str(w[k])[:240] for k in ("harness", "model", "role", "description", "emoji") if isinstance(w.get(k), str) and w[k]}
+    about = lambda w: {k: str(w[k])[:240] for k in ("harness", "model", "role", "description", "emoji", "display_name") if isinstance(w.get(k), str) and w[k]}
     return [{"wolt": w["name"], "owner": me, "creature": w.get("base_type") or w.get("type") or "raccoon", **about(w),
              **({"look": w["look"]} if isinstance(w.get("look"), dict) else {})}
             for w in listed if isinstance(w, dict) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,28}", str(w.get("name", "")))]
@@ -609,6 +609,108 @@ def set_look(wolt, look):
     except Exception:
         return 502, {"error": "the lodge isn't answering"}
     return 200, {"ok": True}
+
+
+_PICKER_TIERS = ("raccoon", "beaver", "otter")
+
+
+def harnesses_for_picker():
+    """A lodge phone: the engines a wolt can run on, for the card's Settings. Only what a picker draws: id, label,
+    emoji, icon, whether its model is free text, its catalog of model id+label, and the model each of the three
+    sizes gets when nothing is pinned (the lodge's own per-tier default, so the card can say what is in force)."""
+    try:
+        with urllib.request.urlopen(LODGE_API + "/harnesses", timeout=5) as r:
+            d = json.load(r)
+    except Exception:
+        return None
+    if not isinstance(d, dict):
+        return None
+    out = []
+    for h in d.get("harnesses", []):
+        if not isinstance(h, dict) or not isinstance(h.get("id"), str):
+            continue
+        catalog = [{"id": str(m["id"])[:160], "label": str(m.get("label") or m["id"])[:120]}
+                   for m in h.get("catalog", []) if isinstance(m, dict) and isinstance(m.get("id"), str)]
+        models = h.get("models") if isinstance(h.get("models"), dict) else {}
+        out.append({"id": h["id"][:40], "label": str(h.get("label") or h["id"])[:60],
+                    "emoji": str(h.get("emoji") or "")[:8], "icon": str(h.get("icon") or "")[:300],
+                    "freeform_model": bool(h.get("freeform_model")), "experimental": bool(h.get("experimental")),
+                    "catalog": catalog[:300],
+                    "models": {tier: str(models[tier])[:160] for tier in _PICKER_TIERS
+                               if isinstance(models.get(tier), str) and models[tier]}})
+    default = d.get("default")
+    return {"default": default[:40] if isinstance(default, str) else "", "harnesses": out}
+
+
+def wolt_memory(wolt):
+    """A lodge phone: a wolt's boot memory (identity, context, learnings, archive file list), read-only, for the
+    card's Memory part. Only a wolt of this phone's; windowed the way the lodge's own memory page reads it."""
+    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+        return 404, {"error": "no such wolt"}
+    try:
+        with urllib.request.urlopen(f"{LODGE_API}/wolt/{urllib.parse.quote(wolt, safe='')}/_/memory.json", timeout=5) as r:
+            d = json.load(r)
+    except Exception:
+        return 502, {"error": "the lodge isn't answering"}
+    if not isinstance(d, dict):
+        return 502, {"error": "the lodge isn't answering"}
+    # the memory page's own fields, read by name in one place (its "archive" is a list of files, not a lodge setting)
+    text, count, files = ("identity", "context", "learnings"), ("context_lines", "learnings_lines"), ("archive",)
+    out = {k: str(d.get(k) or "")[:40_000] for k in text}
+    out.update({k: d.get(k) if isinstance(d.get(k), int) else 0 for k in count})
+    out.update({k: [str(x)[:120] for x in (d.get(k) if isinstance(d.get(k), list) else []) if isinstance(x, str)][:200]
+                for k in files})
+    return 200, out
+
+
+_HARNESS_ID = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9/_.:-]{0,159}")
+
+
+def set_wolt_settings(wolt, patch):
+    """A lodge phone: its owner renames one of their wolts, or changes its engine and model, as the lodge's own wolt
+    page does. The lodge checks the engine and model and keeps them in the wolt's own wolt.json; this only bounds
+    and hands the change over, and passes back what the lodge says applies, and from when."""
+    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+        return 404, {"error": "no such wolt"}
+    if not isinstance(patch, dict) or not patch or not set(patch).issubset({"display_name", "harness", "model"}):
+        return 400, {"error": "settings are a display name, an engine and/or a model"}
+    body = {}
+    if "display_name" in patch:
+        name = patch["display_name"]
+        if not isinstance(name, str) or len(name) > 40:
+            return 400, {"error": "a name is 40 characters or less"}
+        body["display_name"] = name
+    if "harness" in patch:
+        harness = patch["harness"]
+        if harness != "" and not (isinstance(harness, str) and _HARNESS_ID.fullmatch(harness)):
+            return 400, {"error": "that engine id doesn't look right"}
+        body["harness"] = harness
+    if "model" in patch:
+        model = patch["model"]
+        if model != "" and not (isinstance(model, str) and _MODEL_ID.fullmatch(model)):
+            return 400, {"error": "that model id doesn't look right"}
+        body["model"] = model
+    try:
+        req = urllib.request.Request(f"{LODGE_API}/wolts/{urllib.parse.quote(wolt, safe='')}/settings",
+                                     data=json.dumps(body).encode(), method="PATCH",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            saved = json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            said = json.load(e).get("error")
+        except Exception:
+            said = None
+        return (e.code if 400 <= e.code < 500 else 502), {"error": str(said)[:300] if said else "the lodge would not take those settings"}
+    except Exception:
+        return 502, {"error": "the lodge isn't answering"}
+    if not isinstance(saved, dict):
+        return 502, {"error": "the lodge isn't answering"}
+    configured = saved.get("configured") if isinstance(saved.get("configured"), dict) else {}
+    return 200, {"ok": True, "display_name": str(saved.get("display_name") or "")[:40],
+                "harness": str(configured.get("harness") or ""), "model": str(configured.get("model") or ""),
+                "applies": str(saved.get("applies") or "")[:20], "note": str(saved.get("note") or "Saved.")[:200]}
 
 
 def lodge_creatures():
@@ -2363,6 +2465,12 @@ class Page(http.server.BaseHTTPRequestHandler):
             if url.path == "/api/creatures":
                 kinds = lodge_creatures()
                 return self.answer(502, {"error": "the lodge isn't answering"}) if kinds is None else self.answer(200, {"creatures": kinds})
+            if url.path == "/api/harnesses":
+                picked = harnesses_for_picker()
+                return self.answer(502, {"error": "the lodge isn't answering"}) if picked is None else self.answer(200, picked)
+            if url.path == "/api/wolt/memory":
+                code, response = wolt_memory(q.get("wolt", [""])[0])
+                return self.answer(code, response)
             if url.path == "/api/wolts/archived":
                 archived = archived_wolts()
                 return self.answer(502, {"error": "the lodge isn't answering"}) if archived is None else self.answer(200, {"wolts": archived})
@@ -2517,6 +2625,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, response)
         if url.path == "/api/look" and isinstance(data, dict):
             code, response = set_look(data.get("wolt"), data.get("look"))
+            return self.answer(code, response)
+        if url.path == "/api/wolts/settings" and isinstance(data, dict):
+            code, response = set_wolt_settings(data.get("wolt"), data.get("settings"))
             return self.answer(code, response)
         if url.path == "/api/react" and isinstance(data, dict):
             code, response = react(data.get("id"), data.get("emoji"))

@@ -15,7 +15,13 @@ export type Wolt = {
   role?: string;
   description?: string;
   emoji?: string;
+  display_name?: string;
 }; // a lodge phone: from the wolt's wolt.json  // paused: off, the room hands it nothing
+
+// a wolt's name, wherever one is shown: its own rename if it has one, else its folder name
+export const woltName = (id: string | undefined, wolts: Wolt[]): string =>
+  (id && wolts.find((w) => w.wolt === id)?.display_name) || id || "";
+
 export type FileInfo = { name: string; type: string; url: string; size: number };
 export type CardNode = { type: string; props?: Record<string, any>; children?: CardNode[] };
 export type PageRef = { id: string; title: string; line?: string; v: number }; // a page an agent posted (Page.tsx)
@@ -151,6 +157,65 @@ export const sendText = (text: string, thread?: string) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text, cid: Math.random().toString(36).slice(2, 12), ...(thread ? { thread } : {}) }),
   }); // a cid: sent twice, it lands once
+
+// A lodge phone, a wolt's card Settings: the engines it can run on, each with its catalog of models (fetchHarnesses),
+// and what the owner may change (saveWoltSettings: rename, engine, model). Memory (fetchWoltMemory) is read-only.
+export type Harness = {
+  id: string;
+  label: string;
+  emoji: string;
+  icon: string;
+  freeform_model: boolean;
+  experimental: boolean;
+  catalog: { id: string; label: string }[];
+  models: Partial<Record<"raccoon" | "beaver" | "otter", string>>;
+};
+export async function fetchHarnesses(): Promise<{ default: string; harnesses: Harness[] } | null> {
+  try {
+    const r = await fetch("/api/harnesses");
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+export type WoltMemory = {
+  identity: string;
+  context: string;
+  context_lines: number;
+  learnings: string;
+  learnings_lines: number;
+  archive: string[];
+};
+export async function fetchWoltMemory(wolt: string): Promise<WoltMemory | null> {
+  try {
+    const r = await fetch(`/api/wolt/memory?wolt=${encodeURIComponent(wolt)}`);
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+export type WoltSettingsPatch = { display_name?: string; harness?: string; model?: string };
+export type WoltSettingsSaved = {
+  ok: true;
+  display_name: string;
+  harness: string;
+  model: string;
+  applies: string;
+  note: string;
+};
+export async function saveWoltSettings(
+  wolt: string,
+  settings: WoltSettingsPatch,
+): Promise<WoltSettingsSaved | { error: string }> {
+  const r = await send("/api/wolts/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wolt, settings }),
+  });
+  if (!r) return { error: "Can't reach the room." };
+  const data = await r.json().catch(() => ({}));
+  return r.ok ? data : { error: data.error || "That didn't save." };
+}
 
 // A lodge phone (one owner, their own wolts) remembers its last screen on the phone: opened again, it shows that at once
 // (faces, chats, the last messages) while it asks the room for what's new. A shared room never does: whoever opens
