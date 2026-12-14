@@ -3,12 +3,14 @@
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -17,8 +19,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "container"))
 
+import lodge_db
 import wolf_watch
-from wolf_watch import WatchTracker, detect_provider_error, inspect_run
+from wolf_watch import (
+    WatchTracker,
+    detect_provider_error,
+    inspect_pane,
+    inspect_run,
+    wolt_uses_phone,
+)
 
 AGY_LINE = (
     "E1214 07:42:54.595251 899 errorreport.go:287] agent executor error: generating and executing: "
@@ -77,9 +86,74 @@ def test_the_crons_own_prompt_never_trips_it():
     prompt = "Check the API.\nIf it answers HTTP 429 Too Many Requests, write it down for the 500 Internal Server Error report."
     run = WatchTracker().add({"name": "daily-check", "_owner": "alpha", "prompt": prompt}, "s1", now=0)
     pane = "│ > Check the API.\n│ If it answers HTTP 429 Too Many Requests, write it down\n│ for the 500 Internal Server Error report. │\n"
-    assert detect_provider_error(pane, ignore_lines=run.prompt_lines, ignore_prompt=run.prompt_flat) is None
-    assert detect_provider_error(pane + "API Error: 529 overloaded_error\n", ignore_lines=run.prompt_lines,
-                                 ignore_prompt=run.prompt_flat)
+    echo = pane + "│ API Error: 429 is what the 500 Internal Server Error report calls it │\n"
+    prompt = prompt + "\nAPI Error: 429 is what the 500 Internal Server Error report calls it"
+    run = WatchTracker().add({"name": "daily-check", "_owner": "alpha", "prompt": prompt}, "s1", now=0)
+    assert inspect_pane(echo, "claude", ignore_lines=run.prompt_lines, ignore_prompt=run.prompt_flat) == ("waiting", "")
+    assert inspect_pane(echo + "  ⎿  API Error: 529 overloaded_error\n", "claude", ignore_lines=run.prompt_lines,
+                        ignore_prompt=run.prompt_flat) == ("error", "API Error: 529 overloaded_error")
+
+
+TOOL_OUTPUT = [
+    "503 Service Unavailable",
+    "HTTP/1.1 503 Service Unavailable",
+    "Error: 500 Internal Server Error",
+    "429 Too Many Requests",
+    "curl: (22) The requested URL returned error: 503",
+    "proxy.log: upstream API Error: 429 Too Many Requests, retried",
+    AGY_LINE.replace("transport error", "tranport err").replace("RESOURCE_EXHAUSTED", "X").replace(
+        "Individual quota", "Individual"),
+]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "antigravity", "opencode"])
+@pytest.mark.parametrize("output", TOOL_OUTPUT)
+def test_tool_output_in_the_pane_never_stops_a_cron(tmp_path, harness, output):
+    """A tool printing an HTTP error is not the engine failing: no transcript yet, still no error."""
+    pane = f"> Do the daily check.\n{output}\nworking…\n"
+    assert _inspect(tmp_path, {"harness": harness}, pane=pane) == ("waiting", "")
+
+
+@pytest.mark.parametrize("harness, chrome", [
+    ("claude", "⏺ Bash(curl -si https://example.test/health)"),
+    ("claude", "  ⎿  HTTP/1.1 503 Service Unavailable"),
+    ("antigravity", "⚙ tool: run_command"),
+    ("antigravity", "▾ Thought Process"),
+    ("codex", "• Ran curl -si https://example.test/health"),
+    ("codex", "• Explored"),
+])
+def test_engine_progress_in_the_pane_is_ok_even_beside_an_error_banner(tmp_path, harness, chrome):
+    pane = f"> Do the daily check.\n{chrome}\nHTTP/1.1 503 Service Unavailable\nAPI Error: 429 x\n"
+    assert _inspect(tmp_path, {"harness": harness}, pane=pane) == ("ok", "")
+
+
+@pytest.mark.parametrize("harness, banner, reason", [
+    ("claude", '  ⎿  API Error: 429 {"error": {"message": "slow down"}}', 'API Error: 429 {"error": {"message": "slow down"}}'),
+    ("claude", "⏺ API Error: 529 Overloaded", "API Error: 529 Overloaded"),
+    ("claude", "  ⎿  You've hit your 5-hour limit · resets 5pm", "You've hit your 5-hour limit · resets 5pm"),
+    ("claude", "  ⎿  overloaded_error: Overloaded", "overloaded_error: Overloaded"),
+    ("antigravity", AGY_LINE, None),
+    ("codex", "■ stream error: unexpected status 503 Service Unavailable; retrying 1/5",
+     "stream error: unexpected status 503 Service Unavailable; retrying 1/5"),
+    ("codex", "■ You've hit your usage limit. Try again later.", "You've hit your usage limit. Try again later."),
+    ("opencode", "ProviderError: 503 Service Unavailable", "ProviderError: 503 Service Unavailable"),
+    ("hermes", AGY_LINE, None),
+])
+def test_engine_error_banners_in_the_pane_are_errors(tmp_path, harness, banner, reason):
+    state, found = _inspect(tmp_path, {"harness": harness}, pane=f"> Do the daily check.\n{banner}\n")
+    assert state == "error"
+    assert found == (reason or "transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please "
+                     "upgrade your subscription to increase your limits. Resets in 36h55m14s.")
+
+
+def test_a_wrapped_banner_is_read_whole():
+    """tmux wraps a long line at the pane's width; the banner may straddle two rows."""
+    line = ("E1214 07:42:54.595251 899 errorreport.go:287] agent executor error: generating and executing: "
+            "transport error (Unavailable, HTTP 503): try later.")
+    rows = [line[i:i + 100] for i in range(0, len(line), 100)]
+    assert len(rows) == 2 and not any("transport error (" in row for row in rows)
+    assert inspect_pane("booting\n" + "\n".join(rows) + "\n", "antigravity") == (
+        "error", "transport error (Unavailable, HTTP 503): try later.")
 
 
 # ── inspector ───────────────────────────────────────────────────────
@@ -151,14 +225,32 @@ def test_antigravity_planner_response_is_ok_and_own_log_error_is_error(tmp_path)
     assert _inspect(tmp_path, rec) == ("ok", "")
 
 
+DEC14 = datetime(2026, 12, 14, 12, tzinfo=UTC).timestamp()
+
+
 def test_codex_rollout_answer_is_ok_and_error_event_is_error(tmp_path):
     sid = str(uuid.uuid4())
-    rollout = tmp_path / "alpha" / ".codex" / "sessions" / "2026" / "12" / f"rollout-2026-12-14-{sid}.jsonl"
+    rollout = tmp_path / "alpha" / ".codex" / "sessions" / "2026" / "12" / "14" / f"rollout-2026-12-14-{sid}.jsonl"
     rec = {"harness": "codex", "harness_session_id": sid}
+    run = WatchTracker().add({"name": "daily-check", "_owner": "alpha", "prompt": "x"}, "alpha-s1", now=DEC14)
     _jsonl(rollout, {"type": "event_msg", "payload": {"type": "error", "message": "unexpected status 503 Service Unavailable"}})
-    assert _inspect(tmp_path, rec)[0] == "error"
+    assert _inspect(tmp_path, rec, run=run, now=DEC14 + 10)[0] == "error"
     _jsonl(rollout, {"type": "response_item", "payload": {"type": "function_call", "name": "shell"}})
-    assert _inspect(tmp_path, rec) == ("ok", "")
+    assert _inspect(tmp_path, rec, run=run, now=DEC14 + 10) == ("ok", "")
+
+
+def test_codex_reads_only_the_rollout_folders_around_the_dispatch(tmp_path):
+    sid = str(uuid.uuid4())
+    sessions = tmp_path / "alpha" / ".codex" / "sessions"
+    rec = {"harness": "codex", "harness_session_id": sid}
+    run = WatchTracker().add({"name": "daily-check", "_owner": "alpha", "prompt": "x"}, "alpha-s1", now=DEC14)
+    _jsonl(sessions / "2026" / "08" / "02" / f"rollout-{sid}.jsonl",
+           {"type": "event_msg", "payload": {"type": "error", "message": "unexpected status 503"}})
+    assert _inspect(tmp_path, rec, run=run, now=DEC14 + 10) == ("waiting", "")
+    assert set(wolf_watch._codex_days(DEC14)) <= {"2026/12/13", "2026/12/14", "2026/12/15"}
+    _jsonl(sessions / "2026" / "12" / "15" / f"rollout-{sid}.jsonl",
+           {"type": "event_msg", "payload": {"type": "error", "message": "unexpected status 503"}})
+    assert _inspect(tmp_path, rec, run=run, now=DEC14 + 10)[0] == "error"
 
 
 def test_pending_boot_prompt_waits_then_expires_and_described_is_ok(tmp_path):
@@ -168,10 +260,14 @@ def test_pending_boot_prompt_waits_then_expires_and_described_is_ok(tmp_path):
     assert _inspect(tmp_path, {"harness": "pi", "described_at": 5}, pane="HTTP 429") == ("ok", "")
 
 
-@pytest.mark.parametrize("harness", ["antigravity", "claude", "codex", "opencode", "hermes", "pi"])
-def test_pane_error_on_every_harness_then_window_expiry(tmp_path, harness):
+@pytest.mark.parametrize("harness, banner", [
+    ("antigravity", AGY_LINE), ("claude", "API Error: 500 Internal server error"),
+    ("codex", "unexpected status 429 Too Many Requests"), ("opencode", "RateLimitError: rate_limit exceeded"),
+    ("hermes", "APIConnectionError(503)"), ("pi", "You've hit your daily limit"),
+])
+def test_pane_error_on_every_harness_then_window_expiry(tmp_path, harness, banner):
     rec = {"harness": harness}
-    assert _inspect(tmp_path, rec, pane=f"booting\n{AGY_LINE}\n")[0] == "error"
+    assert _inspect(tmp_path, rec, pane=f"booting\n{banner}\n")[0] == "error"
     run = _run()
     assert _inspect(tmp_path, rec, pane="working…", run=run) == ("waiting", "")
     later = run.delivered_at + wolf_watch.FIRST_TURN_WINDOW_SECONDS
@@ -184,6 +280,58 @@ def test_missing_record_and_dead_session_and_capture_failure(tmp_path):
     assert _inspect(tmp_path, {"status": "failed"}) == ("expired", "")
     assert inspect_run(_run(), tmp_path, registry=Registry({"name": "x", "status": "running"}),
                        runtime=Runtime(OSError("no server")), now=1010.0) == ("waiting", "")
+
+
+# ── phone route ─────────────────────────────────────────────────────
+
+def _lodge(wolts, *sql):
+    with lodge_db.write(wolts) as conn:
+        for statement, args in sql:
+            conn.execute(statement, args)
+
+
+CHAT_STATE = "INSERT INTO chat_state(adapter, chat_id, active_wolt, updated_at) VALUES (?, 'c1', ?, 0)"
+SESSION = ("INSERT INTO sessions(name, wolt, status, created_at, updated_at, record)"
+           " VALUES ('s1', ?, 'stopped', 0, 0, ?)")
+NOTIFY_LOG = ("INSERT INTO conversation_log(at, kind, sender_name, recipient_name, human, body, size, original_size)"
+              " VALUES (0, ?, ?, ?, 0, 'hi', 2, 2)")
+
+
+@pytest.mark.parametrize("used, args", [
+    (CHAT_STATE, ("phone", "alpha")),
+    (SESSION, ("alpha", json.dumps({"adapter": "phone"}))),
+    (NOTIFY_LOG, ("notify", "alpha", "phone")),
+])
+def test_wolt_uses_phone_from_any_of_three_signs(tmp_path, used, args):
+    assert wolt_uses_phone(tmp_path, "alpha") is False
+    assert not lodge_db.path(tmp_path).exists()  # reading never makes a lodge
+    _lodge(tmp_path, (used, args))
+    assert wolt_uses_phone(tmp_path, "alpha") is True
+    assert wolt_uses_phone(tmp_path, "beta") is False
+
+
+@pytest.mark.parametrize("used, args", [
+    (CHAT_STATE, ("telegram", "alpha")),
+    (SESSION, ("alpha", json.dumps({"adapter": "telegram"}))),
+    (NOTIFY_LOG, ("notify", "alpha", "telegram")),
+    (NOTIFY_LOG, ("message", "alpha", "phone")),
+])
+def test_wolt_uses_phone_ignores_other_channels(tmp_path, used, args):
+    _lodge(tmp_path, (used, args))
+    assert wolt_uses_phone(tmp_path, "alpha") is False
+
+
+def test_wolt_uses_phone_fails_safe_on_an_older_lodge(tmp_path):
+    db = lodge_db.path(tmp_path)
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE conversation_log (kind, sender_name, recipient_name)")
+        conn.execute("INSERT INTO conversation_log VALUES ('notify', 'alpha', 'phone')")
+    assert wolt_uses_phone(tmp_path, "alpha") is True
+    with sqlite3.connect(db) as conn:  # read only: the old lodge's schema is left as it was
+        assert [r[0] for r in conn.execute("SELECT name FROM sqlite_master")] == ["conversation_log"]
+    db.write_bytes(b"not a database")
+    assert wolt_uses_phone(tmp_path, "alpha") is False
 
 
 # ── tracker ─────────────────────────────────────────────────────────
@@ -263,6 +411,7 @@ def test_end_to_end_quota_error_retries_then_notifies_phone(scratch, tmp_path, m
     error_file = scratch / "err.txt"
     error_file.write_text(AGY_LINE + "\n")
     registry = SessionRegistry(wolts)
+    _lodge(wolts, (CHAT_STATE, ("phone", "alpha")))  # alpha talks in the Lodge app: failures go there
     calls = []
 
     class Lodge(BaseHTTPRequestHandler):

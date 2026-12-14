@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import lodge_db
 from native_adapters import STILL
 
 BOOT_WAIT_SECONDS = 120.0        # how long a pasted boot prompt may stay pending
@@ -45,6 +49,31 @@ _GLOG = re.compile(r"^[EWIF]\d{4}\s+[\d:.]+\s+\d+\s+\S+:\d+\]\s*")
 _NOISE = re.compile(r"^(?:agent executor error:\s*)?(?:generating and executing:\s*)?", re.IGNORECASE)
 _REPEAT = re.compile(r":\s*[A-Z_]+ \(code \d{3}\):\s*")
 _FRAME = " \t│|>❯›•*─╭╰╮╯"
+_PANE_FRAME = _FRAME + "⏺⎿■⚠✗✘"
+
+# A pane shows what a tool printed too, so it is read for two things only: the
+# engine's own sign that the first turn is under way (then the call worked), and
+# the engine's own error banner. Never a bare "HTTP 503" a tool printed.
+_PROGRESS = {
+    "claude": ("⏺", "⎿"),
+    "antigravity": ("⚙ tool:", "▾ Thought Process", "◉ task:", "✓ "),
+    "codex": ("• Ran ", "• Explored", "• Called ", "• Edited ", "• Read "),
+}
+_AGY_BANNERS = (
+    rf"transport error \([^)]*(?:{_CODES}|ResourceExhausted|Unavailable|Internal)",
+    r"RESOURCE_EXHAUSTED \(code 429\)",
+    r"Individual quota reached",
+)
+_LIMIT = r"^You've hit your (?:[\w-]+ )?limit\b"
+_BANNERS = {harness: [re.compile(p) for p in patterns] for harness, patterns in {
+    "claude": (rf"^API Error:\s*{_CODES}\b", _LIMIT, r"^(?:rate_limit_error|overloaded_error)\b"),
+    "antigravity": _AGY_BANNERS,
+    "codex": (rf"(?:^stream error:|^unexpected status|^Reconnecting\.\.\.).*\b{_CODES}\b", _LIMIT,
+              r"exceeded your current quota"),
+    "": ((rf"^(?:API Error|ProviderError|RateLimitError|OverloadedError|APIConnectionError"
+          rf"|InternalServerError)\s*[:(].*(?:{_CODES}|rate[ _-]?limit|overloaded|quota)"),
+         *_AGY_BANNERS, _LIMIT),
+}.items()}
 _SAFE_ID = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{7,}$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _CLAUDE_ERRORS = {"rate_limit", "server_error", "overloaded"}
@@ -65,33 +94,67 @@ def clean_reason(line: str) -> str:
     return text if len(text) <= REASON_MAX_CHARS else text[:REASON_MAX_CHARS - 1].rstrip() + "…"
 
 
-def detect_provider_error(text: str, *, ignore_lines: frozenset[str] = frozenset(),
-                          ignore_prompt: str = "") -> str | None:
+def _rows(text: str) -> list[str]:
+    return _ANSI.sub("", text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def detect_provider_error(text: str) -> str | None:
     """The first 429/5xx provider error line in `text`, cleaned, or None.
 
-    Lines of the cron's own prompt (echoed in the pane) are skipped, so a cron
-    that talks about HTTP 429 never trips itself.
+    Only for an engine's own error records (transcript, log, rollout), which
+    hold nothing a tool printed: a pane goes through `inspect_pane`.
     """
-    rows = _ANSI.sub("", text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    rows = _rows(text)
     width = max((len(r.rstrip()) for r in rows), default=0)
     for i, raw in enumerate(rows):
         line = raw.strip().strip(_FRAME)
-        if not line or line in ignore_lines:
-            continue
-        flat = _flat(line)
-        if ignore_prompt and len(flat) >= 8 and flat in ignore_prompt:
-            continue
-        if any(p.search(line) for p in _ERRORS):
+        if line and any(p.search(line) for p in _ERRORS):
             return clean_reason(_unwrap(rows, i, width))
     return None
 
 
-def _unwrap(rows: list[str], i: int, width: int) -> str:
-    """Row i with the rows a terminal wrapped it from and into (full-width neighbours)."""
+def inspect_pane(pane: str, harness: str, *, ignore_lines: frozenset[str] = frozenset(),
+                 ignore_prompt: str = "") -> tuple[str, str]:
+    """("ok"|"error"|"waiting", reason) from a session's pane.
+
+    "ok" when the engine already shows a tool call or an answer; "error" only for
+    the engine's own error banner. Lines of the cron's own prompt are skipped, so
+    a cron that talks about HTTP 429 never trips itself.
+    """
+    rows = _rows(pane)
+    width = max((len(r.rstrip()) for r in rows), default=0)
+
+    def mine(row: str) -> bool:
+        line = row.strip().strip(_PANE_FRAME)
+        flat = _flat(line)
+        return not line or line in ignore_lines or bool(
+            ignore_prompt and len(flat) >= 8 and flat in ignore_prompt)
+
+    banners = _BANNERS.get(harness, _BANNERS[""])
+    progress = _PROGRESS.get(harness, ())
+    for raw in rows:
+        line = raw.strip().strip(" \t│|")
+        if not mine(raw) and line.startswith(progress) and not any(
+                b.search(line.strip(_PANE_FRAME)) for b in banners):
+            return "ok", ""
+    for i, raw in enumerate(rows):
+        if mine(raw):
+            continue
+        line = _unwrap(rows, i, width, mine).strip().strip(_PANE_FRAME)
+        if any(b.search(line) for b in banners):
+            return "error", clean_reason(line)
+    return "waiting", ""
+
+
+def _unwrap(rows: list[str], i: int, width: int, skip=lambda row: False) -> str:
+    """Row i with the rows a terminal wrapped it from and into (full-width
+    neighbours), never reaching into a row `skip` names."""
     start = end = i
-    while start > 0 and width >= 40 and len(rows[start - 1].rstrip()) == width:
+    while (start > 0 and width >= 40 and len(rows[start - 1].rstrip()) == width
+           and not skip(rows[start - 1])):
         start -= 1
-    while end + 1 < len(rows) and width >= 40 and len(rows[end].rstrip()) == width:
+    while (end + 1 < len(rows) and width >= 40 and len(rows[end].rstrip()) == width
+           and not skip(rows[end + 1])):
         end += 1
     return "".join(rows[start:end + 1]) if end > start else rows[i]
 
@@ -165,19 +228,32 @@ def _claude(roots, sid) -> tuple[bool, str | None]:
     return False, None
 
 
-def _codex(roots, sid) -> tuple[bool, str | None]:
+def _codex_days(dispatched_at: float) -> list[str]:
+    """The YYYY/MM/DD rollout folders a run dispatched then can be in (UTC or local, ±1 day)."""
+    days = []
+    for tz in (UTC, None):
+        at = datetime.fromtimestamp(dispatched_at, tz)
+        for shift in (-1, 0, 1):
+            day = (at + timedelta(days=shift)).strftime("%Y/%m/%d")
+            if day not in days:
+                days.append(day)
+    return days
+
+
+def _codex(roots, sid, dispatched_at: float) -> tuple[bool, str | None]:
     """(answered, error) from Codex's rollout of this session."""
     error = None
-    for root in roots:
-        for path in _glob(root / ".codex" / "sessions", f"**/*{sid}.jsonl"):
-            for obj in _records(path):
-                payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
-                kind = payload.get("type")
-                if kind in ("agent_message", "function_call", "custom_tool_call") or (
-                        obj.get("type") == "response_item" and payload.get("role") == "assistant"):
-                    return True, None
-                if kind in ("error", "stream_error"):
-                    error = error or detect_provider_error(str(payload.get("message", "")))
+    paths = [p for root in roots for day in _codex_days(dispatched_at)
+             for p in _glob(root / ".codex" / "sessions" / day, f"*{sid}.jsonl")]
+    for path in paths:
+        for obj in _records(path):
+            payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+            kind = payload.get("type")
+            if kind in ("agent_message", "function_call", "custom_tool_call") or (
+                    obj.get("type") == "response_item" and payload.get("role") == "assistant"):
+                return True, None
+            if kind in ("error", "stream_error"):
+                error = error or detect_provider_error(str(payload.get("message", "")))
     return False, error
 
 
@@ -249,7 +325,7 @@ def inspect_run(run: WatchedRun, wolts_dir: Path, *, registry=None, runtime=None
         if _agy_answered(roots, sid):
             return "ok", ""
     elif harness == "codex" and sid:
-        answered, error = _codex(roots, sid)
+        answered, error = _codex(roots, sid, run.dispatched_at)
         if answered:
             return "ok", ""
 
@@ -267,8 +343,10 @@ def inspect_run(run: WatchedRun, wolts_dir: Path, *, registry=None, runtime=None
         try:
             from session_runtime import RuntimeHandle, get_runtime
             pane = (runtime or get_runtime()).capture(RuntimeHandle.from_record(record), start="-100")
-            error = detect_provider_error(pane, ignore_lines=run.prompt_lines,
-                                          ignore_prompt=run.prompt_flat)
+            state, error = inspect_pane(pane, harness, ignore_lines=run.prompt_lines,
+                                        ignore_prompt=run.prompt_flat)
+            if state == "ok":
+                return "ok", ""
         except Exception:  # noqa: BLE001, S110 - tmux may already be gone: nothing to read
             pass
     if error:
@@ -277,6 +355,30 @@ def inspect_run(run: WatchedRun, wolts_dir: Path, *, registry=None, runtime=None
     if status in _DEAD or now - run.delivered_at >= FIRST_TURN_WINDOW_SECONDS:
         return "expired", ""
     return "waiting", ""
+
+
+_PHONE_USE = (
+    "SELECT 1 FROM chat_state WHERE adapter='phone' AND active_wolt=? LIMIT 1",
+    "SELECT 1 FROM sessions WHERE wolt=? AND json_extract(record, '$.adapter')='phone' LIMIT 1",
+    "SELECT 1 FROM conversation_log WHERE kind='notify' AND sender_name=? AND recipient_name='phone' LIMIT 1",
+)
+
+
+def wolt_uses_phone(wolts_dir: Path, wolt: str) -> bool:
+    """Whether this wolt has ever talked in the Lodge app. Read-only; never raises."""
+    if not wolt or not lodge_db.path(wolts_dir).exists():
+        return False
+    try:
+        with closing(lodge_db.connect(wolts_dir, readonly=True)) as conn:
+            for sql in _PHONE_USE:
+                try:
+                    if conn.execute(sql, (wolt,)).fetchone():
+                        return True
+                except sqlite3.OperationalError:  # an older lodge without this table
+                    continue
+    except Exception:  # noqa: BLE001 - unreadable: fall back to the lodge default
+        return False
+    return False
 
 
 class WatchTracker:

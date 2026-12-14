@@ -26,6 +26,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -155,13 +156,15 @@ def send_wolf_notify(message: str, channel: str | None = None, *,
 
 def notify_cron_failure(owner: str, cron_name: str, reason: str, entry: dict | None = None) -> bool:
     """Tell the owner a cron did not run: on the cron's own channel, else the
-    owning wolt's Lodge app chat, falling back to the lodge default."""
+    owning wolt's Lodge app chat if it has ever used one, else the lodge default."""
     message = f"{owner}'s {cron_name} didn't run: {reason}"
     channel = wolfcore.notify_channel((entry or {}).get("notify"))
     if channel:
         sent = send_wolf_notify(message, channel)
-    else:
+    elif wolf_watch.wolt_uses_phone(WOLTS_DIR, owner):
         sent = send_wolf_notify(message, "phone", route=owner)
+    else:
+        return send_wolf_notify(message)
     return sent or send_wolf_notify(message)
 
 
@@ -170,7 +173,7 @@ def stop_session_api(session_name: str) -> bool:
     try:
         result = subprocess.run(
             ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST",
-             server_url(f"/sessions/{session_name}/stop")],
+             server_url(f"/sessions/{urllib.parse.quote(session_name, safe='')}/stop")],
             capture_output=True, text=True, timeout=10, check=False,
         )
         return result.stdout.strip().startswith("2")
@@ -179,21 +182,12 @@ def stop_session_api(session_name: str) -> bool:
         return False
 
 
-# The session the last dispatch_session spawned, for fire_cron's watch.
-_last_dispatched_session: str | None = None
 _watcher = wolf_watch.WatchTracker()
 
 
 def dispatch_session(entry: dict) -> Optional[str]:
     """Spawn a session for the owning wolt. Returns the session URL if available."""
     return _dispatch_session_detail(entry)[1]
-
-
-def _take_last_dispatched() -> str | None:
-    """The session the last dispatch spawned, cleared for the next one."""
-    global _last_dispatched_session
-    session, _last_dispatched_session = _last_dispatched_session, None
-    return session
 
 
 def _dispatch_session_detail(entry: dict) -> tuple[str | None, str | None]:
@@ -226,8 +220,6 @@ def _dispatch_session_detail(entry: dict) -> tuple[str | None, str | None]:
         resp = json.loads(result.stdout) if result.stdout else {}
         session_name = resp.get("name") or None
         session_url = resp.get("url")
-        global _last_dispatched_session
-        _last_dispatched_session = session_name
         if not session_url and session_name:
             tunnel_url = _get_tunnel_url()
             if tunnel_url:
@@ -274,9 +266,7 @@ def fire_cron(entry: dict):
     _log_job(name, "started", owner=owner)
 
     # Dispatch session for the owning wolt, and watch its first turn
-    _take_last_dispatched()
-    link = dispatch_session(entry)
-    session = _take_last_dispatched()
+    session, link = _dispatch_session_detail(entry)
     if session:
         _watcher.add(entry, session)
 
@@ -409,7 +399,7 @@ async def run_loop():
                 break
             await asyncio.sleep(min(wolf_watch.POLL_INTERVAL_SECONDS, left))
             try:
-                tick_watches()
+                await asyncio.to_thread(tick_watches)
             except Exception as e:  # noqa: BLE001 - a watch bug must never stop the scheduler
                 print(f"[wolf] error in first-turn watch: {e}", file=sys.stderr)
 
