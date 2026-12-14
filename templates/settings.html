@@ -76,7 +76,12 @@
               <option value=""{% if idle_timeout is none %} selected{% endif %}>Never</option>
               <option value="3600"{% if idle_timeout == 3600 %} selected{% endif %}>1 hour</option>
               <option value="14400"{% if idle_timeout == 14400 %} selected{% endif %}>4 hours</option>
+              <option value="43200"{% if idle_timeout == 43200 %} selected{% endif %}>12 hours</option>
               <option value="86400"{% if idle_timeout == 86400 %} selected{% endif %}>1 day</option>
+              {% if idle_timeout is not none and idle_timeout not in (3600, 14400, 43200, 86400) %}
+              <option value="{{ idle_timeout | int }}" selected>{{ (idle_timeout // 3600) | int }} hours</option>
+              {% endif %}
+              <option value="other">Other…</option>
             </select>
           </div>
         {% endcall %}

@@ -196,11 +196,17 @@ def _public_tunnel(environ) -> Reading:
         return ("off", "env", TUNNEL_INVALID)
     return ("on" if word == "true" else "off", "env", HEALTH)
 
-IDLE_TIMEOUTS = (None, 3600, 14400, 86400)  # session_expiry.ALLOWED_IDLE_TIMEOUTS
+def _whole_hours(value) -> bool:
+    """session_expiry.valid_idle_timeout, kept here because the registry imports no reader."""
+    if value is None:
+        return True
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return 3600 <= value <= 8760 * 3600 and value % 3600 == 0
 
 
 def _idle_timeout(config) -> Reading:
-    """sessions.idle_timeout_seconds: missing or outside the allowed values is the
+    """sessions.idle_timeout_seconds: missing or not a whole number of hours is the
     one-day default; null or an unreadable file means never close."""
     part = _section(config, "sessions")
     if isinstance(part, tuple):
@@ -208,7 +214,7 @@ def _idle_timeout(config) -> Reading:
     if "idle_timeout_seconds" not in part:
         return ("on", "default", "")
     value = part["idle_timeout_seconds"]
-    if isinstance(value, (int, float, type(None))) and not isinstance(value, bool) and value in IDLE_TIMEOUTS:
+    if _whole_hours(value):
         return ("off" if value is None else "on", "woltspace.json", "")
     return ("on", "woltspace.json", NOT_RECOGNISED)
 
@@ -344,7 +350,7 @@ FLAGS = (
     Flag("WOLTSPACE_PUBLIC_TUNNEL", "Public tunnel", "env", "at start",
          "server environment (the launcher resolves it: environment, then .env, then native off, container on), else on", _public_tunnel, security=True),
     Flag("sessions.idle_timeout_seconds", "Idle session close", "config", "each use",
-         "woltspace.json (null, 3600, 14400 or 86400), else one day",
+         "woltspace.json (null, or whole hours in seconds: 3600 to 31536000), else one day",
          _idle_timeout),
     Flag("sessions.default_execution_policy", "Default permission level", "config", "each use",
          "woltspace.json (prompt, auto or bypass), else the runtime default", _execution_policy,

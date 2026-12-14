@@ -90,6 +90,22 @@ if (root) {
     const select = event.currentTarget;
     const row = select.closest('[data-expiry-row]');
     const previous = row.dataset.savedValue;
+    if (select.value === 'other') {
+      // any whole number of hours: asked for here, then kept in the list as its own choice
+      const typed = window.prompt('Close idle sessions after how many hours? (1 to 8760)', '12');
+      const hours = Number((typed || '').trim());
+      if (typed === null || !Number.isInteger(hours) || hours < 1 || hours > 8760) {
+        select.value = previous;
+        if (typed !== null) showToast('Enter a whole number of hours, from 1 to 8760.', 'error');
+        return;
+      }
+      const seconds = String(hours * 3600);
+      if (![...select.options].some(option => option.value === seconds)) {
+        const option = new Option(`${hours} hours`, seconds);
+        select.insertBefore(option, select.querySelector('option[value="other"]'));
+      }
+      select.value = seconds;
+    }
     const value = select.value ? Number(select.value) : null;
     select.disabled = true;
     setGlobalState('saving', 'Saving session policy…');

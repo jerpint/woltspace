@@ -465,7 +465,8 @@ def test_cli_help_names_the_coverage(capsys):
 
 # --- the rows added for every remaining switch ---------------------------------
 
-LEVEL_VALUES = ["prompt", "auto", "bypass", "Ask", "", None, 3600, 3600.0, 14400, 86400, 60, True, [], {}]
+LEVEL_VALUES = ["prompt", "auto", "bypass", "Ask", "", None, 3600, 3600.0, 14400, 43200, 86400, 7200, 5400,
+                8760 * 3600, 8761 * 3600, 60, 0, -3600, True, [], {}]
 
 
 def _lodge_json(tmp_path, monkeypatch):

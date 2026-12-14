@@ -20,9 +20,21 @@ from session_runtime import RuntimeHandle
 from settings_files import settings_lock, write_json_atomic
 
 
-ALLOWED_IDLE_TIMEOUTS = {None, 3600, 14400, 86400}
+# The window is the owner's to choose: any whole number of hours, from one hour to a year, or null for "Never".
+# Whole hours keep a slip (5, meaning five seconds) from closing every session at once.
+IDLE_TIMEOUT_STEP = 3600
+IDLE_TIMEOUT_MAX = 8760 * 3600
 # A lodge nobody has configured closes sessions idle for a day; "Never" is an explicit null.
 DEFAULT_IDLE_TIMEOUT = 86400
+
+
+def valid_idle_timeout(value) -> bool:
+    """null, or a whole number of hours between one hour and a year, in seconds."""
+    if value is None:
+        return True
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return IDLE_TIMEOUT_STEP <= value <= IDLE_TIMEOUT_MAX and value % IDLE_TIMEOUT_STEP == 0
 
 
 def _config_path() -> Path:
@@ -43,16 +55,15 @@ def get_idle_timeout() -> int | None:
     except (json.JSONDecodeError, OSError, AttributeError, TypeError):
         # an unreadable config never closes anything
         return None
-    # A value outside the allowed ones (a typo, a list) falls back to the default,
+    # A value that is not a whole number of hours (a typo, a list) falls back to the default,
     # as a missing one does; only an explicit null turns closing off.
-    allowed = isinstance(value, (int, float, type(None))) and not isinstance(value, bool)
-    return value if allowed and value in ALLOWED_IDLE_TIMEOUTS else DEFAULT_IDLE_TIMEOUT
+    return value if valid_idle_timeout(value) else DEFAULT_IDLE_TIMEOUT
 
 
 def set_idle_timeout(value: int | None) -> int | None:
     """Persist a validated value. Callers must be control-plane routes."""
-    if value not in ALLOWED_IDLE_TIMEOUTS:
-        raise ValueError("idle timeout must be 3600, 14400, 86400, or null")
+    if not valid_idle_timeout(value):
+        raise ValueError("idle timeout must be a whole number of hours in seconds (3600 to 31536000), or null")
     path = _config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with settings_lock(path):
