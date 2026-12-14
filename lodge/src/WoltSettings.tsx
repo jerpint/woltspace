@@ -6,15 +6,15 @@ import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { Pill } from "./ui/Pill";
 import { Markdown } from "./Markdown";
+import type { Wolt } from "./room";
 import {
   fetchHarnesses,
   fetchWoltMemory,
   saveWoltSettings,
   type Harness,
-  type Wolt,
   type WoltMemory as WoltMemoryData,
   type WoltSettingsPatch,
-} from "./room";
+} from "./tend";
 
 const NO_NAMES = new Set<string>();
 const field =

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, needsName, onRelayNews, relayRoom } from "./relay";
 import { incomingMotionEligible, markSentMotion } from "./sentMotion";
+import { applyPatch } from "./patch";
 
 export type Person = { email: string; name: string; color: string; guest?: boolean }; // guest: came in with the invite link, name not checked
 export type Wolt = {
@@ -165,64 +166,6 @@ export const sendText = (text: string, thread?: string) =>
     body: JSON.stringify({ text, cid: Math.random().toString(36).slice(2, 12), ...(thread ? { thread } : {}) }),
   }); // a cid: sent twice, it lands once
 
-// A lodge phone, a wolt's card Settings: the engines it can run on, each with its catalog of models (fetchHarnesses),
-// and what the owner may change (saveWoltSettings: rename, engine, model). Memory (fetchWoltMemory) is read-only.
-export type Harness = {
-  id: string;
-  label: string;
-  emoji: string;
-  icon: string;
-  freeform_model: boolean;
-  experimental: boolean;
-  catalog: { id: string; label: string }[];
-  models: Partial<Record<"raccoon" | "beaver" | "otter", string>>;
-};
-export async function fetchHarnesses(): Promise<{ default: string; harnesses: Harness[] } | null> {
-  try {
-    const r = await fetch("/api/harnesses");
-    return r.ok ? await r.json() : null;
-  } catch {
-    return null;
-  }
-}
-export type WoltMemory = {
-  identity: string;
-  context: string;
-  context_lines: number;
-  learnings: string;
-  learnings_lines: number;
-  archive: string[];
-};
-export async function fetchWoltMemory(wolt: string): Promise<WoltMemory | null> {
-  try {
-    const r = await fetch(`/api/wolt/memory?wolt=${encodeURIComponent(wolt)}`);
-    return r.ok ? await r.json() : null;
-  } catch {
-    return null;
-  }
-}
-export type WoltSettingsPatch = { display_name?: string; harness?: string; model?: string };
-export type WoltSettingsSaved = {
-  ok: true;
-  display_name: string;
-  harness: string;
-  model: string;
-  applies: string;
-  note: string;
-};
-export async function saveWoltSettings(
-  wolt: string,
-  settings: WoltSettingsPatch,
-): Promise<WoltSettingsSaved | { error: string }> {
-  const r = await send("/api/wolts/settings", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ wolt, settings }),
-  });
-  if (!r) return { error: "Can't reach the room." };
-  const data = await r.json().catch(() => ({}));
-  return r.ok ? data : { error: data.error || "That didn't save." };
-}
 export type ChatTarget = { thread?: string; wolt?: string; session?: string; origin?: PageOrigin };
 const enc = encodeURIComponent;
 function targetQuery(t: ChatTarget): string {
@@ -297,15 +240,6 @@ function snapshot(): { state: State; msgs: Msg[] } | null {
 // swipe back (useSwipeBack). Both at once draw two screens sliding apart, one of them an old snapshot. There, the page
 // keeps no history steps of its own and its swipe is the only one.
 export const iosApp = typeof navigator !== "undefined" && (navigator as { standalone?: boolean }).standalone === true;
-
-// A late field for an already-shown message: a page card's new version, a voice note's words once
-// heard (arrives after the bubble, from chat_lodge's optional transcribed hook), or an audio url.
-export function applyPatch(msg: Msg, patch: Msg): Msg {
-  return {
-    ...msg,
-    ...(patch.page ? { page: patch.page } : patch.text !== undefined ? { text: patch.text } : { audio: patch.audio }),
-  };
-}
 
 export function useRoom() {
   const [snap] = useState(snapshot);

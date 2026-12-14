@@ -30,7 +30,7 @@ const COUNTS = {
   "one-off sizes": { in: (f) => f.endsWith(".tsx"), find: SIZE },
   "raw colours": { in: (f) => /\.tsx?$/.test(f) && !ART.test(f), find: COLOUR },
   "calls outside the data files": {
-    in: (f) => /\.tsx?$/.test(f) && !/^src\/(room|relay|wolf)\.ts$/.test(f),
+    in: (f) => /\.tsx?$/.test(f) && !/^src\/(room|relay|tend|wolf)\.ts$/.test(f),
     find: /\bfetch\(/g,
   },
   [`files over ${BIG / 1000} KB`]: { in: (f) => /\.tsx?$/.test(f) && !ART.test(f), size: BIG },

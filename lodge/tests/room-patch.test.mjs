@@ -9,7 +9,7 @@ import { createServer } from "vite";
 globalThis.location ??= { pathname: "/", hash: "" };
 
 const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
-const { applyPatch } = await vite.ssrLoadModule("/src/room.ts");
+const { applyPatch } = await vite.ssrLoadModule("/src/patch.ts");
 await vite.close();
 
 const VOICE = { n: 1, id: "v1", at: 0, kind: "human", audio: "voice1.ogg", seconds: 4 };
