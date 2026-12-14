@@ -1499,19 +1499,30 @@ def get_response(
 # ---------------------------------------------------------------------------
 
 
+TRANSCRIPTION_PLACEHOLDER_PREFIX = "[voice message — "
+
+
 def transcribe_audio(file_path: str) -> str:
     """Transcribe a voice note with the lodge's transcription service.
 
     `woltspace.json` `transcription` (see container/lib/transcription_settings),
-    read on every note; OpenAI `gpt-4o-transcribe` by default.
+    read on every note; OpenAI `gpt-4o-transcribe` by default. A setup problem
+    is not an exception here: it comes back as one of its own fixed sentences,
+    starting with TRANSCRIPTION_PLACEHOLDER_PREFIX (see `is_real_transcript`).
     """
     import transcription_settings as stt
 
     try:
         settings = stt.load_settings(stt.config_path(WOLTS_DIR))
     except stt.SettingsInvalid as exc:
-        return f"[voice message — transcription settings unusable: {exc}]"
+        return f"{TRANSCRIPTION_PLACEHOLDER_PREFIX}transcription settings unusable: {exc}]"
     key = os.environ.get(settings.key_env) if settings.key_env else None
     if settings.key_env and not key:
-        return f"[voice message — no {settings.key_env} set for transcription]"
+        return f"{TRANSCRIPTION_PLACEHOLDER_PREFIX}no {settings.key_env} set for transcription]"
     return stt.transcribe(Path(file_path), settings, key)
+
+
+def is_real_transcript(text: str) -> bool:
+    """Whether `transcribe_audio`'s return is words actually heard, not empty or one of its
+    own setup-problem sentences (which are for the wolt's mail, never a record of what was said)."""
+    return bool(text) and not text.startswith(TRANSCRIPTION_PLACEHOLDER_PREFIX)

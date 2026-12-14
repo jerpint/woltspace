@@ -33,8 +33,8 @@ from urllib.parse import parse_qs, urlparse
 
 from bot.core import (
     _bot_log, _sanitize_history, build_ack_text, dog_available, get_response,
-    get_tunnel_url, kill_session, list_sessions, list_wolts, message_session,
-    start_claude_session, transcribe_audio,
+    get_tunnel_url, is_real_transcript, kill_session, list_sessions, list_wolts,
+    message_session, start_claude_session, transcribe_audio,
 )
 import chat_state
 import held_messages
@@ -309,6 +309,14 @@ class ChatLodge:
                 await out.say(Reply("Couldn't transcribe that voice message."))
                 return
             logger.info(f"Transcribed: {text[:100]}")
+            if is_real_transcript(text):
+                # Best effort: a connector that keeps its own record of this chat (the Lodge
+                # page) may want the words too, under the bubble the owner already sees. One
+                # that does not is untouched; a failure here never holds back the mail below.
+                try:
+                    await out.transcribed(text)
+                except Exception:
+                    logger.exception(f"{self.name}: handing the transcript back to the connector failed")
             await self._route(route, out, f"[voice message] {text}", body.get("reply_to"),
                               event_id=event_id, sender=sender)
             return

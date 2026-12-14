@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { ChevronRight, Globe, Loader2, Lock, Smartphone, UserPlus } from "lucide-react";
 import { answered, settled, unlinkedWords, type Info } from "./linkwords.js";
 import { LinkModal } from "./InviteModal";
+import { MenuRow } from "./ui/parts";
 
 async function ask(on?: boolean): Promise<Info | null> {
   try {
@@ -116,27 +117,27 @@ export function LinkRoom({ open, row }: { open: boolean; row: string }) {
       </label>
       {info.linked && (
         <>
-          <button type="button" onClick={() => setShowing("invite")} className={row}>
-            <UserPlus size={20} className="text-acc" />
-            <span className="flex-1">
-              Invite humans
-              <small className={`${small} ${said.startsWith("http") ? "break-all" : ""}`}>
-                {said || "The link to send to a friend"}
-              </small>
-            </span>
-            <ChevronRight size={20} className="text-acc" />
-          </button>
+          <MenuRow
+            lead={<UserPlus size={20} className="text-acc" />}
+            aside={<ChevronRight size={20} className="text-acc" />}
+            onClick={() => setShowing("invite")}
+          >
+            Invite humans
+            <small className={`${small} ${said.startsWith("http") ? "break-all" : ""}`}>
+              {said || "The link to send to a friend"}
+            </small>
+          </MenuRow>
           {info.link && (
-            <button type="button" onClick={() => setShowing("mine")} className={row}>
-              <Smartphone size={20} className="text-acc" />
-              <span className="flex-1">
-                Open it on your phone
-                <small className={`${small} ${mine.startsWith("http") ? "break-all" : ""}`}>
-                  {mine || "Your own link, as host: keep it to yourself"}
-                </small>
-              </span>
-              <ChevronRight size={20} className="text-acc" />
-            </button>
+            <MenuRow
+              lead={<Smartphone size={20} className="text-acc" />}
+              aside={<ChevronRight size={20} className="text-acc" />}
+              onClick={() => setShowing("mine")}
+            >
+              Open it on your phone
+              <small className={`${small} ${mine.startsWith("http") ? "break-all" : ""}`}>
+                {mine || "Your own link, as host: keep it to yourself"}
+              </small>
+            </MenuRow>
           )}
         </>
       )}

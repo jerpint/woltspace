@@ -76,8 +76,21 @@
               <option value=""{% if idle_timeout is none %} selected{% endif %}>Never</option>
               <option value="3600"{% if idle_timeout == 3600 %} selected{% endif %}>1 hour</option>
               <option value="14400"{% if idle_timeout == 14400 %} selected{% endif %}>4 hours</option>
+              <option value="43200"{% if idle_timeout == 43200 %} selected{% endif %}>12 hours</option>
               <option value="86400"{% if idle_timeout == 86400 %} selected{% endif %}>1 day</option>
+              {% if idle_timeout is not none and idle_timeout not in (3600, 14400, 43200, 86400) %}
+              <option value="{{ idle_timeout | int }}" selected>{{ (idle_timeout // 3600) | int }} hours</option>
+              {% endif %}
+              <option value="other">Custom…</option>
             </select>
+          </div>
+          <div data-expiry-custom style="display: none; align-items: center; justify-content: flex-end; gap: var(--space-3); margin-top: var(--space-3);">
+            <input class="ds-select" type="number" min="1" step="1" inputmode="numeric" data-expiry-amount aria-label="How long" style="width: 6rem;">
+            <select class="ds-select" data-expiry-unit aria-label="Hours or days">
+              <option value="3600">hours</option>
+              <option value="86400">days</option>
+            </select>
+            <button class="ds-select" type="button" data-expiry-apply>Set</button>
           </div>
         {% endcall %}
       {% endcall %}

@@ -1,6 +1,6 @@
 // A lodge phone's apps: the lodge's apps as a sheet. A running one opens in its own tab; ⋯ is where its owner
 // starts, stops, restarts and shares it, and reads what it last wrote.
-import { IconButton } from "./ui/Button";
+import { Button, IconButton, LinkButton } from "./ui/Button";
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronLeft, Ellipsis, X } from "lucide-react";
 import { Sheet } from "./ui/Sheet";
@@ -58,9 +58,6 @@ const DOING: Record<Change, string> = {
   share: "Getting a public link…",
   unshare: "Taking the link back…",
 };
-const act =
-  "h-10 px-3 rounded-xl border border-line bg-white text-ui font-semibold text-ink cursor-pointer active:opacity-70 disabled:opacity-45 disabled:cursor-default";
-
 // one app, for its owner: what it is, whether it runs, and what can be done to it. Stopping asks first.
 function AppDetail({
   app,
@@ -110,14 +107,9 @@ function AppDetail({
     link = appLink(app);
   return (
     <div className="mt-1">
-      <button
-        type="button"
-        onClick={onBack}
-        className="inline-flex items-center gap-1 p-0 border-0 bg-transparent text-ui text-dim cursor-pointer"
-      >
-        <ChevronLeft size={16} />
+      <LinkButton tone="quiet" onClick={onBack} icon={<ChevronLeft size={16} />}>
         Apps
-      </button>
+      </LinkButton>
       <div className="mt-2 flex items-center gap-2">
         <span className="text-[26px] leading-none">{app.emoji || "🧩"}</span>
         <b className="flex-1 min-w-0 truncate font-mono text-chat">{app.name}</b>
@@ -130,57 +122,43 @@ function AppDetail({
       )}
       <div className="mt-3 flex flex-wrap gap-2">
         {app.running && link && (
-          <button
-            type="button"
-            className="h-10 px-4 rounded-xl border-0 bg-acc text-white text-ui font-semibold cursor-pointer active:opacity-80"
-            onClick={() => onOpen(app)}
-          >
+          <Button size="tool" tone="main" onClick={() => onOpen(app)}>
             Open
-          </button>
+          </Button>
         )}
         {!app.running && (
-          <button
-            type="button"
-            className="h-10 px-4 rounded-xl border-0 bg-acc text-white text-ui font-semibold cursor-pointer active:opacity-80 disabled:opacity-45"
-            disabled={busy}
-            onClick={() => change("start")}
-          >
+          <Button size="tool" tone="main" disabled={busy} onClick={() => change("start")}>
             Start
-          </button>
+          </Button>
         )}
         {app.running && (
-          <button type="button" className={act} disabled={busy} onClick={() => change("restart")}>
+          <Button size="tool" tone="plain" disabled={busy} onClick={() => change("restart")}>
             Restart
-          </button>
+          </Button>
         )}
         {app.running &&
           (asking ? (
-            <button
-              type="button"
-              className="h-10 px-3 rounded-xl border border-acc bg-acc text-white text-ui font-semibold cursor-pointer"
-              disabled={busy}
-              onClick={() => change("stop")}
-            >
+            <Button size="tool" tone="main" press="none" disabled={busy} onClick={() => change("stop")}>
               Stop?
-            </button>
+            </Button>
           ) : (
-            <button type="button" className={act} disabled={busy} onClick={() => setAsking(true)}>
+            <Button size="tool" tone="plain" disabled={busy} onClick={() => setAsking(true)}>
               Stop
-            </button>
+            </Button>
           ))}
         {app.running &&
           (app.shared ? (
-            <button type="button" className={act} disabled={busy} onClick={() => change("unshare")}>
+            <Button size="tool" tone="plain" disabled={busy} onClick={() => change("unshare")}>
               Stop sharing
-            </button>
+            </Button>
           ) : (
-            <button type="button" className={act} disabled={busy} onClick={() => change("share")}>
+            <Button size="tool" tone="plain" disabled={busy} onClick={() => change("share")}>
               Share
-            </button>
+            </Button>
           ))}
-        <button type="button" className={act} onClick={logs}>
+        <Button size="tool" tone="plain" onClick={logs}>
           Logs
-        </button>
+        </Button>
       </div>
       {doing && <p className="mt-2 mb-0 text-small text-dim">{DOING[doing]}</p>}
       {note && <p className="mt-2 mb-0 text-small text-acc">{note}</p>}

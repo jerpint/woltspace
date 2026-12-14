@@ -30,7 +30,8 @@ meaning moves:
 - **An app's `public`**: `"t"` and `"y"` no longer make an app public. An
   unknown value no longer stops the manifest loading; the app is not public.
 - **`sessions.idle_timeout_seconds`**: a value other than null, 3600, 14400 or
-  86400 now means one day, the default (before: never close).
+  86400 now means one day, the default (before: never close). Since then the
+  setting takes any whole number of hours, in seconds, from one hour to a year.
 
 If you set any of these by hand, check them with `woltspace flags` after the
 update. `WOLTSPACE_PUBLIC_TUNNEL` keeps its stricter rule: only `true` opens

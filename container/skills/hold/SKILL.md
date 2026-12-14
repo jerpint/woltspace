@@ -6,7 +6,7 @@ description: Keep this session from resting while a background task you started 
 # Hold: keep a session up for a background task
 
 The lodge rests a session once nobody has used it for the idle window the
-owner set (1 hour, 4 hours or 1 day). A rest stops the session's tmux and
+owner set (any whole number of hours; one day unless they chose otherwise). A rest stops the session's tmux and
 everything running inside it. The conversation is kept, and the next message
 wakes the session with its full history.
 
@@ -60,3 +60,18 @@ woltspace session hold                                # show this session's hold
   or someone stopped it), because the task it covered died with the session.
   If you restart the task, take a new hold.
 - **Holding a session that is not running fails.**
+
+## The idle window itself
+
+The window is the owner's setting, for the whole lodge. Change it only when
+the owner asks you to. It is one call: seconds, a whole number of hours
+(3600 to 31536000), or `null` for never.
+
+```bash
+curl -s http://localhost:7777/settings/session-expiry                      # what it is now
+curl -s -X POST http://localhost:7777/settings/session-expiry \
+  -H 'Content-Type: application/json' \
+  -d '{"idle_timeout_seconds": 43200}'                                      # 12 hours
+```
+
+It applies from the lodge's next idle check; nothing restarts.

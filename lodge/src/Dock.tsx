@@ -59,7 +59,9 @@ import { LodgeMap } from "./LodgeMap";
 import { Profile } from "./Profile";
 import type { Chat } from "./Home";
 import { woltColor, woltFace, type Ctx } from "./Message";
+import { woltName } from "./room";
 import type { Msg, State } from "./room";
+import { buildSessionStream, replyCount, SessionContextBar } from "./SessionStream";
 import { place as placeOf, terminalFor, type From, type Surface } from "./opener";
 import { setSide, sideOf, useSide } from "./side";
 
@@ -68,6 +70,7 @@ type Data = {
   ctx: Ctx;
   chats: Chat[];
   replies: Map<string, Msg[]>;
+  seen?: Record<string, number>;
   say: (thread: string, text: string) => void;
   site: (wolt: string, answer?: (text: string) => void) => ReactNode; // answer: where words its site offers to send go
   composer: (chat: Chat) => ReactNode; // the desk's real message box, for one chat
@@ -329,12 +332,37 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
       <FaceSwitch view={view} set={setView} term={term} />
     </div>
   ) : null;
+  const stream = d.state.lodge
+    ? buildSessionStream(
+        chat.id,
+        d.chats.map((c) => c.root),
+        d.replies,
+        d.state,
+        d.seen,
+      )
+    : null;
   const talk = (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
       {toggle}
       {/* a page tapped in this chat opens where opener.ts says: this tab's own side (in a group, which has none, a tab) */}
       <ChatView
-        list={[chat.root, ...(d.replies.get(chat.id) || [])]}
+        list={stream ? stream.list : [chat.root, ...(d.replies.get(chat.id) || [])]}
+        replies={stream?.branchReplies}
+        branches={stream?.branchIds}
+        seen={d.seen}
+        open={stream?.mode === "stream" ? (id) => to.chat(id) : undefined}
+        divider={
+          stream?.mode === "thread" && !stream.isDraft ? replyCount(d.replies.get(chat.id)) || undefined : undefined
+        }
+        header={
+          stream ? (
+            <SessionContextBar
+              stream={stream}
+              onOpenThread={(id) => to.chat(id)}
+              onBackToSession={stream.parentChatId ? () => to.chat(stream.parentChatId) : undefined}
+            />
+          ) : undefined
+        }
         ctx={{ ...d.ctx, openPage: (id: string) => to.open({ kind: "page", id, thread: chat.id }, "chat") }}
         state={d.state}
         stick={stick}
@@ -612,18 +640,49 @@ function MapTab() {
           ) : (
             <>
               <div className="flex-1 min-h-0 flex flex-col">
-                <ChatView
-                  list={list}
-                  ctx={d.ctx}
-                  state={d.state}
-                  stick={stick}
-                  place={chat.id}
-                  terminal={
-                    term.frame && (termOn || showTerm)
-                      ? { url: term.frame, wolt: chat.wolt, shown: showTerm, onLink: setLink }
-                      : undefined
-                  }
-                />
+                {(() => {
+                  const stream = d.state.lodge
+                    ? buildSessionStream(
+                        chat.id,
+                        d.chats.map((c) => c.root),
+                        d.replies,
+                        d.state,
+                        d.seen,
+                      )
+                    : null;
+                  return (
+                    <ChatView
+                      list={stream ? stream.list : list}
+                      replies={stream?.branchReplies}
+                      branches={stream?.branchIds}
+                      seen={d.seen}
+                      open={stream?.mode === "stream" ? (id) => to.chat(id) : undefined}
+                      divider={
+                        stream?.mode === "thread" && !stream.isDraft
+                          ? replyCount(d.replies.get(chat.id)) || undefined
+                          : undefined
+                      }
+                      header={
+                        stream ? (
+                          <SessionContextBar
+                            stream={stream}
+                            onOpenThread={(id) => to.chat(id)}
+                            onBackToSession={stream.parentChatId ? () => to.chat(stream.parentChatId) : undefined}
+                          />
+                        ) : undefined
+                      }
+                      ctx={d.ctx}
+                      state={d.state}
+                      stick={stick}
+                      place={chat.id}
+                      terminal={
+                        term.frame && (termOn || showTerm)
+                          ? { url: term.frame, wolt: chat.wolt, shown: showTerm, onLink: setLink }
+                          : undefined
+                      }
+                    />
+                  );
+                })()}
               </div>
               {!showTerm && <div className="flex-none relative border-t border-line">{d.composer(chat)}</div>}
             </>
@@ -695,7 +754,7 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
           onPointerEnter={() => hover(true)}
           onPointerLeave={() => hover(false)}
           onPointerDown={() => hover(false)}
-          title={c ? undefined : pg ? pg.title : `${wolt}'s site`}
+          title={c ? undefined : pg ? pg.title : `${woltName(wolt, d.ctx.wolts)}'s site`}
         >
           {/* the wolt itself, alive (commie's LiveWolt): its window and what moves in it tell working, waiting on you, resting;
         a group shows its wolts side by side, each alive on its own; the count of new messages sits on the corner */}
@@ -727,7 +786,7 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
           >
             {c ? (
               <>
-                {c.group ? <Members names={c.group} ctx={d.ctx} plain={!on} /> : c.wolt}
+                {c.group ? <Members names={c.group} ctx={d.ctx} plain={!on} /> : woltName(c.wolt, d.ctx.wolts)}
                 {/* two chats with one wolt: each tab says which session it talks to */}
                 {c.tag && <span className="font-normal text-dim"> · {c.tag}</span>}
               </>
@@ -791,7 +850,7 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
               className="font-mono text-ui font-bold"
               style={!c.group ? { color: woltColor(c.wolt, d.ctx.wolts) } : undefined}
             >
-              {c.group ? c.group.join(", ") : c.wolt}
+              {c.group ? c.group.join(", ") : woltName(c.wolt, d.ctx.wolts)}
               {!c.group && creatureOf(c.wolt) && (
                 <span className="ml-1.5 font-normal text-meta text-dim">{creatureOf(c.wolt)}</span>
               )}
@@ -907,7 +966,9 @@ function Palette({
               onSelect={run(() => openChat(c.id))}
             >
               <img src={woltFace(c.group ? c.group[0] : c.wolt)} alt="" className="pixel flex-none w-[18px] h-[18px]" />
-              <span className="flex-none font-semibold">{c.group ? c.group.join(", ") : c.wolt}</span>
+              <span className="flex-none font-semibold">
+                {c.group ? c.group.join(", ") : woltName(c.wolt, d.ctx.wolts)}
+              </span>
               <span className="min-w-0 flex-1 truncate text-dim">{titled(c)}</span>
               {waits(c) && <i className="flex-none w-2 h-2 rounded-full bg-waiting" />}
             </Command.Item>
@@ -922,7 +983,7 @@ function Palette({
               onSelect={run(() => to.open({ kind: "site", wolt: w.wolt }, "palette"))}
             >
               <Globe size={15} className="text-dim" />
-              {w.wolt}
+              {w.display_name || w.wolt}
               <span className="text-dim">site</span>
             </Command.Item>,
             ...((dm) => {
@@ -936,7 +997,7 @@ function Palette({
                       onSelect={run(() => to.open({ kind: "terminal", wolt: w.wolt, thread: dm.id }, "palette"))}
                     >
                       <SquareTerminal size={15} className="text-dim" />
-                      {w.wolt}
+                      {w.display_name || w.wolt}
                       <span className="text-dim">terminal{t.frame ? " · in its chat" : " · opens in the browser"}</span>
                     </Command.Item>,
                   ]
@@ -957,7 +1018,7 @@ function Palette({
                 >
                   <FileText size={15} className="text-dim" />
                   <span className="min-w-0 flex-1 truncate">{p.title}</span>
-                  <span className="flex-none text-dim">{p.wolt}</span>
+                  <span className="flex-none text-dim">{woltName(p.wolt, d.ctx.wolts)}</span>
                 </Command.Item>
               ))}
           </Command.Group>
@@ -1015,6 +1076,7 @@ export default function Dock({
   thread,
   newChat,
   apps,
+  wolves,
   push,
   ...data
 }: Data & {
@@ -1023,6 +1085,7 @@ export default function Dock({
   thread: string;
   newChat: () => void;
   apps: () => void;
+  wolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   push: Push;
   bridge: MutableRefObject<{ open: (s: Shown, from: From) => void } | null>;
 }) {
@@ -1296,6 +1359,7 @@ export default function Dock({
             onWolts={() => setOver("wolts")}
             onMap={() => setOver("map")}
             onApps={apps}
+            onWolves={wolves}
             onMenu={() => setPalette(true)}
           />
           {overlays}

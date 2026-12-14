@@ -22,7 +22,8 @@ It does three things on each pass:
   Passes 1 and 2 settle under the session lock, after a second look, so a
   session a message woke in the meantime is never written resting.
 
-Config: sessions.idle_timeout_seconds in woltspace.json (default: 1 day; null = never).
+Config: sessions.idle_timeout_seconds in woltspace.json (any whole number of hours, in seconds;
+default: 1 day; null = never).
 Logs:   .space/vulture/vulture.log
 State:  .space/vulture/last-run
 

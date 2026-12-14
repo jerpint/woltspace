@@ -255,6 +255,61 @@ def test_a_voice_note_and_a_file_reach_the_session_from_the_connector_s_folder(w
     asyncio.run(main())
 
 
+def test_the_transcript_is_handed_back_only_to_a_connector_that_asks_for_it(world, monkeypatch):
+    async def main():
+        broker = world["broker"]()
+        await broker.start()
+        heard = []
+
+        async def on_transcribed(frame):
+            heard.append(frame["text"])
+        token = connector_broker.new_token(world["run_dir"], "telegram")
+        client = connector_client.Client(
+            "telegram", socket_path=str(connector_broker.socket_path(world["run_dir"], "telegram")), token=token,
+            on_say=tg.on_say, on_edit=tg.on_edit, on_ack=tg.on_ack, on_send=tg.on_send,
+            on_transcribed=on_transcribed)
+        monkeypatch.setattr(tg, "CLIENT", client)
+        monkeypatch.setattr(tg, "_download_bytes", AsyncMock(return_value=b"OggS"))
+        monkeypatch.setattr(tg.random, "choice", lambda seq: seq[0])
+        await client.connect()
+        voice = _update(11)
+        voice.message.voice.file_id, voice.message.voice.file_unique_id = "f", "u11"
+        voice.message.caption = None
+        await tg.handle_voice(voice, _context())
+        await broker.drain("telegram")
+        await client.ping()
+        # Telegram's own on_transcribed is not real (it has no bubble of its own to put this
+        # under); this is what any connector that does implement it sees.
+        assert len(heard) == 1 and heard[0].startswith("heard ") and heard[0].endswith("voice_u11.ogg")
+        await client.close()
+        await broker.stop()
+    asyncio.run(main())
+
+
+def test_a_connector_with_no_transcript_hook_at_all_is_unaffected(world, monkeypatch):
+    async def main():
+        broker = world["broker"]()
+        await broker.start()
+        # world["client"] (used everywhere else in this file) passes no on_transcribed: the
+        # default. The mail still arrives, same as before this hook existed.
+        client = world["client"](connector_broker.new_token(world["run_dir"], "telegram"))
+        monkeypatch.setattr(tg, "CLIENT", client)
+        monkeypatch.setattr(tg, "_download_bytes", AsyncMock(return_value=b"OggS"))
+        monkeypatch.setattr(tg.random, "choice", lambda seq: seq[0])
+        await client.connect()
+        voice = _update(12)
+        voice.message.voice.file_id, voice.message.voice.file_unique_id = "f", "u12"
+        voice.message.caption = None
+        await tg.handle_voice(voice, _context())
+        await broker.drain("telegram")
+        await client.ping()
+        texts = [text for _, text in world["sent"]]
+        assert "[voice message] heard " in texts[-1] and "voice_u12.ogg" in texts[-1]
+        await client.close()
+        await broker.stop()
+    asyncio.run(main())
+
+
 def test_an_attachment_outside_the_connector_s_folder_is_not_passed_on(world, monkeypatch):
     async def main():
         broker = world["broker"]()

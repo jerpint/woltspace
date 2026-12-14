@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, needsName, onRelayNews, relayRoom } from "./relay";
 import { incomingMotionEligible, markSentMotion } from "./sentMotion";
+import { applyPatch } from "./patch";
 
 export type Person = { email: string; name: string; color: string; guest?: boolean }; // guest: came in with the invite link, name not checked
 export type Wolt = {
@@ -15,10 +16,19 @@ export type Wolt = {
   role?: string;
   description?: string;
   emoji?: string;
+  display_name?: string;
 }; // a lodge phone: from the wolt's wolt.json  // paused: off, the room hands it nothing
+
+// a wolt's name, wherever one is shown: its own rename if it has one, else its folder name
+export const woltName = (id: string | undefined, wolts: Wolt[]): string =>
+  (id && wolts.find((w) => w.wolt === id)?.display_name) || id || "";
+
 export type FileInfo = { name: string; type: string; url: string; size: number };
 export type CardNode = { type: string; props?: Record<string, any>; children?: CardNode[] };
 export type PageRef = { id: string; title: string; line?: string; v: number }; // a page an agent posted (Page.tsx)
+export type PageOrigin = { page: string; quote: string };
+export type OriginPreview = { page: string; preview: string };
+export type SessionItem = { name: string; title: string; summary: string; at: number; terminal: string };
 export type Activity = {
   page: string;
   title: string;
@@ -53,6 +63,8 @@ export type Msg = {
   pending?: boolean;
   failed?: boolean;
   thread?: string;
+  origin?: PageOrigin;
+  session?: string;
   progress?: string; // progress: a note on its way ("sending 40%")
 };
 export type Tab = { slug: string; title: string; v: number };
@@ -85,6 +97,8 @@ export type State = {
   lodge?: boolean; // this room is a lodge phone: one person and their own wolts. The room says so; nothing else is a sign of it
   layout?: import("./Home").Block[];
   active?: string[];
+  sessions?: Record<string, string>;
+  origins?: Record<string, OriginPreview>;
   status?: Record<string, { now?: string }>; // a lodge phone: the wolts with a live session now, and what each says it is on  // a lodge phone: its home screen's blocks (Home.tsx)
   main?: string | null; // the room's main agent: in every thread, and may flip anyone's switch when a person asks it to  // where each agent is working: thread ids, "" for the main chat  // an agent with no switch in a thread: in it (like before threads had switches) or out of it
 };
@@ -188,6 +202,60 @@ export const sendText = (text: string, thread?: string) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text, cid: Math.random().toString(36).slice(2, 12), ...(thread ? { thread } : {}) }),
   }); // a cid: sent twice, it lands once
+
+export type ChatTarget = { thread?: string; wolt?: string; session?: string; origin?: PageOrigin };
+const enc = encodeURIComponent;
+function targetQuery(t: ChatTarget): string {
+  if (t.thread) return `&thread=${enc(t.thread)}`;
+  const p = [t.wolt && `&wolt=${enc(t.wolt)}`, t.session && `&session=${enc(t.session)}`].filter(Boolean);
+  if (t.origin?.page) p.push(`&page=${enc(t.origin.page)}&quote=${enc(t.origin.quote || "")}`);
+  return p.join("");
+}
+export async function fetchWoltSessions(wolt: string, earlier = false): Promise<SessionItem[] | null> {
+  if (!wolt) return [];
+  try {
+    const u = `/api/sessions?wolt=${enc(wolt)}${earlier ? "&earlier=1" : ""}`;
+    const r = await (relayRoom ? call(u) : fetch(u, { cache: "no-store" }));
+    if (!r.ok) return null;
+    const d = (await r.json()) as { sessions?: SessionItem[] };
+    return Array.isArray(d.sessions) ? d.sessions : [];
+  } catch {
+    return null;
+  }
+}
+export const postChatMessage = (body: {
+  text: string;
+  cid: string;
+  thread?: string;
+  title?: string;
+  who?: Record<string, "in" | "paused">;
+  group?: boolean;
+  session?: string;
+  origin?: PageOrigin;
+}) =>
+  send("/api/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+export const postChatFiles = (
+  o: ChatTarget & { files: File[]; text: string; cid: string },
+  onUp: (p: number) => void,
+) =>
+  sendWithProgress(
+    `/api/files?${o.files.map((f) => `name=${enc(f.name)}&size=${f.size}`).join("&")}&cid=${enc(o.cid)}&text=${enc(o.text)}${targetQuery(o)}`,
+    { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Blob(o.files) },
+    onUp,
+  );
+export const postChatVoice = (
+  o: ChatTarget & { blob: Blob; type: string; seconds: number; cid: string },
+  onUp: (p: number) => void,
+) =>
+  sendWithProgress(
+    `/api/voice?seconds=${o.seconds}&cid=${enc(o.cid)}${targetQuery(o)}`,
+    { method: "POST", headers: { "Content-Type": o.type }, body: o.blob },
+    onUp,
+  );
 
 // A lodge phone (one owner, their own wolts) remembers its last screen on the phone: opened again, it shows that at once
 // (faces, chats, the last messages) while it asks the room for what's new. A shared room never does: whoever opens
@@ -357,7 +425,7 @@ export function useRoom() {
             const all = [...kept, ...added.filter((m) => !have.has(m.id))].sort((a, b) => a.n - b.n);
             for (const p of patches) {
               const target = all.findIndex((m) => m.id === p.of);
-              if (target >= 0) all[target] = { ...all[target], ...(p.page ? { page: p.page } : { audio: p.audio }) };
+              if (target >= 0) all[target] = applyPatch(all[target], p);
             }
             return patches.length ? all.map((m) => ({ ...m })) : all;
           });

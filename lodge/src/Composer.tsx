@@ -3,6 +3,7 @@
 // Typing @ suggests the room's wolts; typing / at the start offers a few ready-made asks.
 import { woltFace } from "./Message";
 import { GentleButton } from "./GentleButton";
+import { IconButton } from "./ui/Button";
 import { useEffect, useId, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
@@ -249,7 +250,7 @@ export function Composer({
               >
                 <img src={woltFace(w.wolt, w.creature)} alt="" className="pixel w-[30px] h-[30px] flex-none" />
                 <span className="flex-1 min-w-0">
-                  <span className="block font-mono font-semibold text-sm truncate">{w.wolt}</span>
+                  <span className="block font-mono font-semibold text-sm truncate">{w.display_name || w.wolt}</span>
                   <span className="block text-xs text-dim truncate">
                     {o ? `${o.email === me ? "your" : o.name + "'s"} ${w.creature || "raccoon"}` : w.creature}
                   </span>
@@ -595,19 +596,20 @@ export function Composer({
             <SendHorizontal size={22} className="text-white" />
           </GentleButton>
         ) : (
-          <button
-            type="button"
-            aria-label="Talk"
-            className={round}
+          <IconButton
+            press="none"
+            label="Talk"
+            size="xl"
+            tone="accent"
+            round
             onPointerDown={(e) => e.preventDefault()}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               box.current?.blur();
               onMic();
             }}
-          >
-            <Mic size={24} className="text-white" />
-          </button>
+            icon={<Mic size={24} className="text-white" />}
+          />
         )}
       </div>
     </div>

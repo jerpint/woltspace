@@ -43,8 +43,17 @@ RODENT_WOLT_TYPES = {"raccoon", "beaver", "otter", "rodent"}
 NO_WOLTS_MESSAGE = "no wolts found. create a wolt in the lodge first."
 
 # The lodge's idle window: the same four choices as the Settings page.
-IDLE_CHOICES = ((None, "Never"), (3600, "1 hour"), (14400, "4 hours"), (86400, "1 day"))
+IDLE_CHOICES = ((None, "Never"), (3600, "1 hour"), (14400, "4 hours"), (43200, "12 hours"), (86400, "1 day"))
 IDLE_LABELS = dict(IDLE_CHOICES)
+
+
+def idle_label(value) -> str:
+    """A window in words: a preset's own label, else its hours (the lodge takes any whole number of hours)."""
+    if value in IDLE_LABELS:
+        return IDLE_LABELS[value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 and value % 3600 == 0:
+        return f"{int(value // 3600)} hours"
+    return f"{value} seconds"
 
 
 @dataclass
@@ -335,7 +344,7 @@ def idle_text(value, mode: str = "is") -> str:
         return {"is": "Idle sessions stay open (whole lodge).",
                 "now": "Idle sessions now stay open.",
                 "still": "Idle sessions still stay open."}[mode]
-    label = IDLE_LABELS.get(value, f"{value} seconds")
+    label = idle_label(value)
     return {"is": f"Idle sessions rest after {label} (whole lodge).",
             "now": f"Idle sessions now rest after {label}.",
             "still": f"Idle sessions still rest after {label}."}[mode]

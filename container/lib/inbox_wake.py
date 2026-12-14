@@ -396,11 +396,20 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         mine["mark"], work["effect"] = store.high_water(wolt), True
         # the Teams block from the fence's read, inside this session's flight: a block another
         # lane's hint already showed (and cleared) is not shown again
-        status, code = (_paste(store, registry, wolt, fresh, lane) if _mode(fresh) == "paste"
-                        else _deliver(fresh, _with_teams(root, fresh, hint)))
+        used_paste = _mode(fresh) == "paste"
+        hint_body = "" if used_paste else _with_teams(root, fresh, hint)
+        status, code = (_paste(store, registry, wolt, fresh, lane) if used_paste
+                        else _deliver(fresh, hint_body))
         if (status, code) in (("pending", "paste"), ("pending", "pre_ready_paste")):
             log.info("inbox hint for %s via %s: %s (%s)", wolt, live, status, code)
+            used_paste = True
             status, code = _paste(store, registry, wolt, fresh, lane)
+            if (status, code) == ("pending", "native_ready"):
+                used_paste = False
+                if (claim := _claim_native(registry, live, wolt, fresh)) != "accepted":
+                    status, code = ("unowned", claim) if claim == "refused" else (None, claim)
+                else:
+                    status, code = _deliver(fresh, hint_body)
         if status is None or code == "taken":  # changed under the lock; or a reader took the mail meanwhile
             log.info("inbox hint for %s via %s: not placed (%s)", wolt, live, code)
             mine["mark"] = None
@@ -419,17 +428,20 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
                 mine["result"] = ("blocked", {"reason": "session_unreachable"})
         elif (status, code) == ("pending", "busy"):  # its turn end's wake hints, if mail is still queued
             mine["result"] = ("busy", {"session": live})
-        elif (status, code) == ("pending", "not_ready") and _mode(fresh) == "native":
+        elif (status, code) == ("pending", "not_ready") and _mode(fresh) == "native" and not used_paste:
             # no hinted: its ready call still picks up
-            if facts["unanswered"]:  # mail already answered (a start, a resume) gets no second outcome
+            if facts["unanswered"] and not _boot_waiting(fresh):  # mail already answered (a start, a resume) gets no second outcome
                 _notice(root, wolt, "queued_not_ready", lane)
                 mine["result"] = ("queued_not_ready", {"session": live})
         elif status != "pending":
             mine["result"] = ("blocked", {"reason": f"hint_{status}"})
+        elif (status, code) in (("pending", "not_ready_wait"), ("pending", "boot_pending")) and _waiting_for_boot(fresh, code):
+            _later(root, wolt, lane)
+            _rested(root, wolt, lane)
         elif not _later(root, wolt, lane):
             # pending, not placed, and no callback is promised (a paste the agent was not ready
             # for): looked at again a few times; then said once, and the mail stays queued
-            if facts["unanswered"]:
+            if facts["unanswered"] and not _boot_waiting(fresh):
                 _notice(root, wolt, "queued_not_ready", lane)
                 mine["result"] = ("queued_not_ready", {"session": live})
         if mine["result"] is None or mine["result"][0] != "hinted":
@@ -557,13 +569,47 @@ def _mode(record: dict) -> str | None:
     return mode if mode in ("paste", "native") else "native" if record.get("native") else None
 
 
+def _boot_waiting(record: dict) -> bool:
+    """True while a session still has a pending boot prompt within deliver_boot_prompt's window."""
+    return sessions._boot_waiting(record)
+
+
+def _waiting_for_boot(record: dict, code: str) -> bool:
+    """True while a pending wait is still inside an active boot-prompt or startup grace window."""
+    if _boot_waiting(record):
+        return True
+    # not_ready_wait without pending_boot_prompt is already time-bounded in native_adapters.deliver.
+    return code == "not_ready_wait" and not (record.get("pending_boot_prompt") or "").strip()
+
+
+def _native_ready(record: dict) -> bool:
+    """True once this native attempt's ready.json is published and usable."""
+    try:
+        import native_adapters
+    except ImportError:
+        return False
+    return native_adapters.state(record)[0] == "ready"
+
+
 def _paste(store, registry, wolt: str, record: dict, lane: str | None = None) -> tuple[str | None, str]:
     """Paste mode: wait for input and for quiet, outside every lock; then re-read who the
     mail is from and hand the hint to sessions.hint_live_agent, which checks the session
     again under the locks."""
-    if sessions._await_input_ready(record, sessions.resolve_harness(record.get("harness"))) is None:
+    if _boot_waiting(record):
+        return "pending", "boot_pending"
+    harness = sessions.resolve_harness(record.get("harness"))
+    agy_native = (_mode(record) == "native"
+                  and (record.get("native") or {}).get("kind") == "antigravity-agentapi")
+    if agy_native:
+        abort = lambda: _native_ready(record)
+        ready = sessions._await_input_ready(record, harness, abort=abort)
+        if ready is None:
+            return ("pending", "native_ready") if abort() else ("pending", "not_ready")
+    elif sessions._await_input_ready(record, harness) is None:
         return "pending", "not_ready"
     _quiet(sessions.RuntimeHandle.from_record(record).tmux_session_name)
+    if agy_native and _native_ready(record):
+        return "pending", "native_ready"
     facts = store.wake_facts(wolt, lane)  # the last chance to read it, before the paste
     if not facts or not facts["open"] or not facts["queued"]:
         return "pending", "taken"

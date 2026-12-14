@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"; //
 import { Menu as MenuIcon, Plus, Search } from "lucide-react";
 import { GentleButton } from "./GentleButton";
 import { mix, woltColor, woltFace, type Ctx } from "./Message";
+import { Button } from "./ui/Button";
 import type { Msg, State } from "./room";
 import { personAvatar, verbs, woltAvatar } from "./sprites";
 import { worn } from "./hats";
@@ -196,16 +197,17 @@ export function Sidebar({
       aria-label="Chats"
       className={`${full ? "w-full min-w-0 flex-1" : "w-[300px] flex-none border-r border-line"} h-full relative flex flex-col ${full ? "bg-paper" : "bg-sidebar"}`}
     >
-      <button
-        type="button"
+      <Button
         aria-label="New chat"
         title="New chat"
         onClick={onNew}
-        className="absolute right-3 bottom-[calc(14px+env(safe-area-inset-bottom))] z-10 flex items-center gap-1 h-10 pl-3 pr-4 rounded-full border-0 bg-acc text-white font-semibold text-body cursor-pointer shadow-[0_3px_10px_#18100a40] hover:brightness-110 active:scale-95 transition"
+        tone="main"
+        size="float"
+        icon={<Plus size={18} strokeWidth={2.6} />}
+        className="absolute right-3 bottom-[calc(14px+env(safe-area-inset-bottom))] z-10"
       >
-        <Plus size={18} strokeWidth={2.6} />
         Chat
-      </button>
+      </Button>
       <div className="flex-none flex items-center gap-2 pl-1.5 pr-2 pt-[calc(10px+env(safe-area-inset-top))] pb-2">
         <GentleButton
           type="button"
@@ -348,7 +350,7 @@ export function Sidebar({
                         key={w.wolt}
                         type="button"
                         onClick={() => onPick("w:" + w.wolt)}
-                        aria-label={`${w.wolt}: ${m.word}`}
+                        aria-label={`${w.display_name || w.wolt}: ${m.word}`}
                         className={`flex-none w-[56px] flex flex-col items-center p-0 border-0 bg-transparent cursor-pointer ${m.awake ? "" : "opacity-60"}`}
                       >
                         <span
@@ -365,7 +367,7 @@ export function Sidebar({
                           />
                         </span>
                         <span className="max-w-full truncate font-mono text-label font-semibold" style={{ color }}>
-                          {w.wolt}
+                          {w.display_name || w.wolt}
                           {state.main === w.wolt && <span className="text-acc">★</span>}
                         </span>
                         {m.busy ? (

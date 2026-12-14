@@ -723,7 +723,7 @@ def test_antigravity_paste_waits_for_composer_after_setup(
     import sessions
 
     monkeypatch.setattr(sessions, "WOLTS_DIR", tmp_path)
-    monkeypatch.setattr(sessions, "INPUT_READY_TIMEOUT", 0)
+    monkeypatch.setattr(sessions, "_input_ready_timeout", lambda _h: 0)
     registry = sessions.SessionRegistry(tmp_path)
     name = "maple-antigravity"
     registry.create(name, wolt="maple", dir=str(tmp_path), harness="antigravity")

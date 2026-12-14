@@ -29,6 +29,7 @@ SOCKET = SPACE_DIR / "run" / "connectors" / "phone.page.sock"
 PAGE_FILES = frozenset({
     "/", "/sw.js", "/sealed.html", "/manifest.webmanifest", "/theme-tokens.json",
     "/icon-180.png", "/icon-192.png", "/icon-512.png", "/room-icon.png",
+    "/lodge-embed", "/lodge-embed/",  # the chat a wolt's site page opens in its drawer
 })
 PAGE_FOLDERS = ("/assets/", "/files/", "/voice/")
 

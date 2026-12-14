@@ -86,24 +86,62 @@ if (root) {
     });
   });
 
-  document.querySelector('[data-expiry-select]')?.addEventListener('change', async event => {
-    const select = event.currentTarget;
-    const row = select.closest('[data-expiry-row]');
-    const previous = row.dataset.savedValue;
-    const value = select.value ? Number(select.value) : null;
-    select.disabled = true;
+  // The idle window: the presets save as they are picked; "Custom…" opens a field for a whole number of hours or
+  // days, which then joins the list as its own choice.
+  const expirySelect = document.querySelector('[data-expiry-select]');
+  const expiryRow = expirySelect?.closest('[data-expiry-row]');
+  const expiryCustom = document.querySelector('[data-expiry-custom]');
+  const EXPIRY_MAX = 8760 * 3600;
+
+  async function saveExpiry(value, words) {
+    expirySelect.disabled = true;
     setGlobalState('saving', 'Saving session policy…');
     try {
       const data = await save('/settings/session-expiry', { idle_timeout_seconds: value });
-      row.dataset.savedValue = data.idle_timeout_seconds ?? '';
+      expiryRow.dataset.savedValue = data.idle_timeout_seconds ?? '';
       setGlobalState('saved', 'Session policy saved');
-      showToast(value ? `Idle sessions will rest after ${select.options[select.selectedIndex].text}.` : 'Idle sessions will stay open.');
+      showToast(value ? `Idle sessions will rest after ${words}.` : 'Idle sessions will stay open.');
+      return true;
     } catch (error) {
-      select.value = previous;
+      expirySelect.value = expiryRow.dataset.savedValue;
       setGlobalState('error', 'Could not save');
       showToast(error.message, 'error');
+      return false;
     } finally {
-      select.disabled = false;
+      expirySelect.disabled = false;
     }
+  }
+
+  expirySelect?.addEventListener('change', async () => {
+    const custom = expirySelect.value === 'other';
+    if (expiryCustom) expiryCustom.style.display = custom ? 'flex' : 'none';
+    if (custom) {
+      expiryCustom?.querySelector('[data-expiry-amount]')?.focus();
+      return; // nothing is saved until a number is set
+    }
+    const value = expirySelect.value ? Number(expirySelect.value) : null;
+    await saveExpiry(value, expirySelect.options[expirySelect.selectedIndex].text);
+  });
+
+  expiryCustom?.querySelector('[data-expiry-apply]')?.addEventListener('click', async () => {
+    const amount = Number(expiryCustom.querySelector('[data-expiry-amount]').value);
+    const unit = expiryCustom.querySelector('[data-expiry-unit]');
+    const seconds = amount * Number(unit.value);
+    if (!Number.isInteger(amount) || amount < 1 || seconds > EXPIRY_MAX) {
+      showToast('Enter a whole number, from 1 hour up to 365 days.', 'error');
+      return;
+    }
+    const name = unit.options[unit.selectedIndex].text;
+    const words = `${amount} ${amount === 1 ? name.replace(/s$/, '') : name}`;
+    if (!(await saveExpiry(seconds, words))) return;
+    if (![...expirySelect.options].some(option => option.value === String(seconds))) {
+      expirySelect.insertBefore(new Option(words, String(seconds)), expirySelect.querySelector('option[value="other"]'));
+    }
+    expirySelect.value = String(seconds);
+    expiryCustom.style.display = 'none';
+  });
+
+  expiryCustom?.querySelector('[data-expiry-amount]')?.addEventListener('keydown', event => {
+    if (event.key === 'Enter') expiryCustom.querySelector('[data-expiry-apply]').click();
   });
 }
