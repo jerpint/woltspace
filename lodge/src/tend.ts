@@ -1,0 +1,60 @@
+// Tending a wolt from its card: the engines it can run on, its settings and its memory. A data file like room.ts
+// and wolf.ts: the calls live here, the card's parts (WoltSettings.tsx) only draw.
+import { send } from "./room";
+
+export type Harness = {
+  id: string;
+  label: string;
+  emoji: string;
+  icon: string;
+  freeform_model: boolean;
+  experimental: boolean;
+  catalog: { id: string; label: string }[];
+  models: Partial<Record<"raccoon" | "beaver" | "otter", string>>;
+};
+export async function fetchHarnesses(): Promise<{ default: string; harnesses: Harness[] } | null> {
+  try {
+    const r = await fetch("/api/harnesses");
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+export type WoltMemory = {
+  identity: string;
+  context: string;
+  context_lines: number;
+  learnings: string;
+  learnings_lines: number;
+  archive: string[];
+};
+export async function fetchWoltMemory(wolt: string): Promise<WoltMemory | null> {
+  try {
+    const r = await fetch(`/api/wolt/memory?wolt=${encodeURIComponent(wolt)}`);
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+export type WoltSettingsPatch = { display_name?: string; harness?: string; model?: string };
+export type WoltSettingsSaved = {
+  ok: true;
+  display_name: string;
+  harness: string;
+  model: string;
+  applies: string;
+  note: string;
+};
+export async function saveWoltSettings(
+  wolt: string,
+  settings: WoltSettingsPatch,
+): Promise<WoltSettingsSaved | { error: string }> {
+  const r = await send("/api/wolts/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wolt, settings }),
+  });
+  if (!r) return { error: "Can't reach the room." };
+  const data = await r.json().catch(() => ({}));
+  return r.ok ? data : { error: data.error || "That didn't save." };
+}

@@ -1,8 +1,10 @@
 // A lodge phone on a wide screen: the lodge's dark rail down the left, and a home to land on when no chat is open.
 // The same panes as on a phone (chats, a chat, a page), only more of them side by side.
 import { Face } from "./ui/Face";
-import { Button } from "./ui/Button";
+import { Button, IconButton } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
 import {
+  AlarmClock,
   ChevronLeft,
   ExternalLink,
   RotateCw,
@@ -25,7 +27,9 @@ import { GentleButton } from "./GentleButton";
 import { mood } from "./WoltStrip";
 import { threadTitle } from "./Threads";
 import type { ReactNode } from "react";
-import type { State } from "./room";
+import { woltName } from "./room";
+import type { PageOrigin, State } from "./room";
+import { parsePageQuoteMessage } from "./SessionStream";
 import { preview, type Chat } from "./Home";
 import { LodgeScene } from "./LodgeScene";
 import { LodgeMap } from "./LodgeMap";
@@ -46,6 +50,7 @@ export function Rail({
   onWolts,
   onMap,
   onApps,
+  onWolves,
   onMenu,
 }: {
   at: Spot;
@@ -55,6 +60,7 @@ export function Rail({
   onWolts: () => void;
   onMap?: () => void;
   onApps: () => void;
+  onWolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   onMenu: () => void;
 }) {
   const b = (on: boolean) =>
@@ -113,6 +119,7 @@ export function Rail({
       <button type="button" aria-label="Apps" title="Apps" onClick={onApps} className={b(false)}>
         <Hammer size={19} />
       </button>
+      {onWolves && <IconButton size="lg" label="Wolves" icon={<AlarmClock size={19} />} onClick={onWolves} />}
       <GentleButton
         type="button"
         aria-label="Menu"
@@ -332,7 +339,7 @@ export function DeskList({
                     className={`flex-none max-w-[70%] truncate font-mono text-ui ${c.fresh ? "" : "font-semibold"}`}
                     style={c.group ? undefined : { color: woltColor(c.wolt, ctx.wolts) }}
                   >
-                    {c.group ? <Members names={c.group} ctx={ctx} /> : c.wolt}
+                    {c.group ? <Members names={c.group} ctx={ctx} /> : woltName(c.wolt, ctx.wolts)}
                   </b>
                   {c.tag && <span className="flex-none font-mono text-meta text-dim">{c.tag}</span>}
                   {titled(c) && <span className="min-w-0 truncate text-small text-dim">{titled(c)}</span>}
@@ -367,7 +374,7 @@ export function DeskList({
             <img src={woltFace(w.wolt, w.creature)} alt="" className="pixel flex-none w-8 h-8" />
             <span className="flex-1 min-w-0">
               <b className="block truncate font-mono text-ui" style={{ color: woltColor(w.wolt, ctx.wolts) }}>
-                {w.wolt}
+                {w.display_name || w.wolt}
               </b>
               <span className="block text-note text-dim">Start a chat</span>
             </span>
@@ -418,7 +425,7 @@ export function ChatTabs({
             role="tab"
             aria-selected={on}
             tabIndex={0}
-            title={c.group ? c.group.join(", ") : c.wolt}
+            title={c.group ? c.group.join(", ") : woltName(c.wolt, ctx.wolts)}
             onClick={() => onOpen(c.id)}
             onAuxClick={(e) => {
               if (e.button === 1) {
@@ -454,7 +461,7 @@ export function ChatTabs({
               className={`min-w-0 flex-1 truncate font-mono text-small ${on ? "font-semibold" : c.fresh ? "font-semibold text-ink" : "text-ink-soft"}`}
               style={on && !c.group ? { color: woltColor(c.wolt, ctx.wolts) } : undefined}
             >
-              {c.group ? <Members names={c.group} ctx={ctx} plain={!on} /> : c.wolt}
+              {c.group ? <Members names={c.group} ctx={ctx} plain={!on} /> : woltName(c.wolt, ctx.wolts)}
               {titled(c) && <span className="font-normal text-dim"> · {titled(c)}</span>}
             </span>
             <button
@@ -682,37 +689,34 @@ export function SayAsk({
   close: () => void;
 }) {
   return (
-    <div className="fixed inset-0 z-viewer flex items-end justify-center" onClick={close}>
-      <div className="absolute inset-0 bg-scrim-light animate-[fadein_.12s_ease-out]" />
-      <div
-        role="dialog"
-        aria-label="Send this?"
-        onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-[480px] m-2 mb-[max(8px,env(safe-area-inset-bottom))] rounded-frame bg-paper border border-line p-4 shadow-lift animate-[rise_.18s_cubic-bezier(.2,.8,.2,1)]"
-      >
-        <div className="text-ui text-dim">Send to {wolt}, as your message</div>
-        <div className="mt-1 text-lead font-semibold whitespace-pre-wrap break-words max-h-[40vh] overflow-auto">
-          {words}
-        </div>
-        <div className="flex gap-2 mt-3.5">
-          <Button press="none" size="lg" onClick={close} className="flex-1">
-            Cancel
-          </Button>
-          <Button
-            press="none"
-            size="lg"
-            tone="main"
-            onClick={() => {
-              close();
-              send(words);
-            }}
-            className="flex-1"
-          >
-            Send
-          </Button>
-        </div>
+    <Dialog
+      label="Send this?"
+      onClose={close}
+      layer="viewer"
+      className="w-full max-w-[480px] m-2 mb-[max(8px,env(safe-area-inset-bottom))]"
+    >
+      <div className="text-ui text-dim">Send to {wolt}, as your message</div>
+      <div className="mt-1 text-lead font-semibold whitespace-pre-wrap break-words max-h-[40vh] overflow-auto">
+        {words}
       </div>
-    </div>
+      <div className="flex gap-2 mt-3.5">
+        <Button press="none" size="lg" onClick={close} className="flex-1">
+          Cancel
+        </Button>
+        <Button
+          press="none"
+          size="lg"
+          tone="main"
+          onClick={() => {
+            close();
+            send(words);
+          }}
+          className="flex-1"
+        >
+          Send
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -720,22 +724,51 @@ export function SayAsk({
 // anything else they load, reloading as the wolt edits them. Trusted, as the lodge itself shows a wolt's site: what
 // runs there runs as the host does on their lodge. It keeps its own login there and can't take this page anywhere.
 // answer: where words the site offers to send go (SayAsk); the site asks with parent.postMessage({ shellphone: 1, type: "say", text }).
-export function TrustedSite({ base, wolt, answer }: { base: string; wolt: string; answer?: (text: string) => void }) {
+export function TrustedSite({
+  base,
+  wolt,
+  answer,
+  onQuote,
+}: {
+  base: string;
+  wolt: string;
+  answer?: (text: string) => void;
+  onQuote?: (origin: PageOrigin) => void;
+}) {
   const [n, setN] = useState(0),
     [say, setSay] = useState("");
   const frame = useRef<HTMLIFrameElement>(null);
   const url = `${base}/wolt/${encodeURIComponent(wolt)}/site/`;
   useEffect(() => {
-    if (!answer) return;
+    if (!answer && !onQuote) return;
+    let frameOrigin = location.origin;
+    try {
+      if (base) frameOrigin = new URL(base, location.origin).origin;
+    } catch {
+      frameOrigin = location.origin;
+    }
     const hear = (e: MessageEvent) => {
-      if (frame.current && e.source === frame.current.contentWindow && e.data?.shellphone === 1) {
+      if (!frame.current || e.source !== frame.current.contentWindow || e.data?.shellphone !== 1) return;
+      if (e.origin !== location.origin && e.origin !== frameOrigin) return;
+      if (onQuote) {
+        const q = parsePageQuoteMessage(e.data, wolt);
+        if (q) {
+          frame.current.contentWindow?.postMessage(
+            { shellphone: 1, type: "page-quote-ack", ...(q.id !== undefined ? { id: q.id } : {}) },
+            e.origin,
+          );
+          onQuote({ page: q.page, quote: q.quote });
+          return;
+        }
+      }
+      if (answer) {
         const words = sayOf(e.data);
         if (words) setSay(words);
       }
     }; // only this site's frame
     addEventListener("message", hear);
     return () => removeEventListener("message", hear);
-  }, [!!answer]);
+  }, [answer, onQuote, base, wolt]);
   const b =
     "flex-none h-7 px-2 inline-flex items-center gap-1 rounded-md border-0 bg-transparent font-mono text-caption text-dim cursor-pointer no-underline hover:bg-wash-strong hover:text-ink";
   return (
@@ -938,7 +971,7 @@ export function WoltsPage({
                   className={`pixel w-16 h-16 mx-auto ${m.busy ? "gnaw-img" : m.awake ? "idle-bob" : ""}`}
                 />
                 <b className="block mt-2 truncate font-mono text-ui" style={{ color }}>
-                  {w.wolt}
+                  {w.display_name || w.wolt}
                 </b>
                 <span
                   className={`block font-mono text-meta ${wait ? "text-waiting-ink" : m.busy ? "text-working" : "text-dim"}`}
@@ -1018,7 +1051,7 @@ export function LodgeHome({
   const waiting = chats.filter((c) => c.fresh && c.last.kind === "wolt");
   const busy = Object.keys(state.working || {});
   const shown = waiting.slice(0, 6),
-    names = (c: Chat) => (c.group ? c.group.join(", ") : c.wolt);
+    names = (c: Chat) => (c.group ? c.group.join(", ") : woltName(c.wolt, state.members.wolts));
   const line = [
     waiting.length
       ? `${waiting.length} ${waiting.length === 1 ? "chat waits" : "chats wait"} on you`
@@ -1081,7 +1114,7 @@ export function LodgeHome({
                   </span>
                   <span className="flex items-center gap-2 mt-1.5">
                     <img src={woltFace(w)} alt="" className="pixel w-7 h-7 flex-none" />
-                    <b className="min-w-0 truncate font-mono text-ui">{w}</b>
+                    <b className="min-w-0 truncate font-mono text-ui">{woltName(w, state.members.wolts)}</b>
                   </span>
                   <span className="mt-1 text-ui leading-snug text-ink-soft line-clamp-2 break-words">
                     {(state.status?.[w]?.now || "on something").slice(0, 200)}

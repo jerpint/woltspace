@@ -123,7 +123,8 @@ import inbox
 import team_roster
 import wolfcore
 import wolt_archive
-from site_shell import inject_shell, load_site_config, memory_payload, shell_manifest, shell_tags, shell_wanted
+from site_shell import (inject_lodge_selection, inject_shell, load_site_config, lodge_chat_wanted, memory_payload,
+                        shell_manifest, shell_tags, shell_wanted)
 from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
 from . import team_message, team_settings, teams_owner
@@ -640,6 +641,40 @@ async def request_origin_guard(request: Request, call_next):
             return JSONResponse({"error": "cross-origin request rejected"}, status_code=403)
 
     return await call_next(request)
+
+
+# Who may use the microphone and camera, and who may frame a page. The Lodge page
+# and its embedded chat record voice notes and take photos; a wolt's site page
+# frames that chat in its drawer, so it allows them for its own origin too. The
+# Lodge page frames nothing above it; a site page and the chat only their own
+# origin. Every other page of the lodge gets neither. Apps on their own
+# subdomain own their headers.
+_DEVICES_SELF = "microphone=(self), camera=(self)"
+_DEVICES_NONE = "microphone=(), camera=()"
+_FRAMED_BY_SELF = re.compile(r"/wolt/[^/]+/site(?:/.*)?|/lodge-embed/?")
+
+
+def device_policy(path: str, csp: str | None) -> dict[str, str]:
+    """The Permissions-Policy (and frame-ancestors, added to any CSP the answer has) for one path."""
+    if path == "/":
+        ancestors = "'none'"
+    elif _FRAMED_BY_SELF.fullmatch(path):
+        ancestors = "'self'"
+    else:
+        return {"Permissions-Policy": _DEVICES_NONE}
+    kept = [d.strip() for d in (csp or "").split(";") if d.strip() and d.split()[0].lower() != "frame-ancestors"]
+    return {"Permissions-Policy": _DEVICES_SELF,
+            "Content-Security-Policy": "; ".join([*kept, f"frame-ancestors {ancestors}"])}
+
+
+@app.middleware("http")
+async def device_policy_headers(request: Request, call_next):
+    response = await call_next(request)
+    if _extract_app_subdomain(request.headers.get("host") or ""):
+        return response
+    for name, value in device_policy(request.url.path, response.headers.get("content-security-policy")).items():
+        response.headers[name] = value
+    return response
 
 
 @app.options("/{path:path}")
@@ -2930,6 +2965,9 @@ async def serve_wolt_site(wolt_name: str, request: Request, path: str = ""):
         site_cfg = load_site_config(sdir)
         if shell_wanted(site_cfg, text):
             text = inject_shell(text, shell_manifest(wolt_name, wolt_dir, sdir, site_cfg))
+        # "Ask in thread": a selection opens the Lodge page's chat in a drawer (lodge-selection.js).
+        if lodge_page.running() and lodge_chat_wanted(WOLTS_DIR, site_cfg, text):
+            text = inject_lodge_selection(text, wolt_name)
         return HTMLResponse(
             text, headers={"Cache-Control": "no-cache, no-store, must-revalidate"}
         )

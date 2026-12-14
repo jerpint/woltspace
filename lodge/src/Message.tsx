@@ -20,9 +20,11 @@ import {
 } from "lucide-react";
 import { Card } from "./Card";
 import { PageInline } from "./Page";
+import { IconButton } from "./ui/Button";
 import { ShareButton } from "./Share";
 import { share } from "./sharefile.js";
 import { FileView, canPreview } from "./FileView";
+import { woltName } from "./room";
 import type { FileInfo, Msg, Person, Wolt } from "./room";
 import type { Got } from "./pages.js";
 import { personAvatar, woltAvatar } from "./sprites";
@@ -30,6 +32,7 @@ import { worn } from "./hats";
 import { mentionNames } from "./mentions.js";
 import { Markdown } from "./Markdown";
 import { Reactable, Reactions, type Reaction } from "./React";
+import { QuoteCard } from "./ui/QuoteCard";
 
 // How a page reaches its room. Components never call a server themselves: the app hands them this door.
 export type PageDoor = {
@@ -48,10 +51,12 @@ export type Ctx = {
   view: (urls: string[], at?: number, names?: string[]) => void;
   retry?: (cid: string) => void;
   openPage?: (id: string) => void;
+  openOrigin?: (page: string) => void;
   busy?: (place: string) => Wolt[];
   chatTerminal?: (place: string, wolt: string) => string | undefined;
   freshChat?: (place: string) => boolean;
   rows?: boolean;
+  compact?: boolean;
   openWho?: (who: string) => void;
   openSessions?: () => void;
   reactions?: (id: string) => Reaction[];
@@ -89,8 +94,7 @@ function Player({ src, seconds, seed, guess }: { src?: string; seconds?: number;
   const [want, setWant] = useState(false),
     [sounding, setSounding] = useState(false);
   const [at, setAt] = useState(0),
-    [len, setLen] = useState(seconds || 0),
-    [pressed, setPressed] = useState(false);
+    [len, setLen] = useState(seconds || 0);
   const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   const shape = useMemo(() => bars(seed, 32), [seed]);
   const shown = len || guess || 0,
@@ -140,25 +144,24 @@ function Player({ src, seconds, seed, guess }: { src?: string; seconds?: number;
           isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0 && setLen(e.currentTarget.duration)
         }
       />
-      <button
-        type="button"
-        aria-label={want ? "Pause" : "Play"}
+      <IconButton
+        label={want ? "Pause" : "Play"}
+        tone="accent"
+        round
         disabled={!src}
         onClick={toggle}
-        onPointerDown={() => setPressed(true)}
-        onPointerUp={() => setPressed(false)}
-        onPointerLeave={() => setPressed(false)}
-        onPointerCancel={() => setPressed(false)}
-        style={{ transform: pressed ? "scale(.85)" : undefined }}
-        className="relative flex-none w-8 h-8 rounded-full bg-acc grid place-items-center border-0 cursor-pointer disabled:opacity-40 transition-transform duration-100 touch-manipulation"
-      >
-        {want && !sounding && (
-          <i className="absolute -inset-[3px] rounded-full border-2 border-acc-edge border-t-acc animate-spin" />
-        )}
-        <svg viewBox="0 0 24 24" className="w-4 h-4 fill-white">
-          {want ? <path d="M7 5h4v14H7zM13 5h4v14h-4z" /> : <path d="M8 5v14l11-7z" />}
-        </svg>
-      </button>
+        className="relative touch-manipulation"
+        icon={
+          <>
+            {want && !sounding && (
+              <i className="absolute -inset-[3px] rounded-full border-2 border-acc-edge border-t-acc animate-spin" />
+            )}
+            <svg viewBox="0 0 24 24" className="w-4 h-4 fill-white">
+              {want ? <path d="M7 5h4v14H7zM13 5h4v14h-4z" /> : <path d="M8 5v14l11-7z" />}
+            </svg>
+          </>
+        }
+      />
       <div
         className="flex-1 h-7 flex items-center gap-[2px] cursor-pointer"
         onClick={(e) => {
@@ -559,8 +562,14 @@ export function Message({
   }, [m.cid, m.id]);
   if (m.draft)
     return (
-      <div className="py-10 px-6 text-center text-small text-dim">
-        A new chat with <b className="text-ink">{m.draft}</b>. It starts when you send your first message.
+      <div className="py-8 px-5 flex flex-col items-center gap-3 text-center text-small text-dim">
+        {m.origin?.page && (
+          <QuoteCard page={m.origin.page} quote={m.origin.quote} className="w-full max-w-md text-left" />
+        )}
+        <div>
+          A new {m.origin?.page ? "page thread" : "chat"} with <b className="text-ink">{m.draft}</b>. It starts when you
+          send your first message.
+        </div>
       </div>
     );
   if (m.kind === "activity" && m.activity) return <Activity m={m} ctx={ctx} />;
@@ -574,7 +583,7 @@ export function Message({
     wroteShort = m.wolt ? wrote.replace(`${m.wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : wrote;
   const owner = human ? m.email : m.owner,
     who = ctx.person(owner);
-  const name = human ? who.name : `${m.wolt} · ${owner === ctx.me ? "yours" : who.name + "'s"}`;
+  const name = human ? who.name : `${woltName(m.wolt, ctx.wolts)} · ${owner === ctx.me ? "yours" : who.name + "'s"}`;
   const avatar = human ? personAvatar(who.name, who.color, worn.people[m.email!]) : woltFace(m.wolt, m.creature);
   const readers = mine ? ctx.seen[m.id] || [] : [];
   const solid: CSSProperties = mine
@@ -592,7 +601,7 @@ export function Message({
     return (
       <div
         ref={row}
-        className={`flex items-end gap-2 px-3 md:px-5 ${firstOfRun ? "mt-3" : "mt-[3px]"} ${mine ? "justify-end" : ""}`}
+        className={`flex items-end gap-2 px-3 md:px-5 ${firstOfRun ? (ctx.compact ? "mt-2" : "mt-3") : "mt-[3px]"} ${mine ? "justify-end" : ""}`}
         id={m.cid || m.id}
       >
         {!mine &&
@@ -604,7 +613,7 @@ export function Message({
                 e.stopPropagation();
                 ctx.openWho?.(human ? "p:" + m.email : "w:" + m.wolt);
               }}
-              aria-label={`${human ? who.name : m.wolt}'s card`}
+              aria-label={`${human ? who.name : woltName(m.wolt, ctx.wolts)}'s card`}
               className="flex-none self-start p-0 border-0 bg-transparent cursor-pointer hover:-translate-y-0.5 transition-transform"
             >
               <img src={avatar} alt="" className="pixel w-9 h-9" />
@@ -629,7 +638,7 @@ export function Message({
               {!mine && firstOfRun && (
                 <div className="flex items-baseline gap-1.5 mb-0.5">
                   <b className="text-ui" style={{ color: voice }}>
-                    {human ? who.name : m.wolt}
+                    {human ? who.name : woltName(m.wolt, ctx.wolts)}
                   </b>
                   {!human && owner && (
                     <span className="font-mono text-label text-dim">
@@ -645,6 +654,15 @@ export function Message({
                     </span>
                   )}
                 </div>
+              )}
+              {m.origin?.page && (
+                <QuoteCard
+                  page={m.origin.page}
+                  quote={m.origin.quote}
+                  compact={ctx.compact}
+                  onOpenPage={ctx.openOrigin ? () => ctx.openOrigin?.(m.origin?.page || "") : undefined}
+                  className={ctx.compact ? "mb-1" : "mb-1.5"}
+                />
               )}
               {m.files?.length ? (
                 relayRoom ? (
@@ -715,7 +733,7 @@ export function Message({
           e.stopPropagation();
           ctx.openWho?.(human ? "p:" + m.email : "w:" + m.wolt);
         }}
-        aria-label={`${human ? who.name : m.wolt}'s card`}
+        aria-label={`${human ? who.name : woltName(m.wolt, ctx.wolts)}'s card`}
         className={`flex-none p-0 border-0 bg-transparent cursor-pointer ${firstOfRun ? "" : "invisible"}`}
       >
         <img src={avatar} alt="" className="pixel w-7 h-7 rounded-full" />
@@ -753,6 +771,15 @@ export function Message({
                     </span>
                   )}
                 </div>
+              )}
+              {m.origin?.page && (
+                <QuoteCard
+                  page={m.origin.page}
+                  quote={m.origin.quote}
+                  compact
+                  onOpenPage={ctx.openOrigin ? () => ctx.openOrigin?.(m.origin?.page || "") : undefined}
+                  className="mb-1"
+                />
               )}
               {m.files?.length ? (
                 relayRoom ? (

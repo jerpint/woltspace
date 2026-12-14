@@ -2,12 +2,13 @@
 // Safari window from the home-screen app isn't), then shown full screen: a PDF as a PDF, text and code as text, a CSV
 // as a table. Share (the phone's share sheet) and Download sit in the top bar; ✕, Escape or the back swipe close it.
 import { Suspense, lazy, useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import { Download, Loader2, Share, X } from "lucide-react";
 import { canShareFiles, load, save, share } from "./sharefile.js";
 import type { FileInfo } from "./room";
 import { parseCsv } from "./csv.js";
 import { iosApp } from "./room";
+import { Dialog } from "./ui/Dialog";
+import { IconButton } from "./ui/Button";
 
 const Pdf = lazy(() => import("./Pdf"));
 const TEXT =
@@ -60,23 +61,18 @@ export function FileView({ f, onClose }: { f: FileInfo; onClose: () => void }) {
     share(f.url, f.name)
       .then((r: string) => setNote(r === "again" ? "Tap Share again" : ""))
       .catch(() => setNote("Couldn't share it"));
-  const btn =
-    "flex-none h-10 min-w-10 px-2.5 inline-flex items-center justify-center gap-1.5 rounded-full border-0 bg-transparent text-acc cursor-pointer hover:bg-wash text-body font-semibold";
   const sep = e === "tsv" ? "\t" : ",";
   const rows = body?.text !== undefined && (e === "csv" || e === "tsv") ? parseCsv(body.text, sep) : null;
-  return createPortal(
-    <div
-      role="dialog"
-      aria-label={f.name}
-      onTouchStart={(t) => t.stopPropagation()}
-      onTouchMove={(t) => t.stopPropagation()}
-      onTouchEnd={(t) => t.stopPropagation()}
-      className="fixed inset-0 z-viewer flex flex-col bg-paper animate-[fadein_.15s_ease-out]"
+  return (
+    <Dialog
+      label={f.name}
+      onClose={close}
+      kind="full"
+      layer="viewer"
+      className="flex flex-col bg-paper animate-[fadein_.15s_ease-out]"
     >
       <div className="flex-none flex items-center gap-1 pl-1 pr-2 pt-[env(safe-area-inset-top)] min-h-12 border-b border-line bg-paper">
-        <button type="button" aria-label="Close" onClick={close} className={btn}>
-          <X size={22} />
-        </button>
+        <IconButton press="none" label="Close" size="lg" tone="plain" round onClick={close} icon={<X size={22} />} />
         <div className="min-w-0 flex-1 px-1">
           <div className="font-semibold text-reading truncate">{f.name}</div>
           <div className="font-mono text-meta text-dim truncate">
@@ -84,22 +80,29 @@ export function FileView({ f, onClose }: { f: FileInfo; onClose: () => void }) {
           </div>
         </div>
         {canShareFiles() && (
-          <button type="button" aria-label="Share" onClick={shareIt} className={btn}>
-            <Share size={19} />
-          </button>
+          <IconButton
+            press="none"
+            label="Share"
+            size="lg"
+            tone="plain"
+            round
+            onClick={shareIt}
+            icon={<Share size={19} />}
+          />
         )}
-        <button
-          type="button"
-          aria-label="Download"
+        <IconButton
+          press="none"
+          label="Download"
+          size="lg"
+          tone="plain"
+          round
           onClick={() =>
             load(f.url, f.name)
               .then(save)
               .catch(() => setNote("Couldn't get it"))
           }
-          className={btn}
-        >
-          <Download size={19} />
-        </button>
+          icon={<Download size={19} />}
+        />
       </div>
       <div className="flex-1 min-h-0 overflow-auto overscroll-contain bg-white">
         {error ? (
@@ -149,7 +152,6 @@ export function FileView({ f, onClose }: { f: FileInfo; onClose: () => void }) {
           </pre>
         )}
       </div>
-    </div>,
-    document.body,
+    </Dialog>
   );
 }

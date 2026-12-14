@@ -206,6 +206,56 @@ export function Backdrop({ sky, height }: { sky: Sky; height: number }) {
   );
 }
 
+// Just the night sky, moon and a few stars, no ground: a small quiet band for a sheet's header elsewhere (Wolves.tsx).
+export function NightSliver({ height }: { height: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [cols, setCols] = useState(128);
+  useEffect(() => {
+    const cv = ref.current?.parentElement;
+    if (!cv) return;
+    const fit = () => setCols(Math.max(64, Math.ceil(cv.clientWidth / (height / GROUND))));
+    fit();
+    const o = new ResizeObserver(fit);
+    o.observe(cv);
+    return () => o.disconnect();
+  }, [height]);
+  useEffect(() => {
+    let off = false;
+    load("sky-moon").then((moon) => {
+      const cv = ref.current;
+      if (off || !cv) return;
+      const c = cv.getContext("2d");
+      if (!c) return;
+      const W = cols,
+        H = GROUND;
+      cv.width = W;
+      cv.height = H;
+      c.imageSmoothingEnabled = false;
+      const S = SKIES.night,
+        g = c.createLinearGradient(0, 0, 0, H);
+      g.addColorStop(0, S.top);
+      g.addColorStop(1, S.low);
+      c.fillStyle = g;
+      c.fillRect(0, 0, W, H);
+      // a couple of stars, kept to a thin strip along the top edge so none ever sits behind the band's own text
+      c.fillStyle = "#ffffffaa";
+      for (let i = 0; i < W / 32; i++) c.fillRect((i * 53 + 17) % W, 2 + ((i * 7) % 6), 1, 1);
+      if (moon) c.drawImage(moon, W - 20, 1);
+    });
+    return () => {
+      off = true;
+    };
+  }, [cols]);
+  return (
+    <canvas
+      ref={ref}
+      aria-hidden
+      className="absolute bottom-0 left-0 block"
+      style={{ imageRendering: "pixelated", width: cols * (height / GROUND), height }}
+    />
+  );
+}
+
 // A little mushroom on the meadow that gives a tiny wiggle every so often.
 export function Mushroom({ size }: { size: number }) {
   return (

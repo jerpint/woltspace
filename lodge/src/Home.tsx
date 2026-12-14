@@ -6,6 +6,7 @@ import { splitAsk } from "./asks.js";
 import { useMemo, useState, type ReactNode } from "react";
 import { Search, X } from "lucide-react";
 import { woltColor, woltFace, type Ctx } from "./Message";
+import { woltName } from "./room";
 import type { Msg, State } from "./room";
 import { rootFresh } from "./Threads";
 
@@ -169,7 +170,7 @@ export function Home({
             <b className="font-mono text-reading truncate">{c.group.join(", ")}</b>
           ) : (
             <b className="font-mono text-reading truncate" style={{ color: woltColor(c.wolt, ctx.wolts) }}>
-              {c.wolt}
+              {woltName(c.wolt, ctx.wolts)}
             </b>
           )}
           {c.tag && <span className="flex-none font-mono text-small text-dim">{c.tag}</span>}

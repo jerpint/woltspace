@@ -1,6 +1,8 @@
 // Voice notes not yet in the room, kept on this phone until the room says it has them.
 // A failed send, a closed app or a reload never loses the recording: it waits here with "Tap to send again",
 // and only for the person who recorded it.
+import type { PageOrigin } from "./room";
+
 export type Outgoing = {
   cid: string;
   owner: string;
@@ -8,6 +10,9 @@ export type Outgoing = {
   type: string;
   seconds: number;
   thread?: string;
+  wolt?: string;
+  session?: string;
+  origin?: PageOrigin;
   at: number;
 };
 
