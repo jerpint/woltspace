@@ -8,7 +8,18 @@ import { phoneMotion } from "./motionStyle";
 import { sendHandoff } from "./sendHandoff";
 import { Listening, type Recording } from "./Listening";
 import { Message, type Ctx, woltFace, roomWolts } from "./Message";
-import { iosApp, say, send, sendWithProgress, useRoom, type Msg } from "./room";
+import {
+  iosApp,
+  postChatFiles,
+  postChatMessage,
+  postChatVoice,
+  say,
+  send,
+  useRoom,
+  type Msg,
+  type PageOrigin,
+} from "./room";
+import { buildSessionStream, replyCount, SessionContextBar, shortSession } from "./SessionStream";
 import { drop, keep, waiting, type Outgoing } from "./outbox";
 import { woltAvatar } from "./sprites";
 import { WorkingLore } from "./WorkingLore";
@@ -122,8 +133,16 @@ function Gnaw({
   const starting = !!ctx.freshChat?.(place) && last?.id === place && last?.kind === "human" && !!handoff;
   const here = ctx.busy ? ctx.busy(place) : ctx.wolts.filter((w) => working[w.wolt]); // working in this feed only
   const on = ctx.wolts.filter((w) => here.includes(w) || away[w.wolt]);
+  const showHandoff = Boolean((starting || !on.length) && handoff);
+  const showWorking = Boolean(!starting && on.length);
+  if (ctx.compact && !showHandoff && !showWorking) {
+    return <div className="h-2" aria-live="polite" />;
+  }
   return (
-    <div className="flex items-center gap-1.5 h-[52px] px-3 pt-3 pb-2 overflow-hidden" aria-live="polite">
+    <div
+      className={`flex items-center gap-1.5 px-3 overflow-hidden ${ctx.compact ? "min-h-10 py-1.5" : "h-[52px] pt-3 pb-2"}`}
+      aria-live="polite"
+    >
       {(starting || !on.length) && handoff && (
         <motion.span
           key={handoff}
@@ -571,6 +590,12 @@ export function ChatView({
   stick,
   need,
   terminal,
+  replies,
+  seen,
+  open,
+  divider,
+  branches,
+  header,
 }: {
   list: Msg[];
   ctx: Ctx;
@@ -579,6 +604,12 @@ export function ChatView({
   stick: React.MutableRefObject<(on?: boolean) => void>;
   need?: string;
   terminal?: Terminal;
+  replies?: Map<string, Msg[]>;
+  seen?: Record<string, number>;
+  open?: (id: string) => void;
+  divider?: number;
+  branches?: Set<string>;
+  header?: React.ReactNode;
 }) {
   const feed = (
     <Feed
@@ -586,12 +617,25 @@ export function ChatView({
       ctx={ctx}
       working={state.working || {}}
       away={state.unreachable}
+      replies={replies}
+      seen={seen}
+      open={open}
+      divider={divider}
+      branches={branches}
       stick={stick}
       place={place}
       need={need}
     />
   );
-  if (!terminal) return feed;
+  if (!terminal)
+    return header ? (
+      <div className="flex-1 min-h-0 min-w-0 flex flex-col">
+        {header}
+        {feed}
+      </div>
+    ) : (
+      feed
+    );
   // both faces stay drawn, one over the other, so the switch between them is a fade and the terminal keeps its
   // connection while you read the chat
   const shown = terminal.shown !== false;
@@ -601,6 +645,7 @@ export function ChatView({
         aria-hidden={shown || undefined}
         className={`flex-1 min-h-0 flex flex-col ${FACE_FADE} ${shown ? "opacity-0 invisible" : "opacity-100"}`}
       >
+        {header}
         {feed}
       </div>
       <TerminalFrame url={terminal.url} wolt={terminal.wolt} shown={shown} onLink={terminal.onLink} />
@@ -745,6 +790,7 @@ export function Feed({
   seen,
   open,
   divider,
+  branches,
   stick,
   place = "",
   humans,
@@ -760,6 +806,7 @@ export function Feed({
   place?: string;
   open?: (id: string) => void;
   divider?: number;
+  branches?: Set<string>;
   stick: React.MutableRefObject<(on?: boolean) => void>;
   humans?: boolean;
   flip?: React.MutableRefObject<() => void>; // humans: fold each stretch of agents' messages under a rule; flip: called just before it changes, to keep your place
@@ -963,15 +1010,17 @@ export function Feed({
               const who = m.kind === "human" ? m.email! : "wolt:" + m.wolt,
                 newDay = day !== lastDay;
               const thread = replies?.get(m.id) || [];
+              const isBranch = branches ? branches.has(m.id) : thread.length > 0;
+              const canOpen = Boolean(open && !m.pending && !m.failed && (!branches || isBranch));
               const run = newDay || who !== lastWho;
               lastDay = day;
-              lastWho = thread.length || m.meta?.note ? "" : who; // a thread, or a session divider, breaks the run: the next bubble shows its name
+              lastWho = isBranch || thread.length || m.meta?.note ? "" : who; // a thread, or a session divider, breaks the run: the next bubble shows its name
               return {
                 m,
                 node: (
                   <div key={m.cid || m.id} data-mid={m.id}>
                     {newDay && (
-                      <div className="text-center my-3">
+                      <div className={`text-center ${ctx.compact ? "my-1.5" : "my-3"}`}>
                         <span className="font-mono text-meta uppercase text-dim bg-panel border border-line rounded-lg px-2.5 py-1">
                           {day}
                         </span>
@@ -980,7 +1029,7 @@ export function Feed({
                     {/* like Slack: tap a message to open its thread (links, players, pictures and a voice note's words keep their own tap) */}
                     <div
                       className={
-                        open && !m.pending && !m.failed
+                        canOpen
                           ? "cursor-pointer active:opacity-60 transition-opacity"
                           : fold && runOf.has(m.cid || m.id)
                             ? "cursor-pointer"
@@ -992,7 +1041,7 @@ export function Feed({
                           String(window.getSelection() || "")
                         )
                           return;
-                        if (open && !m.pending && !m.failed) open(m.id);
+                        if (canOpen && open) open(m.id);
                         else if (fold && runOf.has(m.cid || m.id))
                           toggleRun(runOf.get(m.cid || m.id)!, e.currentTarget);
                       }}
@@ -1002,12 +1051,12 @@ export function Feed({
                         ctx={ctx}
                         firstOfRun={run}
                         wallpaper={
-                          thread.length > 0 && open
-                            ? { ...threadWallpaper(m.id), borderColor: threadColor(m.id) + "80" }
+                          isBranch && open
+                            ? { ...threadWallpaper(m.id), borderColor: `${threadColor(m.id)}80` }
                             : undefined
                         }
                         footer={
-                          thread.length > 0 && open ? (
+                          isBranch && open ? (
                             <ThreadFooter
                               id={m.id}
                               list={thread}
@@ -1021,7 +1070,9 @@ export function Feed({
                       />
                     </div>
                     {divider !== undefined && i + hidden === 0 && (
-                      <div className="flex items-center gap-2.5 px-3.5 my-3 font-mono text-meta text-dim">
+                      <div
+                        className={`flex items-center gap-2.5 px-3.5 ${ctx.compact ? "my-1.5" : "my-3"} font-mono text-meta text-dim`}
+                      >
                         <span>
                           {divider} {divider === 1 ? "reply" : "replies"}
                         </span>
@@ -1997,8 +2048,8 @@ export function App() {
 
   const report = (e: string | null) => setError(e || "");
   const push = usePush(report);
-  const where = (t?: string) => (t ? `&thread=${t}` : "");
   const stick = () => (thread ? stickThread : stickMain).current();
+  const draftEntry = (t?: string) => (t ? msgs.find((m) => m.id === t && m.draft) : undefined);
   // A voice note waits on this phone until the room has it. If it doesn't get there, it stays with "Tap to send again".
   type Typed = {
     cid: string;
@@ -2007,20 +2058,29 @@ export function App() {
     title?: string;
     who?: Record<string, "in" | "paused">;
     group?: boolean;
+    session?: string;
+    origin?: PageOrigin;
   };
   const outgoing = useRef(new Map<string, Outgoing | Typed>());
   // A voice note shows as sent the moment you tap send; the room's copy takes its place under the same id once the
   // words are written down. The recording joins it a moment later, when the phone has handed it over.
-  const voiceAt = useRef(new Map<string, { thread?: string; at: number }>());
+  const voiceAt = useRef(
+    new Map<string, { thread?: string; wolt?: string; session?: string; origin?: PageOrigin; at: number }>(),
+  );
   function voiceStart(seconds: number) {
-    const cid = "v" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      t = thread || undefined,
+    const d = draftEntry(thread);
+    const cid = d ? d.id : `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      t = d ? undefined : thread || undefined,
       at = Date.now() / 1000;
     markSentMotion(cid);
-    voiceAt.current.set(cid, { thread: t, at });
+    voiceAt.current.set(cid, {
+      thread: t,
+      ...(d?.draft ? { wolt: d.draft, session: d.session, origin: d.origin } : {}),
+      at,
+    });
     setListening(false);
     setMsgs((m) => [
-      ...m,
+      ...m.filter((x) => x.id !== cid),
       {
         id: cid,
         cid,
@@ -2033,6 +2093,8 @@ export function App() {
         seconds,
         pending: true,
         thread: t,
+        ...(d?.session ? { session: d.session } : {}),
+        ...(d?.origin ? { origin: d.origin } : {}),
       },
     ]);
     stick();
@@ -2053,6 +2115,9 @@ export function App() {
       type: r.type,
       seconds: r.seconds,
       thread: started.thread,
+      ...(started.wolt ? { wolt: started.wolt } : {}),
+      ...(started.session ? { session: started.session } : {}),
+      ...(started.origin ? { origin: started.origin } : {}),
       at: started.at,
     };
     shown(cid, { localUrl: URL.createObjectURL(r.blob), seconds: r.seconds });
@@ -2075,9 +2140,17 @@ export function App() {
       }
       shown(o.cid, { progress: "sending" });
       // where it is, as it is: the upload's own progress, then the room writing it down (the speech server isn't asked)
-      r = await sendWithProgress(
-        `/api/voice?seconds=${o.seconds}&cid=${o.cid}${where(o.thread)}`,
-        { method: "POST", headers: { "Content-Type": o.type }, body: o.blob },
+      r = await postChatVoice(
+        {
+          blob: o.blob,
+          type: o.type,
+          seconds: o.seconds,
+          cid: o.cid,
+          thread: o.thread,
+          wolt: o.wolt,
+          session: o.session,
+          origin: o.origin,
+        },
         (part) => shown(o.cid, { progress: part < 1 ? `sending ${Math.round(part * 100)}%` : "transcribing" }),
       );
       if (r?.ok || (r && r.status < 500 && r.status !== 408 && r.status !== 429)) break;
@@ -2159,8 +2232,9 @@ export function App() {
   }
   // shown at once, from the phone's own copies, with how far the upload has got; the room's copy takes its place when it lands
   async function files(list: File[], text: string, at: string = thread) {
-    const t = at || undefined,
-      cid = "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const d = draftEntry(at);
+    const t = d ? undefined : at || undefined,
+      cid = d ? d.id : `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     markSentMotion(cid);
     const local = list.map((f) => ({
       name: f.name,
@@ -2170,7 +2244,7 @@ export function App() {
     })); // its type as the room says it: the extension
     stick();
     setMsgs((m) => [
-      ...m,
+      ...m.filter((x) => x.id !== cid),
       {
         id: cid,
         cid,
@@ -2183,18 +2257,24 @@ export function App() {
         pending: true,
         progress: "sending",
         thread: t,
+        ...(d?.session ? { session: d.session } : {}),
+        ...(d?.origin ? { origin: d.origin } : {}),
       },
     ]);
     // all of them in one message, one after another in the body; their sizes tell the room where each ends
-    const q = list.map((f) => `name=${encodeURIComponent(f.name)}&size=${f.size}`).join("&");
-    const r = await sendWithProgress(
-      `/api/files?${q}&cid=${cid}&text=${encodeURIComponent(text)}${where(t)}`,
-      { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Blob(list) },
+    const r = await postChatFiles(
+      {
+        files: list,
+        text,
+        cid,
+        thread: t,
+        ...(d?.draft ? { wolt: d.draft, session: d.session, origin: d.origin } : {}),
+      },
       (part) => shown(cid, { progress: part < 1 ? `sending ${Math.round(part * 100)}%` : "almost there" }),
     );
     const real = r?.ok ? ((await r.json().catch(() => null)) as Msg | null) : null;
     if (real?.id) {
-      for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = "/" + f.url;
+      for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
       setMsgs((m) =>
         (m.some((x) => x.id === real.id)
           ? m.filter((x) => x.id !== cid)
@@ -2202,7 +2282,7 @@ export function App() {
         ).sort((a, b) => a.n - b.n),
       );
     } else {
-      setMsgs((m) => m.filter((x) => x.id !== cid));
+      setMsgs((m) => (d ? m.map((x) => (x.id === cid ? d : x)) : m.filter((x) => x.id !== cid)));
       report(
         r
           ? ((await r.json().catch(() => ({}))) as { error?: string }).error || `That didn't send (${r.status}).`
@@ -2219,10 +2299,11 @@ export function App() {
   // what you type shows at once, then becomes the room's copy as soon as the room has it (no wait for the next poll)
   async function text(t: string) {
     stick();
-    const w = thread ? draftOf(thread) : undefined;
-    if (w) return startChat(t, { [w]: true }, {}, "", thread);
+    const d = draftEntry(thread);
+    if (d?.draft)
+      return startChat(t, { [d.draft]: true }, {}, "", thread, false, { session: d.session, origin: d.origin });
     const o: Typed = {
-      cid: "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      cid: `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       text: t,
       thread: thread || undefined,
     };
@@ -2250,17 +2331,15 @@ export function App() {
     shown(o.cid, { pending: true, failed: false });
     settle(
       o.cid,
-      await send("/api/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: o.text,
-          cid: o.cid,
-          ...(o.thread ? { thread: o.thread } : {}),
-          ...(o.title ? { title: o.title } : {}),
-          ...(o.who ? { who: o.who } : {}),
-          ...(o.group ? { group: true } : {}),
-        }),
+      await postChatMessage({
+        text: o.text,
+        cid: o.cid,
+        ...(o.thread ? { thread: o.thread } : {}),
+        ...(o.title ? { title: o.title } : {}),
+        ...(o.who ? { who: o.who } : {}),
+        ...(o.group ? { group: true } : {}),
+        ...(o.session ? { session: o.session } : {}),
+        ...(o.origin ? { origin: o.origin } : {}),
       }),
     );
   }
@@ -2293,12 +2372,12 @@ export function App() {
   }
   // your words, sent in a chat (a tapped answer, a /talk)
   function sayIn(t: string, text: string) {
-    const w = draftOf(t);
-    if (w) {
-      startChat(text, { [w]: true }, {}, "", t, true);
+    const d = draftEntry(t);
+    if (d?.draft) {
+      startChat(text, { [d.draft]: true }, {}, "", t, true, { session: d.session, origin: d.origin });
       return;
     } // where it is shown (a tab, the map's popup) it stays
-    const o: Typed = { cid: "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text, thread: t };
+    const o: Typed = { cid: `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, text, thread: t };
     markSentMotion(o.cid);
     setMsgs((m) => [
       ...m,
@@ -2319,14 +2398,14 @@ export function App() {
   // A chat with one wolt, opened at once with nothing said: no sheet to fill in first. It is a placeholder on this page
   // only, with the name the chat will have, so the tab or screen it opens in stays the same; your first words start it
   // for real (startChat, with that name). An open placeholder for the wolt is reused unless a second chat was asked for.
-  function draftChat(w: string, another = false, stay = false) {
+  function draftChat(w: string, another = false, stay = false, opts?: { session?: string; origin?: PageOrigin }) {
     // stay: made where it is shown (the map's popup), no tab of its own
-    const old = !another && msgs.find((m) => m.draft === w);
+    const old = !another && !opts?.origin?.page && msgs.find((m) => m.draft === w && !m.origin?.page);
     if (old) {
       if (!stay) open(old.id);
       return;
     }
-    const cid = "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const cid = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     setMsgs((m) => [
       ...m,
       {
@@ -2339,12 +2418,12 @@ export function App() {
         text: "",
         pending: true,
         draft: w,
+        ...(opts?.session ? { session: opts.session } : {}),
+        ...(opts?.origin?.page ? { origin: opts.origin } : {}),
       },
     ]);
     if (!stay) open(cid);
   }
-  // your first words in a placeholder chat: start it, with the name it already has
-  const draftOf = (t: string) => msgs.find((m) => m.id === t && m.draft)?.draft;
   // a chat started from the new-chat sheet: the first message carries who's in, so the agents picked hear it too
   async function startChat(
     t: string,
@@ -2353,6 +2432,7 @@ export function App() {
     title = "",
     cid = "",
     stay = false,
+    opts?: { session?: string; origin?: PageOrigin },
   ) {
     // people: not kept by the room yet
     setStarting(false);
@@ -2364,11 +2444,13 @@ export function App() {
     for (const w of state.members.wolts) if (!(w.wolt in who)) who[w.wolt] = agents[w.wolt] ? "in" : "paused";
     const group = Object.values(agents).filter(Boolean).length >= 2; // a lodge phone: you + several wolts
     const o: Typed = {
-      cid: cid || "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      cid: cid || `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       text: t,
       ...(title ? { title } : {}),
       ...(Object.keys(who).length ? { who } : {}),
       ...(group ? { group: true } : {}),
+      ...(!group && opts?.session ? { session: opts.session } : {}),
+      ...(!group && opts?.origin?.page ? { origin: opts.origin } : {}),
     };
     markSentMotion(o.cid);
     setMsgs((m) => [
@@ -2383,6 +2465,8 @@ export function App() {
         text: t,
         pending: true,
         ...(title ? { title } : {}),
+        ...(!group && opts?.session ? { session: opts.session } : {}),
+        ...(!group && opts?.origin?.page ? { origin: opts.origin } : {}),
       },
     ]);
     if (!stay) setThread(o.cid);
@@ -2415,7 +2499,11 @@ export function App() {
       w = chatsByWolt(root ? [root] : [], replies, state, seen)[0]?.wolt || "";
     return {
       w,
-      ses: list.filter((m) => m.meta?.session).at(-1)?.meta?.session || "",
+      ses:
+        (thread && state.sessions?.[thread]) ||
+        root?.session ||
+        list.filter((m) => m.meta?.session).at(-1)?.meta?.session ||
+        "",
       term: (w && chatTerm(thread, w).link) || undefined,
     };
   };
@@ -2465,10 +2553,22 @@ export function App() {
     if (dockRef.current) return dockRef.current.open(s, from);
     if (s.kind === "page") setPaging(s.id);
   };
+  const openQuoteDraft = (wolt: string, origin: PageOrigin) => {
+    const current = chatNow();
+    const defaultSes = thread && current.w === wolt && current.ses ? current.ses : "recent";
+    if (sheetOn) setTray({ on: false, at: "" });
+    draftChat(wolt, true, false, { session: defaultSes, origin });
+  };
   // a wolt's site, drawn one way everywhere: live from the lodge's own address when this page may frame it, else sealed
   const siteFor = (wolt: string, answer?: (text: string) => void, full?: string) =>
     lodgeBase ? (
-      <TrustedSite key={wolt} base={lodgeBase} wolt={wolt} answer={answer} />
+      <TrustedSite
+        key={wolt}
+        base={lodgeBase}
+        wolt={wolt}
+        answer={answer}
+        onQuote={(origin) => openQuoteDraft(wolt, origin)}
+      />
     ) : (
       <SiteView key={wolt} wolt={wolt} full={full} answer={answer} />
     );
@@ -2480,20 +2580,35 @@ export function App() {
     wolt: string,
   ) {
     if (!id || !wolt || state.groups?.[id]) return report("Choose a one-wolt chat first.");
-    if (action === "new") return sessionAct("new", id);
+    const stream = state.lodge ? buildSessionStream(id, roots, replies, state, seen) : null;
+    if ((action === "new" || action === "sessions") && stream?.mode === "thread" && !stream.isDraft) {
+      return report("This thread stays on its bound session.");
+    }
+    if (action === "new") {
+      if (draftEntry(id)) {
+        setMsgs((m) => m.map((x) => (x.id === id ? { ...x, session: "new" } : x)));
+        return;
+      }
+      return sessionAct("new", id);
+    }
     setThread(id);
     if (action === "apps") {
       setAppsOpen(true);
       return;
     }
     const list = msgs.filter((m) => m.id === id || m.thread === id);
-    const current = list.filter((m) => m.meta?.session).at(-1)?.meta?.session || "";
+    const current =
+      state.sessions?.[id] || list[0]?.session || list.filter((m) => m.meta?.session).at(-1)?.meta?.session || "";
     if (action === "site") return openHere({ kind: "site", wolt, thread: id }, "command"); // the whole site, in a browser tab
     if (action === "terminal") {
       openTerminal(id, wolt, "command");
       return;
     }
-    setSessions({ wolt, current, terminal: chatTerm(id, wolt).link || undefined });
+    setSessions({
+      wolt,
+      current: current === "recent" || current === "new" ? "" : current,
+      terminal: chatTerm(id, wolt).link || undefined,
+    });
   }
   // a lodge phone chat is you and its own wolts: @ offers the group's members, or the one wolt this chat is with. Naming another does nothing there
   const tagWolts = thread
@@ -2636,32 +2751,66 @@ export function App() {
     if (trayPages[0]) setPaging(trayPages[0].id);
     else if (trayWolt) setTray((t) => ({ ...t, at: "site" }));
   }, [sheet, thread, paging, siteOn, trayPages[0]?.id]);
-  const chatSheet = () => (
-    <ThreadSheet
-      key={thread}
-      link={state.lodge ? lodgeLink : undefined}
-      back={!roomy}
-      name={threadTitle(root)}
-      onRename={guestMe ? undefined : (n) => renameChat(thread, n)}
-      color={threadColor(thread)}
-      count={(replies.get(thread) || []).length}
-      close={() => {
-        const was = thread;
-        setThread((t) => (t === was ? "" : t));
-      }}
-      side={!broad && trayWolt ? { on: sheet, flip: openTray, label: `What ${trayWolt} shows you` } : undefined}
-    >
-      <ChatView
-        list={root ? [root, ...(replies.get(thread) || [])] : []}
-        ctx={{ ...ctx, rows: true }}
-        state={state}
-        stick={stickThread}
-        place={thread}
-        need={target.current?.t ? target.current.m : undefined}
-      />
-      {composer}
-    </ThreadSheet>
-  );
+  const chatSheet = () => {
+    const stream = state.lodge && thread ? buildSessionStream(thread, roots, replies, state, seen) : null;
+    return (
+      <ThreadSheet
+        key={thread}
+        link={state.lodge ? lodgeLink : undefined}
+        back={!roomy}
+        name={threadTitle(root)}
+        onRename={guestMe ? undefined : (n) => renameChat(thread, n)}
+        color={threadColor(thread)}
+        count={(replies.get(thread) || []).length}
+        close={() => {
+          const was = thread;
+          setThread((t) => (t === was ? "" : t));
+        }}
+        side={!broad && trayWolt ? { on: sheet, flip: openTray, label: `What ${trayWolt} shows you` } : undefined}
+      >
+        <ChatView
+          list={stream ? stream.list : root ? [root, ...(replies.get(thread) || [])] : []}
+          replies={stream?.branchReplies}
+          branches={stream?.branchIds}
+          seen={seen}
+          open={stream?.mode === "stream" ? open : undefined}
+          divider={
+            stream?.mode === "thread" && !stream.isDraft ? replyCount(replies.get(thread)) || undefined : undefined
+          }
+          header={
+            stream ? (
+              <SessionContextBar
+                stream={stream}
+                onOpenThread={open}
+                onBackToSession={() => {
+                  if (stream.parentChatId) open(stream.parentChatId);
+                  else if (stream.wolt && stream.session)
+                    draftChat(stream.wolt, false, false, { session: stream.session });
+                }}
+                onPickDraftSession={
+                  stream.isDraft && stream.wolt
+                    ? () =>
+                        setSessions({
+                          wolt: stream.wolt,
+                          current: stream.session === "recent" || stream.session === "new" ? "" : stream.session,
+                          terminal: chatNow().term,
+                        })
+                    : undefined
+                }
+                draftSessionLabel={shortSession(stream.wolt, stream.session || "recent")}
+              />
+            ) : undefined
+          }
+          ctx={{ ...ctx, rows: true }}
+          state={state}
+          stick={stickThread}
+          place={thread}
+          need={target.current?.t ? target.current.m : undefined}
+        />
+        {composer}
+      </ThreadSheet>
+    );
+  };
   const pageView = (docked: boolean) =>
     paging ? (
       <PageViewer
@@ -2696,12 +2845,16 @@ export function App() {
           onNew={() => {
             const t = thread;
             setSessions(null);
-            if (t) sessionAct("new", t);
+            if (!t) return;
+            if (draftEntry(t)) setMsgs((m) => m.map((x) => (x.id === t ? { ...x, session: "new" } : x)));
+            else sessionAct("new", t);
           }}
           onPick={(name) => {
             const t = thread;
             setSessions(null);
-            if (name !== sessions.current && t) sessionAct("talk", t, name);
+            if (!t) return;
+            if (draftEntry(t)) setMsgs((m) => m.map((x) => (x.id === t ? { ...x, session: name } : x)));
+            else if (name !== sessions.current) sessionAct("talk", t, name);
           }}
         />
       )}
@@ -3125,6 +3278,7 @@ export function App() {
               ctx={ctx}
               chats={deskChats}
               replies={replies}
+              seen={seen}
               say={sayIn}
               composer={composerFor}
               onActive={setThread}

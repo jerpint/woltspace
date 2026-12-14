@@ -2275,7 +2275,7 @@ def test_the_lodge_lists_a_wolts_earlier_sessions_apart_from_its_live_ones(phone
 
 def test_the_owner_resumes_only_an_earlier_session_of_that_wolt(phone, monkeypatch):
     earlier = {"softie": [{"name": "softie-c-d-222222"}], "commie": [{"name": "commie-g-h-444444"}]}
-    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt, earlier=False, rows=earlier: rows.get(wolt, []) if earlier else [{"name": "softie-a-b-123456"}])
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt, earlier=False, auto_resumable_only=False, rows=earlier: rows.get(wolt, []) if earlier else [{"name": "softie-a-b-123456"}])
     asked = _asked_lodge(phone, monkeypatch, b'{"status": "running"}')
     assert phone.resume_session("softie", "softie-c-d-222222") == (200, {"ok": True})
     assert asked == [("POST", phone.LODGE_API + "/sessions/softie-c-d-222222/resume")]
@@ -2565,3 +2565,138 @@ def test_the_page_may_frame_its_own_address_for_the_terminal_and_nothing_else(do
     assert phone.state(0)["terminal_here"] is True and "lodge_url" not in phone.state(0)
     # a sealed page then goes through the wrapper, which may frame nothing
     assert "frame-src 'none'" in ask("GET", "/sealed.html", Cookie=cookie)[1]["Content-Security-Policy"]
+
+
+def test_initial_talk_bind_keeps_working_and_omits_switch_notice(phone):
+    import connector_protocol as wire
+
+    session = "softie-warm-den-000001"
+    c, _ = new_chat(phone)
+    phone.keep(c["thread"], c["wolt"], session=None, next=session, page_origin="/wolt/softie/site/",
+               working_until=time.time() + 300)
+    before_msgs = len(phone.state(0)["messages"])
+    eid = f"{phone.NAME}:{c['thread']}:m1"
+
+    # Lodge ACKs and edits the internal :talk selection right before the wolt answers.
+    ack_frame = {
+        "event": eid + ":talk",
+        "ack": wire.ack_to_wire(wire.Ack(text=f"now talking to {session}")),
+    }
+    edit_frame = {
+        "event": eid + ":talk",
+        "reply": wire.reply_to_wire(wire.Reply(text=f"now talking to {session}")),
+    }
+    asyncio.run(phone.on_ack(ack_frame))
+    asyncio.run(phone.on_edit(edit_frame))
+
+    updated = phone.chat(c["thread"])
+    assert updated["session"] == session
+    assert updated.get("next") is None
+    assert updated.get("working_until") is not None
+    assert phone.state(0)["working_in"] == {c["wolt"]: [c["thread"]]}
+    assert phone.state(0)["messages"][before_msgs:] == []
+
+    # Subsequent wolt reply lands in the thread and clears working_in.
+    res = asyncio.run(phone.on_send({
+        "method": "message",
+        "text": "Here is my answer.",
+        "sender_session": session,
+        "route": {"chat_id": phone.route_of(updated)},
+    }))
+    assert res["status"] == "delivered"
+    st = phone.state(0)
+    assert st["working_in"] == {}
+    wolt_msgs = [m for m in st["messages"] if m.get("thread") == c["thread"] and m.get("kind") == "wolt"]
+    assert any("Here is my answer." in m["text"] for m in wolt_msgs)
+
+
+def test_explicit_session_switch_still_clears_working_and_emits_notice(phone):
+    import connector_protocol as wire
+
+    s1 = "softie-warm-den-000001"
+    s2 = "softie-cool-log-000002"
+    c, _ = new_chat(phone)
+    phone.keep(c["thread"], "softie", session=s1, working_until=time.time() + 300)
+    eid = f"{phone.NAME}:{c['thread']}:pick1"
+
+    asyncio.run(phone.on_ack({
+        "event": eid,
+        "ack": wire.ack_to_wire(wire.Ack(text=f"now talking to {s2}")),
+    }))
+    updated = phone.chat(c["thread"])
+    assert updated["session"] == s2
+    assert updated.get("working_until") is None
+    assert phone.state(0)["working_in"] == {}
+    notices = [m for m in phone.state(0)["messages"] if m.get("thread") == c["thread"] and f"Now talking to {s2}" in m.get("text", "")]
+    assert len(notices) == 1
+
+
+def test_explicit_switch_via_on_edit_clears_working_and_emits_notice(phone):
+    import connector_protocol as wire
+
+    s1 = "softie-warm-den-000001"
+    s2 = "softie-cool-log-000002"
+    c, _ = new_chat(phone)
+    phone.keep(c["thread"], c["wolt"], session=s1, working_until=time.time() + 300)
+    eid = f"{phone.NAME}:{c['thread']}:pick2"
+
+    asyncio.run(phone.on_edit({
+        "event": eid,
+        "reply": wire.reply_to_wire(wire.Reply(text=f"now talking to {s2}")),
+    }))
+    updated = phone.chat(c["thread"])
+    assert updated["session"] == s2
+    assert updated.get("working_until") is None
+    assert phone.state(0)["working_in"] == {}
+    notices = [m for m in phone.state(0)["messages"] if m.get("thread") == c["thread"] and f"Now talking to {s2}" in m.get("text", "")]
+    assert len(notices) == 1
+
+
+def test_recent_skips_unresumable_and_falls_back_on_resume_error(phone, monkeypatch):
+    s_stopped = "softie-stop-den-000001"
+    s_archived = "softie-arch-den-000004"
+    s_completed = "softie-done-den-000005"
+    s_failed = "softie-fail-den-000006"
+    s_unopen = "softie-nop-den-000002"
+    s_rest = "softie-rest-den-000003"
+    rows = [
+        {"name": s_stopped, "wolt": "softie", "status": "stopped", "openable": True, "last_activity": 600},
+        {"name": s_archived, "wolt": "softie", "status": "archived", "openable": True, "last_activity": 500},
+        {"name": s_completed, "wolt": "softie", "status": "completed", "openable": True, "last_activity": 400},
+        {"name": s_failed, "wolt": "softie", "status": "failed", "openable": True, "last_activity": 300},
+        {"name": s_unopen, "wolt": "softie", "status": "resting", "openable": False, "last_activity": 200},
+        {"name": s_rest, "wolt": "softie", "status": "resting", "openable": True, "last_activity": 100},
+    ]
+    _asked_lodge(phone, monkeypatch, json.dumps({"sessions": rows}).encode())
+    monkeypatch.setattr(phone, "LODGE_URL", "http://localhost:7777")
+
+    resumed = []
+    monkeypatch.setattr(phone, "resume_session", lambda w, s: (resumed.append(s) or 200, {"ok": True}))
+    assert phone.resolve_session_target("softie", "recent") == (200, s_rest)
+    assert resumed == [s_rest]
+
+    # When resume_session fails (409/502), "recent" falls back to fresh session "" while exact name still returns error.
+    monkeypatch.setattr(phone, "resume_session", lambda w, s: (409, {"error": "session unresumable"}))
+    assert phone.resolve_session_target("softie", "recent") == (200, "")
+    assert phone.resolve_session_target("softie", s_rest) == (409, {"error": "session unresumable"})
+
+
+def test_fresh_origin_sent_session_updated_on_notified_and_opener_queued(phone):
+    import connector_protocol as wire
+
+    s1 = "softie-warm-den-000001"
+    c1, _ = new_chat(phone)
+    phone.keep(c1["thread"], c1["wolt"], session=None, origin_sent_session="__fresh__")
+    phone.lodge_line(phone.chat(c1["thread"]), f"🪵 {s1} notified\nhttps://example.test/tui")
+    assert phone.chat(c1["thread"])["origin_sent_session"] == s1
+
+    s2 = "softie-cool-log-000002"
+    c2, _ = new_chat(phone)
+    eid = f"{phone.NAME}:{c2['thread']}:open1"
+    phone.keep(c2["thread"], c2["wolt"], session=None, opener_event=eid, opener_pending=True, origin_sent_session="__fresh__")
+    asyncio.run(phone.on_say({
+        "event": eid,
+        "route": {"chat_id": phone.route_of(c2)},
+        "reply": wire.reply_to_wire(wire.Reply(text=f"🪵 opener queued for {s2}")),
+    }))
+    assert phone.chat(c2["thread"])["origin_sent_session"] == s2

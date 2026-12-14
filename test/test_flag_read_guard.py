@@ -40,6 +40,8 @@ ADAPTERS = {
     ("container/lib/harnesses.py", "configured_default_level", "sessions.default_execution_policy"),
     ("container/lib/session_expiry.py", "get_idle_timeout", "sessions.idle_timeout_seconds"),
     ("container/lib/site_shell.py", "shell_disabled_for_lodge", "WOLTSPACE_SITE_SHELL"),
+    ("container/lib/site_shell.py", "lodge_chat_configured", "page_lodge_chat.enabled"),
+    ("container/lib/site_shell.py", "lodge_chat_switched_off", "WOLTSPACE_PAGE_LODGE_CHAT"),
     ("server/app.py", "set_session_expiry_setting", "sessions.idle_timeout_seconds"),  # the request body's field
     ("server/state.py", "install_starter_seed", "WOLTSPACE_STARTER_SEED"),
     ("src/woltspace/backup.py", "_encryption", "WOLTSPACE_BACKUP_AGE_RECIPIENT"),

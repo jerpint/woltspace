@@ -61,6 +61,7 @@ import type { Chat } from "./Home";
 import { woltColor, woltFace, type Ctx } from "./Message";
 import { woltName } from "./room";
 import type { Msg, State } from "./room";
+import { buildSessionStream, replyCount, SessionContextBar } from "./SessionStream";
 import { place as placeOf, terminalFor, type From, type Surface } from "./opener";
 import { setSide, sideOf, useSide } from "./side";
 
@@ -69,6 +70,7 @@ type Data = {
   ctx: Ctx;
   chats: Chat[];
   replies: Map<string, Msg[]>;
+  seen?: Record<string, number>;
   say: (thread: string, text: string) => void;
   site: (wolt: string, answer?: (text: string) => void) => ReactNode; // answer: where words its site offers to send go
   composer: (chat: Chat) => ReactNode; // the desk's real message box, for one chat
@@ -330,12 +332,37 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
       <FaceSwitch view={view} set={setView} term={term} />
     </div>
   ) : null;
+  const stream = d.state.lodge
+    ? buildSessionStream(
+        chat.id,
+        d.chats.map((c) => c.root),
+        d.replies,
+        d.state,
+        d.seen,
+      )
+    : null;
   const talk = (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
       {toggle}
       {/* a page tapped in this chat opens where opener.ts says: this tab's own side (in a group, which has none, a tab) */}
       <ChatView
-        list={[chat.root, ...(d.replies.get(chat.id) || [])]}
+        list={stream ? stream.list : [chat.root, ...(d.replies.get(chat.id) || [])]}
+        replies={stream?.branchReplies}
+        branches={stream?.branchIds}
+        seen={d.seen}
+        open={stream?.mode === "stream" ? (id) => to.chat(id) : undefined}
+        divider={
+          stream?.mode === "thread" && !stream.isDraft ? replyCount(d.replies.get(chat.id)) || undefined : undefined
+        }
+        header={
+          stream ? (
+            <SessionContextBar
+              stream={stream}
+              onOpenThread={(id) => to.chat(id)}
+              onBackToSession={stream.parentChatId ? () => to.chat(stream.parentChatId) : undefined}
+            />
+          ) : undefined
+        }
         ctx={{ ...d.ctx, openPage: (id: string) => to.open({ kind: "page", id, thread: chat.id }, "chat") }}
         state={d.state}
         stick={stick}
@@ -613,18 +640,49 @@ function MapTab() {
           ) : (
             <>
               <div className="flex-1 min-h-0 flex flex-col">
-                <ChatView
-                  list={list}
-                  ctx={d.ctx}
-                  state={d.state}
-                  stick={stick}
-                  place={chat.id}
-                  terminal={
-                    term.frame && (termOn || showTerm)
-                      ? { url: term.frame, wolt: chat.wolt, shown: showTerm, onLink: setLink }
-                      : undefined
-                  }
-                />
+                {(() => {
+                  const stream = d.state.lodge
+                    ? buildSessionStream(
+                        chat.id,
+                        d.chats.map((c) => c.root),
+                        d.replies,
+                        d.state,
+                        d.seen,
+                      )
+                    : null;
+                  return (
+                    <ChatView
+                      list={stream ? stream.list : list}
+                      replies={stream?.branchReplies}
+                      branches={stream?.branchIds}
+                      seen={d.seen}
+                      open={stream?.mode === "stream" ? (id) => to.chat(id) : undefined}
+                      divider={
+                        stream?.mode === "thread" && !stream.isDraft
+                          ? replyCount(d.replies.get(chat.id)) || undefined
+                          : undefined
+                      }
+                      header={
+                        stream ? (
+                          <SessionContextBar
+                            stream={stream}
+                            onOpenThread={(id) => to.chat(id)}
+                            onBackToSession={stream.parentChatId ? () => to.chat(stream.parentChatId) : undefined}
+                          />
+                        ) : undefined
+                      }
+                      ctx={d.ctx}
+                      state={d.state}
+                      stick={stick}
+                      place={chat.id}
+                      terminal={
+                        term.frame && (termOn || showTerm)
+                          ? { url: term.frame, wolt: chat.wolt, shown: showTerm, onLink: setLink }
+                          : undefined
+                      }
+                    />
+                  );
+                })()}
               </div>
               {!showTerm && <div className="flex-none relative border-t border-line">{d.composer(chat)}</div>}
             </>
