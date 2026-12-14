@@ -312,14 +312,14 @@ def test_wagy_creates_real_dirs_and_seeds_container_wolt_home(tmp_path):
 
 
 def test_wagy_replaces_old_symlinks_and_keeps_real_dir_content(tmp_path):
-    _, run = _wagy_in(tmp_path)
+    mount, run = _wagy_in(tmp_path)
     home = tmp_path / "wolt"
     (home / "wolt").mkdir(parents=True)
     (home / "wolt" / "wolt.json").write_text('{"name":"wolt"}\n')
     (home / ".gemini").mkdir(parents=True)
     (home / ".gemini" / "keep.txt").write_text("ok")
     (home / ".config").mkdir()
-    (home / ".config" / "antigravity").symlink_to(tmp_path / "gone")
+    (home / ".config" / "antigravity").symlink_to(mount / "antigravity-config")
     assert run(home).wait() == 0
     assert (home / ".gemini").is_dir() and not (home / ".gemini").is_symlink()
     assert (home / ".gemini" / "keep.txt").read_text() == "ok"

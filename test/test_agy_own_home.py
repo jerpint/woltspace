@@ -44,6 +44,7 @@ def _setup_wagy_env(tmp_path: Path) -> dict[str, Path]:
     wolts = tmp_path / "wolts"
     seed = wolts / ".gemini"
     (seed / "antigravity-cli" / "cache").mkdir(parents=True)
+    (seed / "antigravity-config").mkdir(parents=True)
     (seed / "config").mkdir(parents=True)
     (seed / "antigravity-cli" / "antigravity-oauth-token").write_text("seed-token-1", encoding="utf-8")
     (seed / "antigravity-cli" / "cache" / "onboarding.json").write_text(
@@ -64,8 +65,9 @@ def _setup_wagy_env(tmp_path: Path) -> dict[str, Path]:
     (seed / "config" / "mcp_config.json").write_text('{"mcp":true}\n', encoding="utf-8")
 
     image_home = tmp_path / "image-home"
-    image_home.mkdir()
+    (image_home / ".config").mkdir(parents=True)
     (image_home / ".gemini").symlink_to(seed)
+    (image_home / ".config" / "antigravity").symlink_to(seed / "antigravity-config")
     (image_home / ".gitconfig").write_text("[user]\n\tname = tester\n", encoding="utf-8")
 
     wolt = wolts / "pal"
@@ -193,16 +195,19 @@ def test_wagy_sets_home_seeds_once_and_updates_trust(tmp_path: Path) -> None:
 def test_wagy_replaces_symlinks_but_keeps_real_dir_content(tmp_path: Path) -> None:
     env_paths = _setup_wagy_env(tmp_path)
     wolt = env_paths["wolt"]
-    (wolt / ".gemini").mkdir(parents=True)
-    (wolt / ".gemini" / "antigravity-cli").symlink_to(env_paths["seed"] / "antigravity-cli")
+    # Legacy links pointing at the shared seed are replaced by real dirs without touching the seed.
+    before_hashes = _tree_hashes(env_paths["seed"])
+    (wolt / ".gemini").symlink_to(env_paths["seed"])
     (wolt / ".config").mkdir(parents=True)
     (wolt / ".config" / "antigravity").symlink_to(env_paths["seed"] / "antigravity-config")
 
     res = _run_wagy(env_paths, cwd=wolt)
     assert res.returncode == 0, res.stderr
+    assert f"HOME={wolt.resolve()}" in res.stdout
     assert (wolt / ".gemini").is_dir() and not (wolt / ".gemini").is_symlink()
     assert (wolt / ".gemini" / "antigravity-cli").is_dir() and not (wolt / ".gemini" / "antigravity-cli").is_symlink()
     assert (wolt / ".config" / "antigravity").is_dir() and not (wolt / ".config" / "antigravity").is_symlink()
+    assert _tree_hashes(env_paths["seed"]) == before_hashes
 
     # Real dir with content stays intact on subsequent runs.
     marker = wolt / ".gemini" / "keep.txt"
@@ -216,10 +221,9 @@ def test_wagy_refuses_symlinked_config_or_gemini_parent(tmp_path: Path) -> None:
     env_paths = _setup_wagy_env(tmp_path)
     wolt = env_paths["wolt"]
     image_home = env_paths["image_home"]
-    (env_paths["seed"] / "antigravity-config").mkdir(parents=True, exist_ok=True)
-    (image_home / ".config").mkdir(parents=True, exist_ok=True)
     shared_cfg_link = image_home / ".config" / "antigravity"
-    shared_cfg_link.symlink_to(env_paths["seed"] / "antigravity-config")
+    other_dir = tmp_path / "other-dir"
+    other_dir.mkdir()
 
     # Case 1: wolt/.config symlinked to fake image .config -> refuse, leave image link untouched.
     (wolt / ".config").symlink_to(image_home / ".config")
@@ -230,15 +234,26 @@ def test_wagy_refuses_symlinked_config_or_gemini_parent(tmp_path: Path) -> None:
     assert shared_cfg_link.is_symlink()
     assert shared_cfg_link.resolve() == (env_paths["seed"] / "antigravity-config").resolve()
 
-    # Case 2: wolt/.gemini symlinked to shared seed -> refuse, leave symlink untouched.
+    # Case 2: wolt/.gemini symlinked to some other folder (not shared seed) -> refuse, leave untouched.
     (wolt / ".config").unlink()
-    (wolt / ".gemini").symlink_to(env_paths["seed"])
+    (wolt / ".gemini").symlink_to(other_dir)
     res2 = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
     assert res2.returncode == 0
     assert f"HOME={image_home}" in res2.stdout
     assert "refusing per-wolt agy setup" in res2.stderr
     assert (wolt / ".gemini").is_symlink()
-    assert (wolt / ".gemini").resolve() == env_paths["seed"].resolve()
+    assert (wolt / ".gemini").resolve() == other_dir.resolve()
+
+    # Case 3: wolt/.config/antigravity symlinked to some other folder -> refuse, leave untouched.
+    (wolt / ".gemini").unlink()
+    (wolt / ".config").mkdir()
+    (wolt / ".config" / "antigravity").symlink_to(other_dir)
+    res3 = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res3.returncode == 0
+    assert f"HOME={image_home}" in res3.stdout
+    assert "refusing per-wolt agy setup" in res3.stderr
+    assert (wolt / ".config" / "antigravity").is_symlink()
+    assert (wolt / ".config" / "antigravity").resolve() == other_dir.resolve()
 
 
 def test_wagy_pwd_guard_and_bare_login(tmp_path: Path) -> None:
@@ -497,6 +512,39 @@ def test_wagy_merges_shared_permissions_add_only(tmp_path: Path) -> None:
     assert res2.returncode == 0, res2.stderr
     after = json.loads(wolt_settings.read_text(encoding="utf-8"))
     assert after["permissions"]["deny"] == ["Bash(custom:*)", "Bash(rm -rf:*)"]
+
+
+def test_migration_refuses_symlinked_config_or_non_legacy_gemini(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wolts = tmp_path / "wolts"
+    seed = wolts / ".gemini"
+    src_cli = seed / "antigravity-cli"
+    (src_cli / "conversations").mkdir(parents=True)
+    cid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    _make_sqlite_db(src_cli / "conversations" / f"{cid}.db", "x")
+
+    pal = wolts / "pal"
+    (pal / "wolt").mkdir(parents=True)
+    (pal / "wolt" / "wolt.json").write_text('{"name":"pal"}\n', encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (pal / ".config").symlink_to(outside)
+
+    _init_lodge_db(wolts, [("pal", "antigravity", cid)])
+    res1 = agy_migrate.migrate_agy_homes(wolts, seed)
+    out1 = capsys.readouterr().out
+    assert res1 == {}
+    assert "agy-migrate: pal error:" in out1
+    assert not (outside / "antigravity").exists()
+
+    (pal / ".config").unlink()
+    (pal / ".gemini").symlink_to(outside)
+    res2 = agy_migrate.migrate_agy_homes(wolts, seed)
+    out2 = capsys.readouterr().out
+    assert res2 == {}
+    assert "agy-migrate: pal error:" in out2
+    assert not (outside / "antigravity-cli").exists()
 
 
 def test_migration_seeds_onboarding_once_and_never_overwrites(tmp_path: Path) -> None:

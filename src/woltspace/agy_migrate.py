@@ -36,7 +36,14 @@ def _sha256_and_size(path: Path) -> tuple[int, str]:
     return size, h.hexdigest()
 
 
-def _ensure_real_dir(path: Path, mode: int = 0o700) -> None:
+def _is_inside_wolt(path: Path, wolt_real: Path) -> bool:
+    resolved = path.resolve()
+    return resolved == wolt_real or wolt_real in resolved.parents
+
+
+def _ensure_real_dir(path: Path, wolt_real: Path, mode: int = 0o700) -> None:
+    if not _is_inside_wolt(path.parent, wolt_real):
+        raise ValueError(f"parent resolves outside wolt: {path.parent}")
     if path.is_symlink():
         path.unlink()
     path.mkdir(parents=True, exist_ok=True)
@@ -79,13 +86,23 @@ def _seed_file_once(src: Path, dst: Path, mode: int = 0o600) -> bool:
 
 def seed_wolt_agy_home(wolt_dir: Path, seed_gemini: Path) -> None:
     """Ensure real per-wolt agy dirs (700), .gitignore, and one-time seed files."""
+    wolt_real = wolt_dir.resolve()
+    seed_real = seed_gemini.resolve()
     gemini_dir = wolt_dir / ".gemini"
     cli_dir = gemini_dir / "antigravity-cli"
-    cfg_dir = wolt_dir / ".config" / "antigravity"
+    cfg_parent = wolt_dir / ".config"
+    cfg_dir = cfg_parent / "antigravity"
 
-    _ensure_real_dir(gemini_dir, 0o700)
-    _ensure_real_dir(cli_dir, 0o700)
-    _ensure_real_dir(cfg_dir, 0o700)
+    if cfg_parent.is_symlink():
+        raise ValueError(f"refusing symlinked .config under {wolt_dir}")
+    if gemini_dir.is_symlink() and gemini_dir.resolve() != seed_real:
+        raise ValueError(f"refusing non-legacy .gemini symlink under {wolt_dir}")
+    if cfg_dir.is_symlink() and cfg_dir.resolve() != (seed_real / "antigravity-config"):
+        raise ValueError(f"refusing non-legacy .config/antigravity symlink under {wolt_dir}")
+
+    _ensure_real_dir(gemini_dir, wolt_real, 0o700)
+    _ensure_real_dir(cli_dir, wolt_real, 0o700)
+    _ensure_real_dir(cfg_dir, wolt_real, 0o700)
 
     _ensure_gitignore(gemini_dir)
     _ensure_gitignore(cfg_dir)
@@ -108,7 +125,7 @@ def seed_wolt_agy_home(wolt_dir: Path, seed_gemini: Path) -> None:
     onboarding_src = seed_gemini / "antigravity-cli" / "cache" / "onboarding.json"
     onboarding_dst = cli_dir / "cache" / "onboarding.json"
     if not onboarding_dst.exists() and not onboarding_dst.is_symlink() and onboarding_src.is_file():
-        _ensure_real_dir(cli_dir / "cache", 0o700)
+        _ensure_real_dir(cli_dir / "cache", wolt_real, 0o700)
         _seed_file_once(onboarding_src, onboarding_dst, 0o600)
 
 
