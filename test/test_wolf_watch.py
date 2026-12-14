@@ -43,6 +43,7 @@ CONV = "0f1e2d3c-4b5a-4968-8776-655443322110"
     "\x1b[31mError: 500 Internal Server Error\x1b[0m",
     "429 Too Many Requests",
     "upstream_error: provider returned an error",
+    'API Error: 429 {"error": {"message": "slow down"}}',
 ])
 def test_detects_provider_errors(text):
     assert detect_provider_error(text)
@@ -65,6 +66,8 @@ def test_reason_drops_log_prefix_and_repeat_and_is_capped():
     assert reason is not None
     assert reason.startswith("transport error (ResourceExhausted, HTTP 429): Individual quota reached.")
     assert "errorreport" not in reason and "code 429" not in reason
+    short = "transport error (Unavailable, HTTP 503): try later.: UNAVAILABLE (code 503): try later."
+    assert detect_provider_error(short) == "transport error (Unavailable, HTTP 503): try later."
     long = detect_provider_error("HTTP 503 " + "x" * 400)
     assert long is not None
     assert len(long) == wolf_watch.REASON_MAX_CHARS and long.endswith("…")
