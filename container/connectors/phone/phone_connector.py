@@ -1688,15 +1688,15 @@ CHAT_LOCKS = {}
 
 
 def group_targets(text, g, lead=True):
-    """Who a group message is for: the members it @names, else the lead (lead=False: else nobody); nobody when it
-    @names someone who isn't in the group. Quoted lines and code do not address a member."""
+    """Who a group message is for: the members it @names, else every member (lead=False, a wolt's message: else
+    nobody); nobody when it @names someone who isn't in the group. Quoted lines and code do not address a member."""
     members = {w.lower(): w for w in g["members"]}
     text = re.sub(r"`[^`\n]*`", " ", re.sub(r"```.*?(```|$)", " ", text or "", flags=re.S))
     text = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith(">"))
     named = [n.rstrip(".").lower() for n in re.findall(r"(?<![A-Za-z0-9_.@-])@([A-Za-z0-9][A-Za-z0-9_.-]*)", text)]
     if any(n not in members for n in named):
         return []
-    return list(dict.fromkeys(members[n] for n in named)) or ([w for w in g["members"] if w == g["lead"]] if lead else [])
+    return list(dict.fromkeys(members[n] for n in named)) or (list(g["members"]) if lead else [])
 
 
 GROUP_TASKS = set()
@@ -1736,9 +1736,8 @@ async def group_delivery(group, message, author=""):
     frozen = message.get("group_to")  # fixed when the message was written (a wolt opening a group), not read from its words
     targets = list(frozen) if frozen is not None else group_targets(message.get("text", ""), group, lead=not author)
     if not author and not targets:
-        said(group, "This group has no available lead. Nobody was sent this message."
-             if group.get("lead") not in group["members"] and not re.search(r"@[A-Za-z0-9]", message.get("text", ""))
-             else "That mention names someone outside this group. Nobody was sent this message.")
+        said(group, "That mention names someone outside this group. Nobody was sent this message."
+             if re.search(r"@[A-Za-z0-9]", message.get("text", "")) else "This group has no members. Nobody was sent this message.")
     targets = [w for w in targets if w != author]
     if author and targets and "from_wolt" not in ((CLIENT.welcome or {}).get("features") or []):
         said(group, "The lodge cannot identify the wolt who wrote this message. Nobody was woken.")
