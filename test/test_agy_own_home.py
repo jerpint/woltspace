@@ -43,9 +43,17 @@ def _make_fake_agy(bin_dir: Path) -> Path:
 def _setup_wagy_env(tmp_path: Path) -> dict[str, Path]:
     wolts = tmp_path / "wolts"
     seed = wolts / ".gemini"
-    (seed / "antigravity-cli").mkdir(parents=True)
+    (seed / "antigravity-cli" / "cache").mkdir(parents=True)
     (seed / "config").mkdir(parents=True)
     (seed / "antigravity-cli" / "antigravity-oauth-token").write_text("seed-token-1", encoding="utf-8")
+    (seed / "antigravity-cli" / "cache" / "onboarding.json").write_text(
+        json.dumps({
+            "onboardingComplete": True,
+            "consumerOnboardingComplete": True,
+            "enterpriseOnboardingComplete": True,
+        }),
+        encoding="utf-8",
+    )
     (seed / "antigravity-cli" / "settings.json").write_text(
         json.dumps({"theme": "dark", "trustedWorkspaces": ["/existing"]}),
         encoding="utf-8",
@@ -258,14 +266,17 @@ def test_wagy_host_isolation_untouched(tmp_path: Path) -> None:
     assert not (wolt / ".gemini").exists()
 
 
-def test_wagy_trust_skips_wolts_root_and_dot_folders(tmp_path: Path) -> None:
+def test_wagy_trust_only_wolt_home_not_pwd(tmp_path: Path) -> None:
     env_paths = _setup_wagy_env(tmp_path)
     wolt = env_paths["wolt"]
     wolts = env_paths["wolts"]
     dot_dir = wolts / ".gemini"
+    other_wolt = wolts / "nunu"
+    (other_wolt / "wolt").mkdir(parents=True)
+    (other_wolt / "wolt" / "wolt.json").write_text('{"name":"nunu"}\n', encoding="utf-8")
 
-    for bad_cwd in (wolts, dot_dir):
-        res = _run_wagy(env_paths, cwd=bad_cwd, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    for cwd in (wolts, dot_dir, other_wolt):
+        res = _run_wagy(env_paths, cwd=cwd, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
         assert res.returncode == 0, res.stderr
 
     settings = json.loads((wolt / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8"))
@@ -273,6 +284,82 @@ def test_wagy_trust_skips_wolts_root_and_dot_folders(tmp_path: Path) -> None:
     assert str(wolt.resolve()) in trusted
     assert str(wolts.resolve()) not in trusted
     assert str(dot_dir.resolve()) not in trusted
+    assert str(other_wolt.resolve()) not in trusted
+
+
+def test_wagy_refuses_invalid_wolt_home_and_preserves_shared_link(tmp_path: Path) -> None:
+    env_paths = _setup_wagy_env(tmp_path)
+    wolts = env_paths["wolts"]
+    wolt = env_paths["wolt"]
+    image_home = env_paths["image_home"]
+    link_to_wolts = tmp_path / "link-to-wolts"
+    link_to_wolts.symlink_to(wolts)
+    dotdot_to_wolts = f"{wolt}/.."
+
+    bad_homes = [
+        str(image_home),
+        str(wolts),
+        dotdot_to_wolts,
+        str(link_to_wolts),
+    ]
+    for bad in bad_homes:
+        res = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": bad})
+        assert res.returncode == 0, res.stderr
+        assert f"HOME={image_home}" in res.stdout
+        assert (image_home / ".gemini").is_symlink()
+        assert (image_home / ".gemini").resolve() == env_paths["seed"].resolve()
+
+
+def test_wagy_reseeds_token_when_shared_is_newer(tmp_path: Path) -> None:
+    env_paths = _setup_wagy_env(tmp_path)
+    wolt = env_paths["wolt"]
+    seed_tok = env_paths["seed"] / "antigravity-cli" / "antigravity-oauth-token"
+    wolt_tok = wolt / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+
+    # Copy missing -> seeded.
+    res1 = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res1.returncode == 0, res1.stderr
+    assert wolt_tok.read_text(encoding="utf-8") == "seed-token-1"
+    assert stat.S_IMODE(wolt_tok.stat().st_mode) == 0o600
+
+    # Wolt newer -> kept.
+    wolt_tok.write_text("wolt-refreshed", encoding="utf-8")
+    os.utime(seed_tok, (1_700_000_000, 1_700_000_000))
+    os.utime(wolt_tok, (1_700_000_100, 1_700_000_100))
+    res2 = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res2.returncode == 0, res2.stderr
+    assert wolt_tok.read_text(encoding="utf-8") == "wolt-refreshed"
+
+    # Shared newer -> replaced atomically with mode 600.
+    seed_tok.write_text("re-signed-in-token", encoding="utf-8")
+    os.utime(seed_tok, (1_700_000_200, 1_700_000_200))
+    res3 = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res3.returncode == 0, res3.stderr
+    assert wolt_tok.read_text(encoding="utf-8") == "re-signed-in-token"
+    assert stat.S_IMODE(wolt_tok.stat().st_mode) == 0o600
+
+
+def test_wagy_seeds_onboarding_once_and_never_overwrites(tmp_path: Path) -> None:
+    env_paths = _setup_wagy_env(tmp_path)
+    wolt = env_paths["wolt"]
+    cache_dir = wolt / ".gemini" / "antigravity-cli" / "cache"
+    onboarding = cache_dir / "onboarding.json"
+
+    res1 = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res1.returncode == 0, res1.stderr
+    assert cache_dir.is_dir() and stat.S_IMODE(cache_dir.stat().st_mode) == 0o700
+    assert onboarding.is_file() and stat.S_IMODE(onboarding.stat().st_mode) == 0o600
+    assert json.loads(onboarding.read_text(encoding="utf-8")) == {
+        "onboardingComplete": True,
+        "consumerOnboardingComplete": True,
+        "enterpriseOnboardingComplete": True,
+    }
+
+    # Modify wolt's onboarding.json; second run must not overwrite it.
+    onboarding.write_text('{"onboardingComplete": false}\n', encoding="utf-8")
+    res2 = _run_wagy(env_paths, cwd=wolt, extra_env={"WOLTSPACE_WOLT_HOME": str(wolt)})
+    assert res2.returncode == 0, res2.stderr
+    assert json.loads(onboarding.read_text(encoding="utf-8")) == {"onboardingComplete": False}
 
 
 def test_wagy_keeps_image_home_when_folder_prep_fails(tmp_path: Path) -> None:
@@ -343,6 +430,36 @@ def test_wagy_merges_shared_permissions_add_only(tmp_path: Path) -> None:
     assert res2.returncode == 0, res2.stderr
     after = json.loads(wolt_settings.read_text(encoding="utf-8"))
     assert after["permissions"]["deny"] == ["Bash(custom:*)", "Bash(rm -rf:*)"]
+
+
+def test_migration_seeds_onboarding_once_and_never_overwrites(tmp_path: Path) -> None:
+    wolts = tmp_path / "wolts"
+    seed = wolts / ".gemini"
+    src_cache = seed / "antigravity-cli" / "cache"
+    src_cache.mkdir(parents=True)
+    (src_cache / "onboarding.json").write_text(
+        json.dumps({
+            "onboardingComplete": True,
+            "consumerOnboardingComplete": True,
+            "enterpriseOnboardingComplete": True,
+        }),
+        encoding="utf-8",
+    )
+
+    pal = wolts / "pal"
+    (pal / "wolt").mkdir(parents=True)
+    (pal / "wolt" / "wolt.json").write_text('{"name":"pal"}\n', encoding="utf-8")
+
+    agy_migrate.seed_wolt_agy_home(pal, seed)
+    dst_cache = pal / ".gemini" / "antigravity-cli" / "cache"
+    dst_onboarding = dst_cache / "onboarding.json"
+    assert dst_cache.is_dir() and stat.S_IMODE(dst_cache.stat().st_mode) == 0o700
+    assert dst_onboarding.is_file() and stat.S_IMODE(dst_onboarding.stat().st_mode) == 0o600
+    assert json.loads(dst_onboarding.read_text(encoding="utf-8"))["onboardingComplete"] is True
+
+    dst_onboarding.write_text('{"onboardingComplete": false}\n', encoding="utf-8")
+    agy_migrate.seed_wolt_agy_home(pal, seed)
+    assert json.loads(dst_onboarding.read_text(encoding="utf-8")) == {"onboardingComplete": False}
 
 
 def test_migration_output_distinguishes_counts_and_unreadable_db(

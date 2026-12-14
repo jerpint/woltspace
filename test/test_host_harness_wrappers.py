@@ -293,6 +293,7 @@ def _wagy_in(tmp_path):
     def run(home, isolation="external"):
         env = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
                "HOME": str(home), "WOLTSPACE_ISOLATION": isolation,
+               "WOLTSPACE_WOLTS_DIR": str(tmp_path),
                "WOLTSPACE_WOLT_HOME": str(home)}
         return subprocess.Popen([str(script)], env=env, cwd=home,
                                 stderr=subprocess.PIPE, text=True)
@@ -302,7 +303,8 @@ def _wagy_in(tmp_path):
 def test_wagy_creates_real_dirs_and_seeds_container_wolt_home(tmp_path):
     _, run = _wagy_in(tmp_path)
     home = tmp_path / "wolt"
-    home.mkdir()
+    (home / "wolt").mkdir(parents=True)
+    (home / "wolt" / "wolt.json").write_text('{"name":"wolt"}\n')
     assert run(home).wait() == 0
     assert (home / ".gemini").is_dir() and not (home / ".gemini").is_symlink()
     assert (home / ".config" / "antigravity").is_dir() and not (home / ".config" / "antigravity").is_symlink()
@@ -312,6 +314,8 @@ def test_wagy_creates_real_dirs_and_seeds_container_wolt_home(tmp_path):
 def test_wagy_replaces_old_symlinks_and_keeps_real_dir_content(tmp_path):
     _, run = _wagy_in(tmp_path)
     home = tmp_path / "wolt"
+    (home / "wolt").mkdir(parents=True)
+    (home / "wolt" / "wolt.json").write_text('{"name":"wolt"}\n')
     (home / ".gemini").mkdir(parents=True)
     (home / ".gemini" / "keep.txt").write_text("ok")
     (home / ".config").mkdir()
@@ -335,7 +339,8 @@ def test_wagy_sessions_starting_together_never_link_inside_the_mount(tmp_path):
     homes = [tmp_path / f"wolt{i}" for i in range(10)]
     procs = []
     for home in homes:
-        home.mkdir()
+        (home / "wolt").mkdir(parents=True)
+        (home / "wolt" / "wolt.json").write_text('{"name":"wolt"}\n')
         procs += [run(home) for _ in range(3)]
     assert [p.wait() for p in procs] == [0] * len(procs)
     assert sorted(p.name for p in mount.iterdir()) == ["antigravity-cli", "antigravity-config"]

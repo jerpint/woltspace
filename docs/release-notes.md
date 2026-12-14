@@ -77,10 +77,11 @@ a tunnel (#753).
   session through `agy agentapi`, busy or idle, instead of being pasted into
   its terminal (#743).
 - **Antigravity sign-in in containers.** Sign in once with `agy` from a folder
-  outside any wolt; each Antigravity wolt gets its own `~/.gemini` seeded once
-  from that sign-in, and it survives an image rebuild. To re-seed a wolt after
-  a new sign-in, delete its `<wolt>/.gemini/antigravity-cli/antigravity-oauth-token`.
-  Backups leave the credential out (#742).
+  outside any wolt; each Antigravity wolt gets its own `~/.gemini` seeded from
+  that sign-in, and it survives an image rebuild. Re-signing in now reaches
+  every wolt automatically; deleting a wolt's
+  `<wolt>/.gemini/antigravity-cli/antigravity-oauth-token` still forces a
+  re-seed. Backups leave the credential out (#742).
 
 ## Container lodges
 

@@ -105,6 +105,11 @@ def seed_wolt_agy_home(wolt_dir: Path, seed_gemini: Path) -> None:
         gemini_dir / "config" / "config.json",
         0o600,
     )
+    onboarding_src = seed_gemini / "antigravity-cli" / "cache" / "onboarding.json"
+    onboarding_dst = cli_dir / "cache" / "onboarding.json"
+    if not onboarding_dst.exists() and not onboarding_dst.is_symlink() and onboarding_src.is_file():
+        _ensure_real_dir(cli_dir / "cache", 0o700)
+        _seed_file_once(onboarding_src, onboarding_dst, 0o600)
 
 
 def _read_owned_conversations(lodge_db: Path) -> tuple[dict[str, list[str]], set[str]] | None:
