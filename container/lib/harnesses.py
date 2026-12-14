@@ -1006,6 +1006,7 @@ HARNESSES: dict[str, dict] = {
         "prompt_via_paste": True,
         "preserve_boot_prompt_newlines": True,
         "input_ready_marker": "? for shortcuts",
+        "input_ready_timeout": 90,
         "leading_slash_opens_palette": True,
         "paste_settle": 0.5,
     },

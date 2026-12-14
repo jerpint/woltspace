@@ -261,7 +261,9 @@ _AGENT_POLL_INTERVAL = 0.4
 # How long a message waits for an agent that is up to start taking input
 # before it is refused instead of pasted (see _await_input_ready). Generous on
 # purpose: running out turns a Telegram message into a fresh session.
-INPUT_READY_TIMEOUT = 15
+_DEFAULT_INPUT_READY_TIMEOUT = 15
+INPUT_READY_TIMEOUT = _DEFAULT_INPUT_READY_TIMEOUT
+BOOT_PROMPT_TIMEOUT = 90
 _INPUT_READY_POLL = 0.25
 # How old the agent process must be before a paste. This is the readiness
 # test; the terminal mode is not. Measured on Claude Code 2.1.300: the tty
@@ -1116,8 +1118,19 @@ def _has_input_marker(handle: RuntimeHandle, marker: str) -> bool:
         return False
 
 
+def _input_ready_timeout(harness: str | None) -> float:
+    """Per-harness input-ready wait ceiling, falling back to INPUT_READY_TIMEOUT.
+
+    If a test overrides INPUT_READY_TIMEOUT from its default, that override wins.
+    """
+    if INPUT_READY_TIMEOUT != _DEFAULT_INPUT_READY_TIMEOUT:
+        return INPUT_READY_TIMEOUT
+    configured = get_harness(harness).get("input_ready_timeout")
+    return INPUT_READY_TIMEOUT if configured is None else configured
+
+
 def _await_input_ready(target: str | dict | RuntimeHandle, harness: str | None,
-                       timeout: float | None = None) -> RuntimeHandle | None:
+                       timeout: float | None = None, *, abort=None) -> RuntimeHandle | None:
     """Wait until the agent in this session takes input: the pane to paste into, or None.
 
     Finding the agent process is not enough, and neither is a raw terminal.
@@ -1153,11 +1166,13 @@ def _await_input_ready(target: str | dict | RuntimeHandle, harness: str | None,
     Read from the module globals at call time so a test can shorten them.
     """
     marker = get_harness(harness).get("input_ready_marker", "")
-    limit = INPUT_READY_TIMEOUT if timeout is None else timeout
+    limit = _input_ready_timeout(harness) if timeout is None else timeout
     name = _runtime_handle(target).woltspace_session_id
     started = time.monotonic()
     waited = False
     while True:
+        if abort is not None and abort():
+            return None
         pause = _INPUT_READY_POLL
         found = resolve_agent_handle(target, harness, include_launching=False)
         if found is not None and _has_input_marker(found, marker):
@@ -1182,7 +1197,7 @@ def _await_input_ready(target: str | dict | RuntimeHandle, harness: str | None,
                 return found
             # Young: inside the window where Claude drops input. Sleep out
             # the rest of the age rather than poll through it.
-            pause = AGENT_INPUT_READY_AGE - age
+            pause = min(AGENT_INPUT_READY_AGE - age, _INPUT_READY_POLL) if abort is not None else AGENT_INPUT_READY_AGE - age
         elif found is None and resolve_agent_handle(target, harness, include_launching=True) is None:
             if waited:
                 print(f"[sessions] {name}: stopped waiting after "
@@ -1377,6 +1392,14 @@ def deliver_message(session_id: str, text: str, from_wolt: str = "",
     return {"status": "delivered", "session": session_id, "harness": harness}
 
 
+def _boot_waiting(record: dict) -> bool:
+    """True while a session still has a pending boot prompt within deliver_boot_prompt's window."""
+    if not (record.get("pending_boot_prompt") or "").strip():
+        return False
+    at = record.get("at") or record.get("created_at") or 0
+    return not at or (time.time() - at) < BOOT_PROMPT_TIMEOUT
+
+
 def hint_live_agent(registry: "SessionRegistry", seen: dict, text: str) -> tuple[str | None, str]:
     """The inbox's pasted hint, into the agent's own pane, only while the session is still
     exactly as `seen` (running, published, same attempt, runtime, locator and mode).
@@ -1393,6 +1416,8 @@ def hint_live_agent(registry: "SessionRegistry", seen: dict, text: str) -> tuple
         if (not fresh or fresh.get("status") != "running" or fresh.get("launching")
                 or any(fresh.get(k) != seen.get(k) for k in ("attempt", "runtime", "native", "inbox_adapter"))):
             return None, "changed"
+        if _boot_waiting(fresh):
+            return "pending", "boot_pending"
         target = resolve_agent_handle(fresh, harness, include_launching=False)
         if target is None or target.pane_id != RuntimeHandle.from_record(fresh).pane_id:
             return "unavailable", "agent_gone"  # never another pane
@@ -2114,7 +2139,28 @@ def discover_session_id_for(name: str, timeout: int = 90) -> str:
     return ""
 
 
-def deliver_boot_prompt(name: str, timeout: int = 90) -> bool:
+def _boot_inbox_start(wolts_dir: Path, wolt: str, name: str, prompt: str) -> str:
+    """Return inbox_wake.START if queued inbox mail already waits for this session
+    (or its wolt) when deliver_boot_prompt pastes, unless already included."""
+    if not wolt or "woltspace inbox fetch" in prompt:
+        return ""
+    try:
+        import inbox
+        import inbox_wake
+        if not inbox.enabled(wolts_dir):
+            return ""
+        store = inbox.Store(wolts_dir, inbox.LIMITS)
+        facts = store.wake_facts(wolt, name)
+        if not (facts and facts.get("open") and facts.get("queued")):
+            facts = store.wake_facts(wolt, None)
+        if not (facts and facts.get("open") and facts.get("queued")):
+            return ""
+        return inbox_wake.START.format(sender=inbox_wake._sender(facts))
+    except (ImportError, OSError, sqlite3.Error, ValueError):
+        return ""
+
+
+def deliver_boot_prompt(name: str, timeout: int = BOOT_PROMPT_TIMEOUT) -> bool:
     """Paste a pending boot prompt into a session's TUI once it has painted.
 
     Harnesses flagged prompt_via_paste (opencode) can't take the opening
@@ -2188,26 +2234,39 @@ def deliver_boot_prompt(name: str, timeout: int = 90) -> bool:
     # the TUI's first render and the composer is accepting input right after.
     time.sleep(1)
 
-    # Claim the stamp: re-read and clear BEFORE pasting so a second concurrent
-    # poller (a stale revive-path poller still looping) sees it gone and bails
-    # rather than double-pasting. Restore it if the paste raises.
-    claim = registry.get(name, check_alive=False) or {}
-    prompt = (claim.get("pending_boot_prompt") or "").strip()
-    if not prompt:
-        return False
+    # Claim the stamp under the paste lock: re-read and clear BEFORE pasting so
+    # a second concurrent poller sees it gone and an inbox paste cannot jump
+    # ahead of or interleave with the boot prompt. Restore it if the paste raises.
     wolt = data.get("wolt", "")
-    registry.update(name, wolt=wolt, pending_boot_prompt="")
-    try:
-        # One current Teams block, read now and sized against what is pasted; the stamp stays as written.
-        room = BOOT_PROMPT_MAX_BYTES - len(prompt.encode()) - 2
-        teams = "" if _slash_first(prompt) else _boot_teams(claim, room)
-        text = f"{teams}\n\n{prompt}" if teams else prompt
-        text = text if entry.get("preserve_boot_prompt_newlines") else text.replace("\n", " ")
-        _tmux_paste(name, _guard_paste_text(harness, text),
-                    settle=entry.get("paste_settle", 0.0))
-    except Exception:
-        registry.update(name, wolt=wolt, pending_boot_prompt=prompt)
-        raise
+    with _paste_lock(name, registry.db_dir):
+        claim = registry.get(name, check_alive=False) or {}
+        prompt = (claim.get("pending_boot_prompt") or "").strip()
+        if not prompt:
+            return False
+        start_line = _boot_inbox_start(registry.wolts_dir, wolt, name, prompt)
+        if start_line:
+            body = f"{start_line}\n\n{prompt}" if _slash_first(prompt) else f"{prompt}\n\n{start_line}"
+        else:
+            body = prompt
+        updates: dict = {"pending_boot_prompt": ""}
+        if (harness == "antigravity" and "woltspace inbox fetch" in body
+                and claim.get("attempt") and claim.get("inbox_adapter") == "native"):
+            updates["ag_wake_attempt"] = claim["attempt"]
+        registry.update(name, wolt=wolt, **updates)
+        try:
+            # One current Teams block, read now and sized against what is pasted; the stamp stays as written.
+            room = BOOT_PROMPT_MAX_BYTES - len(body.encode()) - 2
+            teams = "" if _slash_first(body) else _boot_teams(claim, room)
+            text = f"{teams}\n\n{body}" if teams else body
+            text = text if entry.get("preserve_boot_prompt_newlines") else text.replace("\n", " ")
+            _tmux_paste(name, _guard_paste_text(harness, text),
+                        settle=entry.get("paste_settle", 0.0))
+        except Exception:
+            restore: dict = {"pending_boot_prompt": prompt}
+            if "ag_wake_attempt" in updates:
+                restore["ag_wake_attempt"] = claim.get("ag_wake_attempt")
+            registry.update(name, wolt=wolt, **restore)
+            raise
     return True
 
 
@@ -2606,7 +2665,7 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
         if prompt and _await_input_ready(target, harness) is None:
             raise ResumeFailed(
                 f"session '{name}': the {harness} agent is still booting — it "
-                f"was not taking input after {INPUT_READY_TIMEOUT}s, so the "
+                f"was not taking input after {_input_ready_timeout(harness)}s, so the "
                 f"message was not sent"
             )
         if _paste_into_live_agent(registry, wolt, name, data.get("status"), harness,

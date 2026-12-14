@@ -359,3 +359,240 @@ def test_create_and_launch_passes_workdir_to_prune_hooks(tmp_path, monkeypatch):
     target = sessions.SessionTarget.from_record({"wolt": "pal", "dir": str(wolt_dir)}, wolts_dir=tmp_path, fallback_wolt="pal")
     sessions._create_and_launch(reg, "pal-spawn", "pal", "antigravity", target, "hi", {})
     assert not hooks_file.exists()
+
+
+def test_input_ready_timeout_is_90s_for_antigravity_and_15s_for_others(monkeypatch):
+    assert harnesses.HARNESSES["antigravity"]["input_ready_timeout"] == 90
+    assert sessions._input_ready_timeout("antigravity") == 90
+    assert sessions._input_ready_timeout("claude") == 15
+    assert sessions._input_ready_timeout("codex") == 15
+    assert sessions._input_ready_timeout("opencode") == 15
+
+    # Explicit test override of INPUT_READY_TIMEOUT still wins for every harness
+    monkeypatch.setattr(sessions, "INPUT_READY_TIMEOUT", 0)
+    assert sessions._input_ready_timeout("antigravity") == 0
+    assert sessions._input_ready_timeout("claude") == 0
+
+
+def test_pre_ready_paste_not_ready_arms_later_instead_of_immediate_queued_not_ready(tmp_path, monkeypatch):
+    monkeypatch.setattr(sessions, "WOLTS_DIR", tmp_path)
+    (tmp_path / "pal").mkdir()
+    reg = sessions.SessionRegistry(tmp_path)
+    reg.create("pal-1", wolt="pal", harness="antigravity", dir=str(tmp_path / "pal"))
+    loc = native_adapters.prepare(tmp_path, "pal-1", "antigravity", "att-1")
+    reg.update("pal-1", wolt="pal", status="running", attempt="att-1", inbox_adapter="native", native=loc, at=0)
+
+    later_calls, notices, answered = [], [], []
+    later_return = [True]
+    fake_store = type("S", (), {
+        "root": tmp_path,
+        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {}},
+        "high_water": lambda self, w: 1,
+    })()
+    monkeypatch.setattr(sessions, "resolve_active_session", lambda w, r=None: "pal-1")
+    monkeypatch.setattr(inbox_wake, "_paste", lambda s, r, w, rec, l=None: ("pending", "not_ready"))
+    monkeypatch.setattr(inbox_wake, "_later", lambda root, w, l: (later_calls.append((w, l)), later_return[0])[1])
+    monkeypatch.setattr(inbox_wake, "_notice", lambda *a, **kw: notices.append((a, kw)))
+    monkeypatch.setattr(inbox_wake, "_answer", lambda *a, **kw: answered.append((a, kw)))
+    monkeypatch.setattr(inbox_wake, "_rested", lambda *a, **kw: None)
+
+    # First miss: arms _later, does NOT emit queued_not_ready
+    inbox_wake._lane(fake_store, reg, str(tmp_path), "pal", None, False, {}, {"upto": 1}, 0)
+    assert later_calls == [("pal", None)]
+    assert not notices and not answered
+
+    # Once quick rechecks are spent (_later returns False): emits queued_not_ready once
+    later_return[0] = False
+    inbox_wake._lane(fake_store, reg, str(tmp_path), "pal", None, False, {}, {"upto": 1}, 0)
+    assert len(notices) == 1 and notices[0][0][2] == "queued_not_ready"
+    assert len(answered) == 1 and answered[0][0][2] == "queued_not_ready"
+
+
+def test_pending_boot_prompt_blocks_paste_and_suppresses_queued_not_ready_within_window(tmp_path, monkeypatch):
+    monkeypatch.setattr(sessions, "WOLTS_DIR", tmp_path)
+    (tmp_path / "pal").mkdir()
+    reg = sessions.SessionRegistry(tmp_path)
+    reg.create("pal-boot", wolt="pal", harness="antigravity", dir=str(tmp_path / "pal"))
+    loc = native_adapters.prepare(tmp_path, "pal-boot", "antigravity", "att-1")
+    reg.update("pal-boot", wolt="pal", status="running", attempt="att-1", inbox_adapter="native",
+               native=loc, at=int(time.time()), pending_boot_prompt="/woltspace-start-chat phone pal",
+               runtime={"tmux": "pal-boot", "pane_id": "%1"})
+
+    # 1. _paste refuses immediately without waiting for input
+    await_called = []
+    monkeypatch.setattr(sessions, "_await_input_ready", lambda *a, **k: await_called.append(a))
+    rec = reg.get("pal-boot", wolt="pal", check_alive=False)
+    assert rec is not None
+    assert inbox_wake._paste(None, reg, "pal", rec, None) == ("pending", "boot_pending")
+    assert not await_called
+
+    # 2. hint_live_agent also refuses under the lock without pasting
+    pasted = []
+    monkeypatch.setattr(sessions, "_tmux_paste", lambda *a, **k: pasted.append(a))
+    assert sessions.hint_live_agent(reg, rec, "check inbox") == ("pending", "boot_pending")
+    assert not pasted
+
+    # 3. _lane suppresses queued_not_ready across >RECHECKS passes while boot prompt is within window
+    notices, answered, timers = [], [], []
+    fake_store = type("S", (), {
+        "root": tmp_path,
+        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {}},
+        "high_water": lambda self, w: 1,
+    })()
+    monkeypatch.setattr(sessions, "resolve_active_session", lambda w, r=None: "pal-boot")
+    monkeypatch.setattr(inbox_wake, "_notice", lambda *a, **kw: notices.append((a, kw)))
+    monkeypatch.setattr(inbox_wake, "_answer", lambda *a, **kw: answered.append((a, kw)))
+    monkeypatch.setattr(inbox_wake, "_timer", lambda delay, fire: timers.append(delay))
+    key = (str(tmp_path), "pal", None)
+    try:
+        for _ in range(inbox_wake.RECHECKS + 3):
+            inbox_wake._TIMERS.discard(key)
+            inbox_wake._lane(fake_store, reg, str(tmp_path), "pal", None, False, {}, {"upto": 1}, 0)
+        assert not notices and not answered
+        assert inbox_wake._RECHECKS.get(key, 0) == 0
+
+        # 4. Once boot window expires (deliver_boot_prompt timed out), quick rechecks run and notice fires once;
+        # stranded pending_boot_prompt no longer blocks _paste or hint_live_agent forever.
+        reg.update("pal-boot", wolt="pal", at=int(time.time()) - sessions.BOOT_PROMPT_TIMEOUT - 5)
+        expired = reg.get("pal-boot", wolt="pal", check_alive=False)
+        assert expired is not None
+        assert inbox_wake._paste(None, reg, "pal", expired, None) == ("pending", "not_ready")
+        assert len(await_called) == 1
+        for _ in range(inbox_wake.RECHECKS + 1):
+            inbox_wake._TIMERS.discard(key)
+            inbox_wake._lane(fake_store, reg, str(tmp_path), "pal", None, False, {}, {"upto": 1}, 0)
+        assert len(notices) == 1 and notices[0][0][2] == "queued_not_ready"
+    finally:
+        inbox_wake._TIMERS.discard(key)
+        inbox_wake._RECHECKS.pop(key, None)
+
+
+def test_deliver_boot_prompt_uses_paste_lock(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(sessions, "WOLTS_DIR", tmp_path)
+    (tmp_path / "pal").mkdir()
+    reg = sessions.SessionRegistry(tmp_path)
+    reg.create("pal-lock", wolt="pal", harness="antigravity", dir=str(tmp_path / "pal"))
+    reg.update("pal-lock", wolt="pal", pending_boot_prompt="hello")
+
+    events = []
+    frames = iter(["", ">\n? for shortcuts"])
+    monkeypatch.setattr(sessions, "_tmux_capture", lambda name, start=None: next(frames))
+    monkeypatch.setattr(sessions.time, "sleep", lambda s: None)
+
+    @contextmanager
+    def fake_lock(name, db_dir):
+        events.append(("lock_enter", name))
+        try:
+            yield
+        finally:
+            events.append(("lock_exit", name))
+
+    monkeypatch.setattr(sessions, "_paste_lock", fake_lock)
+    monkeypatch.setattr(sessions, "_tmux_paste", lambda target, text, settle=0.0: events.append(("paste", target, text)))
+
+    assert sessions.deliver_boot_prompt("pal-lock", timeout=5) is True
+    assert events == [("lock_enter", "pal-lock"), ("paste", "pal-lock", "hello"), ("lock_exit", "pal-lock")]
+    updated = reg.get("pal-lock", wolt="pal", check_alive=False)
+    assert updated is not None and updated["pending_boot_prompt"] == ""
+
+
+def test_pre_ready_paste_switches_to_native_when_ready_json_appears_mid_wait(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sessions, "WOLTS_DIR", tmp_path)
+    (tmp_path / "pal").mkdir()
+    reg = sessions.SessionRegistry(tmp_path)
+    reg.create("pal-mid", wolt="pal", harness="antigravity", dir=str(tmp_path / "pal"))
+    loc = native_adapters.prepare(tmp_path, "pal-mid", "antigravity", "att-1")
+    assert loc is not None
+    reg.update("pal-mid", wolt="pal", status="running", attempt="att-1", inbox_adapter="native",
+               native=loc, at=0, runtime={"tmux": "pal-mid", "pane_id": "%1"})
+
+    # Simulate agy running a woltspace CLI command (writing ready.json) on the second poll
+    polls = [0]
+
+    def fake_resolve(target, harness, include_launching=False):
+        polls[0] += 1
+        if polls[0] == 2:
+            native_adapters._write_private(Path(loc["addr"]) / native_adapters.READY, {
+                "kind": "antigravity-agentapi",
+                "attempt": "att-1",
+                "session_id": UUID_A,
+                "ls_address": "127.0.0.1:41234",
+                "csrf_token": "tok-mid",
+            })
+        return None if not include_launching else object()
+
+    sent_native, pasted, answered = [], [], []
+    monkeypatch.setattr(sessions, "resolve_agent_handle", fake_resolve)
+    monkeypatch.setattr(sessions, "_tmux_paste", lambda *a, **k: pasted.append(a))
+    monkeypatch.setattr(sessions.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sessions, "resolve_active_session", lambda w, r=None: "pal-mid")
+    monkeypatch.setattr(native_adapters, "_antigravity",
+                        lambda ready, hint, deadline: (sent_native.append((ready["session_id"], hint)), ("submitted", "agentapi"))[1])
+    monkeypatch.setattr(inbox_wake, "_answer", lambda *a, **kw: answered.append((a, kw)))
+    monkeypatch.setattr(inbox_wake, "_rested", lambda *a, **kw: None)
+    monkeypatch.setattr(inbox_wake, "_teams_shown", lambda *a, **kw: None)
+
+    fake_store = type("S", (), {
+        "root": tmp_path,
+        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {}},
+        "high_water": lambda self, w: 1,
+    })()
+
+    inbox_wake._lane(fake_store, reg, str(tmp_path), "pal", None, False, {}, {"upto": 1}, 0)
+    assert len(sent_native) == 1 and sent_native[0][0] == UUID_A
+    assert not pasted
+    updated = reg.get("pal-mid", wolt="pal", check_alive=False)
+    assert updated is not None and updated["harness_session_id"] == UUID_A
+    assert len(answered) == 1 and answered[0][0][2] == "hinted"
+    assert "was not taking input" not in capsys.readouterr().err
+
+
+def test_deliver_boot_prompt_includes_inbox_start_when_mail_queued_and_sets_wake_grace(tmp_path, monkeypatch):
+    import inbox
+
+    monkeypatch.setattr(sessions, "WOLTS_DIR", tmp_path)
+    (tmp_path / "woltspace.json").write_text(json.dumps({"inbox": {"enabled": True, "native_hints": True}}))
+    (tmp_path / "pal" / "wolt").mkdir(parents=True)
+    (tmp_path / "pal" / "wolt" / "wolt.json").write_text(json.dumps({"name": "pal"}))
+
+    reg = sessions.SessionRegistry(tmp_path)
+    reg.create("pal-photo", wolt="pal", harness="antigravity", dir=str(tmp_path / "pal"))
+    loc = native_adapters.prepare(tmp_path, "pal-photo", "antigravity", "att-photo")
+    assert loc is not None
+    reg.update("pal-photo", wolt="pal", status="running", attempt="att-photo", inbox_adapter="native",
+               native=loc, at=int(time.time()) - 25,
+               pending_boot_prompt="[Woltspace boot context]\nWolt: pal\n[/Woltspace boot context]\n\n/woltspace-start-chat phone pal")
+
+    # Mail arrives addressed to this newly spawned session before deliver_boot_prompt pastes
+    store = inbox.Store(tmp_path, inbox.LIMITS)
+    store.admit("connector:phone", "phone:m1", "pal", "look at this photo", human=True,
+                route={"session": "pal-photo", "chat": {"adapter": "phone", "chat": "c1"}})
+
+    pasted = []
+    frames = iter(["", ">\n? for shortcuts"])
+    monkeypatch.setattr(sessions, "_tmux_capture", lambda name, start=None: next(frames))
+    monkeypatch.setattr(sessions.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sessions, "_tmux_paste", lambda target, text, settle=0.0: pasted.append(text))
+
+    assert sessions.deliver_boot_prompt("pal-photo", timeout=5) is True
+    assert len(pasted) == 1
+    assert "You have lodge inbox mail from your human." in pasted[0]
+    assert "woltspace inbox fetch" in pasted[0]
+
+    # Antigravity gets wake grace (120s) so pre_ready_paste doesn't fire while turn 1 runs fetch
+    updated = reg.get("pal-photo", wolt="pal", check_alive=False)
+    assert updated is not None and updated["ag_wake_attempt"] == "att-photo"
+    assert native_adapters.deliver(updated, "hint") == ("pending", "not_ready_wait")
+
+    # If START is already in pending_boot_prompt, it is not duplicated
+    reg.update("pal-photo", wolt="pal", ag_wake_attempt=None,
+               pending_boot_prompt=inbox_wake.START.format(sender=" from your human") + " /woltspace-start-chat phone pal")
+    frames2 = iter(["", ">\n? for shortcuts"])
+    monkeypatch.setattr(sessions, "_tmux_capture", lambda name, start=None: next(frames2))
+    assert sessions.deliver_boot_prompt("pal-photo", timeout=5) is True
+    assert len(pasted) == 2
+    assert pasted[1].count("woltspace inbox fetch") == 1
+    updated2 = reg.get("pal-photo", wolt="pal", check_alive=False)
+    assert updated2 is not None and updated2["ag_wake_attempt"] == "att-photo"
