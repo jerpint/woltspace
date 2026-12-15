@@ -707,6 +707,7 @@ def test_the_index_gets_the_lodge_frame_policy_and_other_sites_no_wrapper(door, 
     assert ask("GET", "/sealed.html", **OTHER_SITE)[0] == 404
     index = ask("GET", "/", Cookie=cookie)[2]
     assert b"""content="frame-src 'self'">""" in index and b"lodge.example" not in index  # its own address, no other
+    assert b"blob:" not in ask("GET", "/?shellphone=invalid", Cookie=cookie)[2]
     status, headers, body = ask("GET", "/sealed.html", Cookie=cookie)
     assert status == 200 and b'inner.setAttribute("sandbox", "allow-scripts")' in body
     assert "frame-src 'none'" in headers["Content-Security-Policy"]
@@ -2838,3 +2839,82 @@ def test_fresh_origin_sent_session_updated_on_notified_and_opener_queued(phone):
         "reply": wire.reply_to_wire(wire.Reply(text=f"🪵 opener queued for {s2}")),
     }))
     assert phone.chat(c2["thread"])["origin_sent_session"] == s2
+
+
+def test_hosted_shellphone_is_pinned_by_active_session_only(door, monkeypatch, tmp_path):
+    phone, ask = door
+    monkeypatch.setenv("SHELLPHONE_HOME",str(tmp_path))
+    host = "studio.example.org"
+    dest = tmp_path / "rooms.json"
+    dest.write_text(json.dumps({host:{"port":4501,"keep":None}}))
+    own,_ = new_chat(phone)
+    sid = "softie-name-chat-123456"
+    phone.keep(own["thread"],"softie",session=sid)
+    def pin(name, session=sid):
+        return asyncio.run(phone.on_send(notification(phone.route_of(own),"/shellphone add "+name,session)))["status"]
+    for bad in ("unknown","https://studio.example.org/#key","studio.example.org/extra","studio#secret"):
+        assert pin(bad)=="refused"
+    assert pin("studio","softie-other-chat-123456")=="refused"
+    assert pin("studio","")=="refused"
+    assert pin("studio")==pin(host)=="delivered"
+    room, = phone.state(0)["shellphones"]
+    assert not room["alerts"] and not room["available"]
+    slug=room["slug"]
+    path="/api/shellphones/open?id="+slug
+    assert ask("GET",path)[0]==404
+    assert ask("POST","/api/shellphones/native",{"slug":slug,"call":{"op":"read","after":0}})[0]==401
+    assert ask("POST","/api/shellphones",{"slug":slug,"action":"on"})[0]==400
+    assert ask("POST","/api/shellphones",{"slug":slug,"action":"forget"},**OTHER_SITE)[0]==403
+    dest.write_text("{}")
+    assert not phone.state(0)["shellphones"]
+    assert ask("GET",path)[0]==404
+    assert ask("POST","/api/shellphones",{"slug":slug,"action":"forget"})[0]==200
+
+
+def test_shellphone_offline_disconnect_and_untrusted_port(door, monkeypatch, tmp_path):
+    phone, ask = door
+    monkeypatch.setenv("SHELLPHONE_HOME", str(tmp_path))
+    host = "studio.example.org"
+    sent = []
+
+    class WrongRoom(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "64")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(b"0" * 64)
+
+        def do_POST(self):
+            sent.append(self.path)
+            self.send_error(403)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), WrongRoom)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (tmp_path / "rooms.json").write_text(json.dumps({host: {"port": server.server_port}}))
+    for folder in ("native", "alerts"):
+        path = tmp_path / folder / host
+        path.parent.mkdir()
+        path.write_text("a" * 64)
+        path.chmod(0o600)
+    with phone.db() as conn:
+        assert phone.rooms.pin(conn, host)
+        slug = phone.rooms.listing(conn)[0]["slug"]
+        assert phone.rooms.change(conn, slug, "on")
+
+    def call(op, **fields):
+        return ask("POST", "/api/shellphones/native", {"slug": slug, "call": dict(op=op, **fields)})
+
+    try:
+        assert call("send", thread="", cid="b"*32, name="", file="", text="private")[0] == 502
+        assert not sent
+        assert call("read", after=0, url="https://example.invalid")[0] == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+    code, _, body = call("revoke")
+    assert code == 200 and json.loads(body) == {"remote": False}
+    assert call("read", after=0)[0] == 401
+    assert not phone.state(0)["shellphones"]
+    assert not (tmp_path / "native" / host).exists()
+    assert not (tmp_path / "alerts" / host).exists()

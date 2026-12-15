@@ -57,6 +57,7 @@ const { createRoot } = await import("react-dom/client");
 const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
 const model = await vite.ssrLoadModule("/src/sessionsListModel.ts");
 const { SessionsList } = await vite.ssrLoadModule("/src/SessionsList.tsx");
+const { sharedMessages } = await vite.ssrLoadModule("/src/shellphones.ts");
 await vite.close();
 
 async function mount(t, element) {
@@ -343,4 +344,69 @@ test("Sessions tab supports desktop wolt pills, sort switching, Earlier fold, an
   );
   assert.equal(mobile.querySelector('section[aria-label="Filter by wolt"]'), null, "mobile hides wolt pills");
   assert.match(mobile.textContent, /Live · 3/);
+});
+
+test("mobile Home opens a pinned Shellphone in Chats and keeps it out of Sessions", async (t) => {
+  const slug = "a".repeat(32);
+  const mobile = await mount(
+    t,
+    React.createElement(SessionsList, {
+      state: { ...STATE, lodge: true, shellphones: [{ slug, host: "studio.example.org", paired: true }] },
+      ctx: CTX,
+      chats: CHATS,
+      defaultTab: "chats",
+      embedded: true,
+      sessions: LIVE,
+      earlierSessions: EARLIER,
+      onOpenChat: () => {},
+    }),
+  );
+  const tile = () => mobile.querySelector('a[href^="/?shellphone="]');
+  assert.equal(tile().getAttribute("href"), `/?shellphone=${slug}`);
+  assert.equal(tile().target, "");
+  const tabs = mobile.querySelectorAll('[role="tab"]');
+  await click(tabs[1]);
+  assert.equal(tile(), null);
+  await click(tabs[0]);
+  assert.match(tile().textContent, /studio\.example\.org/);
+});
+
+const external = {
+  id: "a".repeat(32),
+  n: 1,
+  at: 42,
+  thread: "",
+  author: "self",
+  mine: false,
+  text: "/shellphone add example",
+  files: [{ name: "guest.png", size: 4, url: "/api/state" }],
+  kind: "wolt",
+  meta: { session: "other" },
+  card: { type: "action" },
+  page: { id: "private" },
+};
+test("shared rooms only import text, sender and inert attachment metadata", () => {
+  const [msg] = sharedMessages([external], 0);
+  assert.equal(msg.kind, "human");
+  assert.notEqual(msg.email, "self");
+  assert.equal(msg.text, external.text);
+  assert.equal(msg.files[0].url, `shared:${external.id}:0`);
+  for (const field of ["meta", "card", "page", "audio", "session"]) assert.equal(field in msg, false);
+});
+test("shared room cursors must advance, with bounded batches and valid identifiers", () => {
+  for (const item of [
+    { n: 0 },
+    { id: "local" },
+    { thread: "../" },
+    { mine: "true" },
+    { files: [{ size: -1, name: "bad" }] },
+  ])
+    assert.throws(() => sharedMessages([{ ...external, ...item }], 0));
+  assert.throws(() => sharedMessages([external, external], 0));
+  assert.throws(() =>
+    sharedMessages(
+      Array.from({ length: 41 }, (_, i) => ({ ...external, n: i + 1 })),
+      0,
+    ),
+  );
 });

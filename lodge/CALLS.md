@@ -47,6 +47,12 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/wolves/remove` | POST | Remove a wolf wake-up |
 | `/api/wolves/fire` | POST | Run a wolf wake-up now |
 
+Home receives hosted Shellphones through state.
+
+- POST `/api/shellphones/pair` starts or checks a three-minute host approval for one pinned room.
+- POST `/api/shellphones/native` takes a slug and a read, send, get or revoke call. One file per send, up to 8 MiB decoded, transported as base64 JSON.
+- POST `/api/shellphones` changes alerts, marks a room seen or removes its tile.
+
 ## Only in a shared room (not answered by the lodge)
 
 The same page also runs shared rooms, where people join by invitation. These calls are made only

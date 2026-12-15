@@ -1,5 +1,6 @@
 // A lodge phone on a wide screen: the lodge's dark rail down the left, and a home to land on when no chat is open.
 // The same panes as on a phone (chats, a chat, a page), only more of them side by side.
+import { ShellphoneTiles } from "./ShellphoneTiles";
 import { Face } from "./ui/Face";
 import { Button, IconButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
@@ -1102,6 +1103,7 @@ export function LodgeHome({
         </h1>
         <p className="relative z-[1] m-0 mb-6 text-reading text-ink-soft">{line}</p>
         <div className="relative z-[1] w-full max-w-[720px] grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] items-start gap-3">
+          <ShellphoneTiles state={state} />
           {shown.map((c) => (
             <button
               key={c.id}

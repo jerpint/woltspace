@@ -51,6 +51,7 @@ if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
 import page_origin
+import shellphone_directory as rooms
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 log = logging.getLogger("phone_connector")
@@ -111,6 +112,7 @@ def db() -> sqlite3.Connection:
 
 def schema(c: sqlite3.Connection) -> None:
     c.execute("pragma journal_mode=wal")
+    rooms.schema(c)
     c.execute("create table if not exists messages(n integer primary key autoincrement, id text unique, cid text, at real, data text)")
     c.execute("create unique index if not exists messages_cid on messages(cid) where cid is not null")
     c.execute("create table if not exists chats(thread text primary key, wolt text, data text)")
@@ -1631,8 +1633,10 @@ def state(n: int, rx: int = 0) -> dict:
         marks = {pid:{"v":v,"n":n} for pid,v,n in conn.execute(
             "select p.id,p.v,coalesce(max(c.n),0) from pages p left join page_changes c on c.page=p.id group by p.id")}
         reactions = reaction_state(conn, changed | {m["id"] for m in messages})
+        shortcuts = rooms.listing(conn)
     listed = wolts()
     return {
+        "shellphones": shortcuts,
         **({"lodge_url": origin} if (origin := lodge_origin()) else {}),
         "version": page_version(), "title": "lodge", "me": me, "host": me, "lodge": True,
         "members": {"people": [{"email": me, "name": me.split("@")[0], "color": "#b85c38"}],
@@ -2525,6 +2529,20 @@ async def on_send(frame: dict) -> dict:
     action = plain(body, wolt or (c or {}).get("wolt", "")).split(maxsplit=1)[:1] if frame.get("method") == "message" else []
     if action in (["/group-open"], ["/rename"], ["/group-add"], ["/group-leave"], ["/hat"]) and (not session or not wolt):
         return {"status": "refused", "error": f"{action[0]} works only from a wolt's named session"}
+    if action == ["/shellphone"]:
+        words = plain(body,wolt).split()
+        if not session or not wolt or not c or c.get("parent") or c["wolt"] != wolt or c.get("session") != session:
+            return {"status":"refused","error":"use your active private Lodge chat"}
+        if len(words)!=3 or words[1]!="add":
+            return {"status":"refused","error":"use /shellphone add ROOM"}
+        with db() as conn:
+            host = rooms.pin(conn,words[2].lower())
+        if not host:
+            return {"status":"refused","error":"choose one locally registered Shellphone by name or hostname"}
+        note = append("wolt",wolt=wolt,thread=c["thread"],owner=(owners() or [""])[0],
+                      text=f"Shellphone on Home · https://{host}/",meta={"via":f"{wolt} ({session})"})
+        answered(c)
+        return {"status":"delivered","message_id":note["id"]}
     if action == ["/group-open"]:
         try:
             opened = group_open(plain(body, wolt), wolt, session, c)
@@ -2742,12 +2760,23 @@ def push_one():
         row = conn.execute("""select p.n,p.endpoint,p.tries,s.sub,m.data from pushes p
             join subscriptions s using(endpoint) join messages m using(n) where due<=? order by n limit 1""",
             (time.time(),)).fetchone()
-    if not row:
+        alert = None if row else conn.execute("""select p.slug,p.endpoint,p.tries,s.sub,h.host,h.port,h.root
+            from room_pushes p join subscriptions s using(endpoint) join shellphones h using(slug)
+            where h.alerts=1 and p.due<=? order by p.due limit 1""",(time.time(),)).fetchone()
+    if alert:
+        n, endpoint, tries, subscription, host, port, root = alert
+        if rooms.registered().get(host) != port or not rooms.signal_key(host):
+            with db() as conn:
+                conn.execute("delete from room_pushes where slug=?",(n,))
+            return True
+        payload = dict(title="Shellphone",body="New room activity",id=n,room=True,thread=root)
+    elif row:
+        n, endpoint, tries, subscription, raw = row
+        m = json.loads(raw)
+        payload = dict(title=m["wolt"], body=(m.get("text") or "New attachment")[:180], id=m["id"], thread=m.get("thread"))
+    else:
         return False
     import pywebpush
-    n, endpoint, tries, subscription, raw = row
-    m = json.loads(raw)
-    payload = dict(title=m["wolt"], body=(m.get("text") or "New attachment")[:180], id=m["id"], thread=m.get("thread"))
     expired = retry = False
     try:
         import requests
@@ -2770,11 +2799,25 @@ def push_one():
         if expired:
             conn.execute("delete from subscriptions where endpoint=? and sub=?", (endpoint, subscription))
             conn.execute("delete from pushes where endpoint=? and not exists(select 1 from subscriptions where endpoint=?)", (endpoint,endpoint))
-        if retry:
+        if alert:
+            if retry:
+                conn.execute("update room_pushes set tries=tries+1,due=? where slug=? and endpoint=?", (time.time()+5*2**tries,n,endpoint))
+            else:
+                conn.execute("delete from room_pushes where slug=? and endpoint=?", (n,endpoint))
+        elif retry:
             conn.execute("update pushes set tries=tries+1,due=? where n=? and endpoint=?", (time.time()+5*2**tries,n,endpoint))
         else:
             conn.execute("delete from pushes where n=? and endpoint=?", (n,endpoint))
     return True
+
+
+async def room_worker():
+    while True:
+        try:
+            await asyncio.to_thread(rooms.poll,db)
+        except Exception:
+            log.exception("Could not check Shellphone activity")
+        await asyncio.sleep(15)
 
 
 async def push_worker():
@@ -2953,6 +2996,17 @@ class Page(http.server.BaseHTTPRequestHandler):
                                      "A wolt: use your own lines through notify (/group-open, /rename, /react, /hat). "
                                      "A script is not the owner."})
         url = urllib.parse.urlsplit(self.path)
+        if url.path == "/api/shellphones/native":
+            if not 0 < self.rfile.left <= 11400000:
+                return self.answer(413,{})
+            try:
+                data = json.loads(self.rfile.read(self.rfile.left))
+                if not isinstance(data,dict) or set(data)!={"slug","call"}:
+                    raise ValueError()
+            except (ValueError,RecursionError):
+                return self.answer(400,{})
+            code,result = rooms.native(db,data["slug"],data["call"])
+            return self.answer(code,result,headers={"X-Content-Type-Options":"nosniff"})
         if url.path in ("/api/files", "/api/voice"):
             q = urllib.parse.parse_qs(url.query, keep_blank_values=True)
             thread = q.get("thread", [""])[0]
@@ -3033,12 +3087,19 @@ class Page(http.server.BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 200_000)) or b"{}")
         except ValueError:
             return self.answer(400, {"error": "not JSON"})
+        if url.path == "/api/shellphones/pair" and isinstance(data,dict):
+            return self.answer(*rooms.pair_room(db,data.get("slug"),data.get("action")))
+        if url.path == "/api/shellphones" and isinstance(data,dict):
+            with db() as conn:
+                ok = rooms.change(conn,data.get("slug"),data.get("action"))
+            return self.answer(200 if ok else 400, {"ok":ok})
         if url.path == "/api/push" and isinstance(data, dict):
             sub = data.get("subscription")
             with db() as conn:
                 if isinstance(data.get("off"), str):
                     conn.execute("delete from subscriptions where endpoint=?", (data["off"],))
                     conn.execute("delete from pushes where endpoint=?", (data["off"],))
+                    conn.execute("delete from room_pushes where endpoint=?", (data["off"],))
                 elif valid_subscription(sub):
                     conn.execute("insert or replace into subscriptions values(?,?)", (sub["endpoint"], json.dumps(sub)))
                 else:
@@ -3202,14 +3263,16 @@ async def main() -> None:
             delay = min(delay * 2, 30.0)
     deliveries = asyncio.create_task(delivery_worker())
     worker = asyncio.create_task(push_worker())
+    monitor = asyncio.create_task(room_worker())
     reactions = asyncio.create_task(reaction_worker())
     try:
         await CLIENT.run_forever()
     finally:
         deliveries.cancel()
         worker.cancel()
+        monitor.cancel()
         reactions.cancel()
-        await asyncio.gather(deliveries, worker, reactions, return_exceptions=True)
+        await asyncio.gather(deliveries, worker, reactions, monitor, return_exceptions=True)
 
 
 if __name__ == "__main__":

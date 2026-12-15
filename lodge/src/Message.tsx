@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { Card } from "./Card";
 import { PageInline } from "./Page";
-import { IconButton } from "./ui/Button";
+import { LinkButton, IconButton } from "./ui/Button";
 import { ShareButton } from "./Share";
 import { share } from "./sharefile.js";
 import { FileView, canPreview } from "./FileView";
@@ -40,6 +40,7 @@ export type PageDoor = {
   change: (body: string) => Promise<unknown>;
 };
 export type Ctx = {
+  sharedFile?: (m: Msg, index: number) => void;
   sayIn?: (thread: string, text: string) => void;
   talkTo?: (thread: string, session: string) => void;
   me: string;
@@ -73,6 +74,7 @@ const time = (at: number) => new Date(at * 1000).toLocaleTimeString([], { hour: 
 function Words({ text, ctx }: { text: string; ctx: Ctx }) {
   const names = useMemo(() => mentionNames(ctx.wolts, ctx.people), [ctx.wolts, ctx.people]); // same rule as the @ picker (mentions.js)
   // markdown, like the classic page and then some (Markdown.tsx): links, lists, tables, code, quotes, headings, and @tags
+  if (ctx.sharedFile) return <>{text}</>;
   return <Markdown text={text} names={names} />;
 }
 
@@ -233,6 +235,17 @@ function Voice({ m, ctx }: { m: Msg; ctx: Ctx }) {
 
 // the pictures sent together sit together: one at its own shape, several as a grid of tiles
 function Files({ m, ctx }: { m: Msg; ctx: Ctx }) {
+  if (ctx.sharedFile)
+    return (
+      <>
+        {m.files?.map((f, i) => (
+          <LinkButton key={f.url} disabled={f.size > 8388608} onClick={() => ctx.sharedFile?.(m, i)}>
+            ↓ {f.name}
+            {f.size > 8388608 ? " · over 8 MiB" : ""}
+          </LinkButton>
+        ))}
+      </>
+    );
   const pics = m.files!.filter((f) => IMAGE.test(f.type)),
     rest = m.files!.filter((f) => !IMAGE.test(f.type));
   return (

@@ -1,3 +1,4 @@
+import { ShellphoneTiles } from "./ShellphoneTiles";
 // Lodge-wide Chats | Sessions switcher: Telegram-style Chats tab (1:1s + groups by recency, search only)
 // and a dedicated Sessions tab (all live + earlier agent processes, sort, desktop wolt filter, Message / Terminal / Stop / Resume).
 import { ChevronDown, ChevronRight, PanelLeftClose, RotateCw, Search, SquarePen, X } from "lucide-react";
@@ -189,7 +190,10 @@ export function SessionsList({
     return state.members.wolts.filter((w) => !w.paused && w.wolt.toLowerCase().includes(q) && !seenWolts.has(w.wolt));
   }, [query, onStartWolt, visibleChats, state.members.wolts]);
 
-  const unreadChats = useMemo(() => chats.filter((c) => c.fresh).length, [chats]);
+  const unreadChats = useMemo(
+    () => chats.filter((c) => c.fresh).length + (state.shellphones?.filter((r) => r.unread).length || 0),
+    [chats, state.shellphones],
+  );
   const groupedLive = useMemo(() => groupSessionsByWolt(visibleLive), [visibleLive]);
   const compact = !embedded;
 
@@ -351,9 +355,15 @@ export function SessionsList({
     </div>
   );
 
+  const rooms = state.lodge ? state.shellphones?.filter((r) => r.host.includes(query.trim().toLowerCase())) : undefined;
   const chatsBody = (
     <>
-      {visibleChats.length === 0 ? (
+      {!!rooms?.length && (
+        <div className="grid">
+          <ShellphoneTiles state={{ ...state, shellphones: rooms }} inChats compact={compact} />
+        </div>
+      )}
+      {visibleChats.length === 0 && !rooms?.length ? (
         <p className="px-4 py-6 text-center text-body text-dim">
           {query.trim() ? "No matching chats." : "No chats yet."}
         </p>

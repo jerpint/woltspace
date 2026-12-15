@@ -1,3 +1,6 @@
+import { NativeRoom, type Route } from "./NativeRoom";
+import { RoomNavigation } from "./ShellphoneTiles";
+import { ThreadHat } from "./Threads";
 // The desk as dockable tabs (dockview). A tab is a hollow frame; what it holds is picked by name ("chat",
 // "site"), so anything can become a tab later (a terminal, an app, a page a wolt made).
 // Dockview does the tabs, the drag to reorder, the drop beside another tab, the resizing and the saved layout:
@@ -66,6 +69,7 @@ import { place as placeOf, terminalFor, type From, type Surface } from "./opener
 import { setSide, sideOf, useSide } from "./side";
 
 type Data = {
+  shared: Route;
   state: State;
   ctx: Ctx;
   chats: Chat[];
@@ -701,7 +705,34 @@ function WoltsTab() {
   );
 }
 
+function SharedTab({ params, api }: IDockviewPanelProps<{ slug: string; branch?: string }>) {
+  const d = useContext(Live);
+  if (!d) return null;
+  const slug = params.slug;
+  const room = d.state.shellphones?.find((r) => r.slug === slug && r.paired);
+  const thread = d.shared.slug === slug ? d.shared.thread : params.branch || "";
+  const show = (id: string) => {
+    api.setActive();
+    api.updateParameters({ slug, branch: id });
+    d.shared.open(slug, id);
+  };
+  return (
+    <NativeRoom
+      room={room}
+      rows
+      route={{
+        ...d.shared,
+        slug,
+        thread,
+        show,
+        back: () => (thread ? show("") : api.close()),
+        clear: () => api.close(),
+      }}
+    />
+  );
+}
 const KINDS = {
+  shared: SharedTab,
   chat: ChatTab,
   site: SiteTab,
   board: GoneTab,
@@ -724,7 +755,10 @@ const pagesOf = (all: Msg[]) => {
 
 // A tab's label, dressed like the desk's own tabs: the wolt's face, a dot when it works (green) or waits on you (amber),
 // its name in its colour when the tab is the open one. Dockview still owns the tab itself: its place, its drag, its drop.
-function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; wolt?: string; page?: string }>) {
+function TabLabel({
+  api,
+  params,
+}: IDockviewPanelHeaderProps<{ slug?: string; thread?: string; wolt?: string; page?: string }>) {
   const d = useContext(Live)!;
   const [on, setOn] = useState(api.isVisible); // the tab shown in its own group, whether or not that group is the one in use
   useEffect(() => {
@@ -754,12 +788,14 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
           onPointerEnter={() => hover(true)}
           onPointerLeave={() => hover(false)}
           onPointerDown={() => hover(false)}
-          title={c ? undefined : pg ? pg.title : `${woltName(wolt, d.ctx.wolts)}'s site`}
+          title={params.slug ? api.title : c ? undefined : pg ? pg.title : `${woltName(wolt, d.ctx.wolts)}'s site`}
         >
           {/* the wolt itself, alive (commie's LiveWolt): its window and what moves in it tell working, waiting on you, resting;
         a group shows its wolts side by side, each alive on its own; the count of new messages sits on the corner */}
           <span className={`flex-none flex ${on ? "" : "opacity-90"}`}>
-            {c?.group ? (
+            {params.slug ? (
+              <ThreadHat id={params.slug} className="w-7 h-7" />
+            ) : c?.group ? (
               <LiveGroup
                 unread={c.unread || 0}
                 wolts={c.group.map((w) => ({
@@ -790,6 +826,8 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
                 {/* two chats with one wolt: each tab says which session it talks to */}
                 {c.tag && <span className="font-normal text-dim"> · {c.tag}</span>}
               </>
+            ) : params.slug ? (
+              api.title
             ) : api.id === "home" ? (
               <>
                 <HomeIcon size={12} className="inline -mt-0.5 text-dim" /> home
@@ -1168,7 +1206,14 @@ export default function Dock({
   // A chat still being sent has a passing name; once the room names it, the tab under the passing name goes.
   const shownFor = useRef("");
   useEffect(() => {
-    if (!thread || thread === shownFor.current || !api.current || !data.chats.some((c) => c.id === thread)) return;
+    if (
+      data.shared.slug ||
+      !thread ||
+      thread === shownFor.current ||
+      !api.current ||
+      !data.chats.some((c) => c.id === thread)
+    )
+      return;
     shownFor.current = thread;
     openChat(thread);
     for (const p of [...api.current.panels]) {
@@ -1212,6 +1257,40 @@ export default function Dock({
   // the wolt's viewport, where it would start a second viewport beside itself. And the tabs don't pile up: past
   // CHAT_TABS, the chat you have gone longest without looking at gives up its tab (it stays in the list).
   const recent = useRef<string[]>([]);
+  const openRoom = (slug: string, branch?: string) => {
+    const dock = api.current;
+    const room = live.current.state.shellphones?.find((r) => r.slug === slug);
+    if (!dock || !room) return;
+    setOver("");
+    const key = "shared:" + slug;
+    const existing = dock.getPanel(key);
+    const target = branch ?? existing?.params?.branch ?? "";
+    if (existing) existing.api.updateParameters({ slug, branch: target });
+    const group = (dock.getPanel("chat:" + chatNow) || dock.activePanel)?.group;
+    show(
+      key,
+      "shared",
+      room.host.split(".")[0].replace(/^./, (s) => s.toUpperCase()),
+      { slug, branch: target },
+      group,
+    );
+  };
+  // A history change can select a room before Dockview is ready. Consume it once the panel can open.
+  const appliedRoute = useRef<string | undefined>(undefined);
+  const sharedSlug = data.shared.slug,
+    sharedThread = data.shared.thread;
+  useEffect(() => {
+    const route = `${sharedSlug}/${sharedThread}`;
+    if (!api.current || appliedRoute.current === route) return;
+    if (sharedSlug && !data.state.shellphones?.some((r) => r.slug === sharedSlug)) return;
+    appliedRoute.current = route;
+    if (sharedSlug) openRoom(sharedSlug, sharedThread);
+    else if (api.current?.activePanel?.id.startsWith("shared:")) {
+      const previous = api.current.getPanel("chat:" + chatNow);
+      if (previous) previous.api.setActive();
+      else api.current.activePanel.api.close();
+    }
+  });
   const openChat = (id: string) => {
     const c = data.chats.find((x) => x.id === id),
       a = api.current;
@@ -1285,6 +1364,11 @@ export default function Dock({
         for (const id of ["home", "wolts", "map"])
           e.api.getPanel(id)?.api.close(); /* the rail's places were tabs once: they are views over the desk now */
         for (const p of [...e.api.panels]) {
+          if (
+            p.id.startsWith("shared:") &&
+            data.state.shellphones?.some((r) => r.paired && p.id === "shared:" + r.slug)
+          )
+            continue;
           const x = p.params as { thread?: string; wolt?: string; page?: string } | undefined;
           if (!x?.thread && !x?.wolt && !x?.page && p.id !== "home" && p.id !== "wolts" && p.id !== "map")
             p.api.close();
@@ -1312,6 +1396,12 @@ export default function Dock({
               ? "map"
               : "messages",
       );
+      if (ev.panel?.id.startsWith("shared:")) {
+        const slug = ev.panel.id.slice(7);
+        const branch = ev.panel.params?.branch || "";
+        if (live.current.shared.slug !== slug || live.current.shared.thread !== branch)
+          live.current.shared.open(slug, branch);
+      } else if (live.current.shared.slug) live.current.shared.clear();
       const id = ev.panel?.id.startsWith("chat:") ? ev.panel.id.slice(5) : "";
       setCurrent(id);
       if (id) {
@@ -1344,115 +1434,122 @@ export default function Dock({
     } else data.toWolt(w);
   };
   return (
-    <Live.Provider value={{ ...data, toWolt, card, face: (t) => faces[t] || "chat", setFace, side }}>
-      <Open.Provider value={opens}>
-        <div className="lodge-dock relative h-full w-full flex bg-paper text-ink">
-          {/* the rail is the desk's own: Home and Wolts open as tabs here, Messages folds the chat list, the last button opens the command menu */}
-          <Rail
-            at={over || "messages"}
-            waiting={data.chats.filter(waits).length}
-            onHome={() => setOver("home")}
-            onMessages={() => {
-              if (over) setOver("");
-              else setList(!list);
-            }}
-            onWolts={() => setOver("wolts")}
-            onMap={() => setOver("map")}
-            onApps={apps}
-            onWolves={wolves}
-            onMenu={() => setPalette(true)}
-          />
-          {overlays}
-          {who && (
-            <Profile
-              who={who as `w:${string}`}
-              state={data.state}
-              person={(e) => data.ctx.person(e)}
-              msgs={data.ctx.all}
-              onPick={setWho}
-              onClose={() => setWho("")}
-              onSession={(w, name) => {
-                setWho("");
-                setHomeOn(false);
-                talk(w, name);
+    <RoomNavigation.Provider value={(slug) => openRoom(slug)}>
+      <Live.Provider value={{ ...data, toWolt, card, face: (t) => faces[t] || "chat", setFace, side }}>
+        <Open.Provider value={opens}>
+          <div className="lodge-dock relative h-full w-full flex bg-paper text-ink">
+            {/* the rail is the desk's own: Home and Wolts open as tabs here, Messages folds the chat list, the last button opens the command menu */}
+            <Rail
+              at={over || "messages"}
+              waiting={data.chats.filter(waits).length}
+              onHome={() => setOver("home")}
+              onMessages={() => {
+                if (over) setOver("");
+                else setList(!list);
               }}
-              onMessage={(w) => {
-                setWho("");
-                setHomeOn(false);
-                toWolt(w);
-              }}
-              onNewChat={(w) => {
-                setWho("");
-                setHomeOn(false);
-                (data.newWith || data.toWolt)(w);
-              }}
-              onOpen={(t) => {
-                setWho("");
-                setHomeOn(false);
-                openChat(t);
-              }}
+              onWolts={() => setOver("wolts")}
+              onMap={() => setOver("map")}
+              onApps={apps}
+              onWolves={wolves}
+              onMenu={() => setPalette(true)}
             />
-          )}
-          <Palette
-            open={palette}
-            onOpen={(on) => {
-              if (on) setHomeOn(false);
-              setPalette(on);
-            }}
-            api={api.current}
-            to={opens}
-            openChat={openChat}
-            toggleList={() => setList((on) => !on)}
-            newChat={newChat}
-            push={push}
-            reset={reset}
-          />
-          <Slots.Provider
-            value={{
-              list: (
-                <DeskList
-                  state={data.state}
-                  ctx={data.ctx}
-                  chats={data.chats}
-                  current={current}
-                  onCollapse={() => setList(false)}
-                  onOpen={openChat}
-                  onAttachSession={(w, name) => {
-                    setHomeOn(false);
-                    talk(w, name);
-                  }}
-                  onNew={newChat}
-                  onWolt={openSite}
-                  noSearch
-                  fill
-                />
-              ),
-              tabs: (
-                <div className="flex-1 min-w-0 min-h-0">
-                  <DockviewReact components={KINDS} defaultTabComponent={TabLabel} onReady={ready} theme={themeLight} />
-                </div>
-              ),
-            }}
-          >
-            <div className="relative flex-1 min-w-0 min-h-0">
-              <SplitviewReact
-                components={SIDES}
-                onReady={sides}
-                orientation={Orientation.HORIZONTAL}
-                proportionalLayout={false}
-                className="dockview-theme-light"
+            {overlays}
+            {who && (
+              <Profile
+                who={who as `w:${string}`}
+                state={data.state}
+                person={(e) => data.ctx.person(e)}
+                msgs={data.ctx.all}
+                onPick={setWho}
+                onClose={() => setWho("")}
+                onSession={(w, name) => {
+                  setWho("");
+                  setHomeOn(false);
+                  talk(w, name);
+                }}
+                onMessage={(w) => {
+                  setWho("");
+                  setHomeOn(false);
+                  toWolt(w);
+                }}
+                onNewChat={(w) => {
+                  setWho("");
+                  setHomeOn(false);
+                  (data.newWith || data.toWolt)(w);
+                }}
+                onOpen={(t) => {
+                  setWho("");
+                  setHomeOn(false);
+                  openChat(t);
+                }}
               />
-              {over && (
-                <Open.Provider value={{ ...opens, chat: away(opens.chat), open: away(opens.open) }}>
-                  <div key={over} className="absolute inset-0 z-[5] bg-paper animate-[fadein_.15s_ease-out]">
-                    {over === "home" ? <HomeTab /> : over === "wolts" ? <WoltsTab /> : <MapTab />}
+            )}
+            <Palette
+              open={palette}
+              onOpen={(on) => {
+                if (on) setHomeOn(false);
+                setPalette(on);
+              }}
+              api={api.current}
+              to={opens}
+              openChat={openChat}
+              toggleList={() => setList((on) => !on)}
+              newChat={newChat}
+              push={push}
+              reset={reset}
+            />
+            <Slots.Provider
+              value={{
+                list: (
+                  <DeskList
+                    state={data.state}
+                    ctx={data.ctx}
+                    chats={data.chats}
+                    current={current}
+                    onCollapse={() => setList(false)}
+                    onOpen={openChat}
+                    onAttachSession={(w, name) => {
+                      setHomeOn(false);
+                      talk(w, name);
+                    }}
+                    onNew={newChat}
+                    onWolt={openSite}
+                    noSearch
+                    fill
+                  />
+                ),
+                tabs: (
+                  <div className="flex-1 min-w-0 min-h-0">
+                    <DockviewReact
+                      components={KINDS}
+                      defaultTabComponent={TabLabel}
+                      onReady={ready}
+                      theme={themeLight}
+                    />
                   </div>
-                </Open.Provider>
-              )}
-            </div>
-          </Slots.Provider>
-        </div>
-      </Open.Provider>
-    </Live.Provider>
+                ),
+              }}
+            >
+              <div className="relative flex-1 min-w-0 min-h-0">
+                <SplitviewReact
+                  components={SIDES}
+                  onReady={sides}
+                  orientation={Orientation.HORIZONTAL}
+                  proportionalLayout={false}
+                  className="dockview-theme-light"
+                />
+                {over && (
+                  <Open.Provider value={{ ...opens, chat: away(opens.chat), open: away(opens.open) }}>
+                    <div key={over} className="absolute inset-0 z-[5] bg-paper animate-[fadein_.15s_ease-out]">
+                      {over === "home" ? <HomeTab /> : over === "wolts" ? <WoltsTab /> : <MapTab />}
+                    </div>
+                  </Open.Provider>
+                )}
+              </div>
+            </Slots.Provider>
+          </div>
+        </Open.Provider>
+      </Live.Provider>
+    </RoomNavigation.Provider>
   );
 }

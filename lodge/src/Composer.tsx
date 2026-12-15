@@ -44,6 +44,7 @@ export function Composer({
   onText,
   onFiles,
   onMic,
+  sharedSend,
   placeholder,
   lodgeCommandsAllowed,
   onLodgeCommand,
@@ -58,7 +59,8 @@ export function Composer({
   me: string;
   onText: (t: string) => void;
   onFiles: (f: File[], text: string) => void;
-  onMic: () => void;
+  onMic?: () => void;
+  sharedSend?: (text: string, file?: File) => Promise<boolean>;
   placeholder?: string;
   lodgeCommandsAllowed?: boolean; // slash commands are only dispatched in a one-wolt chat
   onLodgeCommand?: (action: Exclude<LodgeCommandAction, "help">) => void;
@@ -102,7 +104,7 @@ export function Composer({
     setSoon(!soon);
   };
   const attach = (f: File[]) => {
-    const room = MOST - files.length,
+    const room = (sharedSend ? 1 : MOST) - files.length,
       took = f.slice(0, Math.max(0, room));
     if (took.length < f.length) {
       setFull(true);
@@ -165,17 +167,29 @@ export function Composer({
       box.current?.focus();
     });
   };
-  const send = () => {
+  const [sending, setSending] = useState(false);
+  const send = async () => {
+    if (sending) return;
     const t = text.trim();
-    if (files.length) {
+    if (sharedSend) {
+      if (!files.length && !t) return;
+      setSending(true);
+      try {
+        if (!(await sharedSend(t, files[0]?.f))) return;
+      } finally {
+        setSending(false);
+      }
+    } else if (files.length) {
       onFiles(
         files.map((x) => x.f),
         t,
       );
-      files.forEach((x) => x.url && URL.revokeObjectURL(x.url));
-      setFiles([]);
     } else if (t) onText(t);
     else return;
+    if (files.length) {
+      for (const x of files) if (x.url) URL.revokeObjectURL(x.url);
+      setFiles([]);
+    }
     setText("");
     requestAnimationFrame(() => {
       grow();
@@ -375,7 +389,7 @@ export function Composer({
           Commands aren't run with attachments. Send them separately.
         </div>
       )}
-      {full && <div className="pl-11 pb-1 text-xs text-acc">{MOST} at most in one message</div>}
+      {full && <div className="pl-11 pb-1 text-xs text-acc">{sharedSend ? 1 : MOST} at most in one message</div>}
       {soon && (
         <div className={menu + " right-auto min-w-60"}>
           {(
@@ -457,6 +471,7 @@ export function Composer({
         <button
           type="button"
           aria-label={soon ? "Close" : "Attach"}
+          disabled={sending}
           onClick={() => (relayRoom ? comingSoon() : pick.current?.click())}
           className={
             actions
@@ -473,7 +488,7 @@ export function Composer({
         <input
           ref={pick}
           type="file"
-          multiple
+          multiple={!sharedSend}
           hidden
           onChange={(e) => {
             const f = [...(e.target.files || [])];
@@ -503,6 +518,7 @@ export function Composer({
             {"\u200b"}
           </div>
           <textarea
+            readOnly={sending}
             ref={box}
             rows={1}
             value={text}
@@ -588,6 +604,7 @@ export function Composer({
           <GentleButton
             type="button"
             aria-label="Send"
+            disabled={sending}
             className={round}
             onPointerDown={(e) => e.preventDefault()}
             onMouseDown={(e) => e.preventDefault()}
@@ -595,7 +612,7 @@ export function Composer({
           >
             <SendHorizontal size={22} className="text-white" />
           </GentleButton>
-        ) : (
+        ) : onMic ? (
           <IconButton
             press="none"
             label="Talk"
@@ -610,7 +627,7 @@ export function Composer({
             }}
             icon={<Mic size={24} className="text-white" />}
           />
-        )}
+        ) : null}
       </div>
     </div>
   );
