@@ -69,4 +69,4 @@ Working on Woltspace itself: [CLAUDE.md](CLAUDE.md).
 - [Field notes](docs/field-notes.md): lessons from running a lodge day to day
 - [Backups](docs/backup.md): `woltspace backup` and `woltspace restore`
 - [Contributing](CONTRIBUTING.md) · [Releasing](docs/releasing.md)
-- [Testing](docs/testing.md) · [Desktop shell](desktop/README.md)
+- [Testing](docs/testing.md) · [Desktop shell](desktop/README.md) · [Neovim plugin](https://github.com/woltspace/wolts.nvim)
