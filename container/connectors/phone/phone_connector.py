@@ -98,11 +98,22 @@ class Closing(sqlite3.Connection):
             self.close()
 
 
+PHONE_SCHEMA_VERSION = 1  # PRAGMA user_version; the lodge's restore reads it too
+_SCHEMA_READY: set[tuple[int, int]] = set()  # (st_dev, st_ino) of each phone.db this process has set up
+_SCHEMA_LOCK = threading.Lock()
+
+
 def db() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(DATA / "phone.db", timeout=10, factory=Closing)
+    path = DATA / "phone.db"
+    c = sqlite3.connect(path, timeout=10, factory=Closing)
     try:
-        schema(c)
+        st = path.stat()
+        key = (st.st_dev, st.st_ino)
+        with _SCHEMA_LOCK:  # an empty file may be a new one on a reused inode
+            if key not in _SCHEMA_READY or st.st_size == 0:
+                schema(c)
+                _SCHEMA_READY.add(key)
     except BaseException:
         c.close()
         raise
@@ -110,7 +121,12 @@ def db() -> sqlite3.Connection:
 
 
 def schema(c: sqlite3.Connection) -> None:
+    ver = c.execute("pragma user_version").fetchone()[0]
+    if ver < 0 or ver > PHONE_SCHEMA_VERSION:  # a newer build's file: never touched
+        raise sqlite3.DatabaseError(f"unsupported phone.db schema version: {ver}")
     c.execute("pragma journal_mode=wal")
+    if ver == PHONE_SCHEMA_VERSION:
+        return
     c.execute("create table if not exists messages(n integer primary key autoincrement, id text unique, cid text, at real, data text)")
     c.execute("create unique index if not exists messages_cid on messages(cid) where cid is not null")
     c.execute("create table if not exists chats(thread text primary key, wolt text, data text)")
@@ -133,6 +149,8 @@ def schema(c: sqlite3.Connection) -> None:
     c.execute("create table if not exists page_activity(page text primary key, first_n integer, due real)")
     c.execute("create table if not exists lodge_mail(n integer primary key, route text, writer text, text text)")
     c.execute("create table if not exists wolt_actions(n integer primary key, wolt text, kind text, at real, key text, thread text, wakes integer)")
+    c.execute(f"pragma user_version = {PHONE_SCHEMA_VERSION}")
+    c.commit()
 
 
 def append(kind: str, cid: str | None = None, *, deliver=False, new_chat=None, page_source=None, also=None, **fields) -> dict:
