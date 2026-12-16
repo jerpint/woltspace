@@ -331,6 +331,7 @@ def chat_of_route(route: str) -> dict | None:
 
 
 _WOLTS_TTL = 30.0
+_WOLTS_MIN_REFRESH = 2.0
 _WOLTS_FAIL_TTL = 5.0
 _WOLTS_LOCK = threading.Lock()
 _WOLTS_CACHE = {"at": 0.0, "retry_after": 0.0, "value": [], "ok": False, "gen": 0}
@@ -346,7 +347,8 @@ def invalidate_wolts() -> None:
 def _fetch_wolts(refresh: bool = False) -> list[dict]:
     now = time.monotonic()
     with _WOLTS_LOCK:
-        if now < _WOLTS_CACHE["retry_after"] or (not refresh and _WOLTS_CACHE["ok"] and now - _WOLTS_CACHE["at"] < _WOLTS_TTL):
+        ttl = _WOLTS_MIN_REFRESH if refresh else _WOLTS_TTL
+        if now < _WOLTS_CACHE["retry_after"] or (_WOLTS_CACHE["ok"] and now - _WOLTS_CACHE["at"] < ttl):
             return list(_WOLTS_CACHE["value"])
         gen = _WOLTS_CACHE["gen"]
     try:
@@ -1541,13 +1543,14 @@ class MembersRefused(Exception):
     pass
 
 
-def change_members(member, wolt, session, add=None, add_known=None):
+def change_members(member, wolt, session, add=None, *, add_known=None):
     """A group member adds a wolt (only its lead may) or leaves (add=None). The members change under the lock that every
     way in and out of a group reads (member_now), in one transaction with the note that says who did it.
     The lead does not leave while only the owner can close a group, and a group keeps at least 2 wolts. A wolt added
     later starts reading after its own note: the group's earlier lines are never quoted to it."""
+    if add is not None and add_known is None:
+        raise TypeError("change_members requires add_known when add is set")
     thread = member["parent"]
-    known = add_known if add_known is not None else (known_wolt(add) if add is not None else False)  # asked of the lodge before taking the lock
     with LOCK, db() as conn:
         conn.execute("begin immediate")
         row = conn.execute("select wolt, data from chats where thread=?", (thread,)).fetchone()
@@ -1569,7 +1572,7 @@ def change_members(member, wolt, session, add=None, add_known=None):
                 raise MembersRefused(f"{add} is in this group already")
             if len(members) >= 8:
                 raise MembersRefused("a group has at most 8 wolts")
-            if not known:
+            if not add_known:
                 raise MembersRefused(f"no such wolt here: {add}")
             members.append(add)
             line = f"{wolt} added {add}"

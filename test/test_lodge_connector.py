@@ -3181,12 +3181,15 @@ def test_wolt_created_outside_connector_accepted_on_first_notify_and_page_check(
 
     server, api = _mock_lodge_server(ExternalWoltLodge)
     try:
+        clock = [100.0]
         mod = _live_phone(tmp_path, monkeypatch, api)
+        monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
         # Warm cache with only "pal"
         assert [w["wolt"] for w in mod.wolts()] == ["pal"]
         assert state["fetches"] == 1
 
-        # New wolt "nunu" created outside Phone appears in /wolts; first notify accepts it immediately
+        # New wolt "nunu" created outside Phone appears in /wolts; first notify accepts it after min-refresh gap
+        clock[0] += 2.5
         state["wolts"].append({"name": "nunu", "type": "otter"})
         res = asyncio.run(mod.on_send(notification("", "hello from nunu", session="nunu-warm-den-000001")))
         assert res["status"] == "delivered"
@@ -3194,7 +3197,8 @@ def test_wolt_created_outside_connector_accepted_on_first_notify_and_page_check(
         msgs = [m for m in mod.after(0) if m["id"] == res["message_id"]]
         assert msgs and msgs[0]["creature"] == "otter"
 
-        # Another wolt "wolt-a" created outside Phone; page check (set_look) accepts it immediately
+        # Another wolt "wolt-a" created outside Phone; page check (set_look) accepts it
+        clock[0] += 2.5
         state["wolts"].append({"name": "wolt-a", "type": "beaver"})
         code, _ = mod.set_look("wolt-a", {"hat": "beret"})
         assert code == 200
@@ -3202,12 +3206,14 @@ def test_wolt_created_outside_connector_accepted_on_first_notify_and_page_check(
 
         # Truly absent wolt is refused after exactly one refresh (from warm cache)
         mod.wolts()
+        clock[0] += 2.5
         before = state["fetches"]
         res_absent = asyncio.run(mod.on_send(notification("", "who?", session="ghost-warm-den-000001")))
         assert res_absent["status"] == "refused"
         assert state["fetches"] == before + 1
 
         # /group-open @wolt accepts a wolt created outside Phone after cache was warmed
+        clock[0] += 2.5
         mod.CLIENT.welcome = {"features": ["fresh_chat", "session_follow_guard", "from_wolt"]}
         state["wolts"].append({"name": "wolt-b", "type": "otter"})
         c_pal, _ = new_chat(mod, wolt="pal")
@@ -3243,7 +3249,9 @@ def test_miss_refresh_runs_off_the_loop_on_working_lodge(tmp_path, monkeypatch):
 
     server, api = _mock_lodge_server(LateWoltLodge)
     try:
+        clock = [100.0]
         mod = _live_phone(tmp_path, monkeypatch, api)
+        monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
         on_loop = []
         real_urlopen = mod.urllib.request.urlopen
 
@@ -3254,11 +3262,70 @@ def test_miss_refresh_runs_off_the_loop_on_working_lodge(tmp_path, monkeypatch):
         monkeypatch.setattr(mod.urllib.request, "urlopen", traced)
 
         async def run():
+            await mod._warm_wolts()
+            clock[0] += 2.5
             return await mod.on_send(notification("", "hi", session="nunu-cool-den-000001"))
 
         res = asyncio.run(run())
         assert res["status"] == "delivered"
         assert on_loop == [False, False], f"expected two off-loop fetches (warm + miss), got: {on_loop}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_min_refresh_caps_unknown_lookups_and_group_open(tmp_path, monkeypatch):
+    state = {"fetches": 0}
+
+    class CountingLodge(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/wolts":
+                state["fetches"] += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps([{"name": "pal", "type": "raccoon"}]).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server, api = _mock_lodge_server(CountingLodge)
+    try:
+        clock = [100.0]
+        mod = _live_phone(tmp_path, monkeypatch, api)
+        monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
+        mod.CLIENT.welcome = {"features": ["fresh_chat", "session_follow_guard", "from_wolt"]}
+
+        # Warm cache at t=100.0, then advance past 2s floor
+        assert [w["wolt"] for w in mod.wolts()] == ["pal"]
+        assert state["fetches"] == 1
+        clock[0] += 2.5
+
+        # Two unknown-name lookups within 2s make 1 fetch total
+        assert not mod.known_wolt("ghost-1")
+        assert not mod.known_wolt("ghost-2")
+        assert state["fetches"] == 2
+
+        # After the 2s gap, the next unknown lookup fetches again
+        clock[0] += 2.5
+        assert not mod.known_wolt("ghost-3")
+        assert state["fetches"] == 3
+
+        # invalidate_wolts() still forces a fetch at once (even within 2s)
+        mod.invalidate_wolts()
+        assert mod.wolts() and state["fetches"] == 4
+
+        # /group-open with 3 unknown names after the 2s gap makes 1 fetch
+        clock[0] += 2.5
+        c_pal, _ = new_chat(mod, wolt="pal")
+        res = asyncio.run(mod.on_send(notification(
+            mod.route_of(c_pal), "/group-open @u1 @u2 @u3 Title\nhi", session="pal-warm-den-000001"
+        )))
+        assert res["status"] == "refused"
+        assert state["fetches"] == 5
     finally:
         server.shutdown()
         server.server_close()
