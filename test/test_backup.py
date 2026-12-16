@@ -2150,6 +2150,44 @@ def test_a_plaintext_phone_db_holds_no_push_secret_bytes(wolts, tmp_path):
         assert secret not in blob, secret
 
 
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_the_databases_stream_from_a_private_file_beside_the_archive(
+    wolts, fake_age, tmp_path, monkeypatch, encrypted,
+):
+    """No database is held in memory whole, nor left behind in the output folder."""
+    from contextlib import contextmanager
+
+    if not encrypted:
+        monkeypatch.delenv("WOLTSPACE_BACKUP_AGE_RECIPIENT")
+    _live_lodge_db(wolts).close()
+    writer, reader = _live_phone_db(wolts)
+    reader.close()
+    writer.close()
+    out = tmp_path / "out"
+    seen = {}
+    real = backup_mod._snapshot_sqlite_file
+
+    @contextmanager
+    def spy(db, **kw):
+        with real(db, **kw) as (path, meta):
+            seen[kw["label"]] = (path.parent.parent, path.stat().st_size,
+                                 path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777)
+            yield path, meta
+
+    monkeypatch.setattr(backup_mod, "_snapshot_sqlite_file", spy)
+    result = create_backup(wolts, out_dir=out)
+    members = _fake_open(result.archive) if encrypted else None
+    if not encrypted:
+        with tarfile.open(result.archive, "r:gz") as tar:
+            members = {n: tar.extractfile(n).read() for n in (
+                f"{ARCHIVE_ROOT}/.space/lodge.db", f"{ARCHIVE_ROOT}/.space/phone/phone.db")}
+    for label, rel in (("lodge.db", ".space/lodge.db"), ("phone.db", ".space/phone/phone.db")):
+        where, size, mode, dir_mode = seen[label]
+        assert (where, mode, dir_mode) == (out, 0o600, 0o700)
+        assert len(members[f"{ARCHIVE_ROOT}/{rel}"]) == size
+    assert [p.name for p in out.iterdir()] == [result.archive.name]
+
+
 def test_an_encrypted_backup_keeps_the_push_key(wolts, fake_age, tmp_path):
     writer, reader = _live_phone_db(wolts)
     reader.close()
@@ -2214,11 +2252,16 @@ def test_a_legacy_phone_db_with_its_wal_restores_and_upgrades(tmp_path):
     phone_dir = restored.wolts_dir / ".space" / "phone"
     assert sorted(p.name for p in phone_dir.iterdir()) == ["phone.db"]
     db = phone_dir / "phone.db"
-    assert _rows(db, "PRAGMA user_version") == [(1,)]
+    assert _rows(db, "PRAGMA user_version") == [(0,)]  # left for the connector, which adds what it lacks
     assert _rows(db, "SELECT id FROM messages") == [("m1",)]
     assert _rows(db, "SELECT data FROM chats") == [('{"session": "s"}',)]
     assert _rows(db, "SELECT count(*) FROM delivery") == [(0,)]
     assert restored.disarmed["phone"]["outbox_cleared"] == 1
+    phone = _phone_module(phone_dir)  # an archive from before wolt_actions existed
+    with phone.db() as conn:
+        assert conn.execute("SELECT count(*) FROM wolt_actions").fetchone() == (0,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        assert conn.execute("SELECT id FROM messages").fetchall() == [("m1",)]
 
 
 def _phone_db_bytes(tmp_path: Path, version: int) -> bytes:
@@ -2299,4 +2342,4 @@ def test_a_phone_db_that_cannot_be_read_fails_the_backup(wolts, tmp_path):
     os.mkfifo(phone / "phone.db")
     with pytest.raises(ValueError, match="phone.db could not be read"):
         create_backup(wolts, out_dir=tmp_path / "out")
-    assert list((tmp_path / "out").iterdir()) == []
+    assert list((tmp_path / "out").iterdir()) == []  # no .woltspace-snap-* left either

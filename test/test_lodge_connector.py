@@ -2888,7 +2888,43 @@ def test_a_phone_db_from_another_version_is_never_touched(phone, tmp_path, versi
     old.commit()
     old.close()
     before = path.read_bytes()
-    with pytest.raises(sqlite3.DatabaseError, match=f"unsupported phone.db schema version: {version}"):
+    with pytest.raises(sqlite3.DatabaseError, match=f"unsupported phone.db schema version: found {version}, expected <= 1"):
         phone.db()
     assert path.read_bytes() == before
     assert not (tmp_path / "phone.db-wal").exists()
+
+
+def test_a_version_1_phone_db_gains_a_missing_table_once(phone, monkeypatch, tmp_path):
+    """A table added later is created on the first open of an older version-1 file, still once per file."""
+    with phone.db() as conn:
+        conn.execute("drop table wolt_actions")
+    phone._SCHEMA_READY.clear()  # as a new process finds it
+    calls = []
+    real = phone.schema
+    monkeypatch.setattr(phone, "schema", lambda c: (calls.append(1), real(c)))
+    for _ in range(2):
+        with phone.db() as conn:
+            assert conn.execute("select count(*) from wolt_actions").fetchone() == (0,)
+            assert conn.execute("pragma user_version").fetchone() == (1,)
+    assert len(calls) == 1
+
+
+def test_phone_db_is_the_owners_alone(phone, monkeypatch, tmp_path):
+    """A lodge from before this rule: 0755 folder, 0644 database and sidecars, tightened on first open."""
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    old = sqlite3.connect(loose / "phone.db", isolation_level=None)
+    old.execute("pragma journal_mode=wal")
+    old.execute("create table kv(k text primary key, v text)")  # holds -wal and -shm open
+    for path, mode in ((loose, 0o755), (loose / "phone.db", 0o644), (loose / "phone.db-wal", 0o644),
+                       (loose / "phone.db-shm", 0o644)):
+        path.chmod(mode)
+    monkeypatch.setattr(phone, "DATA", loose)
+    try:
+        with phone.db():
+            pass
+        assert (loose.stat().st_mode & 0o777) == 0o700
+        for name in ("phone.db", "phone.db-wal", "phone.db-shm"):
+            assert ((loose / name).stat().st_mode & 0o777) == 0o600, name
+    finally:
+        old.close()

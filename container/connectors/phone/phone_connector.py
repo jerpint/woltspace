@@ -104,7 +104,7 @@ _SCHEMA_LOCK = threading.Lock()
 
 
 def db() -> sqlite3.Connection:
-    DATA.mkdir(parents=True, exist_ok=True)
+    DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = DATA / "phone.db"
     c = sqlite3.connect(path, timeout=10, factory=Closing)
     try:
@@ -112,6 +112,11 @@ def db() -> sqlite3.Connection:
         key = (st.st_dev, st.st_ino)
         with _SCHEMA_LOCK:  # an empty file may be a new one on a reused inode
             if key not in _SCHEMA_READY or st.st_size == 0:
+                # The chats and the push key are the owner's alone; SQLite gives -wal/-shm the file's mode.
+                os.chmod(DATA, 0o700)
+                for owned in (path, DATA / "phone.db-wal", DATA / "phone.db-shm"):
+                    if owned.exists() and not owned.is_symlink():
+                        os.chmod(owned, 0o600)
                 schema(c)
                 _SCHEMA_READY.add(key)
     except BaseException:
@@ -123,10 +128,10 @@ def db() -> sqlite3.Connection:
 def schema(c: sqlite3.Connection) -> None:
     ver = c.execute("pragma user_version").fetchone()[0]
     if ver < 0 or ver > PHONE_SCHEMA_VERSION:  # a newer build's file: never touched
-        raise sqlite3.DatabaseError(f"unsupported phone.db schema version: {ver}")
+        raise sqlite3.DatabaseError(
+            f"unsupported phone.db schema version: found {ver}, expected <= {PHONE_SCHEMA_VERSION}")
     c.execute("pragma journal_mode=wal")
-    if ver == PHONE_SCHEMA_VERSION:
-        return
+    # Every table, every time a file is first opened: a restored or older file gains what it lacks.
     c.execute("create table if not exists messages(n integer primary key autoincrement, id text unique, cid text, at real, data text)")
     c.execute("create unique index if not exists messages_cid on messages(cid) where cid is not null")
     c.execute("create table if not exists chats(thread text primary key, wolt text, data text)")
@@ -149,7 +154,8 @@ def schema(c: sqlite3.Connection) -> None:
     c.execute("create table if not exists page_activity(page text primary key, first_n integer, due real)")
     c.execute("create table if not exists lodge_mail(n integer primary key, route text, writer text, text text)")
     c.execute("create table if not exists wolt_actions(n integer primary key, wolt text, kind text, at real, key text, thread text, wakes integer)")
-    c.execute(f"pragma user_version = {PHONE_SCHEMA_VERSION}")
+    if ver < PHONE_SCHEMA_VERSION:
+        c.execute(f"pragma user_version = {PHONE_SCHEMA_VERSION}")
     c.commit()
 
 

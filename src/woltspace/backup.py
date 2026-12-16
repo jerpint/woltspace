@@ -39,11 +39,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Callable
+from typing import Callable, Iterator
 
 from . import __version__
 
@@ -789,16 +789,20 @@ def _add_entry(tar: tarfile.TarFile, entry: Entry) -> None:
         tar.addfile(info)
 
 
-def _snapshot_sqlite_db(
-    db: Path, *, label: str, sanitize: Callable[[sqlite3.Connection], None] | None = None,
-) -> tuple[bytes, dict]:
-    """A consistent copy of a SQLite database, in memory, and its row counts.
+@contextmanager
+def _snapshot_sqlite_file(
+    db: Path, *, label: str, tmp_dir: Path | None = None,
+    sanitize: Callable[[sqlite3.Connection], None] | None = None,
+) -> Iterator[tuple[Path, dict]]:
+    """A consistent copy of a SQLite database in a private temporary file, and its row counts.
 
     The backup changes no rows: it first folds the WAL into the file (a
     TRUNCATE checkpoint, skipped with one line on stderr when busy or failed),
     then SQLite's backup API takes a consistent cut even mid-transaction, WAL
-    rows included, every row kept. The copy never touches the disk; `sanitize`
-    may delete rows from the copy only.
+    rows included, every row kept. The copy is a 0600 file in a 0700 folder
+    under `tmp_dir` (beside the archive, so a large database never fills
+    /tmp nor sits in memory), gone when the block ends; `sanitize` may delete
+    rows from the copy only.
     """
     try:
         with closing(sqlite3.connect(f"{Path(db).as_uri()}?mode=rw", uri=True, timeout=1)) as conn:
@@ -808,29 +812,29 @@ def _snapshot_sqlite_db(
         problem = str(exc)
     if problem:
         print(f"woltspace backup: {label} WAL checkpoint skipped ({problem})", file=sys.stderr)
-    source = sqlite3.connect(f"{Path(db).as_uri()}?mode=ro", uri=True)
-    copy = sqlite3.connect(":memory:", isolation_level=None)
-    try:
-        source.backup(copy)
-        if sanitize:
-            sanitize(copy)
-        names = [row[0] for row in copy.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' "
-            "AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        )]
-        tables = {
-            name: copy.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
-            for name in names
-        }
-        return copy.serialize(), {"tables": tables}
-    finally:
-        copy.close()
-        source.close()
+    with tempfile.TemporaryDirectory(prefix=".woltspace-snap-", dir=tmp_dir) as snap_dir:
+        dest = Path(snap_dir) / Path(db).name
+        os.close(_owner_only(dest))
+        with closing(sqlite3.connect(f"{Path(db).as_uri()}?mode=ro", uri=True)) as source, \
+                closing(sqlite3.connect(dest, isolation_level=None)) as copy:
+            source.backup(copy)
+            if sanitize:
+                sanitize(copy)
+            names = [row[0] for row in copy.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )]
+            tables = {
+                name: copy.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
+                for name in names
+            }
+        yield dest, {"tables": tables}
 
 
 def snapshot_lodge_db(db: Path) -> tuple[bytes, dict]:
-    """The lodge database, every row (see _snapshot_sqlite_db)."""
-    return _snapshot_sqlite_db(db, label="lodge.db")
+    """The lodge database, every row (see _snapshot_sqlite_file)."""
+    with _snapshot_sqlite_file(db, label="lodge.db") as (path, meta):
+        return path.read_bytes(), meta
 
 
 def _withhold_push(copy: sqlite3.Connection) -> None:
@@ -852,8 +856,8 @@ def _withhold_push(copy: sqlite3.Connection) -> None:
 
 def snapshot_phone_db(db: Path, *, encrypted: bool = False) -> tuple[bytes, dict]:
     """The Lodge page's chats, every message; the push key only when encrypted."""
-    data, meta = _snapshot_sqlite_db(db, label="phone.db", sanitize=None if encrypted else _withhold_push)
-    return data, {**meta, "vapid_withheld": not encrypted}
+    with _snapshot_sqlite_file(db, label="phone.db", sanitize=None if encrypted else _withhold_push) as (path, meta):
+        return path.read_bytes(), {**meta, "vapid_withheld": not encrypted}
 
 
 def _owner_only(path: Path) -> int:
@@ -974,7 +978,7 @@ def create_backup(
     manifest["secrets"] = secrets
 
     with sealed_file(archive, encryption) as sink, tarfile.open(fileobj=sink, mode="w|gz") as tar:
-        _write_members(tar, scan, manifest)
+        _write_members(tar, scan, manifest, scratch_dir=out)
 
     if encryption:
         with archive.open("rb") as sealed:
@@ -985,28 +989,29 @@ def create_backup(
     return BackupResult(archive=archive, manifest=manifest, verified=True, scan=scan)
 
 
-def _write_members(tar: tarfile.TarFile, scan: Scan, manifest: dict) -> None:
+def _write_members(tar: tarfile.TarFile, scan: Scan, manifest: dict, *, scratch_dir: Path | None = None) -> None:
+    encrypted = bool((manifest.get("secrets") or {}).get("present"))
     for entry in scan.entries:
-        if entry.arcname == f"{ARCHIVE_ROOT}/{LODGE_DB}":
-            # The lodge's state is the one file a backup cannot do without.
-            try:
-                data, manifest["lodge_db"] = snapshot_lodge_db(entry.path)
-                info = tar.gettarinfo(str(entry.path), entry.arcname)
-            except (OSError, sqlite3.Error) as exc:
-                raise ValueError(f"lodge.db could not be snapshotted: {exc}") from exc
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-            continue
-        if entry.arcname == f"{ARCHIVE_ROOT}/{PHONE_DB}":
-            # The chats are history: a backup that drops them silently is not one.
-            encrypted = bool((manifest.get("secrets") or {}).get("present"))
-            try:
-                data, manifest["phone_db"] = snapshot_phone_db(entry.path, encrypted=encrypted)
-                info = tar.gettarinfo(str(entry.path), entry.arcname)
-            except (OSError, sqlite3.Error) as exc:
-                raise ValueError(f"phone.db could not be snapshotted: {exc}") from exc
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
+        rel = entry.arcname[len(ARCHIVE_ROOT) + 1:]
+        if rel in (LODGE_DB, PHONE_DB):
+            # The lodge's state and its chats: a backup that drops either silently is not one.
+            label = PurePosixPath(rel).name
+            phone = rel == PHONE_DB
+            with ExitStack() as stack:
+                try:
+                    snap, meta = stack.enter_context(_snapshot_sqlite_file(
+                        entry.path, label=label, tmp_dir=scratch_dir,
+                        sanitize=_withhold_push if phone and not encrypted else None))
+                    info = tar.gettarinfo(str(entry.path), entry.arcname)
+                    info.size = snap.stat().st_size
+                except (OSError, sqlite3.Error) as exc:
+                    raise ValueError(f"{label} could not be snapshotted: {exc}") from exc
+                with open(snap, "rb") as payload:
+                    tar.addfile(info, payload)
+            if phone:
+                manifest["phone_db"] = {**meta, "vapid_withheld": not encrypted}
+            else:
+                manifest["lodge_db"] = meta
             continue
         try:
             _add_entry(tar, entry)
@@ -1633,9 +1638,7 @@ def _disarm_phone_db(wolts_dir: Path, report: dict) -> None:
                 kept = {k: v for k, v in data.items() if k not in _PHONE_TRANSIENT_CHAT_KEYS}
                 conn.execute("UPDATE chats SET data=? WHERE thread=?", (json.dumps(kept), thread))
                 disarmed += 1
-        if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-            conn.execute("PRAGMA user_version = 1")  # the tables a 0 file has are version 1's
-        conn.execute("COMMIT")
+        conn.execute("COMMIT")  # user_version as it was: the connector adds what a 0 file lacks, then stamps it
     # Closing the last connection folds a pre-snapshot archive's -wal and removes -wal/-shm.
     report["phone"] = {
         "chats": chats, "chats_disarmed": disarmed,
