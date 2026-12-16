@@ -3206,24 +3206,59 @@ def test_wolt_created_outside_connector_accepted_on_first_notify_and_page_check(
         res_absent = asyncio.run(mod.on_send(notification("", "who?", session="ghost-warm-den-000001")))
         assert res_absent["status"] == "refused"
         assert state["fetches"] == before + 1
+
+        # /group-open @wolt accepts a wolt created outside Phone after cache was warmed
+        mod.CLIENT.welcome = {"features": ["fresh_chat", "session_follow_guard", "from_wolt"]}
+        state["wolts"].append({"name": "wolt-b", "type": "otter"})
+        c_pal, _ = new_chat(mod, wolt="pal")
+        res_group = asyncio.run(mod.on_send(notification(
+            mod.route_of(c_pal), "/group-open @wolt-b Sync\nhello wolt-b", session="pal-warm-den-000001"
+        )))
+        assert res_group["status"] == "delivered"
     finally:
         server.shutdown()
         server.server_close()
 
 
-def test_failing_wolts_miss_never_fetches_on_the_loop(tmp_path, monkeypatch):
-    mod = _live_phone(tmp_path, monkeypatch, "http://127.0.0.1:9")
-    on_loop = []
+def test_miss_refresh_runs_off_the_loop_on_working_lodge(tmp_path, monkeypatch):
+    calls = {"n": 0}
 
-    def failing(*a, **k):
-        on_loop.append(threading.current_thread() is threading.main_thread())
-        raise OSError("lodge down")
+    class LateWoltLodge(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/wolts":
+                calls["n"] += 1
+                rows = [{"name": "pal", "type": "raccoon"}]
+                if calls["n"] >= 2:
+                    rows.append({"name": "nunu", "type": "otter"})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(rows).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
 
-    monkeypatch.setattr(mod.urllib.request, "urlopen", failing)
+        def log_message(self, *args):
+            pass
 
-    async def run():
-        return await mod.on_send(notification("", "hi", session="ghost-cool-den-000001"))
+    server, api = _mock_lodge_server(LateWoltLodge)
+    try:
+        mod = _live_phone(tmp_path, monkeypatch, api)
+        on_loop = []
+        real_urlopen = mod.urllib.request.urlopen
 
-    res = asyncio.run(run())
-    assert res["status"] == "refused"
-    assert on_loop == [False], f"expected single off-loop fetch, got: {on_loop}"
+        def traced(*a, **k):
+            on_loop.append(threading.current_thread() is threading.main_thread())
+            return real_urlopen(*a, **k)
+
+        monkeypatch.setattr(mod.urllib.request, "urlopen", traced)
+
+        async def run():
+            return await mod.on_send(notification("", "hi", session="nunu-cool-den-000001"))
+
+        res = asyncio.run(run())
+        assert res["status"] == "delivered"
+        assert on_loop == [False, False], f"expected two off-loop fetches (warm + miss), got: {on_loop}"
+    finally:
+        server.shutdown()
+        server.server_close()

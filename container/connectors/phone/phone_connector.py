@@ -387,7 +387,11 @@ def _cached_wolts() -> list[dict]:
 def known_wolt(name) -> bool:
     if not isinstance(name, str) or not name:
         return False
-    return any(w["wolt"] == name for w in wolts()) or any(w["wolt"] == name for w in _refresh_wolts())
+    with _WOLTS_LOCK:
+        fresh = _WOLTS_CACHE["ok"] and time.monotonic() - _WOLTS_CACHE["at"] < _WOLTS_TTL
+    if any(w["wolt"] == name for w in wolts()):
+        return True
+    return fresh and any(w["wolt"] == name for w in _refresh_wolts())
 
 
 async def _known_wolt_async(name) -> bool:
@@ -651,7 +655,7 @@ def wolt_site(wolt, page=""):
     The whole copy has one budget: so many files, so many bytes written out (every use of a file counts, as it is
     written, not once as it was fetched), and so many seconds from the first request to the last byte. What doesn't
     fit is left as the page wrote it. The page is read once, element by element, and only real elements are touched."""
-    if not known_wolt(wolt) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", wolt or ""):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", wolt or "") or not known_wolt(wolt):
         return None
     page = page or "index.html"
     if not SITE_PAGE.fullmatch(page) or not page.endswith(".html"):
@@ -1537,13 +1541,13 @@ class MembersRefused(Exception):
     pass
 
 
-def change_members(member, wolt, session, add=None):
+def change_members(member, wolt, session, add=None, add_known=None):
     """A group member adds a wolt (only its lead may) or leaves (add=None). The members change under the lock that every
     way in and out of a group reads (member_now), in one transaction with the note that says who did it.
     The lead does not leave while only the owner can close a group, and a group keeps at least 2 wolts. A wolt added
     later starts reading after its own note: the group's earlier lines are never quoted to it."""
     thread = member["parent"]
-    have = {w["wolt"] for w in wolts()} if add is not None else set()  # asked of the lodge before taking the lock
+    known = add_known if add_known is not None else (known_wolt(add) if add is not None else False)  # asked of the lodge before taking the lock
     with LOCK, db() as conn:
         conn.execute("begin immediate")
         row = conn.execute("select wolt, data from chats where thread=?", (thread,)).fetchone()
@@ -1565,7 +1569,7 @@ def change_members(member, wolt, session, add=None):
                 raise MembersRefused(f"{add} is in this group already")
             if len(members) >= 8:
                 raise MembersRefused("a group has at most 8 wolts")
-            if add not in have:
+            if not known:
                 raise MembersRefused(f"no such wolt here: {add}")
             members.append(add)
             line = f"{wolt} added {add}"
@@ -2547,7 +2551,7 @@ def group_open(text, wolt, session, c):
         raise GroupRefused("you are in the group already: name only the others")
     if len(set(named)) != len(named):
         raise GroupRefused("a wolt is named twice")
-    have = {w["wolt"]: w for w in wolts()}
+    have = {w["wolt"]: w for w in _cached_wolts()}
     if wolt not in have or (missing := [n for n in named if n not in have]):
         raise GroupRefused("no such wolt here: " + (", ".join(missing) if wolt in have else wolt))
     if not first:
@@ -2614,8 +2618,13 @@ async def on_send(frame: dict) -> dict:
         return {"status": "refused", "error": f"{action[0]} works only from a wolt's named session"}
     await _warm_wolts()
     if action == ["/group-open"]:
+        open_text = plain(body, wolt)
+        found = GROUP_OPEN.fullmatch(open_text)
+        if found:
+            for n in (wolt, *(x[1:] for x in found[1].split())):
+                await _known_wolt_async(n)
         try:
-            opened = group_open(plain(body, wolt), wolt, session, c)
+            opened = group_open(open_text, wolt, session, c)
         except GroupRefused as no:
             return {"status": "refused", "error": str(no)}
         answered(c if c and c["wolt"] == wolt else None)
@@ -2721,10 +2730,9 @@ async def on_send(frame: dict) -> dict:
         adding = words[0] == "/group-add"
         if not c or not c.get("parent") or c["wolt"] != wolt or len(words) != (2 if adding else 1) or (adding and not re.fullmatch(r"@[A-Za-z0-9][A-Za-z0-9_-]{0,28}", words[1])):
             return {"status": "refused", "error": "use /group-add @wolt or /group-leave on your route in that group"}
-        if adding:
-            await _known_wolt_async(words[1][1:])
+        add_known = await _known_wolt_async(words[1][1:]) if adding else None
         try:
-            note = change_members(c, wolt, session, words[1][1:] if adding else None)
+            note = change_members(c, wolt, session, words[1][1:] if adding else None, add_known=add_known)
         except MembersRefused as no:
             return {"status": "refused", "error": str(no)}
         answered(c)
