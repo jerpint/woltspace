@@ -60,6 +60,7 @@ def phone(tmp_path, monkeypatch):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod.wolts = lambda: [{"wolt": "softie", "owner": ME, "creature": "raccoon"}, {"wolt": "commie", "owner": ME, "creature": "beaver"}]
+    mod._cached_wolts = lambda: mod.wolts()
     mod.GUIDE = tmp_path / "no-skill.md"  # the once-said pointer to the app's skill has its own test
     mod.CLIENT = Lodge()
     mod.CLIENT.phone = mod
@@ -2838,3 +2839,312 @@ def test_fresh_origin_sent_session_updated_on_notified_and_opener_queued(phone):
         "reply": wire.reply_to_wire(wire.Reply(text=f"🪵 opener queued for {s2}")),
     }))
     assert phone.chat(c2["thread"])["origin_sent_session"] == s2
+
+
+def _live_phone(tmp_path, monkeypatch, api_url):
+    for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("WOLTSPACE_CONNECTOR_DATA", str(tmp_path))
+    monkeypatch.setenv("WOLTSPACE_CONNECTOR_OWNERS", ME)
+    spec = importlib.util.spec_from_file_location("phone_connector_wolts_test", SOURCE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.LODGE_API = api_url
+    mod.GUIDE = tmp_path / "no-skill.md"
+    mod.CLIENT = Lodge()
+    mod.CLIENT.phone = mod
+    mod.engines = lambda: {}
+    return mod
+
+
+def _mock_lodge_server(handler_cls):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def test_lock_not_held_across_stalled_wolts_at_three_sites(tmp_path, monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+
+    class SlowWolts(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/wolts":
+                entered.set()
+                release.wait(2.0)
+                body = json.dumps([{"name": "pal", "type": "otter"}]).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server, api = _mock_lodge_server(SlowWolts)
+    try:
+        mod = _live_phone(tmp_path, monkeypatch, api)
+
+        def assert_lock_free():
+            assert entered.wait(1.0), "/wolts was not called"
+            t0 = time.monotonic()
+            other = mod.keep("probe-" + uuid.uuid4().hex[:6], "pal")
+            assert mod.chat(other["thread"])["wolt"] == "pal"
+            assert (time.monotonic() - t0) < 0.1
+            release.set()
+
+        # 1. expire_opener via watch_opener (L1927)
+        c1, _ = new_chat(mod, wolt="pal")
+        mod.keep(c1["thread"], "pal", opener_pending=True, opener_event="ev1")
+        mod.invalidate_wolts()
+        entered.clear()
+        release.clear()
+
+        async def run_expire():
+            await mod._warm_wolts()
+            mod.expire_opener(c1["thread"], "ev1")
+
+        t = threading.Thread(target=lambda: asyncio.run(run_expire()))
+        t.start()
+        assert_lock_free()
+        t.join(timeout=3.0)
+        assert any("Could not confirm" in x for x in texts(mod, c1["thread"]))
+
+        # 2. _hand_in opener_waiting_wake notice (L2021)
+        c2, m2 = new_chat(mod, wolt="pal", text="follow up")
+        mod.keep(c2["thread"], "pal", opener_waiting_wake=True, opener_waiting_notice=None, chosen=True)
+        mod.invalidate_wolts()
+        entered.clear()
+        release.clear()
+
+        def run_hand_in():
+            try:
+                asyncio.run(mod._hand_in(mod.chat(c2["thread"]), m2))
+            except mod.AwaitReceipt:
+                pass
+
+        t = threading.Thread(target=run_hand_in)
+        t.start()
+        assert_lock_free()
+        t.join(timeout=3.0)
+        assert any("Waiting for the session to start" in x for x in texts(mod, c2["thread"]))
+
+        # 3. delivery_worker 180s opener_waiting_wake warning sweep (L1868)
+        c3, _ = new_chat(mod, wolt="pal")
+        mod.keep(c3["thread"], "pal", opener_waiting_wake=True, opener_wake_warned=None,
+                 opener_wake_started=time.time() - 200, opener_expected="pal-warm-den-000001")
+        mod.invalidate_wolts()
+        entered.clear()
+        release.clear()
+
+        async def run_sweep():
+            task = asyncio.create_task(mod.delivery_worker())
+            try:
+                await asyncio.to_thread(assert_lock_free)
+                for _ in range(40):
+                    if any("has not confirmed it started" in x for x in texts(mod, c3["thread"])):
+                        break
+                    await asyncio.sleep(0.05)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(run_sweep())
+        assert any("has not confirmed it started" in x for x in texts(mod, c3["thread"]))
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_event_loop_stays_responsive_while_wolts_stalls(tmp_path, monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+
+    class SlowWolts(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/wolts":
+                entered.set()
+                release.wait(2.0)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps([{"name": "pal", "type": "otter"}]).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server, api = _mock_lodge_server(SlowWolts)
+    try:
+        mod = _live_phone(tmp_path, monkeypatch, api)
+        c, _ = new_chat(mod, wolt="pal")
+
+        async def run():
+            send_task = asyncio.create_task(mod.on_send(notification(mod.route_of(c), "hi", session="pal-cool-den-000001")))
+            for _ in range(50):
+                if entered.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert entered.is_set()
+            t0 = time.monotonic()
+            await asyncio.sleep(0.01)
+            elapsed = time.monotonic() - t0
+            release.set()
+            res = await send_task
+            assert elapsed < 0.1
+            assert res["status"] == "delivered"
+
+        asyncio.run(run())
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_cold_cache_first_on_notify_records_otter_creature(tmp_path, monkeypatch):
+    class OtterWolts(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/wolts":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps([{"name": "pal", "type": "otter"}]).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server, api = _mock_lodge_server(OtterWolts)
+    try:
+        mod = _live_phone(tmp_path, monkeypatch, api)
+        c, _ = new_chat(mod, wolt="pal")
+        res = asyncio.run(mod.on_send(notification(mod.route_of(c), "first line", session="pal-warm-den-000001")))
+        assert res["status"] == "delivered"
+        msgs = [m for m in mod.after(0) if m["id"] == res["message_id"]]
+        assert msgs and msgs[0]["creature"] == "otter"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_create_wolt_and_set_look_invalidate_wolts_cache(tmp_path, monkeypatch):
+    state = {"wolts": [{"name": "pal", "type": "raccoon"}]}
+
+    class MutatingLodge(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/wolts":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(state["wolts"]).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            if self.path == "/sessions/new/create":
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                state["wolts"].append({"name": body["name"], "type": body["type"]})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"wolt": body["name"], "name": f"{body['name']}-a-b-000001"}).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_PATCH(self):
+            if self.path == "/wolts/pal/settings":
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                state["wolts"][0]["look"] = body["look"]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"ok": True}).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server, api = _mock_lodge_server(MutatingLodge)
+    try:
+        mod = _live_phone(tmp_path, monkeypatch, api)
+        assert [w["wolt"] for w in mod.wolts()] == ["pal"]
+
+        code, _ = mod.create_wolt("nunu", "otter")
+        assert code == 200
+        assert {w["wolt"] for w in mod.wolts()} == {"pal", "nunu"}
+
+        code, _ = mod.set_look("pal", {"hat": "beret"})
+        assert code == 200
+        assert mod.wolts() and mod.wolt_card("pal").get("look") == {"hat": "beret"}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_wolts_error_keeps_last_known_card(tmp_path, monkeypatch):
+    fail = {"status": 200}
+
+    class FlakyWolts(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/wolts":
+                if fail["status"] != 200:
+                    self.send_response(fail["status"])
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps([{"name": "pal", "type": "otter"}]).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server, api = _mock_lodge_server(FlakyWolts)
+    try:
+        mod = _live_phone(tmp_path, monkeypatch, api)
+        assert mod.wolts() and mod.wolt_card("pal")["creature"] == "otter"
+
+        fail["status"] = 500
+        mod.invalidate_wolts()
+        assert mod.wolts() and mod.wolt_card("pal")["creature"] == "otter"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_failing_wolts_never_fetches_on_the_loop(tmp_path, monkeypatch):
+    mod = _live_phone(tmp_path, monkeypatch, "http://127.0.0.1:9")
+    c, _ = new_chat(mod, wolt="pal")
+    on_loop = []
+
+    def failing(*a, **k):
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        raise OSError("lodge timed out")
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", failing)
+
+    async def run():
+        return await mod.on_send(notification(mod.route_of(c), "hi", session="pal-cool-den-000001"))
+
+    asyncio.run(run())
+    assert on_loop, "no /wolts fetch at all"
+    assert not any(on_loop), f"urlopen calls on the loop thread: {on_loop}"
