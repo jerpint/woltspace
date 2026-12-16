@@ -261,3 +261,27 @@ def test_starter_seed_recorded_once_is_not_rewritten(lodge):
     assert state.install_starter_seed()["result"] == {"state": "installed"}
     after = path.stat()
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_wolts_dir_patched_alone_keeps_config_and_lock_under_it(tmp_path, monkeypatch):
+    root = tmp_path / "lodge"
+    root.mkdir()
+    stale = tmp_path / "stale"
+    stale.write_text("")  # a file: any lock dir or config under it fails
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(root))
+    monkeypatch.setattr(wolts, "WOLTS_DIR", root)
+    monkeypatch.setattr(wolts, "_DEFAULT_CONFIG_FILE", stale / "woltspace.json")
+    monkeypatch.setattr(wolts, "CONFIG_FILE", stale / "woltspace.json")
+
+    assert wolts.create_creature_wolt("luna", "wolf")["demoted"] is None
+    assert wolts.create_creature_wolt("fang", "wolf")["demoted"] == "luna"
+    wolts.set_active_creature("dog", "pal")
+
+    config = json.loads((root / "woltspace.json").read_text())
+    assert config["creatures"] == {"active_wolf": "fang", "active_dog": "pal"}
+    assert (root / ".space" / "run" / "settings-locks").is_dir()
+    assert stale.read_text() == ""
+
+    monkeypatch.setattr(wolts, "CONFIG_FILE", tmp_path / "patched.json")  # an explicit patch still wins
+    wolts.set_active_creature("dog", "nunu")
+    assert json.loads((tmp_path / "patched.json").read_text())["creatures"] == {"active_dog": "nunu"}
