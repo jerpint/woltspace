@@ -196,7 +196,9 @@ def pytest_sessionfinish(session, exitstatus):
     could be a lodge's own."""
     new = _quick_tunnels() - getattr(session.config, "_quick_tunnels_before", set())
     if new:
-        print(f"\nFAIL: cloudflared quick tunnel(s) started during the test run, still running: pids {sorted(new)}")
+        print(f"\nFAIL: cloudflared quick tunnel(s) started during the test run, still running: pids {sorted(new)}."
+              " A test probably leaked them; a lodge on this machine that started its own quick tunnel"
+              " during the run is also counted, so check each pid's parent before stopping it.")
         if exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
