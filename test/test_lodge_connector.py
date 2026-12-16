@@ -61,6 +61,7 @@ def phone(tmp_path, monkeypatch):
     spec.loader.exec_module(mod)
     mod.wolts = lambda: [{"wolt": "softie", "owner": ME, "creature": "raccoon"}, {"wolt": "commie", "owner": ME, "creature": "beaver"}]
     mod._cached_wolts = lambda: mod.wolts()
+    mod._refresh_wolts = lambda: mod.wolts()
     mod.GUIDE = tmp_path / "no-skill.md"  # the once-said pointer to the app's skill has its own test
     mod.CLIENT = Lodge()
     mod.CLIENT.phone = mod
@@ -3148,3 +3149,81 @@ def test_failing_wolts_never_fetches_on_the_loop(tmp_path, monkeypatch):
     asyncio.run(run())
     assert on_loop, "no /wolts fetch at all"
     assert not any(on_loop), f"urlopen calls on the loop thread: {on_loop}"
+
+
+def test_wolt_created_outside_connector_accepted_on_first_notify_and_page_check(tmp_path, monkeypatch):
+    state = {"wolts": [{"name": "pal", "type": "raccoon"}], "fetches": 0}
+
+    class ExternalWoltLodge(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/wolts":
+                state["fetches"] += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(state["wolts"]).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_PATCH(self):
+            if self.path == "/wolts/wolt-a/settings":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"ok": True}).encode())
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server, api = _mock_lodge_server(ExternalWoltLodge)
+    try:
+        mod = _live_phone(tmp_path, monkeypatch, api)
+        # Warm cache with only "pal"
+        assert [w["wolt"] for w in mod.wolts()] == ["pal"]
+        assert state["fetches"] == 1
+
+        # New wolt "nunu" created outside Phone appears in /wolts; first notify accepts it immediately
+        state["wolts"].append({"name": "nunu", "type": "otter"})
+        res = asyncio.run(mod.on_send(notification("", "hello from nunu", session="nunu-warm-den-000001")))
+        assert res["status"] == "delivered"
+        assert state["fetches"] == 2
+        msgs = [m for m in mod.after(0) if m["id"] == res["message_id"]]
+        assert msgs and msgs[0]["creature"] == "otter"
+
+        # Another wolt "wolt-a" created outside Phone; page check (set_look) accepts it immediately
+        state["wolts"].append({"name": "wolt-a", "type": "beaver"})
+        code, _ = mod.set_look("wolt-a", {"hat": "beret"})
+        assert code == 200
+        assert state["fetches"] == 3
+
+        # Truly absent wolt is refused after exactly one refresh (from warm cache)
+        mod.wolts()
+        before = state["fetches"]
+        res_absent = asyncio.run(mod.on_send(notification("", "who?", session="ghost-warm-den-000001")))
+        assert res_absent["status"] == "refused"
+        assert state["fetches"] == before + 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_failing_wolts_miss_never_fetches_on_the_loop(tmp_path, monkeypatch):
+    mod = _live_phone(tmp_path, monkeypatch, "http://127.0.0.1:9")
+    on_loop = []
+
+    def failing(*a, **k):
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        raise OSError("lodge down")
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", failing)
+
+    async def run():
+        return await mod.on_send(notification("", "hi", session="ghost-cool-den-000001"))
+
+    res = asyncio.run(run())
+    assert res["status"] == "refused"
+    assert on_loop == [False], f"expected single off-loop fetch, got: {on_loop}"

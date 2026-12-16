@@ -259,7 +259,7 @@ def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | 
 
 def prepare_new_chat(wolt: str, session_spec: object = None, origin_raw: object = None) -> tuple[int, dict]:
     """Validate wolt, optional origin, and optional session target for a new 1:1 chat."""
-    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 400, {"error": "a new chat is with one of your wolts"}
     origin = None
     if origin_raw is not None:
@@ -343,10 +343,10 @@ def invalidate_wolts() -> None:
         _WOLTS_CACHE["gen"] += 1
 
 
-def wolts() -> list[dict]:
+def _fetch_wolts(refresh: bool = False) -> list[dict]:
     now = time.monotonic()
     with _WOLTS_LOCK:
-        if (_WOLTS_CACHE["ok"] and now - _WOLTS_CACHE["at"] < _WOLTS_TTL) or now < _WOLTS_CACHE["retry_after"]:
+        if now < _WOLTS_CACHE["retry_after"] or (not refresh and _WOLTS_CACHE["ok"] and now - _WOLTS_CACHE["at"] < _WOLTS_TTL):
             return list(_WOLTS_CACHE["value"])
         gen = _WOLTS_CACHE["gen"]
     try:
@@ -371,9 +371,31 @@ def wolts() -> list[dict]:
     return list(cards)
 
 
+def wolts() -> list[dict]:
+    return _fetch_wolts(False)
+
+
+def _refresh_wolts() -> list[dict]:
+    return _fetch_wolts(True)
+
+
 def _cached_wolts() -> list[dict]:
     with _WOLTS_LOCK:
         return list(_WOLTS_CACHE["value"])
+
+
+def known_wolt(name) -> bool:
+    if not isinstance(name, str) or not name:
+        return False
+    return any(w["wolt"] == name for w in wolts()) or any(w["wolt"] == name for w in _refresh_wolts())
+
+
+async def _known_wolt_async(name) -> bool:
+    if not isinstance(name, str) or not name:
+        return False
+    if any(w["wolt"] == name for w in _cached_wolts()):
+        return True
+    return any(w["wolt"] == name for w in await asyncio.to_thread(_refresh_wolts))
 
 
 def wolt_card(name: str) -> dict:
@@ -629,7 +651,7 @@ def wolt_site(wolt, page=""):
     The whole copy has one budget: so many files, so many bytes written out (every use of a file counts, as it is
     written, not once as it was fetched), and so many seconds from the first request to the last byte. What doesn't
     fit is left as the page wrote it. The page is read once, element by element, and only real elements are touched."""
-    if not any(w["wolt"] == wolt for w in wolts()) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", wolt or ""):
+    if not known_wolt(wolt) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", wolt or ""):
         return None
     page = page or "index.html"
     if not SITE_PAGE.fullmatch(page) or not page.endswith(".html"):
@@ -743,7 +765,7 @@ def set_look(wolt, look):
     """A lodge phone: its owner puts a hat on one of their wolts (or takes it off). The lodge keeps it in the wolt's own
     wolt.json and checks the id; this only hands the hat over. A lodge too old to know looks says no, and the page just
     shows no hats."""
-    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     hat = (look or {}).get("hat") if isinstance(look, dict) else None
     if hat is not None and not isinstance(hat, str):
@@ -800,7 +822,7 @@ def harnesses_for_picker():
 def wolt_memory(wolt):
     """A lodge phone: a wolt's boot memory (identity, context, learnings, archive file list), read-only, for the
     card's Memory part. Only a wolt of this phone's; windowed the way the lodge's own memory page reads it."""
-    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     try:
         with urllib.request.urlopen(f"{LODGE_API}/wolt/{urllib.parse.quote(wolt, safe='')}/_/memory.json", timeout=5) as r:
@@ -826,7 +848,7 @@ def set_wolt_settings(wolt, patch):
     """A lodge phone: its owner renames one of their wolts, or changes its engine and model, as the lodge's own wolt
     page does. The lodge checks the engine and model and keeps them in the wolt's own wolt.json; this only bounds
     and hands the change over, and passes back what the lodge says applies, and from when."""
-    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     if not isinstance(patch, dict) or not patch or not set(patch).issubset({"display_name", "harness", "model"}):
         return 400, {"error": "settings are a display name, an engine and/or a model"}
@@ -1095,7 +1117,7 @@ def resume_session(wolt, name):
 def archive_wolt(wolt):
     """A lodge phone: its owner archives one of the lodge's wolts. The lodge stops its sessions, moves its folder
     aside whole and refuses when a session holds; nothing is deleted, and unarchive_wolt brings it back."""
-    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     code, said = lodge_change(f"/wolts/{urllib.parse.quote(wolt, safe='')}/archive", 60, "the lodge could not archive it")
     if code == 200:
@@ -1283,7 +1305,7 @@ def _wolf_send(method, path, body, timeout, failed):
 def wolf_add(data):
     """A lodge phone: its owner schedules a new wolf wake-up. `name` restores one just removed (undo); left out, the
     lodge makes one from the prompt."""
-    if not isinstance(data, dict) or data.get("wolt") not in {w["wolt"] for w in wolts()}:
+    if not isinstance(data, dict) or not known_wolt(data.get("wolt")):
         return 404, {"error": "no such wolt"}
     body = {"wolt": data["wolt"], **_wolf_body(data)}
     if not body.get("prompt"):
@@ -1306,11 +1328,11 @@ def wolf_edit(data):
     if not isinstance(data, dict) or not isinstance(data.get("wolt"), str) or not isinstance(data.get("name"), str):
         return 400, {"error": "which wolf?"}
     wolt, name = data["wolt"], data["name"]
-    if wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     body = _wolf_body(data)
     if isinstance(data.get("move_to"), str) and data["move_to"] != wolt:
-        if data["move_to"] not in {w["wolt"] for w in wolts()}:
+        if not known_wolt(data["move_to"]):
             return 404, {"error": "no such wolt"}
         body["wolt"] = data["move_to"]
     if "schedule" in body and "at" in body:
@@ -1331,7 +1353,7 @@ def wolf_remove(data):
     if not isinstance(data, dict) or not isinstance(data.get("wolt"), str) or not isinstance(data.get("name"), str):
         return 400, {"error": "which wolf?"}
     wolt, name = data["wolt"], data["name"]
-    if wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     try:
         req = urllib.request.Request(
@@ -1353,7 +1375,7 @@ def wolf_fire(data):
     if not isinstance(data, dict) or not isinstance(data.get("wolt"), str) or not isinstance(data.get("name"), str):
         return 400, {"error": "which wolf?"}
     wolt, name = data["wolt"], data["name"]
-    if wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     try:
         req = urllib.request.Request(
@@ -2609,7 +2631,7 @@ async def on_send(frame: dict) -> dict:
                     return {"status": "delivered", "message_id": sent["id"]}
                 text = plain(body, c["wolt"]) if frame.get("method") == "message" else "An unidentified sender offered an attachment."
                 sent = append("wolt", thread=c.get("parent", c["thread"]), wolt=c["wolt"], text=text, **heard(text))
-            elif named in {w["wolt"] for w in wolts()} and frame.get("method") == "message":
+            elif await _known_wolt_async(named) and frame.get("method") == "message":
                 sent = append("wolt", new_chat=(named, {}), wolt=named,
                               text=plain(body, named), **heard(plain(body, named)))
             else:
@@ -2635,7 +2657,7 @@ async def on_send(frame: dict) -> dict:
     files, audio, page_source = None, None, None
     voice = frame.get("method") in ("voice", "audio")
     if voice or frame.get("method") == "document":
-        if not session or (c and c["wolt"] != wolt) or (not c and wolt not in {w["wolt"] for w in wolts()}):
+        if not session or (c and c["wolt"] != wolt) or (not c and not await _known_wolt_async(wolt)):
             return {"status": "refused", "error": "no matching sender"}
         def persist():
             with Path(frame["path"]).open("rb") as source:
@@ -2699,6 +2721,8 @@ async def on_send(frame: dict) -> dict:
         adding = words[0] == "/group-add"
         if not c or not c.get("parent") or c["wolt"] != wolt or len(words) != (2 if adding else 1) or (adding and not re.fullmatch(r"@[A-Za-z0-9][A-Za-z0-9_-]{0,28}", words[1])):
             return {"status": "refused", "error": "use /group-add @wolt or /group-leave on your route in that group"}
+        if adding:
+            await _known_wolt_async(words[1][1:])
         try:
             note = change_members(c, wolt, session, words[1][1:] if adding else None)
         except MembersRefused as no:
@@ -2729,7 +2753,7 @@ async def on_send(frame: dict) -> dict:
         answered(c)
         return {"status": "delivered", "message_id": reply["of"]}
     if not c:  # a session writing to you first: a chat of its own, which your answer continues with that session
-        if not wolt or wolt not in {w["wolt"] for w in wolts()}:
+        if not await _known_wolt_async(wolt):
             log.warning("Notification refused: no matching chat")
             return {"status": "refused", "error": "no chat for this notification"}
         w = wolt_card(wolt)
@@ -3185,7 +3209,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         if not c:  # a new chat: it says which one wolt is in it
             ins = [w for w, st in (data.get("who") or {}).items() if st == "in"] if isinstance(data.get("who"), dict) else []
             group = data.get("group") is True
-            if not (2 <= len(ins) <= 8 if group else len(ins) == 1) or not set(ins) <= {w["wolt"] for w in wolts()}:
+            if not (2 <= len(ins) <= 8 if group else len(ins) == 1) or not all(known_wolt(w) for w in ins):
                 return self.answer(400, {"error": "a new chat is with one of your wolts"})
             if group:
                 details = {"members": ins, "lead": ins[0], "closed": False}
