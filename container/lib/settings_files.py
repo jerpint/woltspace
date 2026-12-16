@@ -1,23 +1,29 @@
 """
 Read-modify-write for the lodge's shared settings files.
 
-woltspace.json and each wolt's wolt.json have several writers: the lodge
-routes, the bots, the CLI scripts. Writing through a temporary file and a
-rename keeps a reader from ever seeing half a file, but it does not stop two
-writers from losing each other's change: both read, both modify, the second
-rename wins. Every writer of one of these files therefore holds its lock from
-the read to the rename:
+woltspace.json, each wolt's wolt.json and each app's woltspace.json have
+several writers: the lodge routes, the bots, the CLI scripts. Writing through
+a temporary file and a rename keeps a reader from ever seeing half a file, but
+it does not stop two writers from losing each other's change: both read, both
+modify, the second rename wins. Every writer therefore edits through
+``edit_json``, which holds the file's lock from the read to the rename:
 
-    with settings_lock(path):
-        cfg = json.loads(path.read_text())
-        cfg["x"] = 1
-        write_json_atomic(path, cfg)
+    with edit_json(path) as cfg:
+        settings_section(cfg, "sessions")["x"] = 1
 
-The lock is an flock on a file in the system temp directory, named after the
-settings file's path, so it holds across threads and the lodge's processes
-and never adds a file to a wolt's folder. It is re-entrant within a thread,
-so a locked writer can call another one that locks the same file. Take the lodge
-(woltspace.json) lock before a wolt.json lock, never the other way round.
+A missing file starts as ``{}`` (unless ``allow_missing=False``). A file that
+exists but cannot be read, does not parse, or is not a JSON object raises
+``SettingsCorruptError`` and is never replaced: writing from an empty dict
+would throw away every other setting in it. If the body raises, nothing is
+written either.
+
+The lock is an flock on a file in ``<data root>/.space/run/settings-locks/``,
+named after the settings file's resolved path, so every process that touches
+one data root (host CLI, container, connectors) locks the same file whatever
+its TMPDIR, and no lock file lands in a wolt's or an app's folder. It is
+re-entrant within a thread, so a locked writer can call another one that locks
+the same file. Take the lodge (woltspace.json) lock before a wolt.json lock,
+never the other way round.
 """
 
 from __future__ import annotations
@@ -30,14 +36,36 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 _held = threading.local()
 
 
-def _lock_dir() -> Path:
-    path = Path(tempfile.gettempdir()) / "woltspace-settings-locks"
-    path.mkdir(mode=0o700, exist_ok=True)
-    return path
+class SettingsCorruptError(ValueError):
+    """An existing settings file that cannot be safely rewritten."""
+
+
+def _data_root(target: Path) -> Path:
+    """The lodge data root a resolved settings path belongs to."""
+    for ancestor in target.parents:
+        if ancestor.name == ".space":
+            return ancestor.parent
+    if target.name == "wolt.json" and target.parent.name == "wolt" and len(target.parents) >= 3:
+        return target.parents[2]
+    if target.name == "woltspace.json":
+        if len(target.parents) >= 3 and target.parent.parent.name in ("apps", "projects"):
+            return target.parents[2]
+        return target.parent
+    for ancestor in target.parents[:4]:
+        if (ancestor / ".space").is_dir():
+            return ancestor
+    return target.parent
+
+
+def _lock_dir(path: Path) -> Path:
+    lock_dir = _data_root(Path(path).resolve()) / ".space" / "run" / "settings-locks"
+    lock_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    return lock_dir
 
 
 @contextmanager
@@ -55,23 +83,35 @@ def settings_lock(path: Path):
             depth[key] -= 1
         return
     name = hashlib.sha1(key.encode()).hexdigest()[:16] + ".lock"
-    with open(_lock_dir() / name, "a") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    fd = os.open(_lock_dir(path) / name, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
         depth[key] = 1
         try:
             yield
         finally:
             depth[key] = 0
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def write_text_atomic(path: Path, text: str) -> None:
-    """Replace a file in one rename, through a temporary file of its own."""
+    """Replace a file in one rename, through a temporary file of its own.
+
+    The new file keeps the old one's permissions and is on disk before the rename.
+    """
     path = Path(path)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(tmp, path.stat().st_mode & 0o7777)
+        except FileNotFoundError:
+            pass
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -84,3 +124,54 @@ def write_text_atomic(path: Path, text: str) -> None:
 def write_json_atomic(path: Path, data: object, **dumps) -> None:
     dumps.setdefault("indent", 2)
     write_text_atomic(path, json.dumps(data, **dumps) + "\n")
+
+
+def load_json_for_write(path: Path, *, allow_missing: bool = True) -> dict:
+    """A settings file as a dict, for a writer that will replace it.
+
+    Only a missing file starts empty (and only with ``allow_missing``); any
+    other read error, bad JSON or a non-object raises SettingsCorruptError.
+    """
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if allow_missing:
+            return {}
+        raise
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+        raise SettingsCorruptError(
+            f"the settings file ({path.name}) could not be read; nothing was saved"
+        ) from exc
+    if not isinstance(data, dict):
+        raise SettingsCorruptError(
+            f"the settings file ({path.name}) is not a JSON object; nothing was saved"
+        )
+    return data
+
+
+def settings_section(parent: dict, key: str, *, filename: str = "woltspace.json") -> dict:
+    """A nested settings object, created when absent, refused when it is not one."""
+    if key not in parent:
+        parent[key] = {}
+    if not isinstance(parent[key], dict):
+        raise SettingsCorruptError(
+            f"the settings file ({filename}) has an unexpected {key!r} entry; nothing was saved"
+        )
+    return parent[key]
+
+
+@contextmanager
+def edit_json(path: Path, *, allow_missing: bool = True) -> Iterator[dict]:
+    """Locked read-modify-write of one JSON object file.
+
+    Written only when the body returns normally; a read error or an exception
+    in the body leaves the file as it was.
+    """
+    path = Path(path)
+    with settings_lock(path):
+        data = load_json_for_write(path, allow_missing=allow_missing)
+        yield data
+        if allow_missing:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(path, data)

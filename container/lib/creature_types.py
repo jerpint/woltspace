@@ -42,7 +42,7 @@ import re
 from pathlib import Path
 
 from env_compat import get_env
-from settings_files import settings_lock
+from settings_files import edit_json, settings_lock, settings_section
 
 # The sizes a custom creature can take.
 SIZES = ("otter", "beaver", "raccoon")
@@ -204,23 +204,17 @@ def _clean(cid: object, entry: object, *, check_models: bool = True) -> dict:
 
 
 def _custom_section(cfg: dict) -> dict:
-    from harnesses import _settings_section
-
-    return _settings_section(_settings_section(cfg, "creatures"), "custom")
+    return settings_section(settings_section(cfg, "creatures"), "custom")
 
 
 def add_custom(cid: str, entry: dict) -> dict:
     """Register a custom creature. Refuses to overwrite one that exists."""
-    from harnesses import _load_lodge_settings_for_write, _write_lodge_settings
-
     clean = _clean(cid, entry)
-    with settings_lock(_config_path()):
-        path, cfg = _load_lodge_settings_for_write()
+    with edit_json(_config_path()) as cfg:
         section = _custom_section(cfg)
         if cid in section:
             raise ValueError(f"a creature named {cid} already exists; remove it first")
         section[cid] = clean
-        _write_lodge_settings(path, cfg)
     return clean
 
 
@@ -243,15 +237,12 @@ def remove_custom(cid: str) -> None:
     and assigning a creature also hold: neither can give a wolt this creature
     between the check and the removal.
     """
-    from harnesses import _load_lodge_settings_for_write, _write_lodge_settings
-
     with settings_lock(_config_path()):
         users = wolts_using(cid)
         if users:
             raise ValueError(f"{cid} is still the creature of: {', '.join(users)}; assign them another first")
-        path, cfg = _load_lodge_settings_for_write()
-        section = _custom_section(cfg)
-        if cid not in section:
-            raise ValueError(f"no custom creature named {cid}")
-        del section[cid]
-        _write_lodge_settings(path, cfg)
+        with edit_json(_config_path()) as cfg:
+            section = _custom_section(cfg)
+            if cid not in section:
+                raise ValueError(f"no custom creature named {cid}")
+            del section[cid]

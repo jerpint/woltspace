@@ -2157,7 +2157,10 @@ async def choose_onboarding_harness(request: Request):
     name = (body.get("harness") or "").strip()
     if name not in HARNESSES:
         return JSONResponse({"error": f"unknown harness: {name}"}, status_code=400)
-    select_onboarding_harness(name)
+    try:
+        select_onboarding_harness(name)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     await asyncio.to_thread(install_starter_seed)
     return {"ok": True, "default": name, **onboarding_status()}
 

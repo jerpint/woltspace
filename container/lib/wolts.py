@@ -21,7 +21,7 @@ from pathlib import Path
 from env_compat import get_env
 from skills_sync import seed_wolt_skills
 from creature_types import base_type, creature_emoji, get_custom
-from settings_files import settings_lock, write_json_atomic
+from settings_files import SettingsCorruptError, edit_json, load_json_for_write, settings_lock, settings_section
 
 WOLTS_DIR = Path(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"))
 WOLTSPACE_DIR = Path(os.environ.get("WOLTSPACE_DIR", "/workspace/woltspace"))
@@ -108,14 +108,8 @@ def set_active_creature(creature_type: str, wolt_name: str) -> None:
     """Set the active wolt for a singleton creature type."""
     if creature_type not in SINGLETON_TYPES:
         return
-    with settings_lock(CONFIG_FILE):
-        try:
-            config = json.loads(CONFIG_FILE.read_text())
-        except (json.JSONDecodeError, OSError):
-            config = {}
-        config.setdefault("creatures", {})
-        config["creatures"][f"active_{creature_type}"] = wolt_name
-        write_json_atomic(CONFIG_FILE, config)
+    with edit_json(CONFIG_FILE) as config:
+        settings_section(config, "creatures")[f"active_{creature_type}"] = wolt_name
 
 
 WOLT_SLUG_MAX = 20
@@ -198,19 +192,20 @@ def _create_creature_wolt(name: str, creature_type: str, role: str,
     # Check singleton constraint
     demoted = None
     if creature_type in SINGLETON_TYPES:
+        # Refuse an unwritable lodge config before demoting anyone or making a folder.
+        config = load_json_for_write(CONFIG_FILE)
+        if "creatures" in config:
+            settings_section(config, "creatures")
         active = get_active_creature(creature_type)
         if active:
             # Demote the old one to rodent
             old_wolt_json = WOLTS_DIR / active / "wolt" / "wolt.json"
-            if old_wolt_json.exists():
-                try:
-                    with settings_lock(old_wolt_json):
-                        old_data = json.loads(old_wolt_json.read_text())
-                        old_data["type"] = "rodent"
-                        write_json_atomic(old_wolt_json, old_data)
-                    demoted = active
-                except (json.JSONDecodeError, OSError):
-                    pass
+            try:
+                with edit_json(old_wolt_json, allow_missing=False) as old_data:
+                    old_data["type"] = "rodent"
+                demoted = active
+            except (FileNotFoundError, SettingsCorruptError, OSError):
+                pass
 
     # Create directory structure
     (wolt_dir / "wolt" / "memory" / "archive").mkdir(parents=True)

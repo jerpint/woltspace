@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 
 from env_compat import get_env
-from settings_files import settings_lock, write_json_atomic
+from settings_files import edit_json, settings_section
 from session_runtime import RuntimeHandle, get_runtime
 from execution_policy import ExecutionPolicy
 from skills_sync import COPY_DELIVERY, PLUGIN_DELIVERY
@@ -1466,45 +1466,6 @@ def get_default_level(
     return "prompt" if offered.keys() == {"prompt"} else None
 
 
-def _load_lodge_settings_for_write() -> tuple[Path, dict]:
-    """woltspace.json as a dict, for a writer that will replace the file.
-
-    A missing file starts empty. A file that exists but cannot be read or is
-    not a JSON object is NEVER replaced: writing from an empty dict would
-    throw away every other setting in it.
-    """
-    path = _woltspace_json_path()
-    if not path.exists():
-        return path, {}
-    try:
-        cfg = json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
-        raise ValueError(
-            "the lodge settings file (woltspace.json) could not be read; nothing was saved"
-        ) from exc
-    if not isinstance(cfg, dict):
-        raise ValueError(
-            "the lodge settings file (woltspace.json) is not a JSON object; nothing was saved"
-        )
-    return path, cfg
-
-
-def _settings_section(parent: dict, key: str) -> dict:
-    """A nested settings object, created when absent, refused when it is not one."""
-    if key not in parent:
-        parent[key] = {}
-    if not isinstance(parent[key], dict):
-        raise ValueError(
-            f"the lodge settings file (woltspace.json) has an unexpected {key!r} entry; nothing was saved"
-        )
-    return parent[key]
-
-
-def _write_lodge_settings(path: Path, cfg: dict) -> None:
-    """Callers hold settings_lock(path) from their read to this write."""
-    write_json_atomic(path, cfg)
-
-
 def set_default_harness(name: str) -> str:
     """Set the lodge default harness in woltspace.json. Returns the resolved value.
 
@@ -1513,10 +1474,8 @@ def set_default_harness(name: str) -> str:
     """
     if name not in HARNESSES:
         raise ValueError(f"unknown harness: {name}")
-    with settings_lock(_woltspace_json_path()):
-        path, cfg = _load_lodge_settings_for_write()
-        _settings_section(cfg, "harness")["default"] = name
-        _write_lodge_settings(path, cfg)
+    with edit_json(_woltspace_json_path()) as cfg:
+        settings_section(cfg, "harness")["default"] = name
     return name
 
 
@@ -1553,18 +1512,16 @@ def set_tier_defaults(harness: str, tiers: dict) -> dict:
             continue
         if not isinstance(model, str) or not is_valid_model(harness, model):
             raise ValueError(f"unknown model for {harness}: {model}")
-    with settings_lock(_woltspace_json_path()):
-        path, cfg = _load_lodge_settings_for_write()
-        section = _settings_section(cfg, "harness")
-        entry = _settings_section(_settings_section(section, "models"), harness)
-        saved = _settings_section(entry, "tiers")
+    with edit_json(_woltspace_json_path()) as cfg:
+        section = settings_section(cfg, "harness")
+        entry = settings_section(settings_section(section, "models"), harness)
+        saved = settings_section(entry, "tiers")
         for tier, model in tiers.items():
             # (5) what the owner picks is what is kept; only an empty value clears.
             if model in (None, ""):
                 saved.pop(tier, None)
             else:
                 saved[tier] = model
-        _write_lodge_settings(path, cfg)
     return {tier: tier_default_model(harness, tier) for tier, _ in PICKER_TIERS}
 
 
