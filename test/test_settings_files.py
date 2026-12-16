@@ -285,3 +285,256 @@ def test_wolts_dir_patched_alone_keeps_config_and_lock_under_it(tmp_path, monkey
     monkeypatch.setattr(wolts, "CONFIG_FILE", tmp_path / "patched.json")  # an explicit patch still wins
     wolts.set_active_creature("dog", "nunu")
     assert json.loads((tmp_path / "patched.json").read_text())["creatures"] == {"active_dog": "nunu"}
+
+
+def test_host_cli_and_container_lock_filename_parity(tmp_path, monkeypatch):
+    from woltspace import container_entrypoint
+
+    host_root = tmp_path / "home" / "user" / "lodge" / "wolts"
+    container_root = tmp_path / "workspace" / "wolts"
+    host_root.mkdir(parents=True)
+    container_root.mkdir(parents=True)
+    monkeypatch.setattr(container_entrypoint, "HOME", tmp_path / "fake-home")
+
+    # Real host CLI writer on host_root/woltspace.json
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(host_root))
+    harnesses.set_default_harness("codex")
+    # Real container writer on container_root/woltspace.json
+    container_entrypoint.scaffold_wolt("alpha", container_root, ROOT)
+
+    [host_lock] = (host_root / ".space" / "run" / "settings-locks").iterdir()
+    [container_lock] = (container_root / ".space" / "run" / "settings-locks").iterdir()
+    assert settings_files._data_root((host_root / "woltspace.json").resolve()) == host_root.resolve()
+    assert settings_files._data_root((container_root / "woltspace.json").resolve()) == container_root.resolve()
+    assert host_lock.name == container_lock.name
+
+    for relative in (
+        "woltspace.json",
+        "alpha/wolt/wolt.json",
+        "apps/pal/woltspace.json",
+        ".space/platform/config.json",
+    ):
+        host_path = host_root / relative
+        container_path = container_root / relative
+        host_path.parent.mkdir(parents=True, exist_ok=True)
+        container_path.parent.mkdir(parents=True, exist_ok=True)
+        assert settings_files._data_root(host_path.resolve()) == host_root.resolve()
+        assert settings_files._data_root(container_path.resolve()) == container_root.resolve()
+        assert settings_files._lock_path(host_path).name == settings_files._lock_path(container_path).name
+
+
+def test_lock_falls_back_to_per_uid_tempdir_when_no_data_root(tmp_path, monkeypatch):
+    tmp = tmp_path / "tmpdir"
+    tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    standalone = tmp_path / "standalone" / "custom.json"
+    standalone.parent.mkdir(parents=True)
+
+    assert settings_files._data_root(standalone.resolve()) is None
+    with settings_lock(standalone):
+        pass
+
+    assert list(tmp_path.rglob(".space")) == []
+    lock_dir = tmp / f"woltspace-settings-locks-{os.getuid()}"
+    [lock] = lock_dir.iterdir()
+    assert lock.suffix == ".lock"
+    assert lock_dir.stat().st_mode & 0o777 == 0o700
+    assert lock.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    "content",
+    BAD_CONTENTS + ['{"telegram": "bad"}', '{"claude": "bad"}', "oserror"],
+)
+def test_scaffold_wolt_refuses_corrupt_woltspace_json_without_crashing(tmp_path, monkeypatch, capsys, content):
+    from woltspace import container_entrypoint
+
+    monkeypatch.setattr(container_entrypoint, "HOME", tmp_path / "fake-home")
+    wolts_dir = tmp_path / "wolts"
+    wolts_dir.mkdir()
+    config_file = wolts_dir / "woltspace.json"
+    config_file.write_text(TRAILING_COMMA if content == "oserror" else content)
+    before = config_file.read_bytes()
+
+    if content == "oserror":
+        real = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self == config_file:
+                raise PermissionError(13, "denied")
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+
+    wolt_dir = container_entrypoint.scaffold_wolt("alpha", wolts_dir, ROOT)
+    assert (wolt_dir / "wolt" / "wolt.json").is_file()
+    assert config_file.read_bytes() == before
+    assert "[entrypoint] warning:" in capsys.readouterr().err
+
+
+def test_scaffold_wolt_and_lodge_preserve_existing_settings(tmp_path, monkeypatch):
+    from woltspace import container_entrypoint
+
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    monkeypatch.setattr(container_entrypoint, "HOME", fake_home)
+    wolts_dir = tmp_path / "wolts"
+    wolts_dir.mkdir()
+    config_file = wolts_dir / "woltspace.json"
+
+    # Missing woltspace.json: scaffold_lodge creates it atomically under the lock
+    container_entrypoint.scaffold_lodge(wolts_dir, ROOT)
+    assert json.loads(config_file.read_text()) == {
+        "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
+        "claude": {"default_wolt": ""},
+    }
+    assert (wolts_dir / ".space" / "run" / "settings-locks").is_dir()
+
+    # Valid woltspace.json: scaffold_wolt preserves existing keys
+    config_file.write_text(json.dumps({"inbox": {"native_hints": True}}, indent=2) + "\n")
+    container_entrypoint.scaffold_wolt("alpha", wolts_dir, ROOT)
+    data = json.loads(config_file.read_text())
+    assert data["inbox"] == {"native_hints": True}
+    assert data["telegram"]["active_wolt"] == "alpha"
+    assert data["claude"]["default_wolt"] == "alpha"
+
+    # Existing (including corrupt) woltspace.json: scaffold_lodge leaves bytes untouched
+    config_file.write_text(TRAILING_COMMA)
+    before = config_file.read_bytes()
+    container_entrypoint.scaffold_lodge(wolts_dir, ROOT)
+    assert config_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("content", BAD_CONTENTS + ["oserror"])
+def test_set_app_keeper_and_put_route_refuse_corrupt_manifest(lodge, monkeypatch, content):
+    (lodge / "alpha" / "wolt").mkdir(parents=True)
+    (lodge / "alpha" / "wolt" / "wolt.json").write_text(json.dumps({"name": "alpha", "type": "beaver"}))
+    manifest = lodge / "apps" / "pal" / "woltspace.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(TRAILING_COMMA if content == "oserror" else content)
+    before = manifest.read_bytes()
+    monkeypatch.setattr(apps, "app_dir", lambda name: lodge / "apps" / name)
+    monkeypatch.setattr(apps, "WOLTS_DIR", lodge)
+    monkeypatch.setattr(apps, "APPS_DIR", lodge / "apps")
+
+    if content == "oserror":
+        real = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self == manifest:
+                raise PermissionError(13, "denied")
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+
+    with pytest.raises(settings_files.SettingsCorruptError):
+        apps.set_app_keeper("pal", "alpha")
+    assert manifest.read_bytes() == before
+
+    client = TestClient(app_module.app, base_url="http://localhost:7777")
+    resp = client.put("/apps/pal", json={"keeper": "alpha"})
+    assert resp.status_code == 400
+    assert manifest.read_bytes() == before
+
+    with pytest.raises(ValueError, match="App missing not found"):
+        apps.set_app_keeper("missing", "alpha")
+    resp_missing = client.put("/apps/missing", json={"keeper": "alpha"})
+    assert resp_missing.status_code == 404
+
+
+def test_set_app_keeper_and_set_public_serialize_on_same_lock(lodge, monkeypatch):
+    import threading
+
+    manifest = lodge / "apps" / "pal" / "woltspace.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({
+        "name": "pal",
+        "stack": "python",
+        "port": 4001,
+        "start": "python3 app.py",
+        "keeper": "alpha",
+        "public": False,
+    }))
+    monkeypatch.setattr(apps, "app_dir", lambda name: lodge / "apps" / name)
+    monkeypatch.setattr(apps, "_read_state", lambda name: None)
+
+    inside = threading.Event()
+    release = threading.Event()
+    real_write = settings_files.write_json_atomic
+    first_call = [True]
+
+    def paused_write(path, data, **dumps):
+        if first_call[0]:
+            first_call[0] = False
+            inside.set()
+            assert release.wait(5)
+        return real_write(path, data, **dumps)
+
+    monkeypatch.setattr(settings_files, "write_json_atomic", paused_write)
+
+    errors = []
+
+    def run_keeper():
+        try:
+            apps.set_app_keeper("pal", "beta")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def run_public():
+        try:
+            apps._set_public("pal", True)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t1 = threading.Thread(target=run_keeper)
+    t1.start()
+    assert inside.wait(5)
+    t2 = threading.Thread(target=run_public)
+    t2.start()
+    t2.join(0.2)
+    assert t2.is_alive()  # blocked on the same settings lock
+    release.set()
+    t1.join(5)
+    t2.join(5)
+
+    assert not errors
+    saved = json.loads(manifest.read_text())
+    assert saved["keeper"] == "beta"
+    assert saved["public"] is True
+    assert list((lodge / ".space" / "run" / "settings-locks").glob("*.lock"))
+
+
+@pytest.mark.parametrize("content", BAD_CONTENTS)
+def test_wolt_settings_and_creature_routes_refuse_corrupt_wolt_json(lodge, content):
+    wolt_json = lodge / "alpha" / "wolt" / "wolt.json"
+    wolt_json.parent.mkdir(parents=True)
+    wolt_json.write_text(content)
+    before = wolt_json.read_bytes()
+
+    client = TestClient(app_module.app, base_url="http://localhost:7777")
+    r_patch = client.patch("/wolts/alpha/settings", json={"display_name": "Alpha"})
+    assert r_patch.status_code == 400
+    assert wolt_json.read_bytes() == before
+
+    r_creature = client.post("/wolts/alpha/creature", json={"type": "beaver"})
+    assert r_creature.status_code == 400
+    assert wolt_json.read_bytes() == before
+
+    r_missing_patch = client.patch("/wolts/missing/settings", json={"display_name": "Missing"})
+    assert r_missing_patch.status_code == 404
+    assert "wolt not found" in r_missing_patch.json()["error"]
+
+    r_missing_creature = client.post("/wolts/missing/creature", json={"type": "beaver"})
+    assert r_missing_creature.status_code == 404
+    assert "wolt not found" in r_missing_creature.json()["error"]
+
+
+@pytest.mark.parametrize("content", BAD_CONTENTS)
+def test_follow_site_emoji_refuses_corrupt_site_json(lodge, content):
+    site_json = lodge / "alpha" / "wolt" / "site" / "site.json"
+    site_json.parent.mkdir(parents=True)
+    site_json.write_text(content)
+    before = site_json.read_bytes()
+
+    assert app_module._follow_site_emoji("alpha", "raccoon", "beaver") is False
+    assert site_json.read_bytes() == before

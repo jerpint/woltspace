@@ -18,12 +18,17 @@ would throw away every other setting in it. If the body raises, nothing is
 written either.
 
 The lock is an flock on a file in ``<data root>/.space/run/settings-locks/``,
-named after the settings file's resolved path, so every process that touches
-one data root (host CLI, container, connectors) locks the same file whatever
-its TMPDIR, and no lock file lands in a wolt's or an app's folder. It is
-re-entrant within a thread, so a locked writer can call another one that locks
-the same file. Take the lodge (woltspace.json) lock before a wolt.json lock,
-never the other way round.
+keyed on the settings file's path relative to ``<data root>``, so host CLI and
+container processes pointing at the same lodge root hit the same lock file
+whatever their mount path or TMPDIR, and no lock file lands in a wolt's or an
+app's folder. When a path has no lodge data root, the lock falls back to a
+per-UID temporary directory (``$TMPDIR/woltspace-settings-locks-<uid>/``) keyed
+on the resolved path, never creating ``.space/`` under ``target.parent``.
+Cross-host/container ``flock`` coordination is Linux / same-kernel only: on
+macOS Docker Desktop (Linux VM over bind mounts), ``flock`` does not carry
+across the host/VM boundary. It is re-entrant within a thread, so a locked
+writer can call another one that locks the same file. Take the lodge
+(woltspace.json) lock before a wolt.json lock, never the other way round.
 """
 
 from __future__ import annotations
@@ -45,8 +50,8 @@ class SettingsCorruptError(ValueError):
     """An existing settings file that cannot be safely rewritten."""
 
 
-def _data_root(target: Path) -> Path:
-    """The lodge data root a resolved settings path belongs to."""
+def _data_root(target: Path) -> Path | None:
+    """The lodge data root a resolved settings path belongs to, or None."""
     for ancestor in target.parents:
         if ancestor.name == ".space":
             return ancestor.parent
@@ -59,13 +64,21 @@ def _data_root(target: Path) -> Path:
     for ancestor in target.parents[:4]:
         if (ancestor / ".space").is_dir():
             return ancestor
-    return target.parent
+    return None
 
 
-def _lock_dir(path: Path) -> Path:
-    lock_dir = _data_root(Path(path).resolve()) / ".space" / "run" / "settings-locks"
+def _lock_path(path: Path) -> Path:
+    target = Path(path).resolve()
+    root = _data_root(target)
+    if root is not None:
+        lock_dir = root / ".space" / "run" / "settings-locks"
+        lock_key = target.relative_to(root).as_posix()
+    else:
+        lock_dir = Path(tempfile.gettempdir()) / f"woltspace-settings-locks-{os.getuid()}"
+        lock_key = str(target)
     lock_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-    return lock_dir
+    name = hashlib.sha1(lock_key.encode()).hexdigest()[:16] + ".lock"
+    return lock_dir / name
 
 
 @contextmanager
@@ -82,8 +95,7 @@ def settings_lock(path: Path):
         finally:
             depth[key] -= 1
         return
-    name = hashlib.sha1(key.encode()).hexdigest()[:16] + ".lock"
-    fd = os.open(_lock_dir(path) / name, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    fd = os.open(_lock_path(path), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         depth[key] = 1

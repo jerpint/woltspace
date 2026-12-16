@@ -349,10 +349,12 @@ def _run(fn, *args):
 def test_removing_a_creature_waits_for_an_assignment_in_flight(client, lodge, monkeypatch):
     from server import app as server_app
 
+    import settings_files
+
     add_custom("star", STAR)
     _wolt(lodge, "alpha", type="raccoon")
-    wrapped, inside, release = _paused(server_app._write_wolt_settings)
-    monkeypatch.setattr(server_app, "_write_wolt_settings", wrapped)
+    wrapped, inside, release = _paused(settings_files.write_json_atomic)
+    monkeypatch.setattr(settings_files, "write_json_atomic", wrapped)
 
     assign, _ = _run(server_app._assign_creature, "alpha", "star")
     assert inside.wait(5)
@@ -387,10 +389,12 @@ def test_adding_a_creature_keeps_a_concurrent_default_harness_change(lodge, monk
 def test_assignment_and_a_settings_change_both_land(client, lodge, monkeypatch):
     from server import app as server_app
 
+    import settings_files
+
     add_custom("star", STAR)
     path = _wolt(lodge, "alpha", type="raccoon", harness="codex")
-    wrapped, inside, release = _paused(server_app._write_wolt_settings)
-    monkeypatch.setattr(server_app, "_write_wolt_settings", wrapped)
+    wrapped, inside, release = _paused(settings_files.write_json_atomic)
+    monkeypatch.setattr(settings_files, "write_json_atomic", wrapped)
 
     assign, _ = _run(server_app._assign_creature, "alpha", "star")
     assert inside.wait(5)

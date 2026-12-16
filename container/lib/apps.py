@@ -522,15 +522,14 @@ def restart_app(name: str) -> dict:
 def set_app_keeper(name: str, keeper: str) -> WoltspaceApp:
     """Atomically update the keeper in an app manifest."""
     path = app_dir(name) / MANIFEST
-    app = get_app(name)
-    if not app:
-        raise ValueError(f"App {name} not found")
-    data = json.loads(path.read_text())
-    data["keeper"] = keeper
-    updated = WoltspaceApp(**data)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(updated.model_dump(), indent=2) + "\n")
-    os.replace(tmp, path)
+    try:
+        with edit_json(path, allow_missing=False) as data:
+            data["keeper"] = keeper
+            updated = WoltspaceApp(**data)
+            data.clear()
+            data.update(updated.model_dump())
+    except FileNotFoundError:
+        raise ValueError(f"App {name} not found") from None
     state = _read_state(name)
     if state:
         state["keeper"] = keeper
