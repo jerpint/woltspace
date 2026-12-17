@@ -75,13 +75,20 @@ def discover_creator(key: str, marker: str, not_before: int) -> str:
     raise SetupError("The marker did not arrive. Verify you sent it in the test agent chat and retry.")
 
 
+_UNREADABLE = "The lodge config could not be read. Check it before setting up WhatsApp."
+
+
 def _read_config(path: Path) -> tuple[dict, dict, dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         data = {}
     except (ValueError, OSError):
-        raise SetupError("The lodge config could not be read. Check it before setting up WhatsApp.") from None
+        raise SetupError(_UNREADABLE) from None
+    return _sections(data)
+
+
+def _sections(data: object) -> tuple[dict, dict, dict]:
     channels = data.get("channels", {}) if isinstance(data, dict) else None
     current = channels.get("whatsapp", {}) if isinstance(channels, dict) else None
     if not isinstance(current, dict):
@@ -111,7 +118,7 @@ def configure(layout: RuntimeLayout) -> str:
     if str(layout.runtime_lib) not in sys.path:
         sys.path.insert(0, str(layout.runtime_lib))
     import connector_registry
-    from settings_files import settings_lock, write_json_atomic
+    from settings_files import SettingsCorruptError, edit_json
 
     spec = connector_registry.spec("whatsapp", layout.wolts_dir)
     if not spec or not spec.launchable:
@@ -178,15 +185,21 @@ def configure(layout: RuntimeLayout) -> str:
     state, active = live_status()
     if active:
         raise SetupError("WhatsApp started during setup. Try /help in the agent chat.")
-    with settings_lock(path):
-        data, channels, current = _read_config(path)
-        if current != old:
-            raise SetupError("The WhatsApp settings changed during setup. Re-run setup.")
-        _check_creator_binding(layout, key, creator)
-        channels["whatsapp"] = {**current, "enabled": True, "agent_token": key, "owners": [creator]}
-        data["channels"] = channels
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        write_json_atomic(path, data)
+    try:
+        with edit_json(path) as data:
+            _, channels, current = _sections(data)
+            if current != old:
+                raise SetupError("The WhatsApp settings changed during setup. Re-run setup.")
+            _check_creator_binding(layout, key, creator)
+            channels["whatsapp"] = {**current, "enabled": True, "agent_token": key, "owners": [creator]}
+            data["channels"] = channels
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            try:
+                path.chmod(0o600)  # it now holds the key; the save keeps the file's mode
+            except FileNotFoundError:
+                pass
+    except SettingsCorruptError:
+        raise SetupError(_UNREADABLE) from None
 
     if layout.isolation == "external":
         return "Saved WhatsApp setup. Restart this lodge with its host container tooling, then send /help."

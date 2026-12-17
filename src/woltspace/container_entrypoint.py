@@ -257,6 +257,21 @@ def configure_git(wolt_name: str):
     subprocess.run(["git", "config", "--global", "--add", "safe.directory", "*"], check=True)
 
 
+def _settings_files(woltspace_dir: Path):
+    """Import container/lib/settings_files, adding container/lib to sys.path if needed."""
+    for candidate in (
+        woltspace_dir / "container" / "lib",
+        resolve_install_root() / "container" / "lib",
+    ):
+        if candidate.is_dir():
+            s = str(candidate)
+            if s not in sys.path:
+                sys.path.insert(0, s)
+            break
+    import settings_files
+    return settings_files
+
+
 def scaffold_lodge(wolts_dir: Path, woltspace_dir: Path):
     """Ensure lodge-level infrastructure exists. Idempotent — safe to call every boot."""
     # Global state dirs
@@ -267,12 +282,14 @@ def scaffold_lodge(wolts_dir: Path, woltspace_dir: Path):
     (wolts_dir / ".state" / "registry").mkdir(parents=True, exist_ok=True)
 
     # woltspace.json — multi-wolt config
+    sf = _settings_files(woltspace_dir)
     config_file = wolts_dir / "woltspace.json"
-    if not config_file.exists():
-        config_file.write_text(json.dumps({
-            "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
-            "claude": {"default_wolt": ""},
-        }, indent=2) + "\n")
+    with sf.settings_lock(config_file):
+        if not config_file.exists():
+            sf.write_json_atomic(config_file, {
+                "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
+                "claude": {"default_wolt": ""},
+            })
 
     # Ensure container/bin is on PATH for all shells (docker exec, tmux, etc.)
     bashrc = HOME / ".bashrc"
@@ -306,14 +323,14 @@ def scaffold_wolt(wolt_name: str, wolts_dir: Path, woltspace_dir: Path) -> Path:
     }, indent=2) + "\n")
 
     # Update woltspace.json with this wolt as active (lodge scaffold ensures file exists)
+    sf = _settings_files(woltspace_dir)
     config_file = wolts_dir / "woltspace.json"
     try:
-        config = json.loads(config_file.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        config = {}
-    config.setdefault("telegram", {})["active_wolt"] = wolt_name
-    config.setdefault("claude", {})["default_wolt"] = wolt_name
-    config_file.write_text(json.dumps(config, indent=2) + "\n")
+        with sf.edit_json(config_file) as config:
+            sf.settings_section(config, "telegram")["active_wolt"] = wolt_name
+            sf.settings_section(config, "claude")["default_wolt"] = wolt_name
+    except sf.SettingsCorruptError as exc:
+        print(f"[entrypoint] warning: {exc}", file=sys.stderr)
 
     # Init git repo
     if not (wolt_dir / ".git").is_dir():

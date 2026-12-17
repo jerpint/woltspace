@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from settings_files import SettingsCorruptError, edit_json
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-transcribe"
@@ -135,26 +136,14 @@ def save_settings(config_path: Path, settings: TranscriptionSettings | None) -> 
 
 def write_section(config_path: Path, name: str, section: dict | None) -> None:
     """Write (or with None, remove) one top-level section; other keys are kept."""
-    data = read_config(config_path)
-    if section is None:
-        data.pop(name, None)
-    else:
-        data[name] = section
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = config_path.with_name(f".{config_path.name}.{os.getpid()}.tmp")
     try:
-        with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(data, indent=2) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        try:
-            os.chmod(tmp, config_path.stat().st_mode & 0o7777)
-        except FileNotFoundError:
-            pass
-        os.replace(tmp, config_path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+        with edit_json(config_path) as data:
+            if section is None:
+                data.pop(name, None)
+            else:
+                data[name] = section
+    except SettingsCorruptError as exc:
+        raise SettingsInvalid(str(exc)) from None
 
 
 def config_path(wolts_dir: Path) -> Path:

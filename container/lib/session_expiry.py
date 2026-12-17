@@ -17,7 +17,7 @@ from pathlib import Path
 
 from env_compat import get_env
 from session_runtime import RuntimeHandle
-from settings_files import settings_lock, write_json_atomic
+from settings_files import edit_json, settings_section
 
 
 # The window is the owner's to choose: any whole number of hours, from one hour to a year, or null for "Never".
@@ -64,17 +64,8 @@ def set_idle_timeout(value: int | None) -> int | None:
     """Persist a validated value. Callers must be control-plane routes."""
     if not valid_idle_timeout(value):
         raise ValueError("idle timeout must be a whole number of hours in seconds (3600 to 31536000), or null")
-    path = _config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with settings_lock(path):
-        try:
-            config = json.loads(path.read_text()) if path.exists() else {}
-            if not isinstance(config, dict):
-                config = {}
-        except (json.JSONDecodeError, OSError):
-            config = {}
-        config.setdefault("sessions", {})["idle_timeout_seconds"] = value
-        write_json_atomic(path, config)
+    with edit_json(_config_path()) as config:
+        settings_section(config, "sessions")["idle_timeout_seconds"] = value
     return value
 
 
