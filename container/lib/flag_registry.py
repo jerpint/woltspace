@@ -399,7 +399,7 @@ FLAGS = (
          "the schedule's wolf.json entry (telegram or slack; other text means telegram), else none",
          _item("wolf.json", "off", lambda value: bool(value) and isinstance(value, str)), scope="cron"),
     Flag("WOLTSPACE_NODE_SUDO", "Sudo in the image", "build", "at start",
-         "build argument: the launching shell, else a WOLTSPACE_ENV_FILE outside the data root (never the data root's .env); unset: false on a fresh init, else the current image's label, else on; the launcher checks the image label",
+         "build argument: the launching shell, else a WOLTSPACE_ENV_FILE outside the data root (never the data root's .env); unset: false on a fresh init or when no local image exists, else the current image's label, else on; the launcher checks the image label",
          _build, scope="build", security=True),
     Flag("WOLTSPACE_CLAUDE_MANAGED_SETTINGS", "Managed Claude settings", "build", "at start",
          "build argument (any non-empty file), else none", _build, scope="build", security=True),

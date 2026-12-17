@@ -42,9 +42,10 @@ WOLTSPACE_DIR="$(cd "$(dirname "$0")" && pwd)"
 # See docs/environment.md for the full table and the sunset plan.
 WOLTS_DIR="${WOLTSPACE_WOLTS_DIR:-${WOLTS_DIR:-$HOME/.woltspace/wolts}}"
 WOLTS_DIR="${WOLTS_DIR/#\~/$HOME}"
-# The file docker hands the container as its environment. Read from the
-# launching shell only; a path outside the data root keeps it out of reach of
-# the container, whose first process runs as root with that environment.
+# An env file for the container, named in the launching shell only. Docker
+# gets it (and the container's first process, which runs as root) only when it
+# lies outside the data root; the data root's own .env is loaded inside the
+# container after root is dropped.
 ENV_FILE="${WOLTSPACE_ENV_FILE:-$WOLTS_DIR/.env}"
 ENV_FILE="${ENV_FILE/#\~/$HOME}"
 
@@ -313,8 +314,8 @@ _env_file_outside_wolts_dir() {
 
 # Checked by rebuild before the old container is removed, and by every build.
 # From the launching shell, else an external WOLTSPACE_ENV_FILE; never from the
-# data root's .env (the container can write it). Unset: a fresh init builds
-# without sudo, any other build keeps the current image's label.
+# data root's .env (the container can write it). Unset: a fresh init, or a build
+# with no image, builds without sudo; any other build keeps the image's label.
 _RESOLVED_NODE_SUDO=""
 _check_node_sudo() {
   local mode="${1:-}" resolved="${WOLTSPACE_NODE_SUDO:-}" real_env label
@@ -328,12 +329,32 @@ _check_node_sudo() {
   if [ -z "$resolved" ]; then
     if [ "$mode" = fresh ]; then
       resolved=false
-    else
+    elif docker image inspect "$IMAGE" >/dev/null 2>&1; then
       label="$(_image_node_sudo_label)"
       case "$label" in true|false) resolved="$label" ;; esac
+    else
+      resolved=false  # no image to keep (pruned, or a new host): fail safe
     fi
   fi
   _RESOLVED_NODE_SUDO="$resolved"
+}
+
+# Only a host-owned env file goes to docker, whose first process runs as root.
+# The data root's .env, which the container can write, is loaded by the node
+# phase after root is dropped. Any other file inside the data root is refused.
+# Checked before anything is removed or built.
+_ENV_FILE_ARGS=()
+_check_env_file() {
+  local real_env real_wolts
+  _ENV_FILE_ARGS=()
+  [ -n "${WOLTSPACE_ENV_FILE:-}" ] || return 0
+  if real_env="$(_env_file_outside_wolts_dir)"; then
+    _ENV_FILE_ARGS=(--env-file "$real_env")
+  elif ! { real_env="$(_real_path "$ENV_FILE")" && real_wolts="$(_real_path "$WOLTS_DIR")" \
+           && [ "$real_env" = "${real_wolts%/}/.env" ]; }; then
+    echo "error: WOLTSPACE_ENV_FILE must lie outside WOLTS_DIR (or leave it unset to use \$WOLTS_DIR/.env)" >&2
+    exit 1
+  fi
 }
 
 _build_image() {
@@ -493,6 +514,7 @@ _start_container() {
   fi
   local memory_args
   memory_args=$(_docker_memory_args) || exit 1
+  _check_env_file
   # Rotate the container's log where the daemon's driver takes these options
   # (json-file, local; podman's k8s-file takes max-size only). Another driver
   # (journald, syslog, ...) refuses them, after the old container is gone.
@@ -524,7 +546,7 @@ _start_container() {
   mkdir -p "$WOLTS_DIR/.claude"
   docker run -d \
     --name "$CONTAINER_NAME" \
-    --env-file "$ENV_FILE" \
+    ${_ENV_FILE_ARGS[@]+"${_ENV_FILE_ARGS[@]}"} \
     -e HOST_UID=$(id -u) \
     -e HOST_GID=$(id -g) \
     -v "$WOLTS_DIR:/workspace/wolts:rw" \
@@ -609,7 +631,15 @@ _show_url() {
   echo "  ${_L}   the lodge is open${_R}"
   echo ""
 
-  if [ "$(_tunnel_enabled "$ENV_FILE")" = "true" ]; then
+  # Only an external env file goes through docker, where a bare key takes this
+  # shell's value; the container reads the data root's .env without it.
+  local tunnel
+  if _env_file_outside_wolts_dir >/dev/null; then
+    tunnel="$(_tunnel_enabled "$ENV_FILE")"
+  else
+    tunnel="$(unset WOLTSPACE_PUBLIC_TUNNEL; _tunnel_enabled "$ENV_FILE")"
+  fi
+  if [ "$tunnel" = "true" ]; then
     TUNNEL_URL=""
     TUNNEL_STATE="$WOLTS_DIR/.space/platform/tunnel.json"
     echo "  ${_D}🌲 starting tunnel${_R}"
@@ -689,6 +719,7 @@ if [ "$cmd" = "init" ]; then
   fi
 
   _refuse_over_native_colony
+  _check_env_file
   _setup_path
 
   # Detect existing lodge (wolts or just scaffold from prior init). The
@@ -1036,6 +1067,7 @@ RESTORE
   rebuild)
     _refuse_over_native_colony
     _check_node_sudo
+    _check_env_file
     _resolve_build_version
     if [ "$LOCAL_BUILD" = true ]; then
       echo "  ${_D}🪵 rebuilding from local — $WOLTSPACE_DIR${_R}"

@@ -418,6 +418,70 @@ class TestPhaseDispatch:
         assert boot.main() == 7
 
 
+class TestLodgeEnv:
+    """The node phase loads the data root's .env; docker no longer hands it to root."""
+
+    @pytest.mark.parametrize("text, loaded", [
+        ("A=1\nB=two words \n", {"A": "1", "B": "two words "}),
+        ('\ufeffQ="x"\n', {"Q": '"x"'}),  # BOM dropped, quotes kept, as docker did
+        ("  C=3\r\n# D=4\n\nE\nexport F=5\nG=${A}\n=x\nH=1\nH=2", {"C": "3", "G": "${A}", "H": "2"}),
+    ])
+    def test_reads_the_file_the_way_docker_env_file_did(self, tmp_path, text, loaded):
+        (tmp_path / ".env").write_bytes(text.encode())
+        target = {}
+        boot._load_lodge_env(tmp_path, target)
+        assert target == loaded
+
+    def test_a_key_already_set_wins(self, tmp_path):
+        (tmp_path / ".env").write_text("A=file\nB=b\n")
+        target = {"A": "host"}
+        boot._load_lodge_env(tmp_path, target)
+        assert target == {"A": "host", "B": "b"}
+
+    @pytest.mark.parametrize("make, warned", [
+        (lambda env: None, False),
+        (lambda env: env.mkdir(), False),
+        (lambda env: env.write_bytes(b"A=\xff\n"), True),
+        (lambda env: (env.write_text("A=1\n"), env.chmod(0)), True),
+    ])
+    def test_a_missing_or_broken_file_never_stops_boot(self, tmp_path, capsys, make, warned):
+        make(tmp_path / ".env")
+        if warned and (tmp_path / ".env").stat().st_mode & 0o777 == 0 and boot.os.getuid() == 0:
+            pytest.skip("root reads a mode-000 file")
+        target = {}
+        boot._load_lodge_env(tmp_path, target)
+        assert target == {}
+        assert ("was not loaded" in capsys.readouterr().err) is warned
+
+    def test_a_zone_from_the_file_applies_to_this_process(self, tmp_path):
+        (tmp_path / ".env").write_text("TZ=Asia/Tokyo\n")
+        saved = boot.os.environ.pop("TZ", None)
+        try:
+            boot._load_lodge_env(tmp_path)
+            assert boot.time.localtime().tm_gmtoff == 9 * 3600
+        finally:
+            boot.os.environ.pop("TZ", None)
+            if saved is not None:
+                boot.os.environ["TZ"] = saved
+            boot.time.tzset()
+
+    def test_the_node_phase_loads_it_after_scaffolding_and_before_anything_reads_it(self, tmp_path, monkeypatch):
+        calls = []
+        monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+        monkeypatch.setattr(boot, "resolve_install_root", lambda _: tmp_path)
+        monkeypatch.setattr(boot, "scaffold_lodge", lambda *a: calls.append("scaffold"))
+        monkeypatch.setattr(boot, "_load_lodge_env", lambda wolts: calls.append(("load", wolts)))
+
+        def stop(_):
+            calls.append("resolve_wolt_name")
+            raise RuntimeError("stop")
+        monkeypatch.setattr(boot, "resolve_wolt_name", stop)
+
+        with pytest.raises(RuntimeError, match="stop"):
+            boot.run_node_phase()
+        assert calls == ["scaffold", ("load", tmp_path), "resolve_wolt_name"]
+
+
 class TestEngineHomes:
     """State folders in the mount exist before any engine is started."""
 

@@ -517,10 +517,13 @@ SUDO_TRUE = "WOLTSPACE_NODE_SUDO=true\n"
     # the container writes the data root's .env: neither a value nor garbage there counts
     ("rebuild", SUDO_TRUE, None, {"FAKE_IMAGE_LABEL": "false"}, "false"),
     ("rebuild", "WOLTSPACE_NODE_SUDO=garbage\n", None, {"FAKE_IMAGE_LABEL": "false"}, "false"),
-    # an existing lodge keeps its image's label; no label (or no image) leaves the Dockerfile's true
+    # an existing lodge keeps its image's label; an image with no label leaves the Dockerfile's true
     ("rebuild", SUDO_TRUE, None, {"FAKE_IMAGE_LABEL": "true"}, "true"),
     ("rebuild", "WOLTSPACE_NODE_SUDO=false\n", None, {"FAKE_IMAGE_LABEL": ""}, None),
-    ("build --version 9.9.9", "", None, {"FAKE_NO_IMAGE": "1"}, None),
+    # no image at all (pruned, or a new host): fail safe to no sudo, unless the shell says so
+    ("build --version 9.9.9", "", None, {"FAKE_NO_IMAGE": "1"}, "false"),
+    ("rebuild --version 9.9.9", "", None, {"FAKE_NO_IMAGE": "1"}, "false"),
+    ("rebuild --version 9.9.9", "", None, {"FAKE_NO_IMAGE": "1", "WOLTSPACE_NODE_SUDO": "true"}, "true"),
     # the host decides: the launching shell, else an env file outside the data root
     ("rebuild", "", None, {"FAKE_IMAGE_LABEL": "false", "WOLTSPACE_NODE_SUDO": "true"}, "true"),
     ("rebuild", "", ("wolts-other/.env", SUDO_TRUE), {"FAKE_IMAGE_LABEL": "false"}, "true"),
@@ -533,14 +536,12 @@ def test_node_sudo_comes_from_the_host_or_the_image_never_the_data_root(tmp_path
     assert arg == built
 
 
-@pytest.mark.parametrize("path", ["wolts/.env", "host/../wolts/.env", "link.env", "wolts-link/.env", "wolts/sub/new.env"])
+@pytest.mark.parametrize("path", ["wolts/.env", "host/../wolts/.env", "link.env", "wolts-link/.env"])
 def test_an_env_file_inside_the_data_root_is_ignored_for_node_sudo(tmp_path, path):
-    (tmp_path / "wolts" / "sub").mkdir(parents=True)
+    (tmp_path / "wolts").mkdir()
     (tmp_path / "host").mkdir()
     (tmp_path / "link.env").symlink_to(tmp_path / "wolts" / ".env")
     (tmp_path / "wolts-link").symlink_to(tmp_path / "wolts")
-    # _node_sudo_run writes wolts/.env itself; this one is the file it names
-    (tmp_path / "wolts" / "sub" / "new.env").write_text(NO_TUNNEL + SUDO_TRUE)
     result, _, arg = _node_sudo_run(tmp_path, "rebuild", SUDO_TRUE, (path, None), FAKE_IMAGE_LABEL="false")
     assert result.returncode == 0, result.stdout + result.stderr
     assert arg == "false"
@@ -555,6 +556,55 @@ def test_a_bad_node_sudo_in_an_external_env_file_stops_before_docker_changes_any
     assert not [c for c in calls if c[0] in ("rm", "run", "build")]
     if verb == "init":
         assert not (tmp_path / "wolts").exists()  # checked before anything is created
+
+
+@pytest.mark.parametrize("verb", ["start", "rebuild", "init"])
+@pytest.mark.parametrize("path, passed", [
+    (None, None),  # the default: the data root's .env, loaded inside the container as node
+    ("wolts/.env", None),
+    ("link.env", None),  # a symlink to the data root's .env
+    ("host dir/lodge b.env", "host dir/lodge b.env"),
+    ("wolts-other/.env", "wolts-other/.env"),
+    ("wolts/custom.env", "refused"),
+    ("loop.env", "refused"),
+])
+def test_only_a_host_owned_env_file_reaches_docker(tmp_path, verb, path, passed):
+    tmp_path.mkdir(exist_ok=True)
+    (tmp_path / "link.env").symlink_to(tmp_path / "wolts" / ".env")
+    (tmp_path / "loop.env").symlink_to(tmp_path / "loop.env")
+    if verb == "init" and path == "link.env":  # init would seed it through the link: a set-up lodge instead
+        (tmp_path / "wolts").mkdir()
+        (tmp_path / "wolts" / ".env").write_text(NO_TUNNEL)
+    text = NO_TUNNEL if path in ("host dir/lodge b.env", "wolts-other/.env", "wolts/custom.env") else None
+    result, calls, _ = _node_sudo_run(tmp_path, verb, external=(path, text) if path else None,
+                                      FAKE_IMAGE_LABEL="false")
+    if passed == "refused":
+        assert result.returncode == 1
+        assert "WOLTSPACE_ENV_FILE must lie outside WOLTS_DIR" in result.stderr
+        assert not [c for c in calls if c[0] in ("rm", "run", "build")]
+        if verb == "init":
+            assert not (tmp_path / "wolts" / ".claude").exists()  # refused before init creates anything
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    [run] = [line for line in (tmp_path / "fake-bin" / "docker.log").read_text().splitlines()
+             if line.startswith("run ")]
+    if passed is None:
+        assert "--env-file" not in run
+    else:
+        assert f"--env-file {(tmp_path / passed).resolve()} -e HOST_UID=" in run
+
+
+@pytest.mark.parametrize("external, opens", [(False, True), (True, False)])
+def test_a_bare_tunnel_key_takes_the_shell_only_through_docker(tmp_path, external, opens):
+    # docker gives a bare key this shell's value, but only an external file goes
+    # through docker: the container reads the data root's .env without it (default on).
+    wolts_dir = _lodge(tmp_path)
+    env_file = tmp_path / "host.env" if external else wolts_dir / ".env"
+    env_file.write_text("WOLTSPACE_PUBLIC_TUNNEL\n")
+    env = {"WOLTSPACE_ENV_FILE": str(env_file)} if external else {}
+    result = _launch(wolts_dir, "start", WOLTSPACE_PUBLIC_TUNNEL="false", **env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("starting tunnel" in result.stdout) is opens
 
 
 def test_start_follows_the_image_label_only(tmp_path):
@@ -803,7 +853,10 @@ def test_init_sees_an_existing_lodge_in_the_data_root_not_in_an_external_env_fil
     assert result.returncode == 0, result.stdout + result.stderr
     calls = [c.split() for c in (tmp_path / "fake-bin" / "docker.log").read_text().splitlines()]
     [argv] = [c for c in calls if c[0] == "run"]
-    assert argv[argv.index("--env-file") + 1] == str(env_file)
+    if external:
+        assert argv[argv.index("--env-file") + 1] == str(env_file.resolve())
+    else:  # the data root's .env never reaches the container's first process
+        assert "--env-file" not in argv
     # A pre-made external env file is not a lodge: init is a fresh one and names the first wolt.
     assert ("lodge exists" in result.stdout) is not external
     assert ("WOLTSPACE_WOLT_NAME=first" in argv) is external
