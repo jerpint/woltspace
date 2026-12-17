@@ -2842,6 +2842,97 @@ def test_fresh_origin_sent_session_updated_on_notified_and_opener_queued(phone):
     assert phone.chat(c2["thread"])["origin_sent_session"] == s2
 
 
+
+# --- phone.db's schema version ---------------------------------------------------------------
+
+def test_phone_db_stamps_its_version_and_sets_up_each_file_once(phone, monkeypatch, tmp_path):
+    calls = []
+    real = phone.schema
+    monkeypatch.setattr(phone, "schema", lambda c: (calls.append(1), real(c)))
+    with phone.db() as conn:
+        assert conn.execute("pragma user_version").fetchone() == (phone.PHONE_SCHEMA_VERSION,)
+        assert conn.execute("pragma journal_mode").fetchone() == ("wal",)
+    with phone.db():
+        pass
+    assert len(calls) == 1
+    (tmp_path / "phone.db").unlink()  # a new file, maybe on the same inode: set up again
+    for c in ("-wal", "-shm"):
+        (tmp_path / f"phone.db{c}").unlink(missing_ok=True)
+    with phone.db() as conn:
+        assert conn.execute("select count(*) from messages").fetchone() == (0,)
+    monkeypatch.setattr(phone, "DATA", tmp_path / "other")
+    with phone.db():
+        pass
+    assert len(calls) == 3
+
+
+def test_a_version_0_phone_db_upgrades_in_place(phone, tmp_path):
+    old = sqlite3.connect(tmp_path / "phone.db")
+    old.execute("create table messages(n integer primary key autoincrement, id text unique, cid text, at real, data text)")
+    old.execute("create table kv(k text primary key, v text)")
+    old.execute("insert into messages(id, data) values ('m1', '{}')")
+    old.execute("insert into kv values ('read', '7')")
+    old.commit()
+    old.close()
+    with phone.db() as conn:
+        phone.schema(conn)  # twice: idempotent
+        assert conn.execute("pragma user_version").fetchone() == (1,)
+        assert conn.execute("select id from messages").fetchall() == [("m1",)]
+        assert conn.execute("select v from kv where k='read'").fetchone() == ("7",)
+        assert conn.execute("select count(*) from lodge_mail").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("version", [99, -1])
+def test_a_phone_db_from_another_version_is_never_touched(phone, tmp_path, version):
+    path = tmp_path / "phone.db"
+    old = sqlite3.connect(path)
+    old.execute("create table future(x)")
+    old.execute(f"pragma user_version = {version}")
+    old.commit()
+    old.close()
+    before = path.read_bytes()
+    with pytest.raises(sqlite3.DatabaseError, match=f"unsupported phone.db schema version: found {version}, expected <= 1"):
+        phone.db()
+    assert path.read_bytes() == before
+    assert not (tmp_path / "phone.db-wal").exists()
+
+
+def test_a_version_1_phone_db_gains_a_missing_table_once(phone, monkeypatch, tmp_path):
+    """A table added later is created on the first open of an older version-1 file, still once per file."""
+    with phone.db() as conn:
+        conn.execute("drop table wolt_actions")
+    phone._SCHEMA_READY.clear()  # as a new process finds it
+    calls = []
+    real = phone.schema
+    monkeypatch.setattr(phone, "schema", lambda c: (calls.append(1), real(c)))
+    for _ in range(2):
+        with phone.db() as conn:
+            assert conn.execute("select count(*) from wolt_actions").fetchone() == (0,)
+            assert conn.execute("pragma user_version").fetchone() == (1,)
+    assert len(calls) == 1
+
+
+def test_phone_db_is_the_owners_alone(phone, monkeypatch, tmp_path):
+    """A lodge from before this rule: 0755 folder, 0644 database and sidecars, tightened on first open."""
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    old = sqlite3.connect(loose / "phone.db", isolation_level=None)
+    old.execute("pragma journal_mode=wal")
+    old.execute("create table kv(k text primary key, v text)")  # holds -wal and -shm open
+    for path, mode in ((loose, 0o755), (loose / "phone.db", 0o644), (loose / "phone.db-wal", 0o644),
+                       (loose / "phone.db-shm", 0o644)):
+        path.chmod(mode)
+    monkeypatch.setattr(phone, "DATA", loose)
+    try:
+        with phone.db():
+            pass
+        assert (loose.stat().st_mode & 0o777) == 0o700
+        for name in ("phone.db", "phone.db-wal", "phone.db-shm"):
+            assert ((loose / name).stat().st_mode & 0o777) == 0o600, name
+    finally:
+        old.close()
+
+
 def _live_phone(tmp_path, monkeypatch, api_url):
     for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
         monkeypatch.delenv(var, raising=False)
