@@ -33,7 +33,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 from . import flag_parse, tunnel_flag
@@ -74,7 +74,12 @@ def run_root_phase() -> int:
     """
     host_uid = os.environ.get("HOST_UID") or "1000"
     host_gid = os.environ.get("HOST_GID") or "1000"
-    root_env = {**os.environ, "PATH": ROOT_PATH}
+    for name, value in (("HOST_UID", host_uid), ("HOST_GID", host_gid)):
+        if not re.fullmatch(r"[0-9]+", value):
+            raise ValueError(f"{name} must be a number")
+    # The environment comes from .env, which the container can write: none of
+    # it (LD_PRELOAD, PYTHONPATH, ...) reaches a tool run as root.
+    root_env = {"PATH": ROOT_PATH}
 
     def root_run(*cmd: str) -> None:
         subprocess.run([_root_tool(cmd[0]), *cmd[1:]], check=True, env=root_env)
@@ -643,12 +648,49 @@ def ensure_engine_homes(wolts_dir: Path, env: Mapping[str, str]) -> None:
         home.mkdir(parents=True, exist_ok=True)
 
 
+def _load_lodge_env(wolts_dir: Path, environ: MutableMapping[str, str] | None = None) -> None:
+    """Add the data root's .env to the environment, never replacing a key already set.
+
+    The container can write this file, so docker never hands it to the first
+    process (root); it is read here, as node. Lines are taken the way
+    `docker run --env-file` took them (docker/cli kvfile), which the launcher's
+    own reader mirrors: a first-line BOM and leading whitespace dropped, blank
+    and `#` lines skipped, KEY=value as written (no quotes, no ${VAR}). A bare
+    KEY named the launching shell's value, which the container has not got, so
+    it is skipped. The image's ENV, host -e flags and an external env file win.
+    """
+    target = os.environ if environ is None else environ
+    env_file = wolts_dir / ".env"
+    try:
+        if not env_file.is_file():
+            return
+        text = env_file.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+        print(f"warning: the data root's .env was not loaded: {reason}", file=sys.stderr)
+        return
+    loaded: dict[str, str] = {}
+    for number, raw in enumerate(text.split("\n")):
+        line = raw.removesuffix("\r")
+        line = (line.removeprefix("\ufeff") if number == 0 else line).lstrip()
+        key, assigned, value = line.partition("=")
+        if not assigned or not key or line.startswith("#") or "\0" in line or any(c.isspace() for c in key):
+            continue
+        loaded[key] = value  # a later line wins
+    for key, value in loaded.items():
+        if key not in target:
+            target[key] = value
+            if key == "TZ" and target is os.environ:
+                time.tzset()  # local time in this process (wolf schedules) follows the zone
+
+
 def run_node_phase() -> int:
     woltspace_dir = resolve_install_root(os.environ.get("WOLTSPACE_DIR"))
     wolts_dir = Path(get_env("WOLTSPACE_WOLTS_DIR") or DEFAULT_WOLTS_DIR)
 
     # Lodge infrastructure — always, regardless of whether any wolts exist
     scaffold_lodge(wolts_dir, woltspace_dir)
+    _load_lodge_env(wolts_dir)
 
     wolt_name = resolve_wolt_name(wolts_dir)
 

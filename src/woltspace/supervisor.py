@@ -48,14 +48,15 @@ class Supervisor:
         # here rather than in doctor because `serve` is normally --no-doctor.
         ensure_data_root_available(self.layout)
         self.layout.apply_environment()
-        # The container hands the data root's .env to everything through
-        # docker --env-file; native start reads the same file, so one colony
-        # config drives both runtimes (tunnel token, model keys, allowlists).
+        # The container's node phase loads the data root's .env before this
+        # runs; native start reads the same file, so one colony config drives
+        # both runtimes (tunnel token, model keys, allowlists).
         # Precedence: an operator's exported shell variable > connector config
         # (config.json, applied in channel_supervisor) > .env. The keys loaded
         # here are remembered so connector config can override a stale .env
         # value without ever clobbering an explicit shell export. In the
-        # container this is a no-op: PID1 already carries every .env key.
+        # container this is a no-op: the node phase already loaded .env (and
+        # docker --env-file passed an external env file).
         self._env_file_keys: set[str] = set()
         env_file = self.layout.wolts_dir / ".env"
         if env_file.is_file():

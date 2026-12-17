@@ -278,16 +278,26 @@ def test_container_readers_report_the_servers_decision(tmp_path, monkeypatch, in
     (f"{KEY}=true\n\n  {KEY}=false\n", None),
     (f"{KEY}=false\n{KEY}\n", "true"),
     (f"{KEY}=false\n{KEY}\n", None),
+    (f'{KEY}="true"\n', None),  # quotes are kept: unrecognised, off
 ])
-def test_container_readers_follow_dockers_env_file_parsing(tmp_path, monkeypatch, text, host):
+@pytest.mark.parametrize("route", ["external env file", "data root"])
+def test_container_readers_follow_dockers_env_file_parsing(tmp_path, monkeypatch, text, host, route):
     """The launcher reads the env file the way docker does, so its status
-    matches the value the container (and so the server) actually gets."""
+    matches the value the container (and so the server) actually gets. Only an
+    external file goes through docker; the entrypoint reads the data root's
+    .env the same way, but without the launching shell for a bare key."""
     wolts = tmp_path / "wolts"
     wolts.mkdir()
     (wolts / ".env").write_bytes(text.encode())
+    if route == "data root":
+        host = None  # _show_url judges it with the key unset, as the container sees it
+        boot._load_lodge_env(wolts)
+        exported = {KEY: os.environ[KEY]} if KEY in os.environ else {}
+        assert exported == _docker_env_file(text, None)
+    else:
+        exported = _docker_env_file(text, host)
+        os.environ.update(exported)
     launcher, warned = _bash_launcher(wolts / ".env", host)
-    exported = _docker_env_file(text, host)
-    os.environ.update(exported)
     os.environ["WOLTSPACE_ENTRYPOINT"] = "1"
     _quiet_report(monkeypatch)
     reported = boot.start_tunnel_report(wolts, dict(os.environ)) is not None
