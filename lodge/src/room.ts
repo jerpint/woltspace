@@ -94,6 +94,7 @@ export type State = {
   faces?: Record<string, string>; // what each person wears, by email: "hat-<id>"
   terminals?: Record<string, string>; // for the host only: a link to each of their wolts' terminals on their own lodge
   lodge_url?: string; // a lodge phone, for its host: the lodge's own address, which this page may frame (the host's wolts' sites live there)
+  shellphones?: import("./shellphones").Shortcut[];
   lodge?: boolean; // this room is a lodge phone: one person and their own wolts. The room says so; nothing else is a sign of it
   layout?: import("./Home").Block[];
   active?: string[];

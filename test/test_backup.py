@@ -2063,6 +2063,8 @@ def _fill_phone(conn) -> None:
     conn.execute("INSERT INTO status_log VALUES (1, 'alpha', 1, 'k', 't')")
     conn.execute("INSERT INTO subscriptions VALUES ('https://push.example/pal', '{}')")
     conn.execute("INSERT INTO pushes VALUES (1, 'https://push.example/pal', 0, 0)")
+    conn.execute("INSERT INTO shellphones(host, port, slug, alerts) VALUES ('room.example', 4501, 's1', 1)")
+    conn.execute("INSERT INTO room_pushes VALUES ('s1', 'https://push.example/pal-room', 0, 0)")
     conn.execute("INSERT INTO reactions VALUES ('m1', 'pal', 'x')")
     conn.execute("INSERT INTO reaction_changes VALUES (1, 'm1')")
     conn.execute("INSERT INTO reaction_mail VALUES (1, 'r', 'alpha', 'x', 'm1')")
@@ -2083,7 +2085,7 @@ def _live_phone_db(wolts: Path):
     import sqlite3
 
     data = wolts / ".space" / "phone"
-    _phone_module(data).db().close()  # the connector's own schema, version 1
+    _phone_module(data).db().close()  # the connector's own schema, PHONE_SCHEMA_VERSION
     writer = sqlite3.connect(data / "phone.db", isolation_level=None)
     writer.execute("PRAGMA wal_autocheckpoint=0")
     writer.execute("BEGIN")
@@ -2125,6 +2127,8 @@ def test_phone_db_goes_in_as_one_snapshot_without_the_push_key(wolts, tmp_path, 
     assert snap.execute("SELECT k FROM kv ORDER BY k").fetchall() == [("guide:alpha",), ("read",)]
     assert snap.execute("SELECT count(*) FROM subscriptions").fetchone() == (0,)
     assert snap.execute("SELECT count(*) FROM pushes").fetchone() == (0,)
+    assert snap.execute("SELECT count(*) FROM room_pushes").fetchone() == (0,)
+    assert snap.execute("SELECT host, alerts FROM shellphones").fetchall() == [("room.example", 1)]
     assert result.manifest["phone_db"]["vapid_withheld"] is True
     assert result.manifest["phone_db"]["tables"]["subscriptions"] == 0
     live = _rows(wolts / ".space" / "phone" / "phone.db", "SELECT v FROM kv WHERE k='vapid'")
@@ -2146,7 +2150,7 @@ def test_a_plaintext_phone_db_holds_no_push_secret_bytes(wolts, tmp_path):
     result = create_backup(wolts, out_dir=tmp_path / "out")
     with tarfile.open(result.archive, "r:gz") as tar:
         blob = tar.extractfile(f"{ARCHIVE_ROOT}/.space/phone/phone.db").read()
-    for secret in (b"PAL-FAKE-PKCS8", b"OLD-PAL-KEY", b"push.example/pal"):
+    for secret in (b"PAL-FAKE-PKCS8", b"OLD-PAL-KEY", b"push.example/pal", b"push.example/pal-room"):
         assert secret not in blob, secret
 
 
@@ -2196,6 +2200,7 @@ def test_an_encrypted_backup_keeps_the_push_key(wolts, fake_age, tmp_path):
     snap = _phone_member(_fake_open(result.archive)[f"{ARCHIVE_ROOT}/.space/phone/phone.db"], tmp_path / "member")
     assert snap.execute("SELECT v FROM kv WHERE k='vapid'").fetchone() == ("PAL-FAKE-PKCS8",)
     assert snap.execute("SELECT count(*) FROM subscriptions").fetchone() == (1,)
+    assert snap.execute("SELECT count(*) FROM room_pushes").fetchone() == (1,)
     assert result.manifest["phone_db"]["vapid_withheld"] is False
 
 
@@ -2208,20 +2213,23 @@ def test_restore_keeps_the_chats_and_disarms_what_would_act(wolts, fake_age, tmp
     db = restored.wolts_dir / ".space" / "phone" / "phone.db"
     for table in PHONE_HISTORY:
         assert _rows(db, f"SELECT count(*) FROM {table}") == [(1,)], table
-    for table in (*PHONE_OUTBOX, "subscriptions", "pushes"):
+    for table in (*PHONE_OUTBOX, "subscriptions", "pushes", "room_pushes"):
         assert _rows(db, f"SELECT count(*) FROM {table}") == [(0,)], table
+    assert _rows(db, "SELECT host, alerts FROM shellphones") == [("room.example", 0)]  # kept, alerts off
     assert _rows(db, "SELECT k FROM kv ORDER BY k") == [("guide:alpha",), ("read",), ("vapid",)]
     assert restored.disarmed["phone"] == {
         "chats": 2, "chats_disarmed": 1, "subscriptions_cleared": 1, "pushes_cleared": 1,
-        "outbox_cleared": len(PHONE_OUTBOX)}
-    assert any("lodge chats restored: 2 chat(s)" in line for line in backup_mod.restore_lines(restored))
+        "room_pushes_cleared": 1, "room_alerts_off": 1, "outbox_cleared": len(PHONE_OUTBOX)}
+    lines = backup_mod.restore_lines(restored)
+    assert any("lodge chats restored: 2 chat(s)" in line for line in lines)
+    assert any("room alerts turned off for 1 room(s)" in line for line in lines)
     # The connector itself opens and reads the copy.
     phone = _phone_module(db.parent)
     assert [m["text"] for m in phone.after(0)] == ["hi"]
     assert phone.chat("t1") == {"thread": "t1", "wolt": "alpha", **CHAT_KEPT}
     assert phone.chat("t2") == {"thread": "t2", "wolt": "beta", "session": "beta-s1"}
     with phone.db() as conn:
-        assert conn.execute("pragma user_version").fetchone() == (1,)
+        assert conn.execute("pragma user_version").fetchone() == (phone.PHONE_SCHEMA_VERSION,)
 
 
 def test_a_legacy_phone_db_with_its_wal_restores_and_upgrades(tmp_path):
@@ -2260,7 +2268,8 @@ def test_a_legacy_phone_db_with_its_wal_restores_and_upgrades(tmp_path):
     phone = _phone_module(phone_dir)  # an archive from before wolt_actions existed
     with phone.db() as conn:
         assert conn.execute("SELECT count(*) FROM wolt_actions").fetchone() == (0,)
-        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        assert conn.execute("SELECT count(*) FROM room_pushes").fetchone() == (0,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (phone.PHONE_SCHEMA_VERSION,)
         assert conn.execute("SELECT id FROM messages").fetchall() == [("m1",)]
 
 
@@ -2289,7 +2298,7 @@ def test_a_phone_db_restore_cannot_read_is_refused_before_any_change(tmp_path, c
         _add_bytes(tar, f"{ARCHIVE_ROOT}/.space/platform/tunnel.json", b'{"pid": 1}')
         phone = f"{ARCHIVE_ROOT}/.space/phone"
         if case == "future":
-            _add_bytes(tar, f"{phone}/phone.db", _phone_db_bytes(tmp_path, 2))
+            _add_bytes(tar, f"{phone}/phone.db", _phone_db_bytes(tmp_path, 3))
         elif case == "journal":
             _add_bytes(tar, f"{phone}/phone.db", good)
             _add_bytes(tar, f"{phone}/phone.db-journal", b"j")

@@ -1,3 +1,5 @@
+import { NativeRoom, useSharedRoom } from "./NativeRoom";
+import { RoomNavigation } from "./ShellphoneTiles";
 // shellphone, our own page. Same room, same look as the classic page, but every piece is ours to change.
 import { becomeGuest, needsName, relayKeyMissing, relayRoom, onRelayState, type PipeState } from "./relay";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -1151,7 +1153,7 @@ const glide = (el: HTMLElement | null, transform: string, shadow = "") => {
 // Leave a screen like going back on iPhone: drag from the left edge to the right. back() does the same slide for the ‹ button.
 // A chat's own screen: one slim header (back on a phone, the name you can rename, how many messages, the side pane
 // switch) over the chat itself.
-function ThreadSheet({
+export function ThreadSheet({
   side,
   back,
   name,
@@ -1257,10 +1259,16 @@ function ThreadSheet({
   );
 }
 
-function useSwipeBack(close: () => void) {
+function useSwipeBack(close: () => void, sharedPlace = "") {
   const el = useRef<HTMLDivElement>(null),
     s = useRef<Pt | null>(null),
     v = useRef(0);
+  useLayoutEffect(() => {
+    if (sharedPlace && el.current) {
+      el.current.style.transition = "";
+      el.current.style.transform = "";
+    }
+  }, [sharedPlace]);
   const back = () => {
     glide(el.current, "translateX(100%)");
     setTimeout(close, 200);
@@ -1671,7 +1679,11 @@ export function App() {
   const [menu, setMenu] = useState(false);
   const [who, setWho] = useState<Who>(""); // someone's card, opened from the strip
   const [mapChat, setMapChat] = useState(false); // the open chat sits over the lodge map (a wolt tapped there), not in place of it
-  const open = (id: string) => setThread(id); // opened from the threads list, back returns to it
+  const shared = useSharedRoom();
+  const open = (id: string) => {
+    shared.clear();
+    setThread(id);
+  }; // opened from the threads list, back returns to it
   // A lodge phone with a keyboard: hop between chats without the mouse, the way you hop between panes in a terminal.
   // Alt+↓/↑ the next and the previous chat (the list's own order), Alt+1…9 straight to one, Alt+` back to the chat you
   // were just in, ⌘K or Ctrl+K to the search box. After a hop the cursor is in the message box.
@@ -1907,8 +1919,8 @@ export function App() {
     (r) => unread(replies.get(r.id) || [], seen[r.id], state.me) || rootFresh(r, seen, state.me),
   ).length;
   // on a phone: from the left edge, a chat slides back to the chat list, and the side pane back to its chat
-  const swipe = useSwipeBack(() => setThread(""));
 
+  const swipe = useSwipeBack(() => (shared.slug ? shared.back() : setThread("")), shared.thread || shared.slug);
   // Where the app opens. A tapped notification lands on its message: inside its thread if it's a reply, or the main
   // chat scrolled to it. Opening it normally, or coming back after a while, lands home: the threads list.
   const target = useRef<{ m: string; t: string } | null>(null);
@@ -2013,7 +2025,7 @@ export function App() {
     );
   }, [msgs, thread, landing]);
   useEffect(() => {
-    if (pageTab || (/^#(m|page)=/.test(location.hash) && !/^#c=/.test(location.hash))) return; // a landing link or a page tab keeps its own address
+    if (shared.slug || pageTab || (/^#(m|page)=/.test(location.hash) && !/^#c=/.test(location.hash))) return; // a landing link or a page tab keeps its own address
     const want = thread ? `#c=${thread}` : "",
       base = location.pathname + location.search;
     const inChat = (history.state as { shpChat?: number } | null)?.shpChat;
@@ -2045,7 +2057,7 @@ export function App() {
   }, [thread]);
 
   // the left edge opens the menu, except over a chat open full screen on a phone, where it goes back instead
-  const menuSwipe = useMenuSwipe(menu, setMenu, !(thread && !roomy));
+  const menuSwipe = useMenuSwipe(menu, setMenu, !((thread || shared.slug) && !roomy));
 
   // Voice notes play when you tap them, never by themselves; playing one stops any other.
   useEffect(() => {
@@ -2952,6 +2964,9 @@ export function App() {
     />
   );
 
+  const selectedRoom = state.shellphones?.find((r) => r.slug === shared.slug && r.paired);
+  const sharedPanel =
+    shared.slug && !loading ? <NativeRoom key={shared.slug} room={selectedRoom} route={shared} rows={roomy} /> : null;
   const room = (
     <div className="h-full flex relative bg-paper" {...menuSwipe.screen}>
       <div className="flex-1 min-h-0 min-w-0 flex relative">
@@ -2961,14 +2976,19 @@ export function App() {
             at={thread ? "messages" : spot}
             waiting={chatsByWolt(roots, replies, state, seen).filter((c) => c.fresh && c.last.kind === "wolt").length}
             onHome={() => {
+              shared.clear();
               setThread("");
               place("home");
             }}
             onMessages={() => {
-              if (thread) shutList(!listShut);
+              if (sharedPanel) {
+                shared.clear();
+                place("messages");
+              } else if (thread) shutList(!listShut);
               else place("messages");
             }}
             onWolts={() => {
+              shared.clear();
               setThread("");
               place("wolts");
             }}
@@ -2979,7 +2999,11 @@ export function App() {
         )}
         {!roomy ? (
           <>
-            <div className="flex-1 min-w-0 flex" aria-hidden={thread ? true : undefined} inert={!!thread}>
+            <div
+              className="flex-1 min-w-0 flex"
+              aria-hidden={thread || sharedPanel ? true : undefined}
+              inert={!!thread || !!sharedPanel}
+            >
               <Sidebar
                 full
                 home={homeView}
@@ -3000,15 +3024,15 @@ export function App() {
                 onAgent={() => setAdding(true)}
               />
             </div>
-            {thread && !mapChat && (
+            {(sharedPanel || (thread && !mapChat)) && (
               <div ref={swipe.el} {...swipe.handlers} className="absolute inset-0 z-[20] min-w-0 flex bg-paper">
-                <div className="flex-1 min-w-0 relative">{chatSheet()}</div>
+                <div className="flex-1 min-w-0 relative">{sharedPanel || chatSheet()}</div>
               </div>
             )}
           </>
         ) : lodgeDesk ? (
           (() => {
-            if (thread ? listShut : spot !== "messages") return null;
+            if (!sharedPanel && (thread ? listShut : spot !== "messages")) return null;
             return (
               <DeskList
                 state={state}
@@ -3044,51 +3068,52 @@ export function App() {
         )}
         {twoPane && (
           <div className="flex-1 min-w-0 relative flex">
-            {thread ? (
-              <>
-                {lodgeDesk ? (
-                  <div className="flex-1 min-w-0 flex flex-col">
-                    <ChatTabs
-                      tabs={deskTabs}
-                      current={thread}
+            {sharedPanel ||
+              (thread ? (
+                <>
+                  {lodgeDesk ? (
+                    <div className="flex-1 min-w-0 flex flex-col">
+                      <ChatTabs
+                        tabs={deskTabs}
+                        current={thread}
+                        state={state}
+                        ctx={ctx}
+                        onOpen={open}
+                        onClose={closeTab}
+                      />
+                      <div className="flex-1 min-h-0 relative">{chatSheet()}</div>
+                    </div>
+                  ) : (
+                    <div className="flex-1 min-w-0 relative">{chatSheet()}</div>
+                  )}
+                </>
+              ) : lodgeDesk && spot === "home" ? (
+                <LodgeHome state={state} chats={chatsByWolt(roots, replies, state, seen)} onOpen={open} onWolt={card} />
+              ) : lodgeDesk && spot === "wolts" ? (
+                <WoltsPage
+                  state={state}
+                  ctx={ctx}
+                  chats={chatsByWolt(roots, replies, state, seen)}
+                  onWolt={card}
+                  strip={
+                    <WoltStrip
+                      left
+                      only={state.members.wolts.map((w) => w.wolt)}
                       state={state}
-                      ctx={ctx}
-                      onOpen={open}
-                      onClose={closeTab}
+                      person={person}
+                      open
+                      onPick={setWho}
                     />
-                    <div className="flex-1 min-h-0 relative">{chatSheet()}</div>
+                  }
+                />
+              ) : (
+                <div className="flex-1 h-full grid place-items-center text-center px-8">
+                  <div>
+                    <div className="font-mono text-acc font-semibold">Pick a chat</div>
+                    <div className="text-dim text-ui mt-1">or start a new one.</div>
                   </div>
-                ) : (
-                  <div className="flex-1 min-w-0 relative">{chatSheet()}</div>
-                )}
-              </>
-            ) : lodgeDesk && spot === "home" ? (
-              <LodgeHome state={state} chats={chatsByWolt(roots, replies, state, seen)} onOpen={open} onWolt={card} />
-            ) : lodgeDesk && spot === "wolts" ? (
-              <WoltsPage
-                state={state}
-                ctx={ctx}
-                chats={chatsByWolt(roots, replies, state, seen)}
-                onWolt={card}
-                strip={
-                  <WoltStrip
-                    left
-                    only={state.members.wolts.map((w) => w.wolt)}
-                    state={state}
-                    person={person}
-                    open
-                    onPick={setWho}
-                  />
-                }
-              />
-            ) : (
-              <div className="flex-1 h-full grid place-items-center text-center px-8">
-                <div>
-                  <div className="font-mono text-acc font-semibold">Pick a chat</div>
-                  <div className="text-dim text-ui mt-1">or start a new one.</div>
                 </div>
-              </div>
-            )}
+              ))}
           </div>
         )}
         {sheet && (
@@ -3287,6 +3312,7 @@ export function App() {
         {!loading && (
           <Suspense fallback={null}>
             <Dock
+              shared={shared}
               state={state}
               ctx={ctx}
               chats={deskChats}
@@ -3329,5 +3355,5 @@ export function App() {
         )}
       </div>
     );
-  return room;
+  return <RoomNavigation.Provider value={shared.open}>{room}</RoomNavigation.Provider>;
 }

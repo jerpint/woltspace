@@ -848,7 +848,7 @@ def _withhold_push(copy: sqlite3.Connection) -> None:
     tables = {row[0] for row in copy.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "kv" in tables:
         copy.execute("DELETE FROM kv WHERE k = 'vapid'")
-    for table in ("subscriptions", "pushes"):
+    for table in ("subscriptions", "pushes", "room_pushes"):
         if table in tables:
             copy.execute(f'DELETE FROM "{table}"')
     copy.execute("VACUUM")
@@ -1455,7 +1455,7 @@ def _refuse_team_state(conn: sqlite3.Connection, tables: set[str]) -> None:
                 raise RestoreRefused("safe_state_unknown")
 
 
-_PHONE_KNOWN_VERSIONS = (0, 1)  # 0: before the connector stamped it; 1: PHONE_SCHEMA_VERSION
+_PHONE_KNOWN_VERSIONS = (0, 1, 2)  # 0: before the connector stamped it; 2: PHONE_SCHEMA_VERSION (room tables)
 
 
 def _refuse_unknown_phone_state(conn: sqlite3.Connection) -> None:
@@ -1595,7 +1595,7 @@ def _disarm_lodge_db(wolts_dir: Path, source: str, target: Path, report: dict) -
 # the old lodge's behalf goes: queued pushes and the phones they reach, the
 # outbox the connector would replay on boot, and each chat's in-flight marks
 # (a turn under way, a session switch, the old host's terminal link).
-_PHONE_PUSH_TABLES = ("pushes", "subscriptions")
+_PHONE_PUSH_TABLES = ("pushes", "subscriptions", "room_pushes")
 _PHONE_OUTBOX_TABLES = ("delivery_frames", "delivery_routes", "delivery_held", "delivery",
                         "lodge_mail", "reaction_mail", "page_activity")
 _PHONE_TRANSIENT_CHAT_KEYS = frozenset({
@@ -1638,12 +1638,17 @@ def _disarm_phone_db(wolts_dir: Path, report: dict) -> None:
                 kept = {k: v for k, v in data.items() if k not in _PHONE_TRANSIENT_CHAT_KEYS}
                 conn.execute("UPDATE chats SET data=? WHERE thread=?", (json.dumps(kept), thread))
                 disarmed += 1
+        # Room alerts stay off on the copy until its owner reconnects them there.
+        rooms_muted = 0
+        if "shellphones" in tables and "alerts" in _columns(conn, "shellphones"):
+            rooms_muted = conn.execute("UPDATE shellphones SET alerts=0 WHERE alerts!=0").rowcount
         conn.execute("COMMIT")  # user_version as it was: the connector adds what a 0 file lacks, then stamps it
     # Closing the last connection folds a pre-snapshot archive's -wal and removes -wal/-shm.
     report["phone"] = {
         "chats": chats, "chats_disarmed": disarmed,
         "subscriptions_cleared": cleared.get("subscriptions", 0),
         "pushes_cleared": cleared.get("pushes", 0),
+        "room_pushes_cleared": cleared.get("room_pushes", 0), "room_alerts_off": rooms_muted,
         "outbox_cleared": sum(cleared.get(t, 0) for t in _PHONE_OUTBOX_TABLES),
     }
 
@@ -2044,4 +2049,7 @@ def disarm_lines(result: RestoreResult) -> list[str]:
             f"{phone['pushes_cleared']} queued push(es) and {phone['outbox_cleared']} outbox row(s) "
             "dropped. Open the Lodge page to turn notifications on again."
         )
+        if phone.get("room_alerts_off"):
+            lines.append(f"Shellphone room alerts turned off for {phone['room_alerts_off']} room(s); "
+                         "turn them on again from Chats.")
     return lines

@@ -84,3 +84,12 @@ test("the push worker", { skip: !existsSync(at) && "the lodge's connector is not
     assert.deepEqual(w.opened, []);
   });
 });
+
+test("a Shellphone push opens the Lodge with a room and thread", { skip: !existsSync(at) }, async () => {
+  const w = worker([]);
+  const id = "a".repeat(32);
+  await w.fire("notificationclick", {
+    notification: { close() {}, data: { id, shellphone: true, thread: id, room: "https://example.invalid" } },
+  });
+  assert.deepEqual(w.opened, ["https://lodge.example/?shellphone=" + id + "&thread=" + id]);
+});

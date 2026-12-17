@@ -89,33 +89,61 @@ export function GroupChatRow({
 }) {
   const members = chat.group || [];
   const line = cleanPreview(preview(chat.last));
-  const pad = compact ? "px-3 py-2.5 gap-2.5" : "px-4 py-3 gap-3";
-  const nameSize = compact ? "text-body" : "text-reading";
-  const bodySize = compact ? "text-ui" : "text-body";
   return (
     <Press
       press="none"
       onClick={onClick}
       aria-current={selected ? "true" : undefined}
-      className={`w-full flex items-center ${pad} border-0 border-b border-line text-left cursor-pointer transition-colors ${selected ? "bg-acc-tab" : "bg-transparent hover:bg-wash active:bg-wash"}`}
+      className={chatRowStyle(selected, compact)}
     >
       <GroupFaces members={members} creatureOf={creatureOf} compact={compact} />
-      <span className="flex-1 min-w-0">
-        <span className="flex items-baseline gap-2 min-w-0">
-          <b className={`min-w-0 truncate font-mono font-bold ${nameSize} text-ink`}>{title || members.join(", ")}</b>
-          <span className="flex-none font-mono text-small text-dim">{`group · ${members.length}`}</span>
-          <small className="ml-auto flex-none text-small text-dim">{sessionAgo(chat.last.at)}</small>
-        </span>
-        <span className={`block truncate ${bodySize} ${chat.fresh ? "text-ink font-medium" : "text-dim"}`}>
-          {chat.last.kind === "human" ? "You: " : chat.last.wolt ? `${chat.last.wolt}: ` : ""}
-          {line}
-        </span>
-      </span>
-      {chat.fresh && <span className="flex-none w-2.5 h-2.5 rounded-full bg-acc" aria-hidden />}
+      <ChatSummary
+        title={title || members.join(", ")}
+        badge={`group · ${members.length}`}
+        at={chat.last.at}
+        line={`${chat.last.kind === "human" ? "You: " : chat.last.wolt ? `${chat.last.wolt}: ` : ""}${line}`}
+        fresh={chat.fresh}
+        compact={compact}
+      />
     </Press>
   );
 }
-
+export function chatRowStyle(selected = false, compact = false) {
+  const pad = compact ? "px-3 py-2.5 gap-2.5" : "px-4 py-3 gap-3";
+  return `w-full flex items-center ${pad} border-0 border-b border-line text-left cursor-pointer transition-colors ${selected ? "bg-acc-tab" : "bg-transparent hover:bg-wash active:bg-wash"}`;
+}
+export function ChatSummary({
+  title,
+  badge,
+  line,
+  fresh,
+  compact,
+  at,
+}: {
+  title: string;
+  badge: string;
+  line: string;
+  fresh?: boolean;
+  compact?: boolean;
+  at?: number;
+}) {
+  const nameSize = compact ? "text-body" : "text-reading";
+  const bodySize = compact ? "text-ui" : "text-body";
+  return (
+    <>
+      {" "}
+      <span className="flex-1 min-w-0">
+        <span className="flex items-baseline gap-2 min-w-0">
+          <b className={`min-w-0 truncate font-mono font-bold ${nameSize} text-ink`}>{title}</b>
+          <span className="flex-none font-mono text-small text-dim">{badge}</span>
+          {at && <small className="ml-auto flex-none text-small text-dim">{sessionAgo(at)}</small>}
+        </span>
+        <span className={`block truncate ${bodySize} ${fresh ? "text-ink font-medium" : "text-dim"}`}>{line}</span>
+      </span>
+      {fresh && <span className="flex-none w-2.5 h-2.5 rounded-full bg-acc" aria-hidden />}
+    </>
+  );
+}
 export function DirectChatRow({
   chat,
   live,
