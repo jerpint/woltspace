@@ -272,24 +272,114 @@ def _settings_files(woltspace_dir: Path):
     return settings_files
 
 
+NEW_LODGE_DEFAULTS = {
+    "inbox": {"enabled": True, "native_hints": True},
+    "teams": {"discovery": True},
+    "sessions": {
+        "default_execution_policy": "auto",
+        "idle_timeout_seconds": 28800,
+    },
+}
+
+_CONTAINER_BASE_CONFIG = {
+    "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
+    "claude": {"default_wolt": ""},
+}
+
+_NEW_LODGE_ENV_CONTENT = (
+    "# Public app sharing (set true to allow public app tunnels)\n"
+    "WOLTSPACE_SHARING_ENABLED=false\n"
+)
+
+
+def _is_fresh_lodge(wolts_dir: Path) -> bool:
+    """True only when wolts_dir has none of the existing-lodge markers.
+
+    .env and .space/run/ (created by settings_lock) are not existing-lodge markers.
+    """
+    lodge_db = wolts_dir / ".space" / "lodge.db"
+    if lodge_db.exists() or lodge_db.is_symlink():
+        return False
+    if (wolts_dir / ".space" / "platform").exists():
+        return False
+    if (wolts_dir / ".state" / "registry").exists():
+        return False
+    if wolts_dir.is_dir():
+        for child in wolts_dir.iterdir():
+            if not child.name.startswith(".") and child.is_dir() and (child / "wolt" / "wolt.json").exists():
+                return False
+    for folder in ("apps", "projects"):
+        apps_dir = wolts_dir / folder
+        if apps_dir.is_dir():
+            for child in apps_dir.iterdir():
+                if child.is_dir():
+                    return False
+    return True
+
+
+def _seed_fresh_env(wolts_dir: Path) -> None:
+    """Write <wolts_dir>/.env (0600, atomic, no-clobber) ONLY if absent and not a symlink."""
+    env_file = wolts_dir / ".env"
+    if env_file.exists() or env_file.is_symlink():
+        return
+    tmp_file = wolts_dir / f".env.tmp.{os.getpid()}"
+    try:
+        fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, _NEW_LODGE_ENV_CONTENT.encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.chmod(tmp_file, 0o600)
+        try:
+            os.link(tmp_file, env_file)
+        except FileExistsError:
+            pass
+    finally:
+        try:
+            tmp_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def seed_new_lodge_config(
+    wolts_dir: Path, woltspace_dir: Path, *, container_defaults: bool = False
+) -> bool:
+    """Seed woltspace.json (and .env if absent) with new-lodge defaults for brand-new lodges only.
+
+    Existing lodges (with woltspace.json, a symlink, or any existing-lodge marker)
+    never get the new defaults flipped on and never have .env created or touched.
+    Returns True if NEW_LODGE_DEFAULTS were written.
+    """
+    sf = _settings_files(woltspace_dir)
+    config_file = wolts_dir / "woltspace.json"
+    with sf.settings_lock(config_file):
+        if config_file.exists() or config_file.is_symlink():
+            return False
+        if _is_fresh_lodge(wolts_dir):
+            payload = {k: dict(v) for k, v in NEW_LODGE_DEFAULTS.items()}
+            if container_defaults:
+                for k, v in _CONTAINER_BASE_CONFIG.items():
+                    payload[k] = dict(v)
+            _seed_fresh_env(wolts_dir)
+            sf.write_json_atomic(config_file, payload)
+            return True
+        if container_defaults:
+            sf.write_json_atomic(config_file, {k: dict(v) for k, v in _CONTAINER_BASE_CONFIG.items()})
+        return False
+
+
 def scaffold_lodge(wolts_dir: Path, woltspace_dir: Path):
     """Ensure lodge-level infrastructure exists. Idempotent — safe to call every boot."""
+    # Seed woltspace.json (and .env if absent) BEFORE creating .space/platform or
+    # .state/registry so a brand-new container lodge is recognized as fresh.
+    seed_new_lodge_config(wolts_dir, woltspace_dir, container_defaults=True)
+
     # Global state dirs
     (wolts_dir / ".space" / "platform").mkdir(parents=True, exist_ok=True)
     (wolts_dir / ".space" / "logs").mkdir(parents=True, exist_ok=True)
 
     # Session registry (lodge-level, shared across wolts)
     (wolts_dir / ".state" / "registry").mkdir(parents=True, exist_ok=True)
-
-    # woltspace.json — multi-wolt config
-    sf = _settings_files(woltspace_dir)
-    config_file = wolts_dir / "woltspace.json"
-    with sf.settings_lock(config_file):
-        if not config_file.exists():
-            sf.write_json_atomic(config_file, {
-                "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
-                "claude": {"default_wolt": ""},
-            })
 
     # Ensure container/bin is on PATH for all shells (docker exec, tmux, etc.)
     bashrc = HOME / ".bashrc"

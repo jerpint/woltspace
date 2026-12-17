@@ -176,6 +176,12 @@ def start(layout: RuntimeLayout, *, timeout: float = 15.0) -> tuple[int, dict]:
     # A first start on a fresh machine has no data root yet; make it before the
     # syncs look for wolts in it (else they report "not synced" for nothing).
     layout.wolts_dir.mkdir(parents=True, exist_ok=True)
+    lodge_config_error = None
+    try:
+        from .container_entrypoint import seed_new_lodge_config
+        seed_new_lodge_config(layout.wolts_dir, layout.install_root)
+    except Exception as error:  # noqa: BLE001 — a broken seed must not block start
+        lodge_config_error = f"{type(error).__name__}: {error}"
     platform_docs_error = None
     try:
         sync_claude_md_platform_section(layout.wolts_dir, layout.install_root)
@@ -257,6 +263,8 @@ def start(layout: RuntimeLayout, *, timeout: float = 15.0) -> tuple[int, dict]:
                 started["platform_docs_sync_error"] = platform_docs_error
             if hooks_error:
                 started["hooks_normalize_error"] = hooks_error
+            if lodge_config_error:
+                started["lodge_config_seed_error"] = lodge_config_error
             return 0, started
         if process.poll() is not None:
             return 1, {

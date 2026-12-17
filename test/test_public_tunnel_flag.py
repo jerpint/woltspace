@@ -88,10 +88,11 @@ def _bash_launcher(env_file: Path, host: str | None = None) -> tuple[str, str]:
     which docker consults for a bare key in the env file.
     """
     script = (ROOT / "woltspace").read_text()
+    helper = re.search(r"^_env_file_value\(\) \{\n.*?^\}\n", script, re.MULTILINE | re.DOTALL)
     match = re.search(r"^_tunnel_enabled\(\) \{\n.*?^\}\n", script, re.MULTILINE | re.DOTALL)
-    assert match is not None, "the launcher lost _tunnel_enabled"
+    assert helper is not None and match is not None, "the launcher lost _env_file_value/_tunnel_enabled"
     result = subprocess.run(
-        ["bash", "-c", match.group(0) + '_tunnel_enabled "$1"', "_", str(env_file)],
+        ["bash", "-c", helper.group(0) + match.group(0) + '_tunnel_enabled "$1"', "_", str(env_file)],
         capture_output=True, text=True, timeout=10, check=False,
         env={"PATH": os.defpath} | ({KEY: host} if host is not None else {}),
     )

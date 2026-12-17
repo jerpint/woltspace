@@ -367,6 +367,8 @@ def _start(args) -> int:
             lore.note(f"instructions: not synced ({result['platform_docs_sync_error']})")
         if result.get("hooks_normalize_error"):
             lore.note(f"hooks: not normalized ({result['hooks_normalize_error']})")
+        if result.get("lodge_config_seed_error"):
+            lore.note(f"defaults: not seeded ({result['lodge_config_seed_error']})")
         lore.note("status: woltspace status")
         lore.blank()
     else:
