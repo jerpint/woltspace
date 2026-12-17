@@ -65,7 +65,13 @@ from .pty_bridge import (
 import sys as _sys
 _sys.path.insert(0, str(WOLTSPACE_DIR / "container" / "lib"))
 from creature_types import base_type, creature_emoji, custom_creature_models
-from settings_files import settings_lock, write_json_atomic, write_text_atomic
+from settings_files import (
+    SettingsCorruptError,
+    edit_json,
+    load_json_for_write,
+    settings_lock,
+    write_text_atomic,
+)
 from sessions import (
     resume_session, start_session, stop_session,
     deliver_message, resolve_active_session, format_attributed_message,
@@ -2157,7 +2163,10 @@ async def choose_onboarding_harness(request: Request):
     name = (body.get("harness") or "").strip()
     if name not in HARNESSES:
         return JSONResponse({"error": f"unknown harness: {name}"}, status_code=400)
-    select_onboarding_harness(name)
+    try:
+        select_onboarding_harness(name)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     await asyncio.to_thread(install_starter_seed)
     return {"ok": True, "default": name, **onboarding_status()}
 
@@ -2232,11 +2241,6 @@ def _wolt_settings_response(safe: str, cfg: dict) -> dict:
     }
 
 
-def _write_wolt_settings(wolt_json: Path, cfg: dict) -> None:
-    """Callers hold settings_lock(wolt_json) from their read to this write."""
-    write_json_atomic(wolt_json, cfg)
-
-
 def _apply_display_name(cfg: dict, safe: str, value: object) -> None:
     """Rename what people read. The folder name (the slug) never changes here."""
     from wolts import WOLT_DISPLAY_NAME_MAX, clean_display_name
@@ -2282,70 +2286,66 @@ def _apply_look(cfg: dict, value: object) -> None:
 def _update_wolt_settings(name: str, body: dict) -> dict:
     if not body or not set(body).issubset({"harness", "model", "display_name", "look"}):
         raise ValueError("body must contain harness, model, display_name and/or look only")
-    _safe, path = _wolt_settings_path(name)
-    with settings_lock(path):
-        return _update_wolt_settings_locked(name, body)
-
-
-def _update_wolt_settings_locked(name: str, body: dict) -> dict:
-    safe, wolt_json, cfg = _load_wolt_settings(name)
-    # Validate everything before the single write below.
-    if "display_name" in body:
-        _apply_display_name(cfg, safe, body["display_name"])
-    if "look" in body:
-        _apply_look(cfg, body["look"])
-    if set(body) <= {"display_name", "look"}:
-        _write_wolt_settings(wolt_json, cfg)
-        result = _wolt_settings_response(safe, cfg)
-        result.update({"ok": True, "applies": "now", "note": "Renamed." if "display_name" in body else "Saved."})
-        return result
-    requested_harness = body.get("harness", cfg.get("harness"))
-    if requested_harness in (None, ""):
-        chosen_harness = get_default_harness()
-        pin_harness = None
-    elif isinstance(requested_harness, str) and requested_harness in HARNESSES:
-        chosen_harness = requested_harness
-        pin_harness = requested_harness
-    else:
-        raise ValueError(f"unknown harness: {requested_harness}")
-    creature = cfg.get("type") or "raccoon"
-    harness_changed = "harness" in body and chosen_harness != (cfg.get("harness") or get_default_harness())
-    tier_model = creature_model(chosen_harness, creature)
-    if "model" in body:
-        requested_model = body.get("model")
-        model_is_tier_default = requested_model in (None, "")
-    elif harness_changed:
-        requested_model = tier_model
-        model_is_tier_default = True
-    else:
-        requested_model = cfg.get("model") or tier_model
-        model_is_tier_default = not cfg.get("model")
-    valid = [entry["id"] for entry in model_catalog(chosen_harness)]
-    if requested_model in (None, ""):
-        chosen_model = tier_model
-        pin_model = None
-    elif (model_is_tier_default
-          or (isinstance(requested_model, str)
-              and is_valid_model(chosen_harness, requested_model))):
-        chosen_model = requested_model
-        pin_model = requested_model
-    else:
-        raise ValueError(
-            f"model {requested_model!r} is not valid for {chosen_harness}; "
-            f"valid options: {', '.join(valid)}"
-        )
-    if pin_harness is None:
-        cfg.pop("harness", None)
-    else:
-        cfg["harness"] = pin_harness
-    if pin_model is None:
-        cfg.pop("model", None)
-    else:
-        cfg["model"] = pin_model
-    _write_wolt_settings(wolt_json, cfg)
-    result = _wolt_settings_response(safe, cfg)
-    result.update({"ok": True, "harness": chosen_harness, "model": chosen_model})
-    return result
+    safe, path = _wolt_settings_path(name)
+    try:
+        with edit_json(path, allow_missing=False) as cfg:
+            # Validate everything before the single write on context exit.
+            if "display_name" in body:
+                _apply_display_name(cfg, safe, body["display_name"])
+            if "look" in body:
+                _apply_look(cfg, body["look"])
+            if set(body) <= {"display_name", "look"}:
+                result = _wolt_settings_response(safe, cfg)
+                result.update({"ok": True, "applies": "now", "note": "Renamed." if "display_name" in body else "Saved."})
+                return result
+            requested_harness = body.get("harness", cfg.get("harness"))
+            if requested_harness in (None, ""):
+                chosen_harness = get_default_harness()
+                pin_harness = None
+            elif isinstance(requested_harness, str) and requested_harness in HARNESSES:
+                chosen_harness = requested_harness
+                pin_harness = requested_harness
+            else:
+                raise ValueError(f"unknown harness: {requested_harness}")
+            creature = cfg.get("type") or "raccoon"
+            harness_changed = "harness" in body and chosen_harness != (cfg.get("harness") or get_default_harness())
+            tier_model = creature_model(chosen_harness, creature)
+            if "model" in body:
+                requested_model = body.get("model")
+                model_is_tier_default = requested_model in (None, "")
+            elif harness_changed:
+                requested_model = tier_model
+                model_is_tier_default = True
+            else:
+                requested_model = cfg.get("model") or tier_model
+                model_is_tier_default = not cfg.get("model")
+            valid = [entry["id"] for entry in model_catalog(chosen_harness)]
+            if requested_model in (None, ""):
+                chosen_model = tier_model
+                pin_model = None
+            elif (model_is_tier_default
+                  or (isinstance(requested_model, str)
+                      and is_valid_model(chosen_harness, requested_model))):
+                chosen_model = requested_model
+                pin_model = requested_model
+            else:
+                raise ValueError(
+                    f"model {requested_model!r} is not valid for {chosen_harness}; "
+                    f"valid options: {', '.join(valid)}"
+                )
+            if pin_harness is None:
+                cfg.pop("harness", None)
+            else:
+                cfg["harness"] = pin_harness
+            if pin_model is None:
+                cfg.pop("model", None)
+            else:
+                cfg["model"] = pin_model
+            result = _wolt_settings_response(safe, cfg)
+            result.update({"ok": True, "harness": chosen_harness, "model": chosen_model})
+            return result
+    except FileNotFoundError:
+        raise FileNotFoundError(f"wolt not found: {safe}") from None
 
 
 # --- Creatures ---
@@ -2408,19 +2408,21 @@ def _assign_creature(name: str, new_type: object) -> dict:
     from creature_types import SIZES, is_custom
     from wolts import SINGLETON_TYPES
 
-    _safe, path = _wolt_settings_path(name)
+    safe, path = _wolt_settings_path(name)
     # Lodge lock first: removing a creature checks no wolt is one under it.
     with settings_lock(WOLTS_DIR / "woltspace.json"), settings_lock(path):
-        safe, wolt_json, cfg = _load_wolt_settings(name)
-        old_type = cfg.get("type") or "rodent"
-        if not isinstance(new_type, str) or not new_type:
-            raise ValueError("type is required")
-        if old_type in SINGLETON_TYPES:
-            raise ValueError(f"{safe} is the lodge's {old_type}; its creature does not change here")
-        if new_type not in SIZES and not is_custom(new_type):
-            raise ValueError("type must be otter, beaver, raccoon, or a custom creature")
-        cfg["type"] = new_type
-        _write_wolt_settings(wolt_json, cfg)
+        try:
+            with edit_json(path, allow_missing=False) as cfg:
+                old_type = cfg.get("type") or "rodent"
+                if not isinstance(new_type, str) or not new_type:
+                    raise ValueError("type is required")
+                if old_type in SINGLETON_TYPES:
+                    raise ValueError(f"{safe} is the lodge's {old_type}; its creature does not change here")
+                if new_type not in SIZES and not is_custom(new_type):
+                    raise ValueError("type must be otter, beaver, raccoon, or a custom creature")
+                cfg["type"] = new_type
+        except FileNotFoundError:
+            raise FileNotFoundError(f"wolt not found: {safe}") from None
         # Under the same locks: two assignments must leave the site with the
         # emoji of the one that wrote wolt.json last.
         site_emoji = _follow_site_emoji(safe, old_type, new_type)
@@ -2438,14 +2440,15 @@ def _follow_site_emoji(wolt: str, old_type: str, new_type: str) -> bool:
     still that copy, it follows the new creature; a wolt's own choice stays."""
     site_json = WOLTS_DIR / wolt / "wolt" / "site" / "site.json"
     try:
-        site = json.loads(site_json.read_text())
-        tokens = site.get("tokens")
-        if not isinstance(tokens, dict) or tokens.get("emoji") != creature_emoji(old_type):
-            return False
-        tokens["emoji"] = creature_emoji(new_type)
-        write_text_atomic(site_json, json.dumps(site, ensure_ascii=False) + "\n")
-        return True
-    except (OSError, json.JSONDecodeError, AttributeError):
+        with settings_lock(site_json):
+            site = load_json_for_write(site_json, allow_missing=False)
+            tokens = site.get("tokens")
+            if not isinstance(tokens, dict) or tokens.get("emoji") != creature_emoji(old_type):
+                return False
+            tokens["emoji"] = creature_emoji(new_type)
+            write_text_atomic(site_json, json.dumps(site, ensure_ascii=False) + "\n")
+            return True
+    except (FileNotFoundError, SettingsCorruptError, OSError):
         return False
 
 
@@ -2782,6 +2785,8 @@ async def app_update(name: str, request: Request):
         return JSONResponse({"error": "keeper must name an existing wolt"}, status_code=400)
     try:
         return set_app_keeper(name, keeper).model_dump()
+    except SettingsCorruptError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
 

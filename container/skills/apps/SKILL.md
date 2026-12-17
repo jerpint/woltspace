@@ -134,7 +134,7 @@ The mode is automatic — wolts don't need to know or care which is active.
 
 Requires a one-time Cloudflare setup after the named tunnel is configured: wildcard DNS, tunnel ingress rule, and Access policy. See `docs/wildcard-subdomain-setup.md` for step-by-step instructions, or load the woltspace cloudflare skill, which covers this.
 
-**Kill switch:** Set `WOLTSPACE_SHARING_ENABLED=0` to disable all sharing. The API will reject share requests and `public: true` is ignored.
+**Sharing switch:** Code default is on for existing lodges; fresh installs write `WOLTSPACE_SHARING_ENABLED=false` in `.env`. Set `WOLTSPACE_SHARING_ENABLED=true` to enable or `0`/`false` to disable all sharing (when off, the API rejects share requests and `public: true` is ignored).
 
 ## Secrets
 

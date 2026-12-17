@@ -39,10 +39,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from typing import Callable, Iterator
 
 from . import __version__
 
@@ -89,6 +90,8 @@ EXCLUDED_PATH_SUFFIXES = (
     ".codex/shell_snapshots",
     ".space/lodge.db-wal",
     ".space/lodge.db-shm",
+    ".space/phone/phone.db-wal",
+    ".space/phone/phone.db-shm",
     ".space/native",
 )
 
@@ -97,6 +100,9 @@ EXCLUDED_PATH_SUFFIXES = (
 #: (above). Only the lodge's: another SQLite file's `-wal` holds committed rows,
 #: so an app's database is archived as it lies, sidecars and all.
 LODGE_DB = ".space/lodge.db"
+#: The Lodge page's chats (the bundled phone connector) go in the same way.
+#: Without encryption the copy leaves out the Web Push key and subscriptions.
+PHONE_DB = ".space/phone/phone.db"
 
 #: `.codex/shell_snapshots` earns its place twice over. Codex snapshots the
 #: shell environment into runnable `.sh` files, so every exported secret — the
@@ -783,13 +789,20 @@ def _add_entry(tar: tarfile.TarFile, entry: Entry) -> None:
         tar.addfile(info)
 
 
-def snapshot_lodge_db(db: Path) -> tuple[bytes, dict]:
-    """A consistent copy of the lodge database, in memory, and its row counts.
+@contextmanager
+def _snapshot_sqlite_file(
+    db: Path, *, label: str, tmp_dir: Path | None = None,
+    sanitize: Callable[[sqlite3.Connection], None] | None = None,
+) -> Iterator[tuple[Path, dict]]:
+    """A consistent copy of a SQLite database in a private temporary file, and its row counts.
 
     The backup changes no rows: it first folds the WAL into the file (a
     TRUNCATE checkpoint, skipped with one line on stderr when busy or failed),
     then SQLite's backup API takes a consistent cut even mid-transaction, WAL
-    rows included, every row kept. The copy never touches the disk.
+    rows included, every row kept. The copy is a 0600 file in a 0700 folder
+    under `tmp_dir` (beside the archive, so a large database never fills
+    /tmp nor sits in memory), gone when the block ends; `sanitize` may delete
+    rows from the copy only.
     """
     try:
         with closing(sqlite3.connect(f"{Path(db).as_uri()}?mode=rw", uri=True, timeout=1)) as conn:
@@ -798,23 +811,53 @@ def snapshot_lodge_db(db: Path) -> tuple[bytes, dict]:
     except sqlite3.Error as exc:
         problem = str(exc)
     if problem:
-        print(f"woltspace backup: lodge.db WAL checkpoint skipped ({problem})", file=sys.stderr)
-    source = sqlite3.connect(f"{Path(db).as_uri()}?mode=ro", uri=True)
-    copy = sqlite3.connect(":memory:", isolation_level=None)
-    try:
-        source.backup(copy)
-        names = [row[0] for row in copy.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' "
-            "AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        )]
-        tables = {
-            name: copy.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
-            for name in names
-        }
-        return copy.serialize(), {"tables": tables}
-    finally:
-        copy.close()
-        source.close()
+        print(f"woltspace backup: {label} WAL checkpoint skipped ({problem})", file=sys.stderr)
+    with tempfile.TemporaryDirectory(prefix=".woltspace-snap-", dir=tmp_dir) as snap_dir:
+        dest = Path(snap_dir) / Path(db).name
+        os.close(_owner_only(dest))
+        with closing(sqlite3.connect(f"{Path(db).as_uri()}?mode=ro", uri=True)) as source, \
+                closing(sqlite3.connect(dest, isolation_level=None)) as copy:
+            source.backup(copy)
+            if sanitize:
+                sanitize(copy)
+            names = [row[0] for row in copy.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )]
+            tables = {
+                name: copy.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
+                for name in names
+            }
+        yield dest, {"tables": tables}
+
+
+def snapshot_lodge_db(db: Path) -> tuple[bytes, dict]:
+    """The lodge database, every row (see _snapshot_sqlite_file)."""
+    with _snapshot_sqlite_file(db, label="lodge.db") as (path, meta):
+        return path.read_bytes(), meta
+
+
+def _withhold_push(copy: sqlite3.Connection) -> None:
+    """A plaintext archive holds no Web Push signing key, nor the phones it reaches.
+
+    Not even as bytes: a DELETE leaves the row in a free page where
+    secure_delete is off (stock SQLite), and the live file's own free pages
+    came along in the copy. VACUUM rebuilds the copy from live rows only.
+    """
+    copy.execute("PRAGMA secure_delete = ON")
+    tables = {row[0] for row in copy.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "kv" in tables:
+        copy.execute("DELETE FROM kv WHERE k = 'vapid'")
+    for table in ("subscriptions", "pushes"):
+        if table in tables:
+            copy.execute(f'DELETE FROM "{table}"')
+    copy.execute("VACUUM")
+
+
+def snapshot_phone_db(db: Path, *, encrypted: bool = False) -> tuple[bytes, dict]:
+    """The Lodge page's chats, every message; the push key only when encrypted."""
+    with _snapshot_sqlite_file(db, label="phone.db", sanitize=None if encrypted else _withhold_push) as (path, meta):
+        return path.read_bytes(), {**meta, "vapid_withheld": not encrypted}
 
 
 def _owner_only(path: Path) -> int:
@@ -924,6 +967,8 @@ def create_backup(
     for item in scan.unreadable:
         if item["path"] in (".space", LODGE_DB):
             raise ValueError(f"lodge.db could not be read: {item['path']}: {item['error']}")
+        if item["path"] in (".space/phone", PHONE_DB):
+            raise ValueError(f"phone.db could not be read: {item['path']}: {item['error']}")
     if encryption:
         keep_secrets(wolts_dir, scan)
         secrets = {"present": True, "recipient": encryption[1]}
@@ -933,7 +978,7 @@ def create_backup(
     manifest["secrets"] = secrets
 
     with sealed_file(archive, encryption) as sink, tarfile.open(fileobj=sink, mode="w|gz") as tar:
-        _write_members(tar, scan, manifest)
+        _write_members(tar, scan, manifest, scratch_dir=out)
 
     if encryption:
         with archive.open("rb") as sealed:
@@ -944,17 +989,29 @@ def create_backup(
     return BackupResult(archive=archive, manifest=manifest, verified=True, scan=scan)
 
 
-def _write_members(tar: tarfile.TarFile, scan: Scan, manifest: dict) -> None:
+def _write_members(tar: tarfile.TarFile, scan: Scan, manifest: dict, *, scratch_dir: Path | None = None) -> None:
+    encrypted = bool((manifest.get("secrets") or {}).get("present"))
     for entry in scan.entries:
-        if entry.arcname == f"{ARCHIVE_ROOT}/{LODGE_DB}":
-            # The lodge's state is the one file a backup cannot do without.
-            try:
-                data, manifest["lodge_db"] = snapshot_lodge_db(entry.path)
-                info = tar.gettarinfo(str(entry.path), entry.arcname)
-            except (OSError, sqlite3.Error) as exc:
-                raise ValueError(f"lodge.db could not be snapshotted: {exc}") from exc
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
+        rel = entry.arcname[len(ARCHIVE_ROOT) + 1:]
+        if rel in (LODGE_DB, PHONE_DB):
+            # The lodge's state and its chats: a backup that drops either silently is not one.
+            label = PurePosixPath(rel).name
+            phone = rel == PHONE_DB
+            with ExitStack() as stack:
+                try:
+                    snap, meta = stack.enter_context(_snapshot_sqlite_file(
+                        entry.path, label=label, tmp_dir=scratch_dir,
+                        sanitize=_withhold_push if phone and not encrypted else None))
+                    info = tar.gettarinfo(str(entry.path), entry.arcname)
+                    info.size = snap.stat().st_size
+                except (OSError, sqlite3.Error) as exc:
+                    raise ValueError(f"{label} could not be snapshotted: {exc}") from exc
+                with open(snap, "rb") as payload:
+                    tar.addfile(info, payload)
+            if phone:
+                manifest["phone_db"] = {**meta, "vapid_withheld": not encrypted}
+            else:
+                manifest["lodge_db"] = meta
             continue
         try:
             _add_entry(tar, entry)
@@ -1151,7 +1208,7 @@ def _disarm_path(rel: str) -> bool:
     if parts[0] == ".space":
         name = parts[1]
         return len(parts) <= 3 and (
-            name in {"apps", "platform"} or name.startswith(("lodge.db", "auto-grants.json"))
+            name in {"apps", "platform", "phone"} or name.startswith(("lodge.db", "auto-grants.json"))
         )
     return parts[1] == ".state" and (
         len(parts) == 2 or (parts[2].startswith("sessions") and len(parts) <= 4)
@@ -1303,7 +1360,7 @@ _TEAM_ROOM_TABLES = {
     )""",
 }
 _REFUSED = {
-    "safe_state_unknown": "its lodge.db holds state in a layout this restore cannot read",
+    "safe_state_unknown": "its lodge.db or phone.db holds state in a layout this restore cannot read",
     "inspect_path_unsafe": "a path to inspect runs through a symlink or out of the copy",
 }
 
@@ -1321,7 +1378,7 @@ class RestoreRefused(ValueError):
 
 def _inspect_root(target: Path, wolts_dir: Path) -> None:
     """The copy to inspect lies inside the extraction target, through real
-    directories only, and its lodge.db files are plain files (or absent)."""
+    directories only, and its lodge.db and phone.db files are plain files (or absent)."""
     target, wolts_dir = Path(target), Path(wolts_dir)
     try:  # as written, not normalized: a link/.. pair must not cancel out
         rel = wolts_dir.relative_to(target)
@@ -1334,13 +1391,14 @@ def _inspect_root(target: Path, wolts_dir: Path) -> None:
         here = here / part
         if here.is_symlink() or here.exists() and not here.is_dir():
             raise RestoreRefused("inspect_path_unsafe")
-    db = wolts_dir / LODGE_DB
-    space = db.parent
-    if space.is_symlink() or space.exists() and not space.is_dir():
-        raise RestoreRefused("inspect_path_unsafe")
-    for path in (db, *(db.with_name(db.name + c) for c in SQLITE_COMPANIONS)):
-        if path.is_symlink() or path.exists() and not path.is_file():
+    space = wolts_dir / ".space"
+    for folder in (space, space / "phone"):  # outer first: never look through a link
+        if folder.is_symlink() or folder.exists() and not folder.is_dir():
             raise RestoreRefused("inspect_path_unsafe")
+    for db in (wolts_dir / LODGE_DB, wolts_dir / PHONE_DB):
+        for path in (db, *(db.with_name(db.name + c) for c in SQLITE_COMPANIONS)):
+            if path.is_symlink() or path.exists() and not path.is_file():
+                raise RestoreRefused("inspect_path_unsafe")
     if wolts_dir.exists() and os.path.realpath(wolts_dir) != os.path.join(os.path.realpath(target), *rel.parts):
         raise RestoreRefused("inspect_path_unsafe")
 
@@ -1397,11 +1455,17 @@ def _refuse_team_state(conn: sqlite3.Connection, tables: set[str]) -> None:
                 raise RestoreRefused("safe_state_unknown")
 
 
-def _refuse_native_state(target: Path, wolts_dir: Path) -> None:
-    """Refuse a copy with unknown state, judged on a private copy of its lodge.db
-    and WAL so the original's bytes (and its -shm) stay as extracted."""
-    _inspect_root(target, wolts_dir)
-    db = wolts_dir / LODGE_DB
+_PHONE_KNOWN_VERSIONS = (0, 1)  # 0: before the connector stamped it; 1: PHONE_SCHEMA_VERSION
+
+
+def _refuse_unknown_phone_state(conn: sqlite3.Connection) -> None:
+    if conn.execute("PRAGMA user_version").fetchone()[0] not in _PHONE_KNOWN_VERSIONS:
+        raise RestoreRefused("safe_state_unknown")  # a newer connector's file
+
+
+def _inspect_copy(db: Path, check: Callable[[sqlite3.Connection], None]) -> None:
+    """Run `check` on a private copy of `db` and its WAL, so the original's
+    bytes (and its -shm) stay as extracted."""
     if db.with_name(db.name + "-journal").exists():
         # A rollback journal may hold what an open would recover into the
         # original: judged unknown before anything is read, copied or opened.
@@ -1409,21 +1473,29 @@ def _refuse_native_state(target: Path, wolts_dir: Path) -> None:
     wal = db.with_name(db.name + "-wal")
     if not db.exists():
         if any(db.with_name(db.name + c).exists() for c in SQLITE_COMPANIONS):
-            raise RestoreRefused("safe_state_unknown")  # what is left of a lodge.db is not none
-        return  # no lodge.db: a release before it, nothing of the inbox
+            raise RestoreRefused("safe_state_unknown")  # what is left of a database is not none
+        return  # no database: a release before it
     scratch = None
     try:
         scratch = Path(tempfile.mkdtemp(prefix="woltspace-inspect-"))
-        shutil.copyfile(db, scratch / "lodge.db")
+        shutil.copyfile(db, scratch / db.name)
         if wal.exists():
-            shutil.copyfile(wal, scratch / "lodge.db-wal")
-        with closing(sqlite3.connect(scratch / "lodge.db", isolation_level=None)) as conn:
-            _refuse_unknown_state(conn)
+            shutil.copyfile(wal, scratch / wal.name)
+        with closing(sqlite3.connect(scratch / db.name, isolation_level=None)) as conn:
+            check(conn)
     except (sqlite3.Error, OSError):
         raise RestoreRefused("safe_state_unknown") from None
     finally:
         if scratch is not None:
             shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _refuse_native_state(target: Path, wolts_dir: Path) -> None:
+    """Refuse a copy with unknown state, judged on private copies of its
+    lodge.db and phone.db before anything in it is changed."""
+    _inspect_root(target, wolts_dir)
+    _inspect_copy(wolts_dir / LODGE_DB, _refuse_unknown_state)
+    _inspect_copy(wolts_dir / PHONE_DB, _refuse_unknown_phone_state)
 
 
 def _disarm_lodge_db(wolts_dir: Path, source: str, target: Path, report: dict) -> None:
@@ -1518,6 +1590,64 @@ def _disarm_lodge_db(wolts_dir: Path, source: str, target: Path, report: dict) -
         conn.execute("COMMIT")
 
 
+# --- The Lodge page's chats restore as they are ---
+# Every message, page, reaction and read mark comes back. What would act on
+# the old lodge's behalf goes: queued pushes and the phones they reach, the
+# outbox the connector would replay on boot, and each chat's in-flight marks
+# (a turn under way, a session switch, the old host's terminal link).
+_PHONE_PUSH_TABLES = ("pushes", "subscriptions")
+_PHONE_OUTBOX_TABLES = ("delivery_frames", "delivery_routes", "delivery_held", "delivery",
+                        "lodge_mail", "reaction_mail", "page_activity")
+_PHONE_TRANSIENT_CHAT_KEYS = frozenset({
+    "working_until", "handed_at", "opener_event", "opener_pending", "opener_started",
+    "opener_waiting_wake", "opener_wake_started", "opener_wake_warned", "opener_waiting_notice",
+    "opener_expected", "opener_guide_mark", "opener_failed", "switch_event", "switch_started",
+    "switch_uncertain", "switch_warned", "terminal",
+})
+
+
+def _disarm_phone_db(wolts_dir: Path, report: dict) -> None:
+    """Disarm the copy's own `phone.db` (judged first by _refuse_native_state)."""
+    _guard(wolts_dir, wolts_dir / ".space" / "phone")
+    db = _guard(wolts_dir, wolts_dir / PHONE_DB)
+    for companion in SQLITE_COMPANIONS:
+        _guard(wolts_dir, db.with_name(db.name + companion))
+    if not db.is_file():
+        return
+    with closing(sqlite3.connect(db, isolation_level=None)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _refuse_unknown_phone_state(conn)  # again, in the transaction that writes
+        except sqlite3.Error:
+            raise RestoreRefused("safe_state_unknown") from None
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        cleared = {}
+        for table in (*_PHONE_PUSH_TABLES, *_PHONE_OUTBOX_TABLES):
+            if table in tables:
+                cleared[table] = conn.execute(f'DELETE FROM "{table}"').rowcount
+        chats = disarmed = 0
+        if "chats" in tables and {"thread", "data"} <= _columns(conn, "chats"):
+            for thread, raw in conn.execute("SELECT thread, data FROM chats").fetchall():
+                chats += 1
+                try:
+                    data = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(data, dict) or not _PHONE_TRANSIENT_CHAT_KEYS & data.keys():
+                    continue
+                kept = {k: v for k, v in data.items() if k not in _PHONE_TRANSIENT_CHAT_KEYS}
+                conn.execute("UPDATE chats SET data=? WHERE thread=?", (json.dumps(kept), thread))
+                disarmed += 1
+        conn.execute("COMMIT")  # user_version as it was: the connector adds what a 0 file lacks, then stamps it
+    # Closing the last connection folds a pre-snapshot archive's -wal and removes -wal/-shm.
+    report["phone"] = {
+        "chats": chats, "chats_disarmed": disarmed,
+        "subscriptions_cleared": cleared.get("subscriptions", 0),
+        "pushes_cleared": cleared.get("pushes", 0),
+        "outbox_cleared": sum(cleared.get(t, 0) for t in _PHONE_OUTBOX_TABLES),
+    }
+
+
 def _disarm_legacy_files(wolts_dir: Path, source: str, target: Path, report: dict) -> None:
     """The same disarm for the state files a release before lodge.db wrote.
 
@@ -1590,13 +1720,13 @@ def disarm(wolts_dir: Path, source: str, target: Path) -> dict:
     is not part of the backup. Transcripts and resume ids are untouched, so
     every session can still be resumed in the copy.
 
-    Only the copy is opened: its `lodge.db`, and the older state files beside
-    it, all under `wolts_dir`.
+    Only the copy is opened: its `lodge.db`, its `phone.db`, and the older
+    state files beside them, all under `wolts_dir`.
     """
     report = {
         "source": source, "runtime_records": [], "apps": [], "sessions_stopped": 0,
         "sessions_rebased": 0, "sessions_set_aside": [], "grants_rebased": 0,
-        "grants_dropped": [], "inbox": None,
+        "grants_dropped": [], "inbox": None, "phone": None,
     }
     _refuse_native_state(target, wolts_dir)  # first: before any other check or removal
     _guard(wolts_dir, wolts_dir)
@@ -1606,6 +1736,7 @@ def disarm(wolts_dir: Path, source: str, target: Path) -> dict:
             path.unlink()
             report["runtime_records"].append(rel)
     _disarm_lodge_db(wolts_dir, source, target, report)
+    _disarm_phone_db(wolts_dir, report)
     _disarm_legacy_files(wolts_dir, source, target, report)
 
     marker = _guard(wolts_dir, wolts_dir / RESTORED_MARKER)
@@ -1904,5 +2035,13 @@ def disarm_lines(result: RestoreResult) -> list[str]:
             f"{mail['acknowledged']} acknowledged. Restored pending mail may run again; reconcile "
             "effects since the backup. Keep the old lodge stopped. Replies to restored human "
             "messages go to the default chat, not the original thread."
+        )
+    phone = done.get("phone")
+    if phone:
+        lines.append(
+            f"lodge chats restored: {phone['chats']} chat(s), {phone['chats_disarmed']} without "
+            f"their in-flight marks; {phone['subscriptions_cleared']} push subscription(s), "
+            f"{phone['pushes_cleared']} queued push(es) and {phone['outbox_cleared']} outbox row(s) "
+            "dropped. Open the Lodge page to turn notifications on again."
         )
     return lines

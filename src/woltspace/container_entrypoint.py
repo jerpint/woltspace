@@ -33,7 +33,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 from . import flag_parse, tunnel_flag
@@ -74,7 +74,12 @@ def run_root_phase() -> int:
     """
     host_uid = os.environ.get("HOST_UID") or "1000"
     host_gid = os.environ.get("HOST_GID") or "1000"
-    root_env = {**os.environ, "PATH": ROOT_PATH}
+    for name, value in (("HOST_UID", host_uid), ("HOST_GID", host_gid)):
+        if not re.fullmatch(r"[0-9]+", value):
+            raise ValueError(f"{name} must be a number")
+    # The environment comes from .env, which the container can write: none of
+    # it (LD_PRELOAD, PYTHONPATH, ...) reaches a tool run as root.
+    root_env = {"PATH": ROOT_PATH}
 
     def root_run(*cmd: str) -> None:
         subprocess.run([_root_tool(cmd[0]), *cmd[1:]], check=True, env=root_env)
@@ -257,22 +262,129 @@ def configure_git(wolt_name: str):
     subprocess.run(["git", "config", "--global", "--add", "safe.directory", "*"], check=True)
 
 
+def _settings_files(woltspace_dir: Path):
+    """Import container/lib/settings_files, adding container/lib to sys.path if needed."""
+    for candidate in (
+        woltspace_dir / "container" / "lib",
+        resolve_install_root() / "container" / "lib",
+    ):
+        if candidate.is_dir():
+            s = str(candidate)
+            if s not in sys.path:
+                sys.path.insert(0, s)
+            break
+    import settings_files
+    return settings_files
+
+
+NEW_LODGE_DEFAULTS = {
+    "inbox": {"enabled": True, "native_hints": True},
+    "teams": {"discovery": True},
+    "sessions": {
+        "default_execution_policy": "auto",
+        "idle_timeout_seconds": 28800,
+    },
+}
+
+_CONTAINER_BASE_CONFIG = {
+    "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
+    "claude": {"default_wolt": ""},
+}
+
+_NEW_LODGE_ENV_CONTENT = (
+    "# Public app sharing (set true to allow public app tunnels)\n"
+    "WOLTSPACE_SHARING_ENABLED=false\n"
+)
+
+
+def _is_fresh_lodge(wolts_dir: Path) -> bool:
+    """True only when wolts_dir has none of the existing-lodge markers.
+
+    .env and .space/run/ (created by settings_lock) are not existing-lodge markers.
+    """
+    lodge_db = wolts_dir / ".space" / "lodge.db"
+    if lodge_db.exists() or lodge_db.is_symlink():
+        return False
+    if (wolts_dir / ".space" / "platform").exists():
+        return False
+    if (wolts_dir / ".state" / "registry").exists():
+        return False
+    if wolts_dir.is_dir():
+        for child in wolts_dir.iterdir():
+            if not child.name.startswith(".") and child.is_dir() and (child / "wolt" / "wolt.json").exists():
+                return False
+    for folder in ("apps", "projects"):
+        apps_dir = wolts_dir / folder
+        if apps_dir.is_dir():
+            for child in apps_dir.iterdir():
+                if child.is_dir():
+                    return False
+    return True
+
+
+def _seed_fresh_env(wolts_dir: Path) -> None:
+    """Write <wolts_dir>/.env (0600, atomic, no-clobber) ONLY if absent and not a symlink."""
+    env_file = wolts_dir / ".env"
+    if env_file.exists() or env_file.is_symlink():
+        return
+    tmp_file = wolts_dir / f".env.tmp.{os.getpid()}"
+    try:
+        fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, _NEW_LODGE_ENV_CONTENT.encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.chmod(tmp_file, 0o600)
+        try:
+            os.link(tmp_file, env_file)
+        except FileExistsError:
+            pass
+    finally:
+        try:
+            tmp_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def seed_new_lodge_config(
+    wolts_dir: Path, woltspace_dir: Path, *, container_defaults: bool = False
+) -> bool:
+    """Seed woltspace.json (and .env if absent) with new-lodge defaults for brand-new lodges only.
+
+    Existing lodges (with woltspace.json, a symlink, or any existing-lodge marker)
+    never get the new defaults flipped on and never have .env created or touched.
+    Returns True if NEW_LODGE_DEFAULTS were written.
+    """
+    sf = _settings_files(woltspace_dir)
+    config_file = wolts_dir / "woltspace.json"
+    with sf.settings_lock(config_file):
+        if config_file.exists() or config_file.is_symlink():
+            return False
+        if _is_fresh_lodge(wolts_dir):
+            payload = {k: dict(v) for k, v in NEW_LODGE_DEFAULTS.items()}
+            if container_defaults:
+                for k, v in _CONTAINER_BASE_CONFIG.items():
+                    payload[k] = dict(v)
+            _seed_fresh_env(wolts_dir)
+            sf.write_json_atomic(config_file, payload)
+            return True
+        if container_defaults:
+            sf.write_json_atomic(config_file, {k: dict(v) for k, v in _CONTAINER_BASE_CONFIG.items()})
+        return False
+
+
 def scaffold_lodge(wolts_dir: Path, woltspace_dir: Path):
     """Ensure lodge-level infrastructure exists. Idempotent — safe to call every boot."""
+    # Seed woltspace.json (and .env if absent) BEFORE creating .space/platform or
+    # .state/registry so a brand-new container lodge is recognized as fresh.
+    seed_new_lodge_config(wolts_dir, woltspace_dir, container_defaults=True)
+
     # Global state dirs
     (wolts_dir / ".space" / "platform").mkdir(parents=True, exist_ok=True)
     (wolts_dir / ".space" / "logs").mkdir(parents=True, exist_ok=True)
 
     # Session registry (lodge-level, shared across wolts)
     (wolts_dir / ".state" / "registry").mkdir(parents=True, exist_ok=True)
-
-    # woltspace.json — multi-wolt config
-    config_file = wolts_dir / "woltspace.json"
-    if not config_file.exists():
-        config_file.write_text(json.dumps({
-            "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
-            "claude": {"default_wolt": ""},
-        }, indent=2) + "\n")
 
     # Ensure container/bin is on PATH for all shells (docker exec, tmux, etc.)
     bashrc = HOME / ".bashrc"
@@ -306,14 +418,14 @@ def scaffold_wolt(wolt_name: str, wolts_dir: Path, woltspace_dir: Path) -> Path:
     }, indent=2) + "\n")
 
     # Update woltspace.json with this wolt as active (lodge scaffold ensures file exists)
+    sf = _settings_files(woltspace_dir)
     config_file = wolts_dir / "woltspace.json"
     try:
-        config = json.loads(config_file.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        config = {}
-    config.setdefault("telegram", {})["active_wolt"] = wolt_name
-    config.setdefault("claude", {})["default_wolt"] = wolt_name
-    config_file.write_text(json.dumps(config, indent=2) + "\n")
+        with sf.edit_json(config_file) as config:
+            sf.settings_section(config, "telegram")["active_wolt"] = wolt_name
+            sf.settings_section(config, "claude")["default_wolt"] = wolt_name
+    except sf.SettingsCorruptError as exc:
+        print(f"[entrypoint] warning: {exc}", file=sys.stderr)
 
     # Init git repo
     if not (wolt_dir / ".git").is_dir():
@@ -536,12 +648,49 @@ def ensure_engine_homes(wolts_dir: Path, env: Mapping[str, str]) -> None:
         home.mkdir(parents=True, exist_ok=True)
 
 
+def _load_lodge_env(wolts_dir: Path, environ: MutableMapping[str, str] | None = None) -> None:
+    """Add the data root's .env to the environment, never replacing a key already set.
+
+    The container can write this file, so docker never hands it to the first
+    process (root); it is read here, as node. Lines are taken the way
+    `docker run --env-file` took them (docker/cli kvfile), which the launcher's
+    own reader mirrors: a first-line BOM and leading whitespace dropped, blank
+    and `#` lines skipped, KEY=value as written (no quotes, no ${VAR}). A bare
+    KEY named the launching shell's value, which the container has not got, so
+    it is skipped. The image's ENV, host -e flags and an external env file win.
+    """
+    target = os.environ if environ is None else environ
+    env_file = wolts_dir / ".env"
+    try:
+        if not env_file.is_file():
+            return
+        text = env_file.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+        print(f"warning: the data root's .env was not loaded: {reason}", file=sys.stderr)
+        return
+    loaded: dict[str, str] = {}
+    for number, raw in enumerate(text.split("\n")):
+        line = raw.removesuffix("\r")
+        line = (line.removeprefix("\ufeff") if number == 0 else line).lstrip()
+        key, assigned, value = line.partition("=")
+        if not assigned or not key or line.startswith("#") or "\0" in line or any(c.isspace() for c in key):
+            continue
+        loaded[key] = value  # a later line wins
+    for key, value in loaded.items():
+        if key not in target:
+            target[key] = value
+            if key == "TZ" and target is os.environ:
+                time.tzset()  # local time in this process (wolf schedules) follows the zone
+
+
 def run_node_phase() -> int:
     woltspace_dir = resolve_install_root(os.environ.get("WOLTSPACE_DIR"))
     wolts_dir = Path(get_env("WOLTSPACE_WOLTS_DIR") or DEFAULT_WOLTS_DIR)
 
     # Lodge infrastructure — always, regardless of whether any wolts exist
     scaffold_lodge(wolts_dir, woltspace_dir)
+    _load_lodge_env(wolts_dir)
 
     wolt_name = resolve_wolt_name(wolts_dir)
 

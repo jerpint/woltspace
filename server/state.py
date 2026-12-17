@@ -24,7 +24,7 @@ if str(_lib_path) not in sys.path:
 
 from sessions import SessionRegistry  # noqa: E402
 from harnesses import HARNESSES  # noqa: E402
-from settings_files import settings_lock, write_json_atomic  # noqa: E402
+from settings_files import SettingsCorruptError, edit_json, load_json_for_write, settings_lock, settings_section  # noqa: E402
 
 
 # Unpinned on purpose: a fresh lodge installs the starter's latest main, so
@@ -76,17 +76,6 @@ def _lodge_config() -> dict:
         return {}
 
 
-def _lodge_config_lock():
-    """Held from a _lodge_config() read to its _write_lodge_config()."""
-    return settings_lock(WOLTS_DIR / "woltspace.json")
-
-
-def _write_lodge_config(config: dict) -> None:
-    path = WOLTS_DIR / "woltspace.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_json_atomic(path, config)
-
-
 def _has_any_wolt() -> bool:
     try:
         return any(WOLTS_DIR.glob("*/wolt/wolt.json"))
@@ -106,11 +95,9 @@ def select_onboarding_harness(name: str) -> None:
     Keeping this write beside the reader makes first-open state independent of
     harness implementation details and authentication.
     """
-    with _lodge_config_lock():
-        config = _lodge_config()
-        config.setdefault("harness", {})["default"] = name
-        config.setdefault("onboarding", {})["harness_selected"] = True
-        _write_lodge_config(config)
+    with edit_json(WOLTS_DIR / "woltspace.json") as config:
+        settings_section(config, "harness")["default"] = name
+        settings_section(config, "onboarding")["harness_selected"] = True
 
 
 def apply_default_harness_from_env(installer=None) -> bool:
@@ -133,7 +120,11 @@ def apply_default_harness_from_env(installer=None) -> bool:
             file=sys.stderr,
         )
         return False
-    select_onboarding_harness(name)
+    try:
+        select_onboarding_harness(name)
+    except SettingsCorruptError as exc:
+        print(f"[onboarding] default harness not saved: {exc}", file=sys.stderr)
+        return False
     install_starter_seed(installer=installer)
     print(f"[onboarding] selected default harness from environment: {name}")
     return True
@@ -141,9 +132,14 @@ def apply_default_harness_from_env(installer=None) -> bool:
 
 def install_starter_seed(installer=None) -> dict:
     """Attempt the configured starter once, without making onboarding fragile."""
+    path = WOLTS_DIR / "woltspace.json"
     with _starter_seed_lock:
-        with _lodge_config_lock():
-            config = _lodge_config()
+        with settings_lock(path):
+            try:
+                config = load_json_for_write(path)
+            except SettingsCorruptError as exc:
+                print(f"[starter-seed] not attempted: {exc}", file=sys.stderr)
+                return {"result": {"state": "failed", "error": str(exc)}}
             existing = config.get("starter_seed")
             if isinstance(existing, dict):
                 return existing
@@ -159,8 +155,8 @@ def install_starter_seed(installer=None) -> dict:
                     "installed_at": installed_at,
                     "result": {"state": "skipped", "reason": "lodge already has wolts"},
                 }
-                config["starter_seed"] = record
-                _write_lodge_config(config)
+                with edit_json(path) as config:
+                    config["starter_seed"] = record
                 return record
             if not source or source.lower() == "none":
                 record = {
@@ -168,8 +164,8 @@ def install_starter_seed(installer=None) -> dict:
                     "installed_at": installed_at,
                     "result": {"state": "skipped", "reason": "starter seed disabled"},
                 }
-                config["starter_seed"] = record
-                _write_lodge_config(config)
+                with edit_json(path) as config:
+                    config["starter_seed"] = record
                 return record
 
             # Claim the one attempt before touching the source. A crash cannot make
@@ -179,8 +175,8 @@ def install_starter_seed(installer=None) -> dict:
                 "installed_at": installed_at,
                 "result": {"state": "installing"},
             }
-            config["starter_seed"] = record
-            _write_lodge_config(config)
+            with edit_json(path) as config:
+                config["starter_seed"] = record
         try:
             if installer is None:
                 from woltspace.seed import install_seed
@@ -194,10 +190,11 @@ def install_starter_seed(installer=None) -> dict:
         except Exception as exc:
             record["result"] = {"state": "failed", "error": str(exc)}
             print(f"[starter-seed] install failed: {exc}", file=sys.stderr)
-        with _lodge_config_lock():
-            config = _lodge_config()
-            config["starter_seed"] = record
-            _write_lodge_config(config)
+        try:
+            with edit_json(path) as config:
+                config["starter_seed"] = record
+        except SettingsCorruptError as exc:
+            print(f"[starter-seed] result not saved: {exc}", file=sys.stderr)
         return record
 
 

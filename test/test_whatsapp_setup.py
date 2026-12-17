@@ -109,6 +109,19 @@ def test_setup_checks_the_persisted_creator(setup_terminal, monkeypatch, key, cr
     assert cursor.read_text() == '{"offset": 7}'
 
 
+def test_config_broken_during_setup_is_refused_not_wiped(setup_terminal, monkeypatch):
+    layout, path = setup_terminal
+
+    def creator_then_typo(_):
+        path.write_text('{"other": "keep",')
+        return "user:creator"
+
+    monkeypatch.setattr("builtins.input", creator_then_typo)
+    with pytest.raises(whatsapp_setup.SetupError, match="could not be read"):
+        whatsapp_setup.configure(layout)
+    assert path.read_text() == '{"other": "keep",'
+
+
 def test_running_connector_does_not_prompt_or_write(setup_terminal, monkeypatch):
     layout, path = setup_terminal
     original = path.read_bytes()

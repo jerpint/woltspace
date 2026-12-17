@@ -39,7 +39,7 @@ from env_compat import get_env
 from session_expiry import hold_active, public_hold
 from wolts import get_active_creature, find_by_type, list_wolts as _list_wolts_full
 from creature_types import emoji_from
-from settings_files import settings_lock, write_json_atomic
+from settings_files import edit_json, settings_section
 from paths import (
     wolt_sessions_log,
     platform_version_file,
@@ -120,16 +120,12 @@ def switch_wolt(name: str) -> str | None:
     os.environ["WOLT_DIR"] = str(WOLT_DIR)
     os.environ["WOLTSPACE_WOLT_NAME"] = name
     os.environ["WOLT_NAME"] = name
-    config_path = WOLTS_DIR / "woltspace.json"
-    if config_path.exists():
-        try:
-            with settings_lock(config_path):
-                config = json.loads(config_path.read_text())
-                adapter = os.environ.get("BOT_ADAPTER", "telegram")
-                config.setdefault(adapter, {})["active_wolt"] = name
-                write_json_atomic(config_path, config)
-        except Exception:
-            pass
+    try:
+        with edit_json(WOLTS_DIR / "woltspace.json", allow_missing=False) as config:
+            adapter = os.environ.get("BOT_ADAPTER", "telegram")
+            settings_section(config, adapter)["active_wolt"] = name
+    except Exception:
+        pass
     return name
 
 

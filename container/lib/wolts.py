@@ -21,11 +21,20 @@ from pathlib import Path
 from env_compat import get_env
 from skills_sync import seed_wolt_skills
 from creature_types import base_type, creature_emoji, get_custom
-from settings_files import settings_lock, write_json_atomic
+from settings_files import SettingsCorruptError, edit_json, load_json_for_write, settings_lock, settings_section
 
 WOLTS_DIR = Path(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"))
 WOLTSPACE_DIR = Path(os.environ.get("WOLTSPACE_DIR", "/workspace/woltspace"))
 CONFIG_FILE = WOLTS_DIR / "woltspace.json"
+_DEFAULT_WOLTS_DIR = WOLTS_DIR
+_DEFAULT_CONFIG_FILE = CONFIG_FILE
+
+
+def _config_file() -> Path:
+    """The lodge config: CONFIG_FILE, or woltspace.json under a WOLTS_DIR changed alone."""
+    if CONFIG_FILE != _DEFAULT_CONFIG_FILE or WOLTS_DIR == _DEFAULT_WOLTS_DIR:
+        return CONFIG_FILE
+    return WOLTS_DIR / "woltspace.json"
 
 # Valid creature types
 RODENT_TYPES = {"otter", "beaver", "raccoon", "rodent"}  # "rodent" = legacy, treated as raccoon
@@ -98,7 +107,7 @@ def get_active_creature(creature_type: str) -> str | None:
     if creature_type not in SINGLETON_TYPES:
         return None
     try:
-        config = json.loads(CONFIG_FILE.read_text())
+        config = json.loads(_config_file().read_text())
         return config.get("creatures", {}).get(f"active_{creature_type}")
     except (json.JSONDecodeError, OSError):
         return None
@@ -108,14 +117,8 @@ def set_active_creature(creature_type: str, wolt_name: str) -> None:
     """Set the active wolt for a singleton creature type."""
     if creature_type not in SINGLETON_TYPES:
         return
-    with settings_lock(CONFIG_FILE):
-        try:
-            config = json.loads(CONFIG_FILE.read_text())
-        except (json.JSONDecodeError, OSError):
-            config = {}
-        config.setdefault("creatures", {})
-        config["creatures"][f"active_{creature_type}"] = wolt_name
-        write_json_atomic(CONFIG_FILE, config)
+    with edit_json(_config_file()) as config:
+        settings_section(config, "creatures")[f"active_{creature_type}"] = wolt_name
 
 
 WOLT_SLUG_MAX = 20
@@ -172,7 +175,7 @@ def create_creature_wolt(name: str, creature_type: str, role: str = "",
     checks that no wolt is one under the same lock, so a wolt can never be
     created as a creature that is being removed.
     """
-    with settings_lock(CONFIG_FILE):
+    with settings_lock(_config_file()):
         return _create_creature_wolt(name, creature_type, role, description,
                                      harness, model, display_name)
 
@@ -198,19 +201,20 @@ def _create_creature_wolt(name: str, creature_type: str, role: str,
     # Check singleton constraint
     demoted = None
     if creature_type in SINGLETON_TYPES:
+        # Refuse an unwritable lodge config before demoting anyone or making a folder.
+        config = load_json_for_write(_config_file())
+        if "creatures" in config:
+            settings_section(config, "creatures")
         active = get_active_creature(creature_type)
         if active:
             # Demote the old one to rodent
             old_wolt_json = WOLTS_DIR / active / "wolt" / "wolt.json"
-            if old_wolt_json.exists():
-                try:
-                    with settings_lock(old_wolt_json):
-                        old_data = json.loads(old_wolt_json.read_text())
-                        old_data["type"] = "rodent"
-                        write_json_atomic(old_wolt_json, old_data)
-                    demoted = active
-                except (json.JSONDecodeError, OSError):
-                    pass
+            try:
+                with edit_json(old_wolt_json, allow_missing=False) as old_data:
+                    old_data["type"] = "rodent"
+                demoted = active
+            except (FileNotFoundError, SettingsCorruptError, OSError):
+                pass
 
     # Create directory structure
     (wolt_dir / "wolt" / "memory" / "archive").mkdir(parents=True)
