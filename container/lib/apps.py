@@ -26,6 +26,7 @@ import lodge_db
 import proc_identity
 from env_compat import get_env
 from paths import space_apps_dir
+from settings_files import SettingsCorruptError, edit_json
 from tunnel import start_cloudflared, stop_cloudflared
 
 WOLTS_DIR = Path(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"))
@@ -521,15 +522,14 @@ def restart_app(name: str) -> dict:
 def set_app_keeper(name: str, keeper: str) -> WoltspaceApp:
     """Atomically update the keeper in an app manifest."""
     path = app_dir(name) / MANIFEST
-    app = get_app(name)
-    if not app:
-        raise ValueError(f"App {name} not found")
-    data = json.loads(path.read_text())
-    data["keeper"] = keeper
-    updated = WoltspaceApp(**data)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(updated.model_dump(), indent=2) + "\n")
-    os.replace(tmp, path)
+    try:
+        with edit_json(path, allow_missing=False) as data:
+            data["keeper"] = keeper
+            updated = WoltspaceApp(**data)
+            data.clear()
+            data.update(updated.model_dump())
+    except FileNotFoundError:
+        raise ValueError(f"App {name} not found") from None
     state = _read_state(name)
     if state:
         state["keeper"] = keeper
@@ -663,12 +663,8 @@ def unshare_all_apps() -> list[str]:
 
 def _set_public(name: str, public: bool) -> None:
     """Update the public field in an app's woltspace.json."""
-    manifest = app_dir(name) / MANIFEST
-    if not manifest.exists():
-        return
     try:
-        data = json.loads(manifest.read_text())
-        data["public"] = public
-        manifest.write_text(json.dumps(data, indent=2) + "\n")
-    except (json.JSONDecodeError, OSError):
+        with edit_json(app_dir(name) / MANIFEST, allow_missing=False) as data:
+            data["public"] = public
+    except (FileNotFoundError, SettingsCorruptError, OSError):
         pass
