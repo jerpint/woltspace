@@ -99,7 +99,7 @@ class Closing(sqlite3.Connection):
             self.close()
 
 
-PHONE_SCHEMA_VERSION = 1  # PRAGMA user_version; the lodge's restore reads it too
+PHONE_SCHEMA_VERSION = 2  # PRAGMA user_version; the lodge's restore reads it too (2: Shellphone room tables)
 _SCHEMA_READY: set[tuple[int, int]] = set()  # (st_dev, st_ino) of each phone.db this process has set up
 _SCHEMA_LOCK = threading.Lock()
 

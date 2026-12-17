@@ -2877,7 +2877,7 @@ def test_a_version_0_phone_db_upgrades_in_place(phone, tmp_path):
     old.close()
     with phone.db() as conn:
         phone.schema(conn)  # twice: idempotent
-        assert conn.execute("pragma user_version").fetchone() == (1,)
+        assert conn.execute("pragma user_version").fetchone() == (phone.PHONE_SCHEMA_VERSION,)
         assert conn.execute("select id from messages").fetchall() == [("m1",)]
         assert conn.execute("select v from kv where k='read'").fetchone() == ("7",)
         assert conn.execute("select count(*) from lodge_mail").fetchone() == (0,)
@@ -2892,7 +2892,7 @@ def test_a_phone_db_from_another_version_is_never_touched(phone, tmp_path, versi
     old.commit()
     old.close()
     before = path.read_bytes()
-    with pytest.raises(sqlite3.DatabaseError, match=f"unsupported phone.db schema version: found {version}, expected <= 1"):
+    with pytest.raises(sqlite3.DatabaseError, match=f"unsupported phone.db schema version: found {version}, expected <= {phone.PHONE_SCHEMA_VERSION}"):
         phone.db()
     assert path.read_bytes() == before
     assert not (tmp_path / "phone.db-wal").exists()
@@ -2909,8 +2909,21 @@ def test_a_version_1_phone_db_gains_a_missing_table_once(phone, monkeypatch, tmp
     for _ in range(2):
         with phone.db() as conn:
             assert conn.execute("select count(*) from wolt_actions").fetchone() == (0,)
-            assert conn.execute("pragma user_version").fetchone() == (1,)
+            assert conn.execute("pragma user_version").fetchone() == (phone.PHONE_SCHEMA_VERSION,)
     assert len(calls) == 1
+
+
+def test_a_version_1_phone_db_gains_the_room_tables_and_version_2(phone, tmp_path):
+    """A file from before Shellphone rooms is stamped 2 only once it holds the room tables."""
+    with phone.db() as conn:
+        conn.execute("drop table shellphones")
+        conn.execute("drop table room_pushes")
+        conn.execute("pragma user_version = 1")
+    phone._SCHEMA_READY.clear()  # as a new process finds it
+    with phone.db() as conn:
+        assert conn.execute("select count(*) from shellphones").fetchone() == (0,)
+        assert conn.execute("select count(*) from room_pushes").fetchone() == (0,)
+        assert conn.execute("pragma user_version").fetchone() == (2,) == (phone.PHONE_SCHEMA_VERSION,)
 
 
 def test_phone_db_is_the_owners_alone(phone, monkeypatch, tmp_path):
