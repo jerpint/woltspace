@@ -265,14 +265,12 @@ def test_app_websocket_router_rewrites_before_fastapi_route_selection(monkeypatc
     assert seen == ["/__woltspace_app_ws__/tui"]
 
 
-@pytest.mark.parametrize(("host", "path"), [
-    ("demo.localhost:7777", "/echo"),
-    ("localhost:7777", "/tools/demo/echo"),
-])
-def test_proxy_keeps_access_credentials_from_upstream(monkeypatch, host, path):
-    """Run both Lodge proxy entry points against a loopback HTTP receiver."""
+def test_proxy_keeps_access_credentials_from_upstream(monkeypatch):
+    """Run the Lodge app subdomain proxy against a loopback HTTP receiver."""
     import apps
 
+    host = "demo.localhost:7777"
+    path = "/echo"
     received = Mock()
 
     class Receiver(BaseHTTPRequestHandler):
@@ -287,7 +285,6 @@ def test_proxy_keeps_access_credentials_from_upstream(monkeypatch, host, path):
     port = upstream.server_port
     monkeypatch.setattr(apps, "running_app", lambda name: {"name": name, "port": port})
     monkeypatch.setattr(server_app, "_app_ports", {})
-    monkeypatch.setattr(server_app.tool_registry, "get", lambda name: {"name": name, "port": port})
     monkeypatch.setattr(server_app.httpx, "AsyncClient", partial(httpx.AsyncClient, trust_env=False))
     thread = Thread(target=upstream.serve_forever, daemon=True)
     thread.start()
@@ -405,3 +402,45 @@ def test_running_app_reads_only_the_app_asked_for(monkeypatch):
     assert apps.running_app("gone") is None
     assert apps.running_app("never") is None
     assert checked == ["demo", "gone"]
+
+
+def test_legacy_tools_subsystem_removed(monkeypatch, tmp_path):
+    """The legacy /tools* routes and server.tools module are completely removed."""
+    import importlib.util
+    import subprocess
+    import server.config as server_config
+
+    assert importlib.util.find_spec("server.tools") is None
+    assert not hasattr(server_app, "tool_registry")
+    assert not hasattr(server_config, "TOOL_REGISTRY_FILE")
+
+    # No route registered under /tools.
+    route_paths = [getattr(r, "path", "") for r in server_app.app.routes]
+    assert not any(p == "/tools" or p.startswith("/tools/") for p in route_paths)
+
+    # Plant a stale tool-registry.json under STATE_DIR; it must never be read or executed.
+    marker = tmp_path / "should-not-exist"
+    (tmp_path / "tool-registry.json").write_text(
+        f'{{"probe": {{"pid": 999999999, "port": 49999, "command": "touch {marker}"}}}}'
+    )
+    monkeypatch.setattr(server_app, "STATE_DIR", tmp_path)
+
+    popen_called = Mock(side_effect=AssertionError("subprocess.Popen must not be called"))
+    monkeypatch.setattr(subprocess, "Popen", popen_called)
+
+    client = _client()
+    loopback_headers = {"Host": "localhost:7777", "Origin": "http://localhost:7777"}
+
+    assert client.get("/tools", headers={"Host": "localhost:7777"}).status_code == 404
+
+    spawn_resp = client.post(
+        "/tools/spawn",
+        json={"name": "probe", "command": "echo hi", "port": 49999},
+        headers=loopback_headers,
+    )
+    assert spawn_resp.status_code in (404, 405)
+    popen_called.assert_not_called()
+
+    assert client.get("/tools/demo/echo", headers={"Host": "localhost:7777"}).status_code == 404
+    assert client.post("/tools/demo/echo", headers=loopback_headers).status_code in (404, 405)
+    assert not marker.exists()

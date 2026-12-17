@@ -44,7 +44,6 @@ server/                     FastAPI server, port 7777
   tunnel.py                   Lodge tunnel lifecycle (quick or named)
   notify.py                   Outbound Telegram/Slack notifications
   speech.py                   Text to audio for notify --speak; the one module that talks to the speech service
-  tools.py                    Tool process registry (spawn + proxy)
   sparks.py                   Spark/digest storage
   tui-service.js              Node pty + WebSocket — the only Node piece left
 

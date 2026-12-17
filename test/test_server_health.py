@@ -51,20 +51,6 @@ class TestNotifyEndpoint:
 
 
 # ---------------------------------------------------------------------------
-# Tool proxy
-# ---------------------------------------------------------------------------
-
-@requires_server
-class TestToolProxy:
-    """The /tools endpoint handles tool registrations."""
-
-    def test_tools_endpoint_exists(self, server_get):
-        """GET /tools should return something (list or error, not 404)."""
-        result = server_get("/tools")
-        assert result is not None
-
-
-# ---------------------------------------------------------------------------
 # Session redirect
 # ---------------------------------------------------------------------------
 

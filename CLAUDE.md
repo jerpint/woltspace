@@ -196,7 +196,6 @@ Python server running on port 7777 inside the container.
 - Manages per-session viewport URLs (`/current`)
 - Serves static files: `public/` (platform UI) → `wolt/site/` → `wolt/sparks/`
 - Wolt sites get the **site shell** (nav drawer + built-in About / Memory / Settings at `/wolt/<name>/_/`), injected next to livereload and skinned by the wolt's `site.json` — see `container/lib/site_shell.py` and the `site` skill
-- Proxies tool registrations at `/tools`
 - Serves apps at `/app/:name/` (static from `dist/` or proxy to port — see the `apps` platform skill)
 - Live reload via SSE at `/livereload`
 
