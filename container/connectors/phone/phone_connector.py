@@ -259,7 +259,7 @@ def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | 
 
 def prepare_new_chat(wolt: str, session_spec: object = None, origin_raw: object = None) -> tuple[int, dict]:
     """Validate wolt, optional origin, and optional session target for a new 1:1 chat."""
-    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 400, {"error": "a new chat is with one of your wolts"}
     origin = None
     if origin_raw is not None:
@@ -330,18 +330,90 @@ def chat_of_route(route: str) -> dict | None:
     return c if c and c["wolt"] == found.group(2) else None
 
 
-def wolts() -> list[dict]:
+_WOLTS_TTL = 30.0
+_WOLTS_MIN_REFRESH = 2.0
+_WOLTS_FAIL_TTL = 5.0
+_WOLTS_LOCK = threading.Lock()
+_WOLTS_CACHE = {"at": 0.0, "retry_after": 0.0, "value": [], "ok": False, "gen": 0}
+
+
+def invalidate_wolts() -> None:
+    with _WOLTS_LOCK:
+        _WOLTS_CACHE["at"] = 0.0
+        _WOLTS_CACHE["retry_after"] = 0.0
+        _WOLTS_CACHE["gen"] += 1
+
+
+def _fetch_wolts(refresh: bool = False) -> list[dict]:
+    now = time.monotonic()
+    with _WOLTS_LOCK:
+        ttl = _WOLTS_MIN_REFRESH if refresh else _WOLTS_TTL
+        if now < _WOLTS_CACHE["retry_after"] or (_WOLTS_CACHE["ok"] and now - _WOLTS_CACHE["at"] < ttl):
+            return list(_WOLTS_CACHE["value"])
+        gen = _WOLTS_CACHE["gen"]
     try:
         with urllib.request.urlopen(LODGE_API + "/wolts", timeout=5) as r:
             listed = json.loads(r.read() or b"[]")
+        if not isinstance(listed, list):
+            raise ValueError("wolts response is not a list")
     except (OSError, ValueError):
-        listed = []
+        with _WOLTS_LOCK:
+            if _WOLTS_CACHE["gen"] == gen:
+                _WOLTS_CACHE["retry_after"] = time.monotonic() + _WOLTS_FAIL_TTL
+            return list(_WOLTS_CACHE["value"])
     me = (owners() or [""])[0]
     # the wolt card shows what drives it and what it says it is (short strings from its wolt.json, nothing else)
     about = lambda w: {k: str(w[k])[:240] for k in ("harness", "model", "role", "description", "emoji", "display_name") if isinstance(w.get(k), str) and w[k]}
-    return [{"wolt": w["name"], "owner": me, "creature": w.get("base_type") or w.get("type") or "raccoon", **about(w),
-             **({"look": w["look"]} if isinstance(w.get("look"), dict) else {})}
-            for w in listed if isinstance(w, dict) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,28}", str(w.get("name", "")))]
+    cards = [{"wolt": w["name"], "owner": me, "creature": w.get("base_type") or w.get("type") or "raccoon", **about(w),
+              **({"look": w["look"]} if isinstance(w.get("look"), dict) else {})}
+             for w in listed if isinstance(w, dict) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,28}", str(w.get("name", "")))]
+    with _WOLTS_LOCK:
+        if _WOLTS_CACHE["gen"] == gen:
+            _WOLTS_CACHE.update(at=time.monotonic(), retry_after=0.0, value=cards, ok=True)
+    return list(cards)
+
+
+def wolts() -> list[dict]:
+    return _fetch_wolts(False)
+
+
+def _refresh_wolts() -> list[dict]:
+    return _fetch_wolts(True)
+
+
+def _cached_wolts() -> list[dict]:
+    with _WOLTS_LOCK:
+        return list(_WOLTS_CACHE["value"])
+
+
+def known_wolt(name) -> bool:
+    if not isinstance(name, str) or not name:
+        return False
+    with _WOLTS_LOCK:
+        fresh = _WOLTS_CACHE["ok"] and time.monotonic() - _WOLTS_CACHE["at"] < _WOLTS_TTL
+    if any(w["wolt"] == name for w in wolts()):
+        return True
+    return fresh and any(w["wolt"] == name for w in _refresh_wolts())
+
+
+async def _known_wolt_async(name) -> bool:
+    if not isinstance(name, str) or not name:
+        return False
+    if any(w["wolt"] == name for w in _cached_wolts()):
+        return True
+    return any(w["wolt"] == name for w in await asyncio.to_thread(_refresh_wolts))
+
+
+def wolt_card(name: str) -> dict:
+    return next((w for w in _cached_wolts() if w["wolt"] == name), {"wolt": name, "owner": "", "creature": "raccoon"})
+
+
+async def _warm_wolts() -> None:
+    now = time.monotonic()
+    with _WOLTS_LOCK:
+        fresh = (_WOLTS_CACHE["ok"] and now - _WOLTS_CACHE["at"] < _WOLTS_TTL) or now < _WOLTS_CACHE["retry_after"]
+    if not fresh:
+        await asyncio.to_thread(wolts)
 
 
 LODGE_URL = os.environ.get("LODGE_PHONE_LODGE_URL", "").rstrip("/")
@@ -585,7 +657,7 @@ def wolt_site(wolt, page=""):
     The whole copy has one budget: so many files, so many bytes written out (every use of a file counts, as it is
     written, not once as it was fetched), and so many seconds from the first request to the last byte. What doesn't
     fit is left as the page wrote it. The page is read once, element by element, and only real elements are touched."""
-    if not any(w["wolt"] == wolt for w in wolts()) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", wolt or ""):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", wolt or "") or not known_wolt(wolt):
         return None
     page = page or "index.html"
     if not SITE_PAGE.fullmatch(page) or not page.endswith(".html"):
@@ -699,7 +771,7 @@ def set_look(wolt, look):
     """A lodge phone: its owner puts a hat on one of their wolts (or takes it off). The lodge keeps it in the wolt's own
     wolt.json and checks the id; this only hands the hat over. A lodge too old to know looks says no, and the page just
     shows no hats."""
-    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     hat = (look or {}).get("hat") if isinstance(look, dict) else None
     if hat is not None and not isinstance(hat, str):
@@ -718,6 +790,7 @@ def set_look(wolt, look):
         return 400, {"error": said or "the lodge would not take that hat"}
     except Exception:
         return 502, {"error": "the lodge isn't answering"}
+    invalidate_wolts()
     return 200, {"ok": True}
 
 
@@ -755,7 +828,7 @@ def harnesses_for_picker():
 def wolt_memory(wolt):
     """A lodge phone: a wolt's boot memory (identity, context, learnings, archive file list), read-only, for the
     card's Memory part. Only a wolt of this phone's; windowed the way the lodge's own memory page reads it."""
-    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     try:
         with urllib.request.urlopen(f"{LODGE_API}/wolt/{urllib.parse.quote(wolt, safe='')}/_/memory.json", timeout=5) as r:
@@ -781,7 +854,7 @@ def set_wolt_settings(wolt, patch):
     """A lodge phone: its owner renames one of their wolts, or changes its engine and model, as the lodge's own wolt
     page does. The lodge checks the engine and model and keeps them in the wolt's own wolt.json; this only bounds
     and hands the change over, and passes back what the lodge says applies, and from when."""
-    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     if not isinstance(patch, dict) or not patch or not set(patch).issubset({"display_name", "harness", "model"}):
         return 400, {"error": "settings are a display name, an engine and/or a model"}
@@ -818,6 +891,7 @@ def set_wolt_settings(wolt, patch):
     if not isinstance(saved, dict):
         return 502, {"error": "the lodge isn't answering"}
     configured = saved.get("configured") if isinstance(saved.get("configured"), dict) else {}
+    invalidate_wolts()
     return 200, {"ok": True, "display_name": str(saved.get("display_name") or "")[:40],
                 "harness": str(configured.get("harness") or ""), "model": str(configured.get("model") or ""),
                 "applies": str(saved.get("applies") or "")[:20], "note": str(saved.get("note") or "Saved.")[:200]}
@@ -852,6 +926,7 @@ def create_wolt(name, kind):
         return (e.code if 400 <= e.code < 500 else 502), {"error": detail[:300] or "the lodge could not make it"}
     except Exception:
         return 502, {"error": "the lodge isn't answering"}
+    invalidate_wolts()
     return 200, {"ok": True, "wolt": str(d.get("wolt") or ""), "session": str(d.get("name") or "")}
 
 
@@ -1048,9 +1123,11 @@ def resume_session(wolt, name):
 def archive_wolt(wolt):
     """A lodge phone: its owner archives one of the lodge's wolts. The lodge stops its sessions, moves its folder
     aside whole and refuses when a session holds; nothing is deleted, and unarchive_wolt brings it back."""
-    if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     code, said = lodge_change(f"/wolts/{urllib.parse.quote(wolt, safe='')}/archive", 60, "the lodge could not archive it")
+    if code == 200:
+        invalidate_wolts()
     return code, ({"ok": True} if code == 200 else said)
 
 
@@ -1072,6 +1149,8 @@ def unarchive_wolt(wolt):
     if not isinstance(wolt, str) or wolt not in {w["wolt"] for w in archived}:
         return 404, {"error": "no such archived wolt"}
     code, said = lodge_change(f"/wolts/archived/{urllib.parse.quote(wolt, safe='')}/unarchive", 30, "the lodge could not bring it back")
+    if code == 200:
+        invalidate_wolts()
     return code, ({"ok": True} if code == 200 else said)
 
 
@@ -1232,7 +1311,7 @@ def _wolf_send(method, path, body, timeout, failed):
 def wolf_add(data):
     """A lodge phone: its owner schedules a new wolf wake-up. `name` restores one just removed (undo); left out, the
     lodge makes one from the prompt."""
-    if not isinstance(data, dict) or data.get("wolt") not in {w["wolt"] for w in wolts()}:
+    if not isinstance(data, dict) or not known_wolt(data.get("wolt")):
         return 404, {"error": "no such wolt"}
     body = {"wolt": data["wolt"], **_wolf_body(data)}
     if not body.get("prompt"):
@@ -1255,11 +1334,11 @@ def wolf_edit(data):
     if not isinstance(data, dict) or not isinstance(data.get("wolt"), str) or not isinstance(data.get("name"), str):
         return 400, {"error": "which wolf?"}
     wolt, name = data["wolt"], data["name"]
-    if wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     body = _wolf_body(data)
     if isinstance(data.get("move_to"), str) and data["move_to"] != wolt:
-        if data["move_to"] not in {w["wolt"] for w in wolts()}:
+        if not known_wolt(data["move_to"]):
             return 404, {"error": "no such wolt"}
         body["wolt"] = data["move_to"]
     if "schedule" in body and "at" in body:
@@ -1280,7 +1359,7 @@ def wolf_remove(data):
     if not isinstance(data, dict) or not isinstance(data.get("wolt"), str) or not isinstance(data.get("name"), str):
         return 400, {"error": "which wolf?"}
     wolt, name = data["wolt"], data["name"]
-    if wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     try:
         req = urllib.request.Request(
@@ -1302,7 +1381,7 @@ def wolf_fire(data):
     if not isinstance(data, dict) or not isinstance(data.get("wolt"), str) or not isinstance(data.get("name"), str):
         return 400, {"error": "which wolf?"}
     wolt, name = data["wolt"], data["name"]
-    if wolt not in {w["wolt"] for w in wolts()}:
+    if not known_wolt(wolt):
         return 404, {"error": "no such wolt"}
     try:
         req = urllib.request.Request(
@@ -1464,13 +1543,14 @@ class MembersRefused(Exception):
     pass
 
 
-def change_members(member, wolt, session, add=None):
+def change_members(member, wolt, session, add=None, *, add_known=None):
     """A group member adds a wolt (only its lead may) or leaves (add=None). The members change under the lock that every
     way in and out of a group reads (member_now), in one transaction with the note that says who did it.
     The lead does not leave while only the owner can close a group, and a group keeps at least 2 wolts. A wolt added
     later starts reading after its own note: the group's earlier lines are never quoted to it."""
+    if add is not None and add_known is None:
+        raise TypeError("change_members requires add_known when add is set")
     thread = member["parent"]
-    have = {w["wolt"] for w in wolts()} if add is not None else set()  # asked of the lodge before taking the lock
     with LOCK, db() as conn:
         conn.execute("begin immediate")
         row = conn.execute("select wolt, data from chats where thread=?", (thread,)).fetchone()
@@ -1492,7 +1572,7 @@ def change_members(member, wolt, session, add=None):
                 raise MembersRefused(f"{add} is in this group already")
             if len(members) >= 8:
                 raise MembersRefused("a group has at most 8 wolts")
-            if add not in have:
+            if not add_known:
                 raise MembersRefused(f"no such wolt here: {add}")
             members.append(add)
             line = f"{wolt} added {add}"
@@ -1675,7 +1755,7 @@ def save_file(name, content):
 
 def said(c: dict, text: str, meta: dict | None = None, terminal: str = "", files=None, audio=None, deliver=False, cid=None, page_source=None) -> dict:
     """A line in a chat, from its wolt or from the lodge about it."""
-    w = next((w for w in wolts() if w["wolt"] == c["wolt"]), {"wolt": c["wolt"], "owner": "", "creature": "raccoon"})
+    w = wolt_card(c["wolt"])
     meta = {k: str(v)[:300] for k, v in {**({"session": c["session"]} if c.get("session") else {}), **(meta or {})}.items() if v}
     terminal = terminal or c.get("terminal", "")
     return append("wolt", cid, deliver=deliver, page_source=page_source, wolt=w["wolt"], owner=w["owner"], creature=w["creature"], text=text[:8000], thread=c.get("parent", c["thread"]), meta=meta, files=files, audio=audio,
@@ -1736,10 +1816,12 @@ async def group_delivery(group, message, author=""):
     frozen = message.get("group_to")  # fixed when the message was written (a wolt opening a group), not read from its words
     targets = list(frozen) if frozen is not None else group_targets(message.get("text", ""), group, lead=not author)
     if not author and not targets:
+        await _warm_wolts()
         said(group, "That mention names someone outside this group. Nobody was sent this message."
              if re.search(r"@[A-Za-z0-9]", message.get("text", "")) else "This group has no members. Nobody was sent this message.")
     targets = [w for w in targets if w != author]
     if author and targets and "from_wolt" not in ((CLIENT.welcome or {}).get("features") or []):
+        await _warm_wolts()
         said(group, "The lodge cannot identify the wolt who wrote this message. Nobody was woken.")
         return
     jobs = []
@@ -1863,14 +1945,18 @@ async def delivery_worker():
             if time.time() >= next_sweep:
                 for c in chats():
                     if c.get("opener_pending") and time.time() - (c.get("opener_started") or 0) >= 30:
+                        await _warm_wolts()
                         expire_opener(c["thread"], c.get("opener_event") or "")
                     if c.get("opener_waiting_wake") and not c.get("opener_wake_warned") and time.time() - (c.get("opener_wake_started") or 0) >= 180:
+                        updated = None
                         with LOCK:
                             current = chat(c["thread"])
                             if current and current.get("opener_waiting_wake") and not current.get("opener_wake_warned") and current.get("opener_expected") == c.get("opener_expected"):
-                                keep(c["thread"], c["wolt"], opener_waiting_wake=None, opener_wake_started=None,
-                                     opener_wake_warned=True, switch_uncertain=True)
-                                said(chat(c["thread"]), "The session has not confirmed it started. Check Sessions or start a new one; waiting messages can be retried.", {"via": "lodge phone"})
+                                updated = keep(c["thread"], c["wolt"], opener_waiting_wake=None, opener_wake_started=None,
+                                               opener_wake_warned=True, switch_uncertain=True)
+                        if updated:
+                            await _warm_wolts()
+                            said(updated, "The session has not confirmed it started. Check Sessions or start a new one; waiting messages can be retried.", {"via": "lodge phone"})
                     if c.get("switch_event") and time.time() - (c.get("switch_started") or 0) >= 30:
                         warn_session_switch(c, c["switch_event"])
                 next_sweep = time.time() + 5
@@ -1928,12 +2014,13 @@ def expire_opener(thread: str, event: str) -> None:
         current = chat(thread)
         if not current or current.get("opener_event") != event or not current.get("opener_pending"):
             return
-        keep(thread, current["wolt"], opener_pending=None, opener_started=None, switch_uncertain=True, working_until=None)
-        said(chat(thread), "Could not confirm the first message or its session. Check Sessions before retrying.", {"via": "lodge phone"})
+        updated = keep(thread, current["wolt"], opener_pending=None, opener_started=None, switch_uncertain=True, working_until=None)
+    said(updated, "Could not confirm the first message or its session. Check Sessions before retrying.", {"via": "lodge phone"})
 
 
 async def watch_opener(thread: str, event: str) -> None:
     await asyncio.sleep(30)
+    await _warm_wolts()
     expire_opener(thread, event)
 
 
@@ -2000,8 +2087,9 @@ async def _hand_in(c: dict, m: dict) -> None:
     if c.get("opener_pending") and not c.get("session") and not c.get("next") and not switching_input:
         # A restart can interrupt the timer; expire an old pending opener on the next delivery too.
         if time.time() - (c.get("opener_started") or 0) >= 30:
-            keep(c["thread"], c["wolt"], opener_pending=None, opener_started=None, switch_uncertain=True, working_until=None)
-            said(chat(c["thread"]), "Could not confirm the first message or its session. Check Sessions before retrying.", {"via": "lodge phone"})
+            updated = keep(c["thread"], c["wolt"], opener_pending=None, opener_started=None, switch_uncertain=True, working_until=None)
+            await _warm_wolts()
+            said(updated, "Could not confirm the first message or its session. Check Sessions before retrying.", {"via": "lodge phone"})
             raise RefusedDelivery("The first message could not be confirmed")
         # A fresh opener is already in custody; later messages wait for its session, never fall into another chat.
         for _ in range(120):
@@ -2013,16 +2101,20 @@ async def _hand_in(c: dict, m: dict) -> None:
                 raise RefusedDelivery("The first message could not be confirmed; check Sessions.")
             await asyncio.sleep(0.25)
         else:
-            keep(c["thread"], c["wolt"], opener_pending=None, opener_started=None, switch_uncertain=True, working_until=None)
-            said(chat(c["thread"]), "Could not confirm the first message or its session. Check Sessions before retrying.", {"via": "lodge phone"})
+            updated = keep(c["thread"], c["wolt"], opener_pending=None, opener_started=None, switch_uncertain=True, working_until=None)
+            await _warm_wolts()
+            said(updated, "Could not confirm the first message or its session. Check Sessions before retrying.", {"via": "lodge phone"})
             raise RefusedDelivery("The first message could not be confirmed")
     if c.get("opener_waiting_wake") and not switching_input:
         # A reserved name is not selectable until the session is started.
+        updated = None
         with LOCK:
             current = chat(c["thread"]) or c
             if current.get("opener_waiting_wake") and not current.get("opener_waiting_notice"):
-                keep(c["thread"], c["wolt"], opener_waiting_notice=True)
-                said(chat(c["thread"]), "Waiting for the session to start; your messages are queued.", {"via": "lodge phone"})
+                updated = keep(c["thread"], c["wolt"], opener_waiting_notice=True)
+        if updated:
+            await _warm_wolts()
+            said(updated, "Waiting for the session to start; your messages are queued.", {"via": "lodge phone"})
         raise AwaitReceipt("waiting for the reserved session to start")
     if c.get("switch_event") and time.time() - (c.get("switch_started") or 0) >= 30:
         warn_session_switch(c, c["switch_event"])
@@ -2304,6 +2396,7 @@ async def on_say(frame: dict) -> None:
     if not member_now(c):
         log.warning("say for a group member who is no longer in it: dropped")
         return
+    await _warm_wolts()
     text, actions = render(wire.reply_from_wire(frame["reply"]))
     # This response is tied to the opener's event, not to whatever session a later action selected.
     queued = re.fullmatch(r"🪵 opener queued for ([A-Za-z0-9_.-]{1,128})", text.strip())
@@ -2355,6 +2448,7 @@ async def on_ack(frame: dict) -> None:
     c = chat(parts[1]) if len(parts) >= 3 and parts[0] == NAME else None
     text = (wire.ack_from_wire(frame["ack"]).text or "").strip()
     if c and text and member_now(c):
+        await _warm_wolts()
         event = str(frame.get("event") or "")
         if (c.get("switch_event") or c.get("switch_uncertain")) and event != c.get("switch_event"):
             if NEW_SESSION.fullmatch(text) or SWITCHED.fullmatch(text) or TALKING.fullmatch(text):
@@ -2460,7 +2554,7 @@ def group_open(text, wolt, session, c):
         raise GroupRefused("you are in the group already: name only the others")
     if len(set(named)) != len(named):
         raise GroupRefused("a wolt is named twice")
-    have = {w["wolt"]: w for w in wolts()}
+    have = {w["wolt"]: w for w in _cached_wolts()}
     if wolt not in have or (missing := [n for n in named if n not in have]):
         raise GroupRefused("no such wolt here: " + (", ".join(missing) if wolt in have else wolt))
     if not first:
@@ -2525,9 +2619,15 @@ async def on_send(frame: dict) -> dict:
     action = plain(body, wolt or (c or {}).get("wolt", "")).split(maxsplit=1)[:1] if frame.get("method") == "message" else []
     if action in (["/group-open"], ["/rename"], ["/group-add"], ["/group-leave"], ["/hat"]) and (not session or not wolt):
         return {"status": "refused", "error": f"{action[0]} works only from a wolt's named session"}
+    await _warm_wolts()
     if action == ["/group-open"]:
+        open_text = plain(body, wolt)
+        found = GROUP_OPEN.fullmatch(open_text)
+        if found:
+            for n in (wolt, *(x[1:] for x in found[1].split())):
+                await _known_wolt_async(n)
         try:
-            opened = group_open(plain(body, wolt), wolt, session, c)
+            opened = group_open(open_text, wolt, session, c)
         except GroupRefused as no:
             return {"status": "refused", "error": str(no)}
         answered(c if c and c["wolt"] == wolt else None)
@@ -2543,7 +2643,7 @@ async def on_send(frame: dict) -> dict:
                     return {"status": "delivered", "message_id": sent["id"]}
                 text = plain(body, c["wolt"]) if frame.get("method") == "message" else "An unidentified sender offered an attachment."
                 sent = append("wolt", thread=c.get("parent", c["thread"]), wolt=c["wolt"], text=text, **heard(text))
-            elif named in {w["wolt"] for w in wolts()} and frame.get("method") == "message":
+            elif await _known_wolt_async(named) and frame.get("method") == "message":
                 sent = append("wolt", new_chat=(named, {}), wolt=named,
                               text=plain(body, named), **heard(plain(body, named)))
             else:
@@ -2569,7 +2669,7 @@ async def on_send(frame: dict) -> dict:
     files, audio, page_source = None, None, None
     voice = frame.get("method") in ("voice", "audio")
     if voice or frame.get("method") == "document":
-        if not session or (c and c["wolt"] != wolt) or (not c and wolt not in {w["wolt"] for w in wolts()}):
+        if not session or (c and c["wolt"] != wolt) or (not c and not await _known_wolt_async(wolt)):
             return {"status": "refused", "error": "no matching sender"}
         def persist():
             with Path(frame["path"]).open("rb") as source:
@@ -2622,7 +2722,8 @@ async def on_send(frame: dict) -> dict:
         if code != 200:
             return {"status": "refused", "error": result["error"]}
         line = f"{wolt} put on the {hat}" if hat else f"{wolt} took its hat off"
-        w = next((x for x in wolts() if x["wolt"] == wolt), {"owner": "", "creature": "raccoon"})
+        await _warm_wolts()
+        w = wolt_card(wolt)
         note = append("wolt", wolt=wolt, owner=w["owner"], creature=w["creature"], thread=c.get("parent", c["thread"]), text=line,
                       meta={"via": f"{wolt} ({session})", **noted(line, "lodge")})
         answered(c)
@@ -2632,8 +2733,9 @@ async def on_send(frame: dict) -> dict:
         adding = words[0] == "/group-add"
         if not c or not c.get("parent") or c["wolt"] != wolt or len(words) != (2 if adding else 1) or (adding and not re.fullmatch(r"@[A-Za-z0-9][A-Za-z0-9_-]{0,28}", words[1])):
             return {"status": "refused", "error": "use /group-add @wolt or /group-leave on your route in that group"}
+        add_known = await _known_wolt_async(words[1][1:]) if adding else None
         try:
-            note = change_members(c, wolt, session, words[1][1:] if adding else None)
+            note = change_members(c, wolt, session, words[1][1:] if adding else None, add_known=add_known)
         except MembersRefused as no:
             return {"status": "refused", "error": str(no)}
         answered(c)
@@ -2647,7 +2749,7 @@ async def on_send(frame: dict) -> dict:
         if code != 200:
             return {"status": "refused", "error": result["error"]}
         line = f"{wolt} renamed this chat " + (f"to {result['name']}" if result["name"] else "back to its first name")
-        w = next((x for x in wolts() if x["wolt"] == wolt), {"owner": "", "creature": "raccoon"})
+        w = wolt_card(wolt)
         note = append("wolt", wolt=wolt, owner=w["owner"], creature=w["creature"], thread=root, text=line,
                       meta={"via": f"{wolt} ({session})", **noted(line, "lodge")})
         answered(c)
@@ -2662,10 +2764,10 @@ async def on_send(frame: dict) -> dict:
         answered(c)
         return {"status": "delivered", "message_id": reply["of"]}
     if not c:  # a session writing to you first: a chat of its own, which your answer continues with that session
-        if not wolt or wolt not in {w["wolt"] for w in wolts()}:
+        if not await _known_wolt_async(wolt):
             log.warning("Notification refused: no matching chat")
             return {"status": "refused", "error": "no chat for this notification"}
-        w = next(x for x in wolts() if x["wolt"] == wolt)
+        w = wolt_card(wolt)
         root = append("wolt", page_source=page_source, new_chat=(wolt, {"next":session} if session else {}), wolt=wolt, owner=w["owner"], creature=w["creature"], text=text[:8000], files=files, audio=audio,
                       meta={"via": f"notify ({frame.get('method')})", **({"from": session} if session else {})}, terminal=link if link.startswith("https://") else "")
         return {"status": "delivered", "message_id": root["id"]}
@@ -3118,7 +3220,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         if not c:  # a new chat: it says which one wolt is in it
             ins = [w for w, st in (data.get("who") or {}).items() if st == "in"] if isinstance(data.get("who"), dict) else []
             group = data.get("group") is True
-            if not (2 <= len(ins) <= 8 if group else len(ins) == 1) or not set(ins) <= {w["wolt"] for w in wolts()}:
+            if not (2 <= len(ins) <= 8 if group else len(ins) == 1) or not all(known_wolt(w) for w in ins):
                 return self.answer(400, {"error": "a new chat is with one of your wolts"})
             if group:
                 details = {"members": ins, "lead": ins[0], "closed": False}
