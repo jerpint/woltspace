@@ -151,12 +151,14 @@ def _server_starts_tunnel(monkeypatch, tmp_path, value):
 
 
 def _launcher_says_on(tmp_path, value):
-    """The bash launcher's own _tunnel_enabled, cut from the script and run on an env file."""
-    function = re.search(r"\n(_tunnel_enabled\(\) \{\n.*?\n\})\n", (ROOT / "woltspace").read_text(), re.DOTALL)
-    assert function, "the launcher's _tunnel_enabled moved"
+    """The bash launcher's own _tunnel_enabled (and its _env_file_value helper), cut from the script and run on an env file."""
+    launcher = (ROOT / "woltspace").read_text()
+    helper = re.search(r"\n(_env_file_value\(\) \{\n.*?\n\})\n", launcher, re.DOTALL)
+    function = re.search(r"\n(_tunnel_enabled\(\) \{\n.*?\n\})\n", launcher, re.DOTALL)
+    assert helper and function, "the launcher's _env_file_value/_tunnel_enabled moved"
     env_file = tmp_path / "launcher.env"
     env_file.write_text("" if value is None else f"WOLTSPACE_PUBLIC_TUNNEL={value}\n")
-    script = f'{function.group(1)}\n_tunnel_enabled "{env_file}"'
+    script = f'{helper.group(1)}\n{function.group(1)}\n_tunnel_enabled "{env_file}"'
     run = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env={"PATH": "/usr/bin:/bin"})
     return run.stdout.strip() == "true"
 

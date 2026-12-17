@@ -222,20 +222,65 @@ _refuse_over_native_colony() {
   exit 1
 }
 
+# Safe non-eval .env reader (last matching KEY=value or bare KEY line wins; never sources).
+# Prints the value and returns 0 when found, or returns 1 when absent.
+# Optional 3rd arg: shell value to inherit for a bare KEY line (only passed when set in shell).
+_env_file_value() {
+  local file="$1" key="$2" has_shell=0 shell_val="" line value="" found="" first=1
+  if [ "$#" -ge 3 ]; then
+    has_shell=1
+    shell_val="$3"
+  fi
+  if [ -r "$file" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      if [ "$first" = 1 ]; then
+        line="${line#$'\xef\xbb\xbf'}"
+        first=0
+      fi
+      line="${line#"${line%%[![:space:]]*}"}"
+      case "$line" in
+        "${key}="*)
+          found=1
+          value="${line#*=}"
+          ;;
+        "${key}")
+          if [ "$has_shell" = 1 ]; then
+            found=1
+            value="$shell_val"
+          fi
+          ;;
+      esac
+    done < "$file"
+  fi
+  if [ -n "$found" ]; then
+    printf '%s' "$value"
+    return 0
+  fi
+  return 1
+}
+
 # Checked by rebuild before the old container is removed, and by every build.
+_RESOLVED_NODE_SUDO=""
 _check_node_sudo() {
-  case "${WOLTSPACE_NODE_SUDO:-}" in
+  local resolved="${WOLTSPACE_NODE_SUDO:-}"
+  if [ -z "$resolved" ] && [ -r "${ENV_FILE:-}" ]; then
+    resolved="$(_env_file_value "$ENV_FILE" WOLTSPACE_NODE_SUDO || true)"
+  fi
+  case "$resolved" in
     ''|true|false) ;;
     *) echo "error: WOLTSPACE_NODE_SUDO must be true or false" >&2; exit 1 ;;
   esac
+  _RESOLVED_NODE_SUDO="$resolved"
 }
 
 _build_image() {
-  # Build args passed through from the launching shell (never from .env):
-  # docker reads each bare `--build-arg NAME` from this environment.
+  # Build args passed through from the launching shell (and .env for
+  # WOLTSPACE_NODE_SUDO when unset in the shell).
   _check_node_sudo
-  local cache_flag=""
+  local cache_flag="" sudo_arg=""
   [ "$NO_CACHE" = true ] && cache_flag="--no-cache"
+  [ -n "$_RESOLVED_NODE_SUDO" ] && sudo_arg="--build-arg WOLTSPACE_NODE_SUDO=$_RESOLVED_NODE_SUDO"
 
   # The image installs the published artifacts (PyPI + npm); it does not clone
   # or run the source tree. --local still builds from this checkout, but as a
@@ -247,7 +292,7 @@ _build_image() {
     docker build -t "$IMAGE" $cache_flag \
       --build-arg USE_LOCAL=true \
       --build-arg CACHE_BUST="$(date +%s)" \
-      --build-arg WOLTSPACE_NODE_SUDO \
+      $sudo_arg \
       --build-arg WOLTSPACE_CLAUDE_MANAGED_SETTINGS \
       -f "$WOLTSPACE_DIR/container/Dockerfile" "$WOLTSPACE_DIR"
   else
@@ -266,7 +311,7 @@ _build_image() {
     echo ""
     docker build -t "$IMAGE" $cache_flag $version_arg \
       --build-arg CACHE_BUST="$(date +%s)" \
-      --build-arg WOLTSPACE_NODE_SUDO \
+      $sudo_arg \
       --build-arg WOLTSPACE_CLAUDE_MANAGED_SETTINGS \
       -f "$WOLTSPACE_DIR/container/Dockerfile" "$WOLTSPACE_DIR/container"
   fi
@@ -480,30 +525,8 @@ _native_cli() {
 # (value not echoed). Key not set at all: the container default, on.
 # Prints true or false.
 _tunnel_enabled() {
-  local line value="" found="" first=1
-  if [ -r "$1" ]; then
-    while IFS= read -r line || [ -n "$line" ]; do
-      line="${line%$'\r'}"
-      if [ "$first" = 1 ]; then
-        line="${line#$'\xef\xbb\xbf'}"
-        first=0
-      fi
-      line="${line#"${line%%[![:space:]]*}"}"
-      case "$line" in
-        WOLTSPACE_PUBLIC_TUNNEL=*)
-          found=1
-          value="${line#*=}"
-          ;;
-        WOLTSPACE_PUBLIC_TUNNEL)
-          if [ -n "${WOLTSPACE_PUBLIC_TUNNEL+set}" ]; then
-            found=1
-            value="$WOLTSPACE_PUBLIC_TUNNEL"
-          fi
-          ;;
-      esac
-    done < "$1"
-  fi
-  if [ -z "$found" ]; then
+  local value=""
+  if ! value="$(_env_file_value "$1" WOLTSPACE_PUBLIC_TUNNEL ${WOLTSPACE_PUBLIC_TUNNEL+"$WOLTSPACE_PUBLIC_TUNNEL"})"; then
     echo true
     return 0
   fi

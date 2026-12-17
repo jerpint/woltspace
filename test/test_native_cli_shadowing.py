@@ -472,6 +472,60 @@ def test_the_dockerfile_labels_the_build_arg_the_launcher_reads():
     assert f'LABEL {key}="${{WOLTSPACE_NODE_SUDO:-true}}"' in (ROOT / "container" / "Dockerfile").read_text()
 
 
+def test_env_example_seeds_sharing_and_node_sudo_false():
+    text = (ROOT / ".env.example").read_text()
+    assert "\nWOLTSPACE_SHARING_ENABLED=false\n" in text
+    assert "\nWOLTSPACE_NODE_SUDO=false" in text
+
+
+def test_launcher_reads_node_sudo_from_env_file_and_shell_overrides(tmp_path):
+    # .env has WOLTSPACE_NODE_SUDO=false -> passed to docker build
+    wolts_dir = _lodge(tmp_path / "env-false")
+    (wolts_dir / ".env").write_text("WOLTSPACE_NODE_SUDO=false\n")
+    result = _launch(wolts_dir, "build")
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = (tmp_path / "env-false" / "fake-bin" / "docker.log").read_text().splitlines()
+    builds = [c for c in calls if c.startswith("build ")]
+    assert builds and "--build-arg WOLTSPACE_NODE_SUDO=false" in builds[-1]
+
+    # Launching shell WOLTSPACE_NODE_SUDO=true overrides .env=false
+    wolts_dir2 = _lodge(tmp_path / "shell-wins")
+    (wolts_dir2 / ".env").write_text("WOLTSPACE_NODE_SUDO=false\n")
+    result2 = _launch(wolts_dir2, "build", WOLTSPACE_NODE_SUDO="true")
+    assert result2.returncode == 0, result2.stdout + result2.stderr
+    calls2 = (tmp_path / "shell-wins" / "fake-bin" / "docker.log").read_text().splitlines()
+    builds2 = [c for c in calls2 if c.startswith("build ")]
+    assert builds2 and "--build-arg WOLTSPACE_NODE_SUDO=true" in builds2[-1]
+
+    # Existing lodge .env without WOLTSPACE_NODE_SUDO leaves build arg unset (Dockerfile default true)
+    wolts_dir3 = _lodge(tmp_path / "existing-unset")
+    (wolts_dir3 / ".env").write_text("WOLTSPACE_PUBLIC_TUNNEL=false\n")
+    result3 = _launch(wolts_dir3, "build")
+    assert result3.returncode == 0, result3.stdout + result3.stderr
+    calls3 = (tmp_path / "existing-unset" / "fake-bin" / "docker.log").read_text().splitlines()
+    builds3 = [c for c in calls3 if c.startswith("build ")]
+    assert builds3 and "WOLTSPACE_NODE_SUDO" not in builds3[-1]
+
+    # Invalid WOLTSPACE_NODE_SUDO=False in .env stops rebuild before docker rm/run/build
+    wolts_dir4 = _lodge(tmp_path / "bad-env")
+    (wolts_dir4 / ".env").write_text("WOLTSPACE_NODE_SUDO=False\n")
+    result4 = _launch(wolts_dir4, "rebuild")
+    assert result4.returncode != 0
+    assert "WOLTSPACE_NODE_SUDO must be true or false" in result4.stderr
+    log4 = tmp_path / "bad-env" / "fake-bin" / "docker.log"
+    calls4 = log4.read_text().splitlines() if log4.exists() else []
+    assert not any(c.startswith(("rm ", "run ", "build ")) for c in calls4)
+
+    # Runtime start still ignores .env and follows the image label only
+    wolts_dir5 = _lodge(tmp_path / "runtime-label")
+    (wolts_dir5 / ".env").write_text("WOLTSPACE_PUBLIC_TUNNEL=false\nWOLTSPACE_NODE_SUDO=false\n")
+    result5 = _launch(wolts_dir5, "start", FAKE_IMAGE_LABEL="true")
+    assert result5.returncode == 0, result5.stdout
+    calls5 = [c.split() for c in (tmp_path / "runtime-label" / "fake-bin" / "docker.log").read_text().splitlines()]
+    [run_argv] = [c for c in calls5 if c[0] == "run"]
+    assert "no-new-privileges" not in run_argv
+
+
 def test_build_needs_no_wolts_and_only_builds(tmp_path):
     wolts_dir = tmp_path / "wolts"
     wolts_dir.mkdir()

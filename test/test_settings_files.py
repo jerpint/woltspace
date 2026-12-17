@@ -382,9 +382,10 @@ def test_scaffold_wolt_and_lodge_preserve_existing_settings(tmp_path, monkeypatc
     wolts_dir.mkdir()
     config_file = wolts_dir / "woltspace.json"
 
-    # Missing woltspace.json: scaffold_lodge creates it atomically under the lock
+    # Missing woltspace.json on fresh dir: scaffold_lodge creates it with NEW_LODGE_DEFAULTS atomically under the lock
     container_entrypoint.scaffold_lodge(wolts_dir, ROOT)
     assert json.loads(config_file.read_text()) == {
+        **container_entrypoint.NEW_LODGE_DEFAULTS,
         "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
         "claude": {"default_wolt": ""},
     }
@@ -538,3 +539,217 @@ def test_follow_site_emoji_refuses_corrupt_site_json(lodge, content):
 
     assert app_module._follow_site_emoji("alpha", "raccoon", "beaver") is False
     assert site_json.read_bytes() == before
+
+
+# --- New-lodge-only defaults: woltspace.json + .env (PR #800 V3) -------------
+
+def test_scaffold_lodge_seeds_new_lodge_defaults_and_env_on_fresh_dir(tmp_path, monkeypatch):
+    from woltspace import container_entrypoint
+
+    monkeypatch.setattr(container_entrypoint, "HOME", tmp_path / "fake-home")
+    (tmp_path / "fake-home").mkdir()
+
+    # Empty dir: seeds both woltspace.json (5 defaults + container base) and .env (0600)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    container_entrypoint.scaffold_lodge(fresh, ROOT)
+    cfg = json.loads((fresh / "woltspace.json").read_text())
+    assert cfg == {
+        **container_entrypoint.NEW_LODGE_DEFAULTS,
+        "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
+        "claude": {"default_wolt": ""},
+    }
+    assert "conversation_log" not in cfg and "page_lodge_chat" not in cfg
+    env_file = fresh / ".env"
+    assert env_file.is_file()
+    assert env_file.stat().st_mode & 0o777 == 0o600
+    assert "WOLTSPACE_SHARING_ENABLED=false\n" in env_file.read_text()
+
+    # Pre-existing .env (e.g. after woltspace init): seeds woltspace.json, leaves .env bytes untouched
+    env_only = tmp_path / "env-only"
+    env_only.mkdir()
+    original_env = b"WOLTSPACE_PUBLIC_TUNNEL=false\nCUSTOM=1\n"
+    (env_only / ".env").write_bytes(original_env)
+    container_entrypoint.scaffold_lodge(env_only, ROOT)
+    assert json.loads((env_only / "woltspace.json").read_text()) == {
+        **container_entrypoint.NEW_LODGE_DEFAULTS,
+        "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
+        "claude": {"default_wolt": ""},
+    }
+    assert (env_only / ".env").read_bytes() == original_env
+
+
+@pytest.mark.parametrize("marker", [
+    "lodge_db", "platform", "registry", "wolt", "app", "legacy_project",
+    "existing_json", "corrupt_json", "symlink_json",
+])
+def test_scaffold_lodge_never_flips_defaults_or_touches_env_on_existing_lodge(tmp_path, monkeypatch, marker):
+    from woltspace import container_entrypoint
+
+    monkeypatch.setattr(container_entrypoint, "HOME", tmp_path / "fake-home")
+    (tmp_path / "fake-home").mkdir()
+    wolts_dir = tmp_path / marker
+    wolts_dir.mkdir()
+
+    if marker == "lodge_db":
+        (wolts_dir / ".space").mkdir(parents=True)
+        (wolts_dir / ".space" / "lodge.db").write_bytes(b"")
+    elif marker == "platform":
+        (wolts_dir / ".space" / "platform").mkdir(parents=True)
+    elif marker == "registry":
+        (wolts_dir / ".state" / "registry").mkdir(parents=True)
+    elif marker == "wolt":
+        (wolts_dir / "alpha" / "wolt").mkdir(parents=True)
+        (wolts_dir / "alpha" / "wolt" / "wolt.json").write_text("{}")
+    elif marker == "app":
+        (wolts_dir / "apps" / "demo").mkdir(parents=True)
+    elif marker == "legacy_project":
+        (wolts_dir / "projects" / "demo").mkdir(parents=True)
+    elif marker == "existing_json":
+        (wolts_dir / "woltspace.json").write_text('{"custom": 1}')
+    elif marker == "corrupt_json":
+        (wolts_dir / "woltspace.json").write_text("{not json")
+    elif marker == "symlink_json":
+        target = tmp_path / "target.json"
+        target.write_text('{"custom": 2}')
+        (wolts_dir / "woltspace.json").symlink_to(target)
+
+    container_entrypoint.scaffold_lodge(wolts_dir, ROOT)
+    assert not (wolts_dir / ".env").exists()
+
+    if marker == "existing_json":
+        assert json.loads((wolts_dir / "woltspace.json").read_text()) == {"custom": 1}
+    elif marker == "corrupt_json":
+        assert (wolts_dir / "woltspace.json").read_text() == "{not json"
+    elif marker == "symlink_json":
+        assert (wolts_dir / "woltspace.json").is_symlink()
+    else:
+        cfg = json.loads((wolts_dir / "woltspace.json").read_text())
+        assert cfg == {
+            "telegram": {"model": "claude-haiku-4-5", "active_wolt": ""},
+            "claude": {"default_wolt": ""},
+        }
+        assert "inbox" not in cfg and "teams" not in cfg and "sessions" not in cfg
+
+
+def test_new_lodge_defaults_reader_and_flag_registry_parity(tmp_path, monkeypatch):
+    from dotenv import dotenv_values
+
+    import conversation_log
+    import flag_parse
+    import flag_registry as fr
+    import harnesses
+    import inbox
+    import session_expiry
+    import site_shell
+    import team_roster
+    from woltspace.container_entrypoint import seed_new_lodge_config
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    assert seed_new_lodge_config(fresh, ROOT) is True
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(fresh))
+    assert inbox.enabled(fresh) is True
+    assert inbox.native_hints(fresh) is True
+    assert team_roster.discovery_enabled(fresh) is True
+    assert harnesses.configured_default_level() == "auto"
+    assert session_expiry.get_idle_timeout() == 28800
+    assert conversation_log.enabled(fresh) is False
+    assert site_shell.lodge_chat_configured(fresh) is False
+    env_vals = dotenv_values(fresh / ".env")
+    assert flag_parse.enabled(env_vals.get("WOLTSPACE_SHARING_ENABLED"), True) is False
+
+    report = fr.build_report(
+        fr.load_config(fresh),
+        {"WOLTSPACE_SHARING_ENABLED": env_vals["WOLTSPACE_SHARING_ENABLED"]},
+        environment="server environment",
+        observed=fr.LIVE,
+    )
+    rows = {r["flag"]: r for r in report["rows"]}
+    assert rows["inbox.enabled"]["state"] == "on"
+    assert rows["inbox.native_hints"]["state"] == "on"
+    assert rows["teams.discovery"]["state"] == "on"
+    assert rows["sessions.default_execution_policy"]["state"] == "on"
+    assert rows["sessions.default_execution_policy"]["note"] == "set to auto"
+    assert rows["sessions.idle_timeout_seconds"]["state"] == "on"
+    assert rows["WOLTSPACE_SHARING_ENABLED"]["state"] == "off"
+    assert rows["conversation_log.enabled"]["state"] == "off"
+    assert rows["page_lodge_chat.enabled"]["state"] == "off"
+
+    # Existing unconfigured lodge keeps all historical defaults
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(legacy))
+    assert inbox.enabled(legacy) is False
+    assert inbox.native_hints(legacy) is False
+    assert team_roster.discovery_enabled(legacy) is False
+    assert harnesses.configured_default_level() is None
+    assert session_expiry.get_idle_timeout() == 86400
+    assert flag_parse.enabled(None, True) is True
+    assert conversation_log.enabled(legacy) is False
+    assert site_shell.lodge_chat_configured(legacy) is False
+
+
+def test_lifecycle_start_seeds_fresh_native_lodge_and_surfaces_seed_error(tmp_path, monkeypatch, capsys):
+    from woltspace import cli, lifecycle
+    from woltspace.container_entrypoint import NEW_LODGE_DEFAULTS
+    from woltspace.layout import RuntimeLayout
+
+    class _FakeProc:
+        pid = 424242
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(lifecycle, "inspect_instance", lambda layout: {"state": "stopped"})
+    monkeypatch.setattr(lifecycle, "run_doctor", lambda *a, **k: [])
+    monkeypatch.setattr(lifecycle, "doctor_ok", lambda checks: True)
+    monkeypatch.setattr(lifecycle, "sync_claude_md_platform_section", lambda *a, **k: None)
+    monkeypatch.setattr(lifecycle, "sync_platform_skills", lambda *a, **k: None)
+    monkeypatch.setattr(lifecycle, "normalize_platform_hooks", lambda *a, **k: None)
+
+    def _run(wolts_dir: Path):
+        layout = RuntimeLayout(
+            wolts_dir=wolts_dir, install_root=ROOT, host="127.0.0.1", port=18777, isolation="host",
+        )
+        seen_id = {}
+
+        def fake_popen(cmd, **kwargs):
+            seen_id["id"] = cmd[cmd.index("--instance-id") + 1]
+            return _FakeProc()
+
+        monkeypatch.setattr(lifecycle.subprocess, "Popen", fake_popen)
+        monkeypatch.setattr(lifecycle, "read_health", lambda ep: {"ok": True, "instance_id": seen_id["id"]})
+        code, payload = lifecycle.start(layout, timeout=1.0)
+        assert code == 0 and payload["state"] == "healthy"
+        return payload
+
+    # Brand-new native wolts_dir -> seeds woltspace.json + .env (0600)
+    fresh = tmp_path / "fresh-native"
+    _run(fresh)
+    assert json.loads((fresh / "woltspace.json").read_text()) == NEW_LODGE_DEFAULTS
+    assert (fresh / ".env").is_file()
+    assert (fresh / ".env").stat().st_mode & 0o777 == 0o600
+    assert "WOLTSPACE_SHARING_ENABLED=false\n" in (fresh / ".env").read_text()
+
+    # Existing native wolts_dir (.space/platform present) -> leaves woltspace.json and .env absent
+    existing = tmp_path / "existing-native"
+    (existing / ".space" / "platform").mkdir(parents=True)
+    _run(existing)
+    assert not (existing / "woltspace.json").exists()
+    assert not (existing / ".env").exists()
+
+    # Error surfacing: lifecycle.start() records lodge_config_seed_error and cli._start prints it
+    from woltspace import container_entrypoint
+    broken = tmp_path / "broken-native"
+    monkeypatch.setattr(container_entrypoint, "seed_new_lodge_config", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    payload = _run(broken)
+    assert payload["lodge_config_seed_error"] == "OSError: disk full"
+
+    monkeypatch.setattr(lifecycle, "start", lambda *a, **k: (0, {**payload, "tunnel": {"mode": "off"}}))
+    monkeypatch.setattr(cli.RuntimeLayout, "from_env", classmethod(lambda cls, **kw: RuntimeLayout(
+        wolts_dir=broken, install_root=ROOT, host="127.0.0.1", port=18777, isolation="host",
+    )))
+    args = type("Args", (), {"wolts_dir": None, "host": None, "port": None, "timeout": 1.0, "json": False})()
+    assert cli._start(args) == 0
+    assert "defaults: not seeded (OSError: disk full)" in capsys.readouterr().out
