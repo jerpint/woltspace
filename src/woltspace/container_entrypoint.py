@@ -74,7 +74,12 @@ def run_root_phase() -> int:
     """
     host_uid = os.environ.get("HOST_UID") or "1000"
     host_gid = os.environ.get("HOST_GID") or "1000"
-    root_env = {**os.environ, "PATH": ROOT_PATH}
+    for name, value in (("HOST_UID", host_uid), ("HOST_GID", host_gid)):
+        if not re.fullmatch(r"[0-9]+", value):
+            raise ValueError(f"{name} must be a number")
+    # The environment comes from .env, which the container can write: none of
+    # it (LD_PRELOAD, PYTHONPATH, ...) reaches a tool run as root.
+    root_env = {"PATH": ROOT_PATH}
 
     def root_run(*cmd: str) -> None:
         subprocess.run([_root_tool(cmd[0]), *cmd[1:]], check=True, env=root_env)

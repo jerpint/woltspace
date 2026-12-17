@@ -336,16 +336,19 @@ class TestPhaseDispatch:
                             f"/root-path/{name}" if path == boot.ROOT_PATH else None)
 
     def test_root_does_the_uid_fixup_then_re_execs_itself_as_node(self, monkeypatch):
-        commands, paths = [], set()
+        commands, envs = [], []
         monkeypatch.setattr(boot.os, "getuid", lambda: 0)
 
         def run(command, **kw):
             commands.append(list(command))
-            paths.add(kw["env"]["PATH"])
+            envs.append(kw["env"])
         monkeypatch.setattr(boot.subprocess, "run", run)
         monkeypatch.setenv("HOST_UID", "501")
         monkeypatch.setenv("HOST_GID", "20")
         monkeypatch.setenv("PATH", "/node-owned/bin:/usr/bin")
+        # .env reaches the container's environment; none of it may reach root's tools
+        for key in ("LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "SOME_DOTENV_SECRET"):
+            monkeypatch.setenv(key, "/workspace/wolts/planted")
         execs = []
         monkeypatch.setattr(boot.os, "execv", lambda f, a: execs.append((f, a)))
 
@@ -357,7 +360,7 @@ class TestPhaseDispatch:
         assert commands[3] == ["/root-path/chown", "-R", "node:node", "/home/node"]
         # ...and the bundle, which boot writes the derived worktui skill into
         assert commands[4][:3] == ["/root-path/chown", "-R", "node:node"]
-        assert paths == {boot.ROOT_PATH}
+        assert envs == [{"PATH": boot.ROOT_PATH}] * 5
         assert execs == [("/root-path/gosu", [
             "gosu", "node", "/usr/local/bin/woltspace", "container-entrypoint",
         ])]
@@ -384,6 +387,19 @@ class TestPhaseDispatch:
         boot.main()
 
         assert commands[1] == ["/root-path/usermod", "-o", "-u", "1000", "-g", "1000", "node"]
+
+    @pytest.mark.parametrize("var", ["HOST_UID", "HOST_GID"])
+    @pytest.mark.parametrize("value", ["-a", "1000;id", "\u00b2", "\uff11", "abc", " 1000"])
+    def test_root_refuses_a_host_id_that_is_not_digits(self, monkeypatch, var, value):
+        commands = []
+        monkeypatch.setattr(boot.os, "getuid", lambda: 0)
+        monkeypatch.setattr(boot.subprocess, "run", lambda command, **kw: commands.append(command))
+        monkeypatch.setattr(boot.os, "execv", lambda f, a: None)
+        monkeypatch.setenv(var, value)
+
+        with pytest.raises(ValueError, match=var):
+            boot.main()
+        assert commands == []
 
     def test_root_names_nodes_home_before_dropping_privileges(self, monkeypatch):
         """gosu leaves the environment alone; root's HOME is /root."""

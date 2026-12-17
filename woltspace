@@ -260,24 +260,86 @@ _env_file_value() {
   return 1
 }
 
+# The sudo label of the lodge's current image: "true", "false", or empty.
+_image_node_sudo_label() {
+  docker image inspect -f '{{index .Config.Labels "woltspace.node_sudo"}}' "$IMAGE" 2>/dev/null || true
+}
+
+# The physical path of $1, symlinks resolved, whether or not it exists yet (no
+# realpath / readlink -f: older macOS has neither). Fails on a symlink
+# loop or a ".." below a missing directory.
+_real_path() {
+  local p="$1" tail="" seg target hops=0
+  case "$p" in /*) ;; *) p="$PWD/$p" ;; esac
+  while :; do
+    while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+    if [ -L "$p" ]; then
+      hops=$((hops + 1))
+      [ "$hops" -le 40 ] || return 1
+      target="$(readlink "$p")" && [ -n "$target" ] || return 1
+      case "$target" in /*) p="$target" ;; *) p="${p%/*}/$target" ;; esac
+    elif [ -d "$p" ]; then
+      p="$(cd -P -- "$p" 2>/dev/null && pwd -P)" && [ -n "$p" ] || return 1
+      break
+    else
+      seg="${p##*/}"
+      case "$seg" in
+        ..) return 1 ;;
+        .|'') ;;
+        *) tail="/$seg$tail" ;;
+      esac
+      p="${p%/*}"
+      [ -n "$p" ] || p=/
+    fi
+  done
+  [ "$p" = / ] && [ -n "$tail" ] && p=""
+  printf '%s\n' "$p$tail"
+}
+
+# Prints the physical path of ENV_FILE when the launching shell named it
+# (WOLTSPACE_ENV_FILE) and it lies outside the data root, which the container
+# can write. Fails otherwise, and on any path it cannot resolve.
+_env_file_outside_wolts_dir() {
+  [ -n "${WOLTSPACE_ENV_FILE:-}" ] || return 1
+  local real_env real_wolts
+  real_env="$(_real_path "$ENV_FILE")" && [ -n "$real_env" ] || return 1
+  real_wolts="$(_real_path "$WOLTS_DIR")" && [ -n "$real_wolts" ] || return 1
+  [ "$real_wolts" != / ] || return 1
+  case "$real_env" in
+    "$real_wolts"|"$real_wolts"/*) return 1 ;;
+  esac
+  printf '%s\n' "$real_env"
+}
+
 # Checked by rebuild before the old container is removed, and by every build.
+# From the launching shell, else an external WOLTSPACE_ENV_FILE; never from the
+# data root's .env (the container can write it). Unset: a fresh init builds
+# without sudo, any other build keeps the current image's label.
 _RESOLVED_NODE_SUDO=""
 _check_node_sudo() {
-  local resolved="${WOLTSPACE_NODE_SUDO:-}"
-  if [ -z "$resolved" ] && [ -r "${ENV_FILE:-}" ]; then
-    resolved="$(_env_file_value "$ENV_FILE" WOLTSPACE_NODE_SUDO || true)"
+  local mode="${1:-}" resolved="${WOLTSPACE_NODE_SUDO:-}" real_env label
+  if [ -z "$resolved" ] && [ -r "${ENV_FILE:-}" ] && real_env="$(_env_file_outside_wolts_dir)"; then
+    resolved="$(_env_file_value "$real_env" WOLTSPACE_NODE_SUDO || true)"
   fi
   case "$resolved" in
     ''|true|false) ;;
     *) echo "error: WOLTSPACE_NODE_SUDO must be true or false" >&2; exit 1 ;;
   esac
+  if [ -z "$resolved" ]; then
+    if [ "$mode" = fresh ]; then
+      resolved=false
+    else
+      label="$(_image_node_sudo_label)"
+      case "$label" in true|false) resolved="$label" ;; esac
+    fi
+  fi
   _RESOLVED_NODE_SUDO="$resolved"
 }
 
 _build_image() {
-  # Build args passed through from the launching shell (and .env for
-  # WOLTSPACE_NODE_SUDO when unset in the shell).
-  _check_node_sudo
+  # Build args passed through from the launching shell. WOLTSPACE_NODE_SUDO:
+  # see _check_node_sudo ("fresh" only from a fresh init).
+  _check_node_sudo "${1:-}"
   local cache_flag="" sudo_arg=""
   [ "$NO_CACHE" = true ] && cache_flag="--no-cache"
   [ -n "$_RESOLVED_NODE_SUDO" ] && sudo_arg="--build-arg WOLTSPACE_NODE_SUDO=$_RESOLVED_NODE_SUDO"
@@ -442,7 +504,7 @@ _start_container() {
   # An image built without sudo says so in its label. Then no setuid binary
   # may hand a process root either.
   local privilege_args=""
-  [ "$(docker image inspect -f '{{index .Config.Labels "woltspace.node_sudo"}}' "$IMAGE" 2>/dev/null)" = false ] \
+  [ "$(_image_node_sudo_label)" = false ] \
     && privilege_args="--security-opt no-new-privileges"
   docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
 
@@ -696,6 +758,7 @@ if [ "$cmd" = "init" ]; then
   fi
 
   _resolve_build_version fresh
+  _check_node_sudo fresh
 
   # Create wolts dir + .env from template
   mkdir -p "$WOLTS_DIR"
@@ -718,7 +781,7 @@ if [ "$cmd" = "init" ]; then
   echo ""
 
   # Build image
-  _build_image
+  _build_image fresh
 
   # Start container — no wolt name needed, auth + creation happen in the lodge
   _start_container ${NAME:+"$NAME"}
