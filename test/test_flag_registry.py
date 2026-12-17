@@ -250,6 +250,7 @@ from server import app, tunnel
 import apps
 started = []
 tunnel._read_state = lambda: started.append(1) or {}
+tunnel._launch = lambda: False  # never start a real cloudflared: it outlives this process as a public link
 tunnel.SPACE_PLATFORM_DIR.mkdir(parents=True, exist_ok=True)
 try:
     tunnel.start_tunnel()

@@ -146,6 +146,63 @@ def restore_environ():
     os.environ.update(saved)
 
 
+_POPEN = subprocess.Popen  # the class, before any fixture wraps the name
+
+
+def _is_cloudflared(args) -> bool:
+    first = args if isinstance(args, (str, bytes, os.PathLike)) else (args[0] if args else "")
+    words = os.fsdecode(first).split()
+    return bool(words) and os.path.basename(words[0]) == "cloudflared"
+
+
+@pytest.fixture(autouse=True)
+def no_real_cloudflared(monkeypatch):
+    """A test never starts cloudflared: a quick tunnel outlives the run as a
+    public link to whatever lodge listens on its port. Tests that need a
+    tunnel use a fake. pytest.fail is not an Exception, so no broad except
+    in the code under test can swallow it. It hooks the class's
+    _execute_child, which every Popen and run reaches, whatever wrapper
+    another fixture puts on subprocess.Popen."""
+    real_execute = _POPEN._execute_child
+
+    def guarded(self, args, executable, *a, **kw):
+        if _is_cloudflared(args) or (executable and _is_cloudflared([executable])):
+            pytest.fail(f"test started a real cloudflared: {args!r}")
+        return real_execute(self, args, executable, *a, **kw)
+
+    monkeypatch.setattr(_POPEN, "_execute_child", guarded)
+
+
+def _quick_tunnels() -> set[int]:
+    """Pids of running `cloudflared ... --url` processes (Linux /proc; empty elsewhere)."""
+    found = set()
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            argv = (proc / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if argv and os.path.basename(argv[0]) == b"cloudflared" and b"--url" in argv:
+            found.add(int(proc.name))
+    return found
+
+
+def pytest_sessionstart(session):
+    session.config._quick_tunnels_before = _quick_tunnels()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Child processes are out of the fixture's reach: fail the run if any
+    quick tunnel appeared while it ran. They are listed, never killed: one
+    could be a lodge's own."""
+    new = _quick_tunnels() - getattr(session.config, "_quick_tunnels_before", set())
+    if new:
+        print(f"\nFAIL: cloudflared quick tunnel(s) started during the test run, still running: pids {sorted(new)}."
+              " A test probably leaked them; a lodge on this machine that started its own quick tunnel"
+              " during the run is also counted, so check each pid's parent before stopping it.")
+        if exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 @pytest.fixture(autouse=True)
 def stub_harness_model_discovery(monkeypatch):
     """Unit/integration tests must never probe the developer's real CLI."""
