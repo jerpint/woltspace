@@ -173,6 +173,12 @@ def no_real_cloudflared(monkeypatch):
     monkeypatch.setattr(_POPEN, "_execute_child", guarded)
 
 
+def _is_quick_tunnel(argv: list[bytes]) -> bool:
+    """A cloudflared argv that opens a quick tunnel: `--url X` or `--url=X`."""
+    return bool(argv) and os.path.basename(argv[0]) == b"cloudflared" and any(
+        arg == b"--url" or arg.startswith(b"--url=") for arg in argv[1:])
+
+
 def _quick_tunnels() -> set[int]:
     """Pids of running `cloudflared ... --url` processes (Linux /proc; empty elsewhere)."""
     found = set()
@@ -181,7 +187,7 @@ def _quick_tunnels() -> set[int]:
             argv = (proc / "cmdline").read_bytes().split(b"\0")
         except OSError:
             continue
-        if argv and os.path.basename(argv[0]) == b"cloudflared" and b"--url" in argv:
+        if argv and _is_quick_tunnel(argv):
             found.add(int(proc.name))
     return found
 

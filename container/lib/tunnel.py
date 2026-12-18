@@ -5,6 +5,7 @@ Used by:
 - server/tunnel.py (lodge tunnel)
 """
 
+import ipaddress
 import os
 import re
 import signal
@@ -19,8 +20,30 @@ def _private(path, flags):
     return os.open(path, flags, 0o600)
 
 
+def _control_plane_port() -> int:
+    raw = (os.environ.get("WOLTSPACE_PORT") or os.environ.get("PORT") or "7777").strip()
+    return int(raw) if raw.isdigit() else 7777
+
+
+def _is_loopback_host(host: str) -> bool:
+    """localhost, *.localhost or a loopback IP, with or without a port or brackets."""
+    host = host.strip().lower()
+    if host.startswith("["):
+        host = host[1:].partition("]")[0]
+    elif host.count(":") == 1:
+        host = host.partition(":")[0]
+    host = host.rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or bool(getattr(ip, "ipv4_mapped", None) and ip.ipv4_mapped.is_loopback)
+
+
 def start_cloudflared(
-    port: int, host_header: str | None = "localhost", log_path: str | None = None
+    port: int, host_header: str | None = None, log_path: str | None = None
 ) -> dict:
     """Start a cloudflared quick tunnel to a local port.
 
@@ -34,7 +57,11 @@ def start_cloudflared(
 
     Raises:
         RuntimeError: if tunnel fails to start within 15s
+        ValueError: a loopback host header on the lodge's own port, which would
+            make every public visitor look local to the lodge
     """
+    if host_header and int(port) == _control_plane_port() and _is_loopback_host(host_header):
+        raise ValueError("refusing a loopback host header on the lodge port")
     log_file = tempfile.mktemp(suffix="-cloudflared.log")
     if log_path:
         log_file = log_path

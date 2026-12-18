@@ -564,6 +564,7 @@ def test_scaffold_lodge_seeds_new_lodge_defaults_and_env_on_fresh_dir(tmp_path, 
     assert env_file.is_file()
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert "WOLTSPACE_SHARING_ENABLED=false\n" in env_file.read_text()
+    assert "WOLTSPACE_PUBLIC_TUNNEL=false\n" in env_file.read_text()
 
     # Pre-existing .env (e.g. after woltspace init): seeds woltspace.json, leaves .env bytes untouched
     env_only = tmp_path / "env-only"
@@ -643,6 +644,7 @@ def test_new_lodge_defaults_reader_and_flag_registry_parity(tmp_path, monkeypatc
     import session_expiry
     import site_shell
     import team_roster
+    from woltspace import tunnel_flag
     from woltspace.container_entrypoint import seed_new_lodge_config
 
     fresh = tmp_path / "fresh"
@@ -658,10 +660,11 @@ def test_new_lodge_defaults_reader_and_flag_registry_parity(tmp_path, monkeypatc
     assert site_shell.lodge_chat_configured(fresh) is False
     env_vals = dotenv_values(fresh / ".env")
     assert flag_parse.enabled(env_vals.get("WOLTSPACE_SHARING_ENABLED"), True) is False
+    assert tunnel_flag.resolve({}, fresh / ".env", default=True) == (False, True)  # beats the container default
 
     report = fr.build_report(
         fr.load_config(fresh),
-        {"WOLTSPACE_SHARING_ENABLED": env_vals["WOLTSPACE_SHARING_ENABLED"]},
+        {key: env_vals[key] for key in ("WOLTSPACE_SHARING_ENABLED", "WOLTSPACE_PUBLIC_TUNNEL")},
         environment="server environment",
         observed=fr.LIVE,
     )
@@ -673,6 +676,7 @@ def test_new_lodge_defaults_reader_and_flag_registry_parity(tmp_path, monkeypatc
     assert rows["sessions.default_execution_policy"]["note"] == "set to auto"
     assert rows["sessions.idle_timeout_seconds"]["state"] == "on"
     assert rows["WOLTSPACE_SHARING_ENABLED"]["state"] == "off"
+    assert rows["WOLTSPACE_PUBLIC_TUNNEL"]["state"] == "off"
     assert rows["conversation_log.enabled"]["state"] == "off"
     assert rows["page_lodge_chat.enabled"]["state"] == "off"
 
@@ -686,6 +690,7 @@ def test_new_lodge_defaults_reader_and_flag_registry_parity(tmp_path, monkeypatc
     assert harnesses.configured_default_level() is None
     assert session_expiry.get_idle_timeout() == 86400
     assert flag_parse.enabled(None, True) is True
+    assert tunnel_flag.resolve({}, legacy / ".env", default=True) == (True, True)  # 0.6 container default kept
     assert conversation_log.enabled(legacy) is False
     assert site_shell.lodge_chat_configured(legacy) is False
 
@@ -731,6 +736,7 @@ def test_lifecycle_start_seeds_fresh_native_lodge_and_surfaces_seed_error(tmp_pa
     assert (fresh / ".env").is_file()
     assert (fresh / ".env").stat().st_mode & 0o777 == 0o600
     assert "WOLTSPACE_SHARING_ENABLED=false\n" in (fresh / ".env").read_text()
+    assert "WOLTSPACE_PUBLIC_TUNNEL=false\n" in (fresh / ".env").read_text()
 
     # Existing native wolts_dir (.space/platform present) -> leaves woltspace.json and .env absent
     existing = tmp_path / "existing-native"

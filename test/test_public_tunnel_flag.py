@@ -326,6 +326,11 @@ def test_container_default_with_the_key_in_neither_source_is_on(tmp_path, monkey
     assert _server_starts_tunnel(monkeypatch, tmp_path) is True
 
 
+def test_a_server_started_without_the_key_stays_off(tmp_path, monkeypatch):
+    assert KEY not in os.environ  # no launcher in front: nothing hands it "true"
+    assert _server_starts_tunnel(monkeypatch, tmp_path) is False
+
+
 def test_the_entrypoint_hears_True_the_way_the_server_does(tmp_path, monkeypatch, capsys):
     """Before: "True" started the server's tunnel while the container said disabled."""
     _quiet_report(monkeypatch)

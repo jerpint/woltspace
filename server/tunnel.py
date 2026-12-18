@@ -113,7 +113,7 @@ def start_tunnel():
     _import_lib()
     from tunnel import stop_cloudflared
 
-    if os.environ.get("WOLTSPACE_PUBLIC_TUNNEL", "true").lower() != "true":
+    if os.environ.get("WOLTSPACE_PUBLIC_TUNNEL", "false").lower() != "true":
         log.info("tunnel disabled")
         return
 
