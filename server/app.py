@@ -627,6 +627,30 @@ _OWNER_TEAMS_API_METHODS = {
 
 
 _origin_log = logging.getLogger("woltspace.origin_guard")
+_REFUSED_LOG_EVERY = 60.0  # seconds between lines for one refused Host
+_REFUSED_HOSTS_MAX = 256  # Hosts tracked at once; the rest share one bucket
+_refused_hosts: dict[str, list[float]] = {}  # Host -> [last line at, refusals since]
+
+
+def _log_refused_host(request: Request, host_header: str) -> None:
+    """Log a refused Host in full once, then one count per minute while it keeps coming."""
+    host = host_header[:255]
+    if host not in _refused_hosts and len(_refused_hosts) >= _REFUSED_HOSTS_MAX:
+        host = "(other hosts)"
+    now = time.monotonic()
+    seen = _refused_hosts.get(host)
+    if seen is not None:
+        seen[1] += 1
+        if now - seen[0] < _REFUSED_LOG_EVERY:
+            return
+        repeats, seen[0], seen[1] = int(seen[1]), now, 0
+    else:
+        repeats = 0
+        _refused_hosts[host] = [now, 0]
+    _origin_log.warning(
+        "refused untrusted request host %r (path %r, cf-ray %r, cf-connecting-ip %r, %d more since last line)",
+        host, request.url.path[:255],
+        request.headers.get("cf-ray", "")[:64], request.headers.get("cf-connecting-ip", "")[:64], repeats)
 
 
 @app.middleware("http")
@@ -642,10 +666,7 @@ async def request_origin_guard(request: Request, call_next):
             return JSONResponse({"error": "not found"}, status_code=404)
     elif not _allowed_http_hostname(hostname):
         # Say who knocked: a refused Host is how a stray tunnel to this port shows itself.
-        _origin_log.warning(
-            "refused untrusted request host %r (path %r, cf-ray %r, cf-connecting-ip %r)",
-            host_header[:255], request.url.path[:255],
-            request.headers.get("cf-ray", "")[:64], request.headers.get("cf-connecting-ip", "")[:64])
+        _log_refused_host(request, host_header)
         return JSONResponse({"error": "untrusted request host"}, status_code=403)
 
     if request.method.upper() not in _READ_ONLY_HTTP_METHODS:

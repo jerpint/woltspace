@@ -407,7 +407,8 @@ def test_running_app_reads_only_the_app_asked_for(monkeypatch):
     assert checked == ["demo", "gone"]
 
 
-def test_a_refused_host_is_logged_with_its_tunnel_headers(caplog):
+def test_a_refused_host_is_logged_with_its_tunnel_headers(caplog, monkeypatch):
+    monkeypatch.setattr(server_app, "_refused_hosts", {})
     with caplog.at_level("WARNING", logger="woltspace.origin_guard"):
         response = _client().get(
             "/sessions",
@@ -419,3 +420,26 @@ def test_a_refused_host_is_logged_with_its_tunnel_headers(caplog):
     message = record.getMessage()
     assert "'stray.trycloudflare.com'" in message and "'/sessions'" in message
     assert "'8f00aa-YYZ'" in message and "'203.0.113.9'" in message
+
+
+def test_a_refused_host_logs_once_then_a_count_per_minute(caplog, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(server_app, "_refused_hosts", {})
+    monkeypatch.setattr(server_app.time, "monotonic", lambda: clock[0])
+    client = _client()
+
+    def knock(host="scan.example"):
+        assert client.get("/sessions", headers={"host": host}).status_code == 403
+
+    with caplog.at_level("WARNING", logger="woltspace.origin_guard"):
+        for _ in range(5):
+            knock()
+        clock[0] += 61
+        knock()
+        knock("other.example")
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "woltspace.origin_guard"]
+    assert len(lines) == 3
+    assert "'scan.example'" in lines[0] and "0 more since last line" in lines[0]
+    assert "'scan.example'" in lines[1] and "5 more since last line" in lines[1]
+    assert "'other.example'" in lines[2]
