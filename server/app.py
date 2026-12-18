@@ -514,6 +514,7 @@ app.add_middleware(AppWebSocketRoutingMiddleware)
 _APP_OPEN_SECRET = secrets.token_bytes(32)
 _APP_OPEN_PARAM = "_woltspace_open"
 _APP_OPEN_TTL = 30
+_APP_OPEN_SPENT: dict[str, int] = {}
 _APP_COOKIE_HTTPS = "__Host-woltspace_app"
 _APP_COOKIE_HTTP = "_woltspace_app"
 _APP_COOKIE_TTL = 86400
@@ -529,18 +530,40 @@ def _request_is_https(conn: Request | WebSocket) -> bool:
     return conn.url.scheme in {"https", "wss"} or forwarded == "https"
 
 
+def _same_app_origin(conn: Request | WebSocket, host_header: str) -> bool:
+    origin = conn.headers.get("origin") or ""
+    if not origin or not _same_http_authority(origin, host_header):
+        return False
+    want_scheme = "https" if _request_is_https(conn) else "http"
+    return urlsplit(origin).scheme == want_scheme
+
+
 def _mint_app_token(kind: str, app_name: str, ttl_s: int) -> str:
     exp = int(time.time()) + ttl_s
-    sig = hmac.new(_APP_OPEN_SECRET, f"{kind}:{app_name}:{exp}".encode(), hashlib.sha256).hexdigest()
-    return f"{exp}.{sig}"
+    nonce = secrets.token_hex(8)
+    sig = hmac.new(_APP_OPEN_SECRET, f"{kind}:{app_name}:{exp}:{nonce}".encode(), hashlib.sha256).hexdigest()
+    return f"{exp}.{nonce}.{sig}"
 
 
-def _verify_app_token(token: str | None, kind: str, app_name: str) -> bool:
+def _verify_app_token(token: str | None, kind: str, app_name: str, *, single_use: bool = False) -> bool:
     parts = (token or "").split(".")
-    if len(parts) != 2 or not parts[0].isdigit() or int(parts[0]) < int(time.time()):
+    now = int(time.time())
+    if len(parts) != 3 or not parts[0].isdigit() or not parts[1]:
         return False
-    expected = hmac.new(_APP_OPEN_SECRET, f"{kind}:{app_name}:{parts[0]}".encode(), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(parts[1], expected)
+    exp, nonce, sig = int(parts[0]), parts[1], parts[2]
+    if exp < now:
+        return False
+    expected = hmac.new(_APP_OPEN_SECRET, f"{kind}:{app_name}:{exp}:{nonce}".encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return False
+    if single_use:
+        for spent_nonce, deadline in list(_APP_OPEN_SPENT.items()):
+            if deadline < now:
+                _APP_OPEN_SPENT.pop(spent_nonce, None)
+        if nonce in _APP_OPEN_SPENT:
+            return False
+        _APP_OPEN_SPENT[nonce] = exp
+    return True
 
 
 def _has_valid_app_open_cookie(conn: Request | WebSocket, app_name: str) -> bool:
@@ -618,21 +641,25 @@ async def subdomain_proxy(request: Request, call_next):
             if not _is_local_app_host(host):
                 # On the tunnel domain an unshared app is the owner's only.
                 ticket = request.query_params.get(_APP_OPEN_PARAM)
-                if (ticket and request.method in {"GET", "HEAD"}
-                        and _verify_app_token(ticket, "open", app_name)):
+                if (ticket and request.method == "GET"
+                        and _verify_app_token(ticket, "open", app_name, single_use=True)):
                     clean_qs = _query_without_ticket(request.url.query)
-                    # One leading slash: "//host/x" would send the browser to another site.
-                    clean_url = "/" + request.url.path.lstrip("/") + (f"?{clean_qs}" if clean_qs else "")
+                    # One leading slash: "//host/x" or "/\host/x" would send the browser to another site.
+                    clean_url = "/" + re.sub(r"^(?:/|\\|%5[cC])+", "", request.url.path) + (f"?{clean_qs}" if clean_qs else "")
                     resp = RedirectResponse(clean_url, status_code=302, headers={"Cache-Control": "no-store"})
                     is_https = _request_is_https(request)
                     resp.set_cookie(
                         key=_APP_COOKIE_HTTPS if is_https else _APP_COOKIE_HTTP,
                         value=_mint_app_token("cookie", app_name, _APP_COOKIE_TTL),
-                        max_age=_APP_COOKIE_TTL, path="/", httponly=True, samesite="lax", secure=is_https,
+                        max_age=_APP_COOKIE_TTL, path="/", httponly=True, samesite="strict", secure=is_https,
                     )
                     return resp
                 if not public_shared and not _has_valid_app_open_cookie(request, app_name):
                     return HTMLResponse(f"<h1>App '{app_name}' is not publicly shared</h1>", status_code=403)
+                if (not public_shared
+                        and request.method.upper() not in _READ_ONLY_HTTP_METHODS
+                        and request.headers.get("sec-fetch-site", "").lower() == "same-site"):
+                    return JSONResponse({"error": "same-site cross-origin request rejected"}, status_code=403)
             # Build the upstream URL preserving path and query string
             path = request.url.path
             qs = f"?{request.url.query}" if request.url.query else ""
@@ -3409,7 +3436,9 @@ async def subdomain_ws_proxy(ws: WebSocket, path: str):
         await ws.close(code=1008)
         return
     port, public_shared = target
-    if not _is_local_app_host(host) and not public_shared and not _has_valid_app_open_cookie(ws, app_name):
+    if not _is_local_app_host(host) and not public_shared and not (
+        _has_valid_app_open_cookie(ws, app_name) and _same_app_origin(ws, host)
+    ):
         await ws.close(code=1008)
         return
 

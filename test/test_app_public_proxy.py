@@ -60,6 +60,7 @@ def lodge(tmp_path, monkeypatch):
     monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_hostname", lambda: LODGE)
     monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_url", lambda: f"https://{LODGE}")
     monkeypatch.setattr(server_app, "_app_ports", {})
+    monkeypatch.setattr(server_app, "_APP_OPEN_SPENT", {})
     monkeypatch.setattr(server_app, "_APP_PORT_TTL", 3600.0)  # only an eviction can end a kept answer
     monkeypatch.setattr(server_app.httpx, "AsyncClient", partial(httpx.AsyncClient, trust_env=False))
     for name in ("private", "other"):
@@ -83,6 +84,13 @@ def _get(url, cookie=None, **headers):
     if cookie:
         headers["cookie"] = cookie
     return client.get(url, headers=headers)
+
+
+def _request(method, url, cookie=None, **headers):
+    client = _client()
+    if cookie:
+        headers["cookie"] = cookie
+    return client.request(method, url, headers=headers)
 
 
 def _ws(url, cookie=None, **headers):
@@ -164,7 +172,7 @@ def test_the_owner_opens_a_private_app_from_the_lodge(lodge, scheme, forwarded, 
     set_cookie = exchange.headers["set-cookie"]
     attrs = [part.strip().lower() for part in set_cookie.split(";")]
     assert set_cookie.startswith(f"{cookie_name}=")
-    assert {"httponly", "path=/", "samesite=lax", "max-age=86400"} <= set(attrs)
+    assert {"httponly", "path=/", "samesite=strict", "max-age=86400"} <= set(attrs)
     assert ("secure" in attrs) == (cookie_name.startswith("__Host-"))
     assert not any(a.startswith("domain") for a in attrs)
     assert lodge == []  # the ticket never reaches the app
@@ -172,9 +180,10 @@ def test_the_owner_opens_a_private_app_from_the_lodge(lodge, scheme, forwarded, 
     gate = set_cookie.split(";")[0]
     cookie = f"theme=dark; {gate}"
     ws_scheme = "wss" if scheme == "https" else "ws"
+    origin = f"{want_scheme}://private.{TD}"
     assert _get(f"{scheme}://private.{TD}/sub?a=1", cookie, **proto).text == "hello /sub?a=1"
-    assert _ws(f"{ws_scheme}://private.{TD}/hmr", cookie, **proto) == "echo ping"
-    assert _ws(f"{ws_scheme}://private.{TD}/hmr", **proto) == 1008
+    assert _ws(f"{ws_scheme}://private.{TD}/hmr", cookie, origin=origin, **proto) == "echo ping"
+    assert _ws(f"{ws_scheme}://private.{TD}/hmr", origin=origin, **proto) == 1008
     # The app keeps its own cookies and never sees the gate's (the WS leg forwards no cookies at all).
     assert lodge == [("http", "/sub?a=1", ["theme=dark"]), ("ws", "/hmr", [])]
 
@@ -184,7 +193,7 @@ def test_owner_passes_do_not_open_another_app_or_outlive_their_terms(lodge, monk
     gate = _get(f"https://private.{TD}/?_woltspace_open={ticket}").headers["set-cookie"].split(";")[0]
 
     assert _get(f"https://other.{TD}/", gate).status_code == 403
-    assert _ws(f"wss://other.{TD}/", gate) == 1008
+    assert _ws(f"wss://other.{TD}/", gate, origin=f"https://other.{TD}") == 1008
     assert _get(f"https://other.{TD}/?_woltspace_open={ticket}").status_code == 403
     assert _get(f"https://private.{TD}/", f"__Host-woltspace_app={ticket}").status_code == 403  # a ticket is no cookie
 
@@ -197,9 +206,87 @@ def test_owner_passes_do_not_open_another_app_or_outlive_their_terms(lodge, monk
 
     assert "_woltspace_open" not in _handoff(**{"sec-fetch-site": "cross-site"})
 
-    # A path that starts with "//" stays on the app's own host.
-    assert _get(f"https://private.{TD}//elsewhere.test/x?_woltspace_open={ticket}").headers["location"] == \
-        "/elsewhere.test/x"
+
+@pytest.mark.parametrize("path", ["//elsewhere.test/x", "/%5Cevil.test/x", "/\\evil.test/x", "//\\evil.test/x"])
+def test_ticket_redemption_blocks_open_redirects(lodge, path):
+    ticket = dict(parse_qsl(urlsplit(_handoff()).query))["_woltspace_open"]
+    resp = _get(f"https://private.{TD}{path}?_woltspace_open={ticket}")
+    assert resp.status_code == 302
+    loc = resp.headers["location"]
+    assert loc in {"/elsewhere.test/x", "/evil.test/x"}
+    assert not loc.startswith(("//", "/\\"))
+
+
+@pytest.mark.parametrize("path", ["/a%3Fb/c", "/a%23b"])
+def test_ticket_redemption_preserves_percent_encoded_path(lodge, path):
+    ticket = dict(parse_qsl(urlsplit(_handoff()).query))["_woltspace_open"]
+    resp = _get(f"https://private.{TD}{path}?_woltspace_open={ticket}")
+    assert resp.status_code == 302
+    assert resp.headers["location"] == path
+
+
+def test_handoff_ticket_is_single_use_and_prunes_expired(lodge, monkeypatch):
+    ticket = dict(parse_qsl(urlsplit(_handoff()).query))["_woltspace_open"]
+
+    # Wrong app, HEAD, and POST must not burn the ticket.
+    assert _get(f"https://other.{TD}/?_woltspace_open={ticket}").status_code == 403
+    assert _request("HEAD", f"https://private.{TD}/?_woltspace_open={ticket}").status_code == 403
+    assert _request("POST", f"https://private.{TD}/?_woltspace_open={ticket}").status_code == 403
+
+    first = _get(f"https://private.{TD}/?_woltspace_open={ticket}")
+    assert first.status_code == 302 and "set-cookie" in first.headers
+
+    second = _get(f"https://private.{TD}/?_woltspace_open={ticket}")
+    assert second.status_code == 403 and "set-cookie" not in second.headers
+
+    # Expired spent nonces are pruned on the next single-use verification.
+    server_app._APP_OPEN_SPENT["stale-nonce"] = 0
+    fresh = dict(parse_qsl(urlsplit(_handoff()).query))["_woltspace_open"]
+    assert _get(f"https://private.{TD}/?_woltspace_open={fresh}").status_code == 302
+    assert "stale-nonce" not in server_app._APP_OPEN_SPENT
+
+
+def test_private_tunnel_ws_requires_same_app_origin(lodge):
+    ticket = dict(parse_qsl(urlsplit(_handoff()).query))["_woltspace_open"]
+    gate = _get(f"https://private.{TD}/?_woltspace_open={ticket}").headers["set-cookie"].split(";")[0]
+
+    assert _ws(f"wss://private.{TD}/hmr", gate, origin=f"https://private.{TD}") == "echo ping"
+    assert _ws(f"wss://private.{TD}/hmr", gate) == 1008
+    assert _ws(f"wss://private.{TD}/hmr", gate, origin=f"https://other.{TD}") == 1008
+    assert _ws(f"wss://private.{TD}/hmr", gate, origin="https://evil.test") == 1008
+    assert _ws(f"wss://private.{TD}/hmr", gate, origin=f"http://private.{TD}") == 1008
+    assert _ws(
+        f"ws://private.{TD}/hmr", gate, origin=f"http://private.{TD}", **{"x-forwarded-proto": "https"}
+    ) == 1008
+
+    # Publicly shared app and .localhost still allow Origin-less WS upgrades.
+    assert _ws("ws://private.localhost:7777/hmr") == "echo ping"
+    assert _client().post("/apps/private/share").status_code == 200
+    assert _ws(f"wss://private.{TD}/hmr") == "echo ping"
+
+
+def test_private_tunnel_writes_reject_sibling_same_site(lodge):
+    ticket = dict(parse_qsl(urlsplit(_handoff()).query))["_woltspace_open"]
+    gate = _get(f"https://private.{TD}/?_woltspace_open={ticket}").headers["set-cookie"].split(";")[0]
+
+    ok = _request(
+        "POST",
+        f"https://private.{TD}/save",
+        gate,
+        origin=f"https://private.{TD}",
+        **{"sec-fetch-site": "same-origin"},
+    )
+    assert ok.status_code == 200
+
+    sibling_origin = _request(
+        "POST", f"https://private.{TD}/save", gate, origin=f"https://other.{TD}"
+    )
+    assert sibling_origin.status_code == 403
+
+    same_site_no_origin = _request(
+        "POST", f"https://private.{TD}/save", gate, **{"sec-fetch-site": "same-site"}
+    )
+    assert same_site_no_origin.status_code == 403
 
 
 def test_a_shared_app_handoff_carries_no_ticket(lodge):
