@@ -449,6 +449,13 @@ def apps_restore() -> list[dict]:
         pid = state.get("pid")
         own = _is_own_app(name, state)
         if own:
+            if not SHARING_ENABLED and (state.get("tunnel_pid") or state.get("tunnel_url")):
+                # Sharing was turned off while the app kept running: its share goes too.
+                if state.get("tunnel_pid"):
+                    stop_cloudflared(state["tunnel_pid"])
+                state["tunnel_pid"] = None
+                state["tunnel_url"] = None
+                _write_state(name, state)
             actions.append({"name": name, "action": "survived", "pid": pid})
             print(f"[apps] {name} survived (pid {pid})")
             continue
@@ -544,6 +551,22 @@ def set_app_keeper(name: str, keeper: str) -> WoltspaceApp:
 SHARING_ENABLED = flag_parse.enabled(os.environ.get("WOLTSPACE_SHARING_ENABLED"), True)
 
 
+def is_state_sharing(state: dict | None) -> bool:
+    """Whether an app's running state is publicly shared right now.
+
+    A named-tunnel share has a subdomain URL and no tunnel process of its own;
+    a quick-tunnel share counts only while its cloudflared is alive.
+    """
+    if not state or not SHARING_ENABLED:
+        return False
+    if not state.get("tunnel_url"):
+        return False
+    tunnel_pid = state.get("tunnel_pid")
+    if tunnel_pid is not None:
+        return bool(_is_pid_alive(tunnel_pid))
+    return True
+
+
 def _check_sharing_enabled():
     """Raise if sharing is disabled by env var."""
     if not SHARING_ENABLED:
@@ -628,6 +651,7 @@ def unshare_app(name: str) -> bool:
         return False
 
     tunnel_pid = state.get("tunnel_pid")
+    had_tunnel_url = bool(state.get("tunnel_url"))
     stopped = stop_cloudflared(tunnel_pid) if tunnel_pid else False
 
     state["tunnel_pid"] = None
@@ -637,11 +661,11 @@ def unshare_app(name: str) -> bool:
     # Persist public=false in woltspace.json
     _set_public(name, False)
 
-    return stopped or tunnel_pid is not None
+    return bool(stopped or tunnel_pid is not None or had_tunnel_url)
 
 
 def unshare_all_apps() -> list[str]:
-    """Panic button — stop ALL cloudflared tunnels across all apps.
+    """Panic button — end every app's share: quick tunnels and named-tunnel subdomains.
 
     Returns list of app names that were unshared.
     """
@@ -649,13 +673,17 @@ def unshare_all_apps() -> list[str]:
     for state in _all_states():
         name = state["name"]
         tunnel_pid = state.get("tunnel_pid")
+        tunnel_url = state.get("tunnel_url")
+        if tunnel_pid is None and not tunnel_url:
+            continue
         try:
-            if tunnel_pid and stop_cloudflared(tunnel_pid):
-                state["tunnel_pid"] = None
-                state["tunnel_url"] = None
-                _write_state(name, state)
-                _set_public(name, False)
-                unshared.append(name)
+            if tunnel_pid:
+                stop_cloudflared(tunnel_pid)
+            state["tunnel_pid"] = None
+            state["tunnel_url"] = None
+            _write_state(name, state)
+            _set_public(name, False)
+            unshared.append(name)
         except (json.JSONDecodeError, OSError):
             continue
     return unshared

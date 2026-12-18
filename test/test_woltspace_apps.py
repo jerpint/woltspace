@@ -371,6 +371,25 @@ class TestAppsRestore:
         mock_popen.assert_not_called()
         assert actions == [{"name": "surviving", "action": "survived", "pid": os.getpid()}]
 
+    @patch("apps._is_own_app", return_value=True)
+    def test_restore_revokes_a_surviving_share_when_sharing_is_off(self, _own, wolts_dir, monkeypatch):
+        """A share that outlived the kill switch is ended at boot; the manifest keeps public."""
+        monkeypatch.setattr(apps, "SHARING_ENABLED", False)
+        stopped = []
+        monkeypatch.setattr(apps, "stop_cloudflared", stopped.append)
+        _make_app(wolts_dir, "named", start="echo hi", port=4100, public=True)
+        _make_app(wolts_dir, "quick", start="echo hi", port=4101, public=True)
+        apps._write_state("named", {"name": "named", "port": 4100, "pid": os.getpid(),
+                                    "tunnel_pid": None, "tunnel_url": "https://named.example.test"})
+        apps._write_state("quick", {"name": "quick", "port": 4101, "pid": os.getpid(),
+                                    "tunnel_pid": 4242, "tunnel_url": "https://q.trycloudflare.com"})
+        assert [a["action"] for a in apps.apps_restore()] == ["survived", "survived"]
+        assert stopped == [4242]
+        for name in ("named", "quick"):
+            state = apps._read_state(name)
+            assert (state["tunnel_pid"], state["tunnel_url"]) == (None, None)
+            assert apps.get_app(name).public is True
+
     @patch("apps.subprocess.Popen")
     def test_restore_respawns_dead_app(self, mock_popen, wolts_dir):
         """App with dead PID gets respawned via start_app()."""

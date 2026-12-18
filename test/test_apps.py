@@ -706,6 +706,48 @@ class TestUnitShareApp:
         assert 111 in killed_pids
         assert 222 in killed_pids
 
+    @pytest.mark.parametrize("state,alive,enabled,expected", [
+        (None, True, True, False),
+        ({"tunnel_url": None, "tunnel_pid": None}, True, True, False),
+        ({"tunnel_url": "https://my-proj.example.test", "tunnel_pid": None}, True, True, True),
+        ({"tunnel_url": "https://my-proj.example.test", "tunnel_pid": None}, True, False, False),
+        ({"tunnel_url": "https://q.trycloudflare.com", "tunnel_pid": 111}, True, True, True),
+        ({"tunnel_url": "https://q.trycloudflare.com", "tunnel_pid": 111}, False, True, False),
+        ({"tunnel_url": "https://q.trycloudflare.com", "tunnel_pid": 111}, True, False, False),
+    ])
+    def test_is_state_sharing(self, monkeypatch, state, alive, enabled, expected):
+        """A named-tunnel subdomain share counts without a tunnel pid; the kill switch wins."""
+        import apps as apps_mod
+        monkeypatch.setattr(apps_mod, "_is_pid_alive", lambda pid: alive)
+        monkeypatch.setattr(apps_mod, "SHARING_ENABLED", enabled)
+        assert apps_mod.is_state_sharing(state) is expected
+
+    def test_named_tunnel_share_unshares(self, tmp_path, monkeypatch):
+        """A subdomain share (no tunnel pid) unshares, alone and through the panic button."""
+        import apps as apps_mod
+        monkeypatch.setattr(apps_mod, "_RUNNING_STATE_DIR", tmp_path)
+        monkeypatch.setattr(apps_mod, "WOLTS_DIR", tmp_path)
+        monkeypatch.setattr(apps_mod, "stop_cloudflared", lambda pid: False)  # a stale quick tunnel
+        made_private = []
+        monkeypatch.setattr(apps_mod, "_set_public", lambda name, public: made_private.append((name, public)))
+
+        def shared(name, **extra):
+            apps_mod._write_state(name, {"name": name, "port": 4500, "pid": 10, "tunnel_pid": None,
+                                         "tunnel_url": f"https://{name}.example.test", **extra})
+
+        shared("one")
+        assert apps_mod.unshare_app("one") is True
+        assert apps_mod._read_state("one")["tunnel_url"] is None
+
+        shared("two")
+        shared("stale", tunnel_pid=333)
+        apps_mod._write_state("plain", {"name": "plain", "port": 4501, "pid": 11})
+        assert sorted(apps_mod.unshare_all_apps()) == ["stale", "two"]
+        for name in ("two", "stale"):
+            assert apps_mod._read_state(name)["tunnel_url"] is None
+            assert apps_mod._read_state(name)["tunnel_pid"] is None
+        assert made_private == [("one", False), ("stale", False), ("two", False)]
+
 
 # ---------------------------------------------------------------------------
 # Integration: share/unshare endpoints
