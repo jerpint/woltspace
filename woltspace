@@ -494,16 +494,15 @@ _start_container() {
   # Run settings come from the launching shell only, never from .env (the
   # container can write that). Each must be one word of a fixed character set,
   # so none can carry other docker flags. Checked before anything is removed.
+  local publish_host="${WOLTSPACE_PUBLISH_HOST:-127.0.0.1}"
   local publish="${WOLTSPACE_PORT:-7777}"
-  if [ -n "${WOLTSPACE_PUBLISH_HOST:-}" ]; then
-    case "$WOLTSPACE_PUBLISH_HOST" in
-      *[!0-9a-fA-F.:]*) echo "error: WOLTSPACE_PUBLISH_HOST must be an IP address" >&2; exit 1 ;;
-    esac
-    case "$WOLTSPACE_PUBLISH_HOST" in
-      *:*) publish="[$WOLTSPACE_PUBLISH_HOST]:$publish" ;;  # IPv6
-      *) publish="$WOLTSPACE_PUBLISH_HOST:$publish" ;;
-    esac
-  fi
+  case "$publish_host" in
+    *[!0-9a-fA-F.:]*) echo "error: WOLTSPACE_PUBLISH_HOST must be an IP address" >&2; exit 1 ;;
+  esac
+  case "$publish_host" in
+    *:*) publish="[$publish_host]:$publish" ;;  # IPv6
+    *) publish="$publish_host:$publish" ;;
+  esac
   local network_args=""
   if [ -n "${WOLTSPACE_DOCKER_NETWORK:-}" ]; then
     case "$WOLTSPACE_DOCKER_NETWORK" in
@@ -1029,7 +1028,7 @@ echo ""
 echo "restore complete. run with:"
 echo "  docker run -d --name woltspace \\"
 echo "    -v $DIR/wolts:/workspace/wolts:rw \\"
-echo "    -p 7777:7777 \\"
+echo "    -p 127.0.0.1:7777:7777 \\"
 echo "    woltspace-backup:$TAG"
 RESTORE
       chmod +x "$TMPDIR/restore.sh"
@@ -1050,7 +1049,7 @@ RESTORE
     else
       echo "    docker run -d --name $CONTAINER_NAME \\"
       echo "      -v $BACKUP_DIR:/workspace/wolts:rw \\"
-      echo "      -p ${WOLTSPACE_PORT:-7777}:7777 \\"
+      echo "      -p 127.0.0.1:${WOLTSPACE_PORT:-7777}:7777 \\"
       memory_args=$(_docker_memory_args 2>/dev/null) && [ -n "$memory_args" ] && echo "      $memory_args \\"
       echo "      woltspace-backup:$TAG"
     fi
