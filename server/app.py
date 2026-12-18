@@ -629,16 +629,21 @@ _OWNER_TEAMS_API_METHODS = {
 _origin_log = logging.getLogger("woltspace.origin_guard")
 _REFUSED_LOG_EVERY = 60.0  # seconds between lines for one refused Host
 _REFUSED_HOSTS_MAX = 256  # Hosts tracked at once; the rest share one bucket
-_refused_hosts: dict[str, list[float]] = {}  # Host -> [last line at, refusals since]
+_REFUSED_FORGET_AFTER = 3600.0  # a full table drops Hosts quiet this long
+_refused_hosts: dict[str, list[float]] = {}  # key -> [last line at, refusals since]
 
 
 def _log_refused_host(request: Request, host_header: str) -> None:
     """Log a refused Host in full once, then one count per minute while it keeps coming."""
-    host = host_header[:255]
-    if host not in _refused_hosts and len(_refused_hosts) >= _REFUSED_HOSTS_MAX:
-        host = "(other hosts)"
+    host = key = host_header[:255]
     now = time.monotonic()
-    seen = _refused_hosts.get(host)
+    if key not in _refused_hosts and len(_refused_hosts) >= _REFUSED_HOSTS_MAX:
+        for old, (last, _) in list(_refused_hosts.items()):
+            if now - last >= _REFUSED_FORGET_AFTER:
+                del _refused_hosts[old]
+        if len(_refused_hosts) >= _REFUSED_HOSTS_MAX:
+            key = "(other hosts)"  # shared rate limit, but the line still names this Host
+    seen = _refused_hosts.get(key)
     if seen is not None:
         seen[1] += 1
         if now - seen[0] < _REFUSED_LOG_EVERY:
@@ -646,7 +651,7 @@ def _log_refused_host(request: Request, host_header: str) -> None:
         repeats, seen[0], seen[1] = int(seen[1]), now, 0
     else:
         repeats = 0
-        _refused_hosts[host] = [now, 0]
+        _refused_hosts[key] = [now, 0]
     _origin_log.warning(
         "refused untrusted request host %r (path %r, cf-ray %r, cf-connecting-ip %r, %d more since last line)",
         host, request.url.path[:255],

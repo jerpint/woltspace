@@ -443,3 +443,27 @@ def test_a_refused_host_logs_once_then_a_count_per_minute(caplog, monkeypatch):
     assert "'scan.example'" in lines[0] and "0 more since last line" in lines[0]
     assert "'scan.example'" in lines[1] and "5 more since last line" in lines[1]
     assert "'other.example'" in lines[2]
+
+
+def test_a_full_host_table_still_names_new_hosts_and_forgets_quiet_ones(caplog, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(server_app, "_refused_hosts", {})
+    monkeypatch.setattr(server_app, "_REFUSED_HOSTS_MAX", 2)
+    monkeypatch.setattr(server_app.time, "monotonic", lambda: clock[0])
+    client = _client()
+
+    def knock(host):
+        assert client.get("/sessions", headers={"host": host}).status_code == 403
+
+    with caplog.at_level("WARNING", logger="woltspace.origin_guard"):
+        knock("a.example")
+        knock("b.example")
+        knock("c.example")  # table full: shared bucket, but the line names c
+        clock[0] += 3601
+        knock("d.example")  # a and b are quiet for an hour: dropped, d gets its own entry
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "woltspace.origin_guard"]
+    assert len(lines) == 4
+    assert "'c.example'" in lines[2]
+    assert "'d.example'" in lines[3]
+    assert "d.example" in server_app._refused_hosts and "a.example" not in server_app._refused_hosts
