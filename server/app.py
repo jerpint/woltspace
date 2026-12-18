@@ -3,6 +3,7 @@
 import asyncio
 from functools import partial
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -625,6 +626,9 @@ _OWNER_TEAMS_API_METHODS = {
 
 
 
+_origin_log = logging.getLogger("woltspace.origin_guard")
+
+
 @app.middleware("http")
 async def request_origin_guard(request: Request, call_next):
     host_header = request.headers.get("host") or ""
@@ -637,6 +641,11 @@ async def request_origin_guard(request: Request, call_next):
         if not shell and method not in _OWNER_TEAMS_API_METHODS.get(path, ()):
             return JSONResponse({"error": "not found"}, status_code=404)
     elif not _allowed_http_hostname(hostname):
+        # Say who knocked: a refused Host is how a stray tunnel to this port shows itself.
+        _origin_log.warning(
+            "refused untrusted request host %r (path %r, cf-ray %r, cf-connecting-ip %r)",
+            host_header[:255], request.url.path[:255],
+            request.headers.get("cf-ray", "")[:64], request.headers.get("cf-connecting-ip", "")[:64])
         return JSONResponse({"error": "untrusted request host"}, status_code=403)
 
     if request.method.upper() not in _READ_ONLY_HTTP_METHODS:
