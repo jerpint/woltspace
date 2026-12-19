@@ -342,11 +342,19 @@ export function useEmbedController() {
         return await postChatFiles(req, prog(cid, "saving"));
       }
       const req = replyThread
-        ? { blob: spec.rec.blob, type: spec.rec.type, seconds: spec.rec.seconds, cid, thread: replyThread }
+        ? {
+            blob: spec.rec.blob,
+            type: spec.rec.type,
+            seconds: spec.rec.seconds,
+            peaks: spec.rec.peaks,
+            cid,
+            thread: replyThread,
+          }
         : {
             blob: spec.rec.blob,
             type: spec.rec.type,
             seconds: spec.rec.seconds,
+            peaks: spec.rec.peaks,
             cid,
             wolt: spec.wolt,
             session: spec.tgt.ses,
@@ -431,7 +439,9 @@ export function useEmbedController() {
       return;
     }
     setMsgs((m) =>
-      m.map((x) => (x.id === cid ? { ...x, localUrl: URL.createObjectURL(rec.blob), seconds: rec.seconds } : x)),
+      m.map((x) =>
+        x.id === cid ? { ...x, localUrl: URL.createObjectURL(rec.blob), seconds: rec.seconds, peaks: rec.peaks } : x,
+      ),
     );
     await dispatchSend(cid, { kind: "voice", rec, tgt, wolt: wName });
   };
