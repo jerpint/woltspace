@@ -464,11 +464,16 @@ def _extract_app_subdomain(host_header: str) -> str | None:
     return None
 
 
+def _local_request(host: str, headers) -> bool:
+    """A loopback Host name Cloudflare did not stamp (a tunnel that rewrites Host still sends cf-ray)."""
+    return ((host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost"))
+            and "cf-ray" not in headers and "cf-connecting-ip" not in headers)
+
+
 async def _lodge_caller_allowed(host: str, headers: dict) -> bool:
     """Loopback Host without Cloudflare's stamp is local; anyone else needs the owner's token once
     `access` is set (unreadable refuses)."""
-    loopback = host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
-    if loopback and "cf-ray" not in headers and "cf-connecting-ip" not in headers:
+    if _local_request(host, headers):
         return True
     try:
         settings = access_settings.cached(access_settings.config_path(WOLTS_DIR))
@@ -535,10 +540,6 @@ _APP_COOKIE_HTTPS = "__Host-woltspace_app"
 _APP_COOKIE_HTTP = "_woltspace_app"
 _APP_COOKIE_TTL = 86400
 _LODGE_ONLY_COOKIES = {"CF_Authorization", _APP_COOKIE_HTTPS, _APP_COOKIE_HTTP}
-
-
-def _is_local_app_host(host_header: str) -> bool:
-    return _split_host(host_header)[0].endswith(".localhost")
 
 
 def _request_is_https(conn: Request | WebSocket) -> bool:
@@ -675,7 +676,7 @@ async def subdomain_proxy(request: Request, call_next):
                 )
             port, public_shared, guests = target
             verified = None
-            if not _is_local_app_host(host):
+            if not _local_request(_split_host(host)[0], request.headers):
                 # On the tunnel domain an unshared app is the owner's only.
                 ticket = request.query_params.get(_APP_OPEN_PARAM)
                 if (ticket and request.method == "GET"
@@ -3503,7 +3504,7 @@ async def subdomain_ws_proxy(ws: WebSocket, path: str):
         return
     port, public_shared, guests = target
     verified = None
-    if not _is_local_app_host(host) and not public_shared:
+    if not _local_request(_split_host(host)[0], ws.headers) and not public_shared:
         if not _same_app_origin(ws, host):
             await ws.close(code=1008)
             return
