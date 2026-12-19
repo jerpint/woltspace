@@ -17,6 +17,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   PawPrint,
+  Plus,
   Search,
   SquarePen,
   X,
@@ -33,6 +34,8 @@ import { parsePageQuoteMessage } from "./SessionStream";
 import { preview, type Chat } from "./Home";
 import { LodgeScene } from "./LodgeScene";
 import { LodgeMap } from "./LodgeMap";
+import { NewWoltSheet } from "./NewWolt";
+import { Press } from "./ui/Press";
 import { QUOTES } from "./lodgeArt";
 import { useEffect, useRef, useState } from "react";
 import { goOf, linkOf, sayOf, sealedSite } from "./pages";
@@ -970,6 +973,7 @@ export function WoltsPage({
       Number(mood(b, state).awake) - Number(mood(a, state).awake) ||
       a.wolt.localeCompare(b.wolt),
   );
+  const [making, setMaking] = useState(false); // a lodge: the new-wolt form, over this page
   return (
     <div className="flex-1 min-w-0 h-full overflow-y-auto bg-home">
       <div className="[&_*]:max-w-none">{strip}</div>
@@ -1006,8 +1010,21 @@ export function WoltsPage({
               </button>
             );
           })}
+          {state.lodge && (
+            <Press
+              onClick={() => setMaking(true)}
+              className="block w-full min-w-0 text-center rounded-card border-[1.5px] border-dashed border-line bg-transparent px-3 pt-4 pb-3 cursor-pointer text-acc hover:border-acc transition"
+            >
+              <span className="w-16 h-16 mx-auto grid place-items-center">
+                <Plus size={28} />
+              </span>
+              <b className="block mt-2 font-mono text-ui">new wolt</b>
+              <span className="block font-mono text-meta text-dim">a name and a creature</span>
+            </Press>
+          )}
         </div>
       </div>
+      {making && <NewWoltSheet onClose={() => setMaking(false)} onMade={onWolt} />}
     </div>
   );
 }
