@@ -136,7 +136,8 @@ from site_shell import (inject_lodge_selection, inject_shell, load_site_config, 
                         shell_manifest, shell_tags, shell_wanted)
 from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
-from . import team_message, team_settings, teams_owner
+from . import access, team_message, team_settings, teams_owner
+import access_settings
 from . import lodge_page
 import team_room
 from notify_prompt import session_send_reply_instruction
@@ -508,20 +509,50 @@ def _extract_app_subdomain(host_header: str) -> str | None:
     return None
 
 
-class AppWebSocketRoutingMiddleware:
-    """Route every app-host websocket to the app proxy before FastAPI routing."""
+def _loopback_name(host: str) -> bool:
+    return host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
+
+
+async def _lodge_caller_allowed(host: str, headers: dict) -> bool:
+    """The lodge's own boundary. A loopback Host is local, unless Cloudflare stamped the request
+    (a tunnel whose config rewrites Host). Anyone else needs a verified owner token once the
+    `access` block is set; a block or file that cannot be read refuses them."""
+    if _loopback_name(host) and "cf-ray" not in headers and "cf-connecting-ip" not in headers:
+        return True
+    try:
+        settings = access_settings.cached(access_settings.config_path(WOLTS_DIR))
+    except access_settings.AccessInvalid:
+        return False
+    if settings is None:
+        return True  # 0.6.x: the tunnel's own Access is the only lock; doctor warns
+    token = headers.get("cf-access-jwt-assertion", "")
+    if not token:
+        return False
+    email = await run_in_threadpool(
+        access.verified_email, token, team_domain=settings.team_domain, audience=settings.lodge_aud)
+    return email is not None and email.casefold() == settings.owner_email.casefold()
+
+
+class LodgeBoundaryMiddleware:
+    """Innermost ASGI gate, the first code every websocket meets: app-host websockets go to
+    the app proxy, the Teams owner host keeps its own checks, everything else passes
+    `_lodge_caller_allowed` or gets 403 / close 1008."""
 
     def __init__(self, inner):
         self.inner = inner
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "websocket":
-            headers = {
-                key.decode("latin-1").lower(): value.decode("latin-1")
-                for key, value in scope.get("headers", [])
-            }
-            host, _port = _split_host(headers.get("host", ""))
-            if host and host == _teams_owner_hostname():
+        kind = scope.get("type")
+        if kind not in {"http", "websocket"}:
+            return await self.inner(scope, receive, send)
+        headers = {
+            key.decode("latin-1").lower(): value.decode("latin-1")
+            for key, value in scope.get("headers", [])
+        }
+        host, _port = _split_host(headers.get("host", ""))
+        teams_host = bool(host) and host == _teams_owner_hostname()
+        if kind == "websocket":
+            if teams_host:
                 await send({"type": "websocket.close", "code": 1008})
                 return
             if _extract_app_subdomain(headers.get("host", "")) is not None:
@@ -529,10 +560,17 @@ class AppWebSocketRoutingMiddleware:
                 scope = dict(scope)
                 scope["path"] = f"/__woltspace_app_ws__{original}"
                 scope["raw_path"] = scope["path"].encode()
+                return await self.inner(scope, receive, send)
+        if not teams_host and not await _lodge_caller_allowed(host, headers):
+            if kind == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            else:
+                await JSONResponse({"error": "lodge access required"}, status_code=403)(scope, receive, send)
+            return
         await self.inner(scope, receive, send)
 
 
-app.add_middleware(AppWebSocketRoutingMiddleware)
+app.add_middleware(LodgeBoundaryMiddleware)
 
 
 # Owner handoff to a private app on the tunnel domain. The Lodge (behind its own
@@ -3664,6 +3702,8 @@ async def teams_directory(request: Request):
     headers = {"Cache-Control": "no-store"}
     try:
         if _teams_available(request):
+            if not await _teams_owner(request):
+                return JSONResponse({"error": "forbidden"}, status_code=403, headers=headers)
             teams = await run_in_threadpool(team_roster.directory, WOLTS_DIR)
             return JSONResponse({"teams": teams}, headers=headers)
     except (OSError, sqlite3.Error):
@@ -3677,8 +3717,7 @@ async def teams_message(request: Request):
     try:
         if not _teams_available(request) or not inbox.enabled(WOLTS_DIR):
             return JSONResponse({"error": "unsupported"}, status_code=404, headers=headers)
-        host, _port = _split_host(request.headers.get("host", ""))
-        if host and host == _teams_owner_hostname() and not await _teams_owner(request):
+        if not await _teams_owner(request):
             return JSONResponse({"error": "forbidden"}, status_code=403, headers=headers)
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
             return JSONResponse({"error": "json_required"}, status_code=422, headers=headers)

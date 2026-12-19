@@ -963,6 +963,44 @@ def _speech_clear(args) -> int:
     return 0
 
 
+def _access_cmd(args) -> int:
+    """`woltspace access show|set|clear`: edits the file, so it works with the lodge stopped.
+    The running lodge reads the change on its next request."""
+    if not getattr(args, "access_verb", None):
+        args.access_parser.print_help()
+        return 1
+    layout = _graft_runtime_lib()
+    import access_settings as module
+
+    path = module.config_path(layout.wolts_dir)
+    try:
+        current = module.load(path)
+        if args.access_verb == "show":
+            payload = current.as_config() if current else None
+            if args.json or payload is None:
+                print(json.dumps({"access": payload}, indent=2) if args.json else
+                      "No access block: remote callers rely on the tunnel's own Cloudflare Access.")
+                return 0
+            for key, value in payload.items():
+                lore.field(key, value, value_style=lore.TEAL)
+            return 0
+        if args.access_verb == "clear":
+            module.save(path, None)
+            print("Cleared. Remote callers rely on the tunnel's own Cloudflare Access again.")
+            return 0
+        merged = current.as_config() if current else {}
+        for key in ("team_domain", "lodge_aud", "owner_email", "apps_aud"):
+            if getattr(args, key) is not None:
+                merged[key] = getattr(args, key)
+        settings = module.AccessSettings.parse(merged)
+        module.save(path, settings)
+    except (module.AccessInvalid, OSError) as exc:
+        print(f"woltspace access: {exc}", file=sys.stderr)
+        return 1
+    print(f"Saved. Remote callers need an Access token from {settings.team_domain} for {settings.owner_email}.")
+    return 0
+
+
 def _auto_runtime():
     """Borrow the runtime's own grant store and target resolver.
 
@@ -1750,6 +1788,19 @@ def build_parser() -> argparse.ArgumentParser:
         "server reads only at start are then unknown.")
     flags.add_argument("--json", action="store_true")
     flags.set_defaults(func=_flags)
+
+    access = sub.add_parser(
+        "access", help="show or set who may reach the lodge through its tunnel (Cloudflare Access)"
+    )
+    access.set_defaults(func=_access_cmd, access_parser=access)
+    access_sub = access.add_subparsers(dest="access_verb")
+    access_sub.add_parser("show", help="show the access block").add_argument("--json", action="store_true")
+    access_set = access_sub.add_parser("set", help="require a Cloudflare Access token on remote requests")
+    access_set.add_argument("--team-domain", dest="team_domain", help="<team>.cloudflareaccess.com")
+    access_set.add_argument("--lodge-aud", dest="lodge_aud", help="AUD tag of the lodge's Access application")
+    access_set.add_argument("--owner-email", dest="owner_email", help="the owner's Access login email")
+    access_set.add_argument("--apps-aud", dest="apps_aud", help="AUD tag of the Access application on *.<domain>")
+    access_sub.add_parser("clear", help="remove the access block (0.6.x behaviour)")
 
     transcription = sub.add_parser(
         "transcription", help="show or choose the service that transcribes voice notes"
