@@ -47,6 +47,7 @@ export function Menu({
   freshCount,
   onThreads,
   onAgent,
+  onNewWolt,
   onEveryone,
   guestAgents,
   nav,
@@ -72,6 +73,7 @@ export function Menu({
   freshCount: number;
   onThreads: () => void;
   onAgent: () => void;
+  onNewWolt?: () => void; // a lodge: make a new wolt here
   onEveryone: () => void;
   main?: string | null;
   looks?: Record<string, Record<string, string>>;
@@ -193,6 +195,18 @@ export function Menu({
                 </small>
               </span>
             </div>
+          )}
+          {onNewWolt && (
+            <MenuRow
+              lead={<Plus size={20} className="text-acc" />}
+              onClick={() => {
+                close();
+                onNewWolt();
+              }}
+              aside={<ChevronRight size={20} className="text-acc" />}
+            >
+              New wolt<small className="block text-xs text-dim">A name and a creature, and it says hi</small>
+            </MenuRow>
           )}
           {!relayRoom && (
             <MenuRow

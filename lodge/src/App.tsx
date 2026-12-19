@@ -39,6 +39,7 @@ import { ToSheet } from "./NewChat";
 import { chatsByWolt, type Chat } from "./Home";
 import { SessionsList } from "./SessionsList";
 import { closeLodgeMap, LodgeMap, openLodgeMap } from "./LodgeMap";
+import { NewWoltSheet } from "./NewWolt";
 import {
   ChatTabs,
   DeskList,
@@ -1571,6 +1572,7 @@ export function App() {
   const [thread, setThread] = useState(() =>
     typeof location !== "undefined" ? (location.hash.match(/^#c=([\w-]+)/) || [])[1] || "" : "",
   );
+  const [making, setMaking] = useState(false); // the new-wolt sheet, from the menu
   const [adding, setAdding] = useState(false); // the "add an agent" sheet  // the message whose thread is open
   const retryRef = useRef((_cid: string) => {});
   const stickMain = useRef((_on?: boolean) => {}),
@@ -3153,6 +3155,7 @@ export function App() {
         freshCount={freshCount}
         onThreads={() => setThread("")}
         onAgent={() => setAdding(true)}
+        onNewWolt={state.lodge ? () => setMaking(true) : undefined}
         onEveryone={() => setThread("")}
         nav={
           !twoPane
@@ -3195,6 +3198,7 @@ export function App() {
         />
       )}
       {adding && <AddAgentSheet me={state.me} onClose={() => setAdding(false)} />}
+      {making && <NewWoltSheet onClose={() => setMaking(false)} onMade={toWolt} />}
       {loading && !naming && <Opening problem={error} />}
       {naming && <NameFirst done={() => setNaming(false)} />}
       {relayRoom && (relayKeyMissing || (link !== "open" && !(naming && link === "connecting"))) && (
