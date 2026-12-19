@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Preahvihear&family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,300&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
+<link rel="stylesheet" href="/static/vendor/xterm/xterm.css?v={{ cache_bust }}">
 <style>@font-face{font-family:'Symbols Nerd Font Mono';font-display:block;src:url('/static/SymbolsNerdFontMono-Regular.woff2') format('woff2')}</style>
 <style>
   :root {
@@ -339,9 +339,9 @@
 
 <script src="/static/sprites.js"></script>
 <script type="module">
-  import { Terminal }      from 'https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/+esm';
-  import { FitAddon }      from 'https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/+esm';
-  import { WebLinksAddon } from 'https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/+esm';
+  import { Terminal }      from '/static/vendor/xterm/xterm.js';
+  import { FitAddon }      from '/static/vendor/xterm/addon-fit.js';
+  import { WebLinksAddon } from '/static/vendor/xterm/addon-web-links.js';
 
   // ── Session ──
   const session = new URLSearchParams(location.search).get('session') || 'main';
@@ -375,6 +375,7 @@
   // ── Terminal ──
   const statusEl = document.getElementById('tui-status');
   const statusText = document.getElementById('tui-status-text');
+  await document.fonts.ready;
   const term = new Terminal({
     cursorBlink: true, fontSize: 13, unicodeVersion: '11',
     fontFamily: "'JetBrains Mono','Symbols Nerd Font Mono','SF Mono','Fira Code','Consolas',monospace",

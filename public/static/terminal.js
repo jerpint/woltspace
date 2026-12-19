@@ -1,5 +1,5 @@
-import {Terminal} from 'https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/+esm';
-import {FitAddon} from 'https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/+esm';
+import {Terminal} from '/static/vendor/xterm/xterm.js';
+import {FitAddon} from '/static/vendor/xterm/addon-fit.js';
 const drawer=document.createElement('section');drawer.className='terminal-drawer';drawer.innerHTML='<div class="terminal-grip" title="Drag to resize"></div><header class="terminal-bar"><span>⌨ terminal · main</span><span class="state">closed</span><span class="terminal-actions"><a class="terminal-button" href="/terminal">↗ Standalone</a><button class="terminal-button" data-close>✕</button></span></header><div class="terminal-body"></div>';document.body.append(drawer);
 let term,fit,ws;const body=drawer.querySelector('.terminal-body'),state=drawer.querySelector('.state');
 function safeFit(){if(!term||body.offsetWidth<50||body.offsetHeight<50)return;fit.fit();if(ws?.readyState===WebSocket.OPEN&&term.cols>=20&&term.rows>=5)ws.send(JSON.stringify({type:'resize',cols:term.cols,rows:term.rows}))}
