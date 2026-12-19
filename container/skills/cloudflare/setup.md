@@ -191,7 +191,7 @@ TEAM_DOMAIN=$(curl -s "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE
   -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
   | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['auth_domain'])")
 woltspace access set --team-domain "$TEAM_DOMAIN" --lodge-aud "$LODGE_AUD" --owner-email "<user-email>"
-woltspace doctor   # remote-access: pass
+woltspace access show   # the block as saved; on the host, `woltspace doctor` also reports remote-access
 ```
 
 From then on a remote request without the owner's Access token gets 403 (websockets close 1008); `localhost` keeps working. `woltspace access clear` undoes it.

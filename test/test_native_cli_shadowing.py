@@ -251,18 +251,19 @@ def test_container_is_detected_from_mount_points_without_any_environment(tmp_pat
     assert "is a host lifecycle command" in result.stderr
 
 
+@pytest.mark.parametrize("argv", [["wolf", "list", "--json"], ["access", "show"]])
 @pytest.mark.parametrize("isolation", ["host", "external"])
-def test_wolf_goes_to_the_python_cli_natively_and_in_the_container(isolation, tmp_path):
-    """`woltspace wolf` only talks to the lodge API, so even inside the image
-    it belongs to the installed python CLI, not to the host."""
+def test_plane_nouns_go_to_the_python_cli_natively_and_in_the_container(isolation, argv, tmp_path):
+    """`woltspace wolf` talks to the lodge API and `woltspace access` edits the data root's
+    woltspace.json, so even inside the image they belong to the installed python CLI, not to the host."""
     client, _ = _fake_bundle(tmp_path)
     result = subprocess.run(
-        [sys.executable, str(client), "wolf", "list", "--json"],
+        [sys.executable, str(client), *argv],
         capture_output=True, text=True, timeout=30,
         env=_clean_env(tmp_path, WOLTSPACE_ISOLATION=isolation),
     )
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"native": True, "argv": "wolf list --json"}
+    assert json.loads(result.stdout) == {"native": True, "argv": " ".join(argv)}
 
 
 def test_control_nouns_stay_local_and_never_delegate(tmp_path):
