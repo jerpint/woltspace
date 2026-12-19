@@ -278,14 +278,6 @@ body {
     opacity: 0.45;
   }
 }
-@keyframes quiet {
-  from {
-    transform: scaleY(0.1);
-  }
-  to {
-    transform: scaleY(0.5);
-  }
-}
 
 .lore {
   background: linear-gradient(90deg, #c4531e, #b8862b, #3a6644, #8a4f9e, #2f8a7a, #c4531e) 0 0 / 300% 100%;
@@ -399,9 +391,6 @@ body {
   content: "_";
   color: var(--color-acc);
   animation: blink 1s steps(1) infinite;
-}
-.wave.quiet i {
-  animation: quiet 1.4s ease-in-out infinite alternate;
 }
 @media (prefers-reduced-motion: reduce) {
   .gnaw-img,

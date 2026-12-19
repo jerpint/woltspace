@@ -76,17 +76,11 @@ function Words({ text, ctx }: { text: string; ctx: Ctx }) {
   return <Markdown text={text} names={names} />;
 }
 
-// A round play button, a waveform that fills as it plays, and the length. The bars aren't the real sound: they're
-// drawn from the note itself so each one looks its own and you can see there's something in it.
-function bars(seed: string, n: number) {
-  let h = [...seed].reduce((x, c) => (x * 31 + c.charCodeAt(0)) >>> 0, 2166136261);
-  const rnd = () => (h = (h * 1664525 + 1013904223) >>> 0) / 2 ** 32;
-  return Array.from({ length: n }, (_, i) => {
-    const edge = Math.min(1, (i + 1) / 3, (n - i) / 3);
-    return Math.max(0.15, (0.35 + 0.65 * rnd()) * edge);
-  });
-}
-function Player({ src, seconds, seed, guess }: { src?: string; seconds?: number; seed: string; guess?: number }) {
+// A round play button, a waveform that fills as it plays, and the length. The bars are the note's real loudness,
+// measured while it was recorded; a note without them (an older one, a wolt's spoken reply) gets a flat line, never
+// made-up bars: a silent note must look silent.
+const FLAT = Array(32).fill(0);
+function Player({ src, seconds, peaks, guess }: { src?: string; seconds?: number; peaks?: number[]; guess?: number }) {
   // The button follows your taps, never the audio's own events: tap = play, tap again = pause, as fast as you like.
   // The sound catches up with the last tap. A ring spins while it's meant to play but nothing is coming out yet.
   const a = useRef<HTMLAudioElement>(null),
@@ -96,7 +90,7 @@ function Player({ src, seconds, seed, guess }: { src?: string; seconds?: number;
   const [at, setAt] = useState(0),
     [len, setLen] = useState(seconds || 0);
   const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-  const shape = useMemo(() => bars(seed, 32), [seed]);
+  const shape = useMemo(() => (peaks?.length ? peaks : FLAT).map((v) => Math.max(0.12, Math.min(1, v / 99))), [peaks]);
   const shown = len || guess || 0,
     done = len ? at / len : 0;
   const toggle = () => {
@@ -207,7 +201,7 @@ function Voice({ m, ctx }: { m: Msg; ctx: Ctx }) {
       <Player
         src={src}
         seconds={m.seconds}
-        seed={m.id || m.cid || "v"}
+        peaks={m.peaks}
         guess={m.text ? Math.max(1, m.text.split(/\s+/).length / 2.6) : undefined}
       />
       {m.failed ? (

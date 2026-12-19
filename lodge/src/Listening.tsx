@@ -1,7 +1,18 @@
 // Listening: Shell's sheet. Tap the mic, talk, tap send: it goes to the room as a voice note and gets written down.
 import { useEffect, useRef, useState } from "react";
 
-export type Recording = { blob: Blob; type: string; seconds: number };
+// peaks: the note's real loudness in 32 steps, 0-99, for the bubble's bars (none when the phone gives no levels)
+export type Recording = { blob: Blob; type: string; seconds: number; peaks?: number[] };
+
+// every level the meter saw, squeezed into n bars: the loudest moment in each slice
+export function squeeze(levels: number[], n = 32): number[] | undefined {
+  if (!levels.length) return undefined;
+  return Array.from({ length: n }, (_, i) => {
+    const from = Math.floor((i * levels.length) / n),
+      to = Math.max(from + 1, Math.floor(((i + 1) * levels.length) / n));
+    return Math.round(Math.max(...levels.slice(from, to)) * 99);
+  });
+}
 
 // Tapping send shows the note in the chat at once (onSend); the recording itself follows a moment later (onDone with
 // the same id), when the phone has finished handing it over.
@@ -19,8 +30,10 @@ export function Listening({
   onBlocked?: () => void;
 }) {
   const [secs, setSecs] = useState(0);
-  const [quiet, setQuiet] = useState(false);
+  const [quiet, setQuiet] = useState(false); // the mic gives nothing: likely muted
+  const [sure, setSure] = useState(false); // send tapped once on a note with no sound at all
   const bars = useRef<HTMLDivElement>(null);
+  const heard = useRef<boolean | null>(null); // null: the phone gives no levels, so we can't tell
   const rec = useRef<{
     recorder: MediaRecorder;
     stream: MediaStream;
@@ -29,6 +42,7 @@ export function Listening({
     keep: boolean;
     cid?: string;
     seconds?: number;
+    levels: number[];
   } | null>(null);
 
   useEffect(() => {
@@ -58,6 +72,7 @@ export function Listening({
         parts,
         start: Date.now(),
         keep: true,
+        levels: [],
       });
       recorder.ondataavailable = (e) => {
         if (e.data.size) parts.push(e.data);
@@ -66,7 +81,7 @@ export function Listening({
         stream.getTracks().forEach((t) => t.stop());
         if (!r.keep || !parts.length || (r.seconds ?? 0) < 0.7) return onDone(null, r.cid);
         const type = (parts[0].type || recorder.mimeType || "audio/mp4").split(";")[0];
-        onDone({ blob: new Blob(parts, { type }), type, seconds: r.seconds! }, r.cid);
+        onDone({ blob: new Blob(parts, { type }), type, seconds: r.seconds!, peaks: squeeze(r.levels) }, r.cid);
       };
       recorder.start(1000);
       clock = window.setInterval(() => setSecs(Math.floor((Date.now() - r.start) / 1000)), 250);
@@ -75,7 +90,7 @@ export function Listening({
       } catch {
         /* fine without */
       }
-      // the level meter: real levels if the phone gives them, a gentle pulse if it doesn't
+      // the level meter shows only real levels: never a made-up pulse, so a muted mic looks muted
       try {
         // like the Becky app: the meter's audio starts after the mic is open, so the phone hands it the mic's full level
         audio?.close().catch(() => {});
@@ -88,7 +103,8 @@ export function Listening({
           lv = new Array(40).fill(0.06),
           t0 = performance.now();
         let last = 0,
-          heard = false;
+          loud = t0;
+        heard.current = false;
         const step = (now: number) => {
           frame = requestAnimationFrame(step);
           if (now - last < 70) return;
@@ -96,20 +112,20 @@ export function Listening({
           an.getByteTimeDomainData(buf);
           const peak = buf.reduce((a, v) => Math.max(a, Math.abs(v - 128)), 0) / 128;
           lv.push(Math.max(0.06, Math.min(1, peak * 2.4)));
+          r.levels.push(Math.min(1, peak * 2.4));
           lv.shift();
-          if (peak > 0.01) heard = true;
-          if (!heard && now - t0 > 1200) {
-            setQuiet(true);
-            return;
+          if (peak > 0.01) {
+            loud = now;
+            heard.current = true;
           }
-          setQuiet(false);
+          setQuiet(now - loud > 3000); // silent for 3 s, at the start or later on
           [...(bars.current?.children || [])].forEach((b, i) => {
             (b as HTMLElement).style.transform = `scaleY(${lv[i]})`;
           });
         };
         frame = requestAnimationFrame(step);
       } catch {
-        setQuiet(true);
+        /* no levels on this phone: the bars stay still, and we don't guess */
       }
     })();
     return () => {
@@ -124,11 +140,18 @@ export function Listening({
   const stop = (keep: boolean) => {
     const r = rec.current;
     if (!r || r.recorder.state === "inactive") return onDone(null);
+    if (keep && heard.current === false && !sure) return setSure(true); // nothing came through: ask once
     r.keep = keep;
     r.seconds = Math.round((Date.now() - r.start) / 100) / 10;
     if (keep && r.seconds >= 0.7) r.cid = onSend(r.seconds); // in the chat now, not when the phone is done
     r.recorder.stop();
   };
+  const warn =
+    sure && heard.current === false
+      ? "No sound was heard. Tap send again to send it anyway."
+      : quiet
+        ? "Can't hear you. Is your mic muted?"
+        : "";
   const round = "w-[72px] h-[72px] rounded-full grid place-items-center cursor-pointer border-0";
   return (
     <div className="fixed inset-0 z-popover bg-scrim" data-busy>
@@ -148,19 +171,24 @@ export function Listening({
         <div
           ref={bars}
           aria-hidden
-          className={`wave flex items-center justify-center gap-[3px] h-[72px] mt-7 text-acc ${quiet ? "quiet" : ""}`}
+          className={`flex items-center justify-center gap-[3px] h-[72px] mt-7 ${quiet ? "text-dim" : "text-acc"}`}
         >
           {Array.from({ length: 40 }, (_, i) => (
             <i
               key={i}
               className="block w-[3px] h-[72px] rounded-sm bg-current transition-transform duration-[90ms]"
-              style={{ transform: "scaleY(.06)", animationDelay: `${-(i * 0.13) % 1.4}s` }}
+              style={{ transform: "scaleY(.06)" }}
             />
           ))}
         </div>
         <div className="text-center font-light text-[40px] tabular-nums mt-1.5">
           {Math.floor(secs / 60)}:{String(secs % 60).padStart(2, "0")}
         </div>
+        {warn && (
+          <p role="alert" className="m-0 mt-3 text-center text-acc text-ui font-semibold">
+            {warn}
+          </p>
+        )}
         <div className="flex-1" />
         <div className="flex justify-center gap-14">
           <div>

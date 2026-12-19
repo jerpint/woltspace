@@ -1242,6 +1242,18 @@ def test_voice_upload_and_playback(door):
     assert (status, headers["Content-Type"], data) == (200, "audio/ogg", b"OggS-note")
 
 
+def test_a_voice_note_keeps_its_real_loudness_and_nothing_else(door):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    c, _ = new_chat(phone)
+    headers = {"Cookie": cookie, "Content-Type": "audio/ogg"}
+    sent = lambda cid, peaks: json.loads(ask("POST", f"/api/voice?seconds=1&peaks={peaks}&cid={cid}&thread=" + c["thread"],
+                                             b"OggS-note", **headers)[2])
+    assert sent("p1", "0,5,99,40")["peaks"] == [0, 5, 99, 40]
+    for i, bad in enumerate(["100,2", "1,-2", "a,b", "1,,2", ",".join(["1"] * 65), "%3Cb%3E"]):
+        assert "peaks" not in sent(f"p{i + 2}", bad)  # not 0-99, not numbers or too many: the note goes, the bars don't
+
+
 def test_a_transcript_patches_a_voice_notes_record_once(door):
     phone, ask = door
     cookie = log_in(phone, ask)

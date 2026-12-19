@@ -50,6 +50,7 @@ export type Msg = {
   text?: string;
   audio?: string;
   seconds?: number;
+  peaks?: number[];
   files?: FileInfo[];
   file?: FileInfo;
   card?: CardNode;
@@ -211,11 +212,11 @@ export const postChatFiles = (
     onUp,
   );
 export const postChatVoice = (
-  o: ChatTarget & { blob: Blob; type: string; seconds: number; cid: string },
+  o: ChatTarget & { blob: Blob; type: string; seconds: number; peaks?: number[]; cid: string },
   onUp: (p: number) => void,
 ) =>
   sendWithProgress(
-    `/api/voice?seconds=${o.seconds}&cid=${enc(o.cid)}${targetQuery(o)}`,
+    `/api/voice?seconds=${o.seconds}${o.peaks ? `&peaks=${o.peaks.join(",")}` : ""}&cid=${enc(o.cid)}${targetQuery(o)}`,
     { method: "POST", headers: { "Content-Type": o.type }, body: o.blob },
     onUp,
   );

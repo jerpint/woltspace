@@ -2122,13 +2122,14 @@ export function App() {
       blob: r.blob,
       type: r.type,
       seconds: r.seconds,
+      ...(r.peaks ? { peaks: r.peaks } : {}),
       thread: started.thread,
       ...(started.wolt ? { wolt: started.wolt } : {}),
       ...(started.session ? { session: started.session } : {}),
       ...(started.origin ? { origin: started.origin } : {}),
       at: started.at,
     };
-    shown(cid, { localUrl: URL.createObjectURL(r.blob), seconds: r.seconds });
+    shown(cid, { localUrl: URL.createObjectURL(r.blob), seconds: r.seconds, peaks: r.peaks });
     await keep(o);
     sendVoice(o);
   }
@@ -2153,6 +2154,7 @@ export function App() {
           blob: o.blob,
           type: o.type,
           seconds: o.seconds,
+          peaks: o.peaks,
           cid: o.cid,
           thread: o.thread,
           wolt: o.wolt,
