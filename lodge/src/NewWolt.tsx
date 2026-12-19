@@ -1,6 +1,8 @@
 // A new wolt: a name, an engine, a creature and its model, as the lodge's own new-wolt page asks. The lodge checks them,
 // makes the wolt and starts its first session; it then walks onto the map with the next update.
 import { useEffect, useState } from "react";
+import { woltColor } from "./Message";
+import { SPRITES, woltAvatar } from "./sprites";
 import { fetchHarnesses, type Harness } from "./tend";
 import { Button, LinkButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
@@ -244,9 +246,17 @@ export function NewWoltSheet({ onClose, onMade }: { onClose: () => void; onMade?
                     onClick={() => setKind(k.id)}
                     className={`min-w-0 rounded-card border-[1.5px] px-2 pt-3 pb-2.5 text-center cursor-pointer transition ${on ? "border-acc bg-acc-soft" : "border-line bg-white hover:border-acc"}`}
                   >
-                    <span aria-hidden="true" className="block text-3xl leading-none">
-                      {k.emoji}
-                    </span>
+                    {SPRITES[k.id] ? (
+                      <img
+                        src={woltAvatar(k.id, woltColor(name.trim() || k.id))}
+                        alt=""
+                        className="pixel block w-12 h-12 mx-auto"
+                      />
+                    ) : (
+                      <span aria-hidden="true" className="grid place-items-center w-12 h-12 mx-auto text-3xl">
+                        {k.emoji}
+                      </span>
+                    )}
                     <b className="block mt-1.5 font-mono text-ui text-ink capitalize truncate">{k.id}</b>
                     <span className="block text-small text-dim">
                       {s ? (k.id === s ? PACE[s] : `like ${s}`) : "\u00a0"}
