@@ -41,6 +41,38 @@ export const SPRITES: Record<string, { map: string[]; colors: Record<string, str
       H: "#efa09f",
     },
   },
+  otter: {
+    map: [
+      ".....AAAAAAAA......",
+      "..AAACCCCCCCCAAA...",
+      ".ACCCCCCCCCCCCCCA..",
+      ".ACACCCCCCCCCCACA..",
+      "..ACCBACCCCBACCA...",
+      "..ACCAACDDCAACCA...",
+      "AAACBBBBAABBBBCAAA.",
+      "..ABEBABAABABEBA...",
+      ".AAABBBABBABBBAAA..",
+      "...AABBBBBBBBAA....",
+      "...ACCCCCCCCCCA....",
+      "..ACCCCBBBBCCCCA...",
+      "..ACCABBBBBBACCA...",
+      "..ACCCABBBBACCCA...",
+      "..AACCABBBBACCAA.AA",
+      "..ACAABBBBBBAACAACA",
+      ".ACCCBBBBBBBBCCCACA",
+      ".ACAAABBBBBBAAACAA.",
+      ".ACCCCABBBBACCCCA..",
+      "..ACCCAAAAAACCCA...",
+      "...AAA......AAA....",
+    ],
+    colors: {
+      A: "#402110",
+      B: "#f2d79d",
+      C: "#9f5332",
+      D: "#ff6970",
+      E: "#c47b4a",
+    },
+  },
   beaver: {
     map: [
       "..AAA........AAA.....",
@@ -112,7 +144,11 @@ export function personAvatar(name: string, color: string, hat = "") {
   );
 }
 // where a hat sits on each creature: its middle (x) and its brim (y), in the sprite's pixels (the Hat Shop's numbers)
-const HAT_AT: Record<string, { x: number; y: number }> = { raccoon: { x: 9.5, y: 5 }, beaver: { x: 8.5, y: 4 } };
+const HAT_AT: Record<string, { x: number; y: number }> = {
+  raccoon: { x: 9.5, y: 5 },
+  beaver: { x: 8.5, y: 4 },
+  otter: { x: 8.5, y: 1 },
+};
 function hatImage(hat: string, x: number, brim: number, scale = 1, tilt = 0) {
   const src = hatSrc(hat);
   if (!src) return "";
