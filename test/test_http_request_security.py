@@ -253,7 +253,7 @@ def test_app_websocket_router_rewrites_before_fastapi_route_selection(monkeypatc
     async def downstream(scope, _receive, _send):
         seen.append(scope["path"])
 
-    middleware = server_app.AppWebSocketRoutingMiddleware(downstream)
+    middleware = server_app.LodgeBoundaryMiddleware(downstream)
     scope = {
         "type": "websocket",
         "path": "/tui",
