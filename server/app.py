@@ -32,7 +32,6 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import tools as tool_registry
 from .config import (
     APP_MIME_TYPES,
     dotenv_env,
@@ -241,21 +240,6 @@ def stop_file_watchers(timeout: float = _WATCHER_JOIN_TIMEOUT) -> None:
 # See creatures/wolf.py.
 
 
-# --- Tool GC ---
-# jerpint: what is this lol
-
-def _start_tool_gc():
-    import threading
-
-    def _gc_loop():
-        while True:
-            time.sleep(30)
-            tool_registry.gc()
-
-    t = threading.Thread(target=_gc_loop, daemon=True)
-    t.start()
-
-
 # --- Lifespan ---
 # jerpint: also this?
 
@@ -264,10 +248,8 @@ async def lifespan(app: FastAPI):
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     await asyncio.to_thread(apply_default_harness_from_env)
     refresh_model_catalogs()
-    tool_registry.restore()
     apps_restore()
     _start_file_watcher()
-    _start_tool_gc()
     tunnel_mgr.start_tunnel()
     try:
         import inbox_notice
@@ -3162,50 +3144,6 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
     # Off-state placeholder — app exists but has no servable content
     app_obj = get_app(app_name)
     return HTMLResponse(_app_placeholder(app_name, app_obj))
-
-
-# --- Tools ---
-
-# jerpint: this is for the telegram bots right? good idea to have them all in one place, but maybe we can have this in a
-# separate /bot/ route
-@app.get("/tools")
-async def list_tools():
-    return tool_registry.list_all()
-
-
-@app.post("/tools/spawn")
-async def spawn_tool(request: Request):
-    body = await request.json()
-    name = body.get("name")
-    command = body.get("command")
-    port = body.get("port")
-    if not name or not command or not port:
-        return JSONResponse({"error": "name, command, and port required"}, status_code=400)
-    try:
-        result = tool_registry.spawn(name, command, port)
-        return result
-    except ValueError as e:
-        return JSONResponse({"error": str(e)}, status_code=409)
-
-
-@app.api_route("/tools/{tool_name}/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
-async def proxy_tool(tool_name: str, path: str, request: Request):
-    tool = tool_registry.get(tool_name)
-    if not tool:
-        return PlainTextResponse("tool not found", status_code=404)
-    target = f"http://127.0.0.1:{tool['port']}/{path}"
-    if request.url.query:
-        target += f"?{request.url.query}"
-    async with httpx.AsyncClient() as client:
-        try:
-            resp = await client.request(
-                request.method, target,
-                headers=_proxy_request_headers(request),
-                content=await request.body(),
-            )
-            return Response(resp.content, status_code=resp.status_code, headers=dict(resp.headers))
-        except httpx.ConnectError:
-            return PlainTextResponse("tool unavailable", status_code=502)
 
 
 # --- WebSocket: live reload ---
