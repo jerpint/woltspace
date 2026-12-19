@@ -922,23 +922,34 @@ def set_wolt_settings(wolt, patch):
 
 
 def lodge_creatures():
-    """What a new wolt can be: the lodge's own list (its three sizes, then its custom creatures), ids and emoji only."""
+    """What a new wolt can be: the lodge's own list (its three sizes, then its custom creatures): id, emoji, and the
+    size it behaves like (a size is its own), so the form can say which model it gets."""
     try:
         with urllib.request.urlopen(f"{LODGE_API}/creatures", timeout=5) as r:
             d = json.load(r)
-        return [{"id": str(c["id"]), "emoji": str(c.get("emoji") or "")} for c in [*d.get("sizes", []), *d.get("custom", [])]
-                if isinstance(c, dict) and isinstance(c.get("id"), str)]
+        return [{"id": str(c["id"]), "emoji": str(c.get("emoji") or ""), "size": str(c.get("size") or c["id"])}
+                for c in [*d.get("sizes", []), *d.get("custom", [])] if isinstance(c, dict) and isinstance(c.get("id"), str)]
     except Exception:
         return None
 
 
-def create_wolt(name, kind):
-    """A lodge phone: its owner makes a new wolt, as the lodge's own new-wolt page does. The lodge checks the name and
-    the creature, makes the wolt and starts its first session; what it says is wrong comes back as the error."""
+def create_wolt(name, kind, harness=None, model=None):
+    """A lodge phone: its owner makes a new wolt, as the lodge's own new-wolt page does. The lodge checks the name, the
+    creature and, when chosen, the engine and model; it makes the wolt and starts its first session; what it says is
+    wrong comes back as the error. No engine chosen follows the lodge default; no model, the size's usual one."""
     if not isinstance(name, str) or not name.strip() or len(name) > 60 or not isinstance(kind, str) or not kind.strip():
         return 400, {"error": "a new wolt needs a name and a creature"}
+    if harness is not None and (not isinstance(harness, str) or len(harness) > 40):
+        return 400, {"error": "that engine isn't one the lodge knows"}
+    if model is not None and (not isinstance(model, str) or len(model) > 160):
+        return 400, {"error": "that model isn't one the lodge knows"}
+    body = {"name": name.strip(), "type": kind.strip().lower()}
+    if harness and harness.strip():
+        body["harness"] = harness.strip()
+    if model and model.strip():
+        body["model"] = model.strip()
     req = urllib.request.Request(f"{LODGE_API}/sessions/new/create", method="POST", headers={"Content-Type": "application/json"},
-                                 data=json.dumps({"name": name.strip(), "type": kind.strip().lower()}).encode())
+                                 data=json.dumps(body).encode())
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             d = json.load(r)
@@ -3179,7 +3190,7 @@ class Page(http.server.BaseHTTPRequestHandler):
             code, response = session_action(data.get("thread"), url.path.rsplit("/", 1)[1], data.get("name"))
             return self.answer(code, response)
         if url.path == "/api/wolts/new" and isinstance(data, dict):
-            code, response = create_wolt(data.get("name"), data.get("creature"))
+            code, response = create_wolt(data.get("name"), data.get("creature"), data.get("harness"), data.get("model"))
             return self.answer(code, response)
         if url.path == "/api/sessions/stop" and isinstance(data, dict):
             code, response = stop_session(str(data.get("wolt") or ""), data.get("name"))

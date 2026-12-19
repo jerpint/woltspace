@@ -1809,6 +1809,15 @@ def test_the_owner_makes_a_new_wolt_through_the_lodge(phone, monkeypatch):
     for name, kind in [("", "beaver"), ("maple", ""), (None, "beaver"), ("maple", None), ("x" * 61, "beaver")]:
         assert phone.create_wolt(name, kind)[0] == 400
     assert len(asked) == 1, "nothing asked of the lodge for a form that isn't filled in"
+    # an engine and a model, when chosen, go to the lodge as they are; left out, the lodge's defaults apply
+    assert phone.create_wolt("maple", "beaver", "codex", "gpt-6")[0] == 200
+    assert phone.create_wolt("maple", "beaver", "", "")[0] == 200
+    assert asked[1:] == [("POST", phone.LODGE_API + "/sessions/new/create",
+                          {"name": "maple", "type": "beaver", "harness": "codex", "model": "gpt-6"}),
+                         ("POST", phone.LODGE_API + "/sessions/new/create", {"name": "maple", "type": "beaver"})]
+    for harness, model in [(1, None), ("x" * 41, None), (None, ["m"]), (None, "m" * 161)]:
+        assert phone.create_wolt("maple", "beaver", harness, model)[0] == 400
+    assert len(asked) == 3
     answer.update(code=409, detail="a wolt named maple already exists")
     assert phone.create_wolt("maple", "beaver") == (409, {"error": "a wolt named maple already exists"})
     answer.update(code=500, detail="boom")
@@ -1821,9 +1830,11 @@ def test_the_new_wolt_form_lists_the_lodge_creatures(phone, monkeypatch):
     class Answer(io.BytesIO):
         def __enter__(self): return self
         def __exit__(self, *a): return False
-    payload = {"sizes": [{"id": "otter", "emoji": "🦦"}, {"id": "beaver", "emoji": "🦫"}], "custom": [{"id": "fox", "emoji": "🦊", "wolts": []}, {"bad": 1}]}
+    payload = {"sizes": [{"id": "otter", "emoji": "🦦"}, {"id": "beaver", "emoji": "🦫"}],
+               "custom": [{"id": "fox", "emoji": "🦊", "size": "raccoon", "wolts": []}, {"bad": 1}]}
     monkeypatch.setattr(phone.urllib.request, "urlopen", lambda req, timeout=None: Answer(json.dumps(payload).encode()))
-    assert phone.lodge_creatures() == [{"id": "otter", "emoji": "🦦"}, {"id": "beaver", "emoji": "🦫"}, {"id": "fox", "emoji": "🦊"}]
+    assert phone.lodge_creatures() == [{"id": "otter", "emoji": "🦦", "size": "otter"}, {"id": "beaver", "emoji": "🦫", "size": "beaver"},
+                                       {"id": "fox", "emoji": "🦊", "size": "raccoon"}]
     def down(req, timeout=None): raise OSError("down")
     monkeypatch.setattr(phone.urllib.request, "urlopen", down)
     assert phone.lodge_creatures() is None
