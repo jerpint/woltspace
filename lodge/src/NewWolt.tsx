@@ -278,7 +278,7 @@ export function NewWoltSheet({ onClose, onMade }: { onClose: () => void; onMade?
                 {chosen.catalog.map((m) => (
                   <Pill key={m.id} on={(pin || usual) === m.id} onClick={() => setModel(m.id)}>
                     {m.label}
-                    {m.id === usual ? " · usual" : ""}
+                    {m.id === usual ? " · default" : ""}
                   </Pill>
                 ))}
               </div>
