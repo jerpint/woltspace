@@ -271,7 +271,7 @@ woltspace access set --apps-aud "$(echo "$APP_RESULT" | python3 -c "import json,
 woltspace app share <app> --to friend@example.com   # or --to @example.org, --revoke <entry>, --list
 ```
 
-The app receives the verified login as an `X-Woltspace-Verified-Email` header; a header of that name sent by the browser is always removed.
+The app receives the verified login as an `X-Woltspace-Verified-Email` header only when the lodge let the request in by its Access token (not for public apps, local hosts, or the owner's cookie handoff); a header of that name sent by the browser is always removed.
 
 See `docs/wildcard-subdomain-setup.md` for full details and troubleshooting.
 

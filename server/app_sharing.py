@@ -28,9 +28,13 @@ def normalize(entry: str) -> str:
     return entry
 
 
+def _restored(wolts_dir: Path) -> bool:
+    return (Path(wolts_dir) / ".space" / "platform" / "restored.json").is_file()
+
+
 def shares(wolts_dir: Path, app: str) -> list[str]:
     """None on a restored copy or when the file cannot be read."""
-    if (Path(wolts_dir) / ".space" / "platform" / "restored.json").is_file():
+    if _restored(wolts_dir):
         return []
     try:
         entries = json.loads(path(wolts_dir).read_text(encoding="utf-8"))["apps"][app]
@@ -40,6 +44,8 @@ def shares(wolts_dir: Path, app: str) -> list[str]:
 
 
 def set_shares(wolts_dir: Path, app: str, entries: list[str]) -> list[str]:
+    if _restored(wolts_dir):  # the kept list is invisible here: an edit would overwrite it
+        raise ValueError("this is a restored copy: delete .space/platform/restored.json first")
     clean = sorted({normalize(entry) for entry in entries})
     target = path(wolts_dir)
     with edit_json(target) as data:
@@ -57,4 +63,4 @@ def set_shares(wolts_dir: Path, app: str, entries: list[str]) -> list[str]:
 def is_shared(email: str, entries: list[str]) -> bool:
     """Exact email, or exactly its @domain (never a suffix match)."""
     email = email.casefold()
-    return email in entries or "@" + email.rpartition("@")[2] in entries
+    return "@" in email and (email in entries or "@" + email.rpartition("@")[2] in entries)

@@ -82,6 +82,7 @@ def test_guest_entries_and_domain_match():
     assert app_sharing.is_shared("Carol@Partner.org", ["@partner.org"])
     assert not app_sharing.is_shared("x@notpartner.org", ["@partner.org"])
     assert not app_sharing.is_shared("x@sub.partner.org", ["@partner.org"])
+    assert not app_sharing.is_shared("partner.org", ["@partner.org"])  # a claim with no @
 
 
 def test_owner_or_guest_token_opens_a_private_app_and_the_app_sees_who(notes, sign):
@@ -103,6 +104,12 @@ def test_forged_identity_header_never_reaches_an_app(notes):
     TestClient(lodge.app, base_url="http://notes.localhost:7777").get(
         "/", headers={"X-Woltspace-Verified-Email": "alice@example.com"})
     assert "x-woltspace-verified-email" not in seen[-1]
+
+
+def test_an_app_localhost_name_stamped_by_cloudflare_is_not_local(notes):
+    local = TestClient(lodge.app, base_url="http://notes.localhost:7777")
+    assert local.get("/").status_code == 200
+    assert local.get("/", headers={"cf-ray": "abc"}).status_code == 403
 
 
 def test_same_site_write_is_refused_on_the_token_path(notes, sign):
@@ -162,11 +169,19 @@ def test_share_routes_and_cli(notes, monkeypatch, capsys):
         "dana@example.org"]
     assert client.get("/apps/notes/shares").json()["shares"] == ["dana@example.org"]
 
+    ctl = _ctl(client, monkeypatch)
+    for argv in (["app", "share", "notes", "--to", "@Partner.org"], ["app", "share", "notes", "--revoke",
+                                                                     "dana@example.org"]):
+        ctl(argv)
+    assert app_sharing.shares(lodge_dir, "notes") == ["@partner.org"]
+
+
+def _ctl(client, monkeypatch):
+    """The bundled `woltspace` client, its API calls served by this TestClient."""
     import importlib.machinery
     import importlib.util
     loader = importlib.machinery.SourceFileLoader("woltspace_ctl", str(ROOT / "container" / "bin" / "woltspace"))
-    spec = importlib.util.spec_from_loader("woltspace_ctl", loader)
-    ctl = importlib.util.module_from_spec(spec)
+    ctl = importlib.util.module_from_spec(importlib.util.spec_from_loader("woltspace_ctl", loader))
     loader.exec_module(ctl)
 
     def req(method, path, body=None, **kw):
@@ -174,11 +189,25 @@ def test_share_routes_and_cli(notes, monkeypatch, capsys):
         return response.status_code, response.json()
 
     monkeypatch.setattr(ctl, "_req", req)
-    for argv in (["app", "share", "notes", "--to", "@Partner.org"], ["app", "share", "notes", "--revoke",
-                                                                     "dana@example.org"]):
+
+    def run(argv):
         monkeypatch.setattr(sys, "argv", ["woltspace", *argv])
         ctl.main()
-    assert app_sharing.shares(lodge_dir, "notes") == ["@partner.org"]
+    return run
+
+
+def test_a_restored_copy_refuses_share_edits_and_keeps_the_list(notes, monkeypatch, capsys):
+    lodge_dir, _ = notes
+    app_sharing.set_shares(lodge_dir, "notes", ["dana@example.org", "@partner.org"])
+    (lodge_dir / ".space" / "platform" / "restored.json").write_text("{}")
+    before = app_sharing.path(lodge_dir).read_bytes()
+    client = TestClient(lodge.app, base_url="http://localhost:7777")
+    response = client.put("/apps/notes/shares", json={"shares": ["eve@example.org"]})
+    assert response.status_code == 422 and "restored.json" in response.json()["error"]
+    with pytest.raises(SystemExit) as exit_:
+        _ctl(client, monkeypatch)(["app", "share", "notes", "--to", "eve@example.org"])
+    assert exit_.value.code == 1 and "restored.json" in capsys.readouterr().err
+    assert app_sharing.path(lodge_dir).read_bytes() == before
 
 
 def test_shares_survive_a_backup_round_trip_and_wait_for_the_restored_mark(tmp_path):
