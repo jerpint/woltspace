@@ -86,6 +86,9 @@ def test_unset_block_keeps_06_behaviour_and_unreadable_file_refuses(lodge_dir):
     assert _get("localhost:7777") == 200
     (lodge_dir / "woltspace.json").write_text(json.dumps({"access": {**BLOCK, "lodge_aud": ""}}))
     assert _get("lodge.example.org") == 403
+    (lodge_dir / "woltspace.json").unlink()  # gone: 0.6.x again, and no stale cache entry kept
+    assert _get("lodge.example.org") == 200
+    assert access_settings.config_path(lodge_dir) not in access_settings._cache
 
 
 def _ws(token=None, host="lodge.example.org"):
@@ -177,11 +180,27 @@ def test_cli_sets_shows_and_clears_with_the_lodge_stopped(tmp_path, monkeypatch,
                      "--owner-email", "alice@example.com"]) == 0
     assert cli.main(["access", "set", "--apps-aud", "apps-aud-0123456789"]) == 0  # merges
     capsys.readouterr()
-    assert cli.main(["access", "show", "--json"]) == 0
+    assert cli.main(["access", "show"]) == 0
     shown = json.loads(capsys.readouterr().out)["access"]
     assert shown == {**BLOCK, "owner_email": "alice@example.com", "apps_aud": "apps-aud-0123456789"}
     assert cli.main(["access", "clear"]) == 0
     assert json.loads((tmp_path / "woltspace.json").read_text()) == {"teams": {"discovery": True}}
+
+
+def test_cli_repairs_or_clears_a_broken_block_but_never_a_corrupt_file(tmp_path, monkeypatch):
+    path = tmp_path / "woltspace.json"
+    cli = _cli(monkeypatch, tmp_path)
+    full = ["access", "set", "--team-domain", TEAM, "--lodge-aud", LODGE_AUD, "--owner-email", "alice@example.com"]
+    path.write_text('{"access": {"lodge_aud": ""}}')
+    assert cli.main(["access", "set", "--apps-aud", "apps-aud-0123456789"]) == 1  # still incomplete
+    assert cli.main(full) == 0
+    assert access_settings.load(path).owner_email == "alice@example.com"
+    path.write_text('{"access": {"lodge_aud": ""}, "teams": {}}')
+    assert cli.main(["access", "clear"]) == 0
+    assert json.loads(path.read_text()) == {"teams": {}}
+    path.write_text("{not json")
+    assert cli.main(full) == 1 and cli.main(["access", "clear"]) == 1
+    assert path.read_text() == "{not json"
 
 
 def test_doctor_warns_when_the_tunnel_is_on_and_the_lodge_checks_nothing(tmp_path, monkeypatch):

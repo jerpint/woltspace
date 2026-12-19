@@ -542,26 +542,20 @@ def run_doctor(
 
 
 def remote_access_check(layout: RuntimeLayout) -> DoctorCheck | None:
-    """Whether the lodge checks remote callers itself (`woltspace.json` `access`)."""
     import access_settings
     from . import tunnel_flag
 
     try:
         settings = access_settings.load(access_settings.config_path(layout.wolts_dir))
     except access_settings.AccessInvalid as exc:
-        return DoctorCheck("remote-access", "warn", f"{exc}: every remote request is refused",
-                           "Fix it with `woltspace access set`, or remove it with `woltspace access clear`.")
+        return DoctorCheck("remote-access", "warn", f"{exc}: remote requests refused",
+                           "woltspace access set (all flags) or woltspace access clear")
     if settings is not None:
-        return DoctorCheck("remote-access", "pass",
-                           f"remote callers need an Access token from {settings.team_domain} for the owner "
-                           "(a quick tunnel has no Access, so it lets no one in)")
+        return DoctorCheck("remote-access", "pass", "remote callers need the owner's Access token "
+                           "(a quick tunnel has none, so it lets no one in)")
     tunnel, _ = tunnel_flag.resolve(os.environ, layout.wolts_dir / ".env", default=layout.isolation != "host")
-    if not tunnel:
-        return None
-    return DoctorCheck("remote-access", "warn",
-                       "the tunnel is on and the lodge checks no Cloudflare Access token itself",
-                       "Run `woltspace access set` (see the cloudflare skill) so a missed Access rule "
-                       "does not open the lodge.")
+    return DoctorCheck("remote-access", "warn", "tunnel on, lodge checks no Access token itself",
+                       "woltspace access set (cloudflare skill)") if tunnel else None
 
 
 def _lodge_db_leftovers(wolts_dir: Path) -> list[Path]:
