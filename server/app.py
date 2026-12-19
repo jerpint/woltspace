@@ -3,6 +3,7 @@
 import asyncio
 from functools import partial
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -607,6 +608,38 @@ _OWNER_TEAMS_API_METHODS = {
 
 
 
+_origin_log = logging.getLogger("woltspace.origin_guard")
+_REFUSED_LOG_EVERY = 60.0  # seconds between lines for one refused Host
+_REFUSED_HOSTS_MAX = 256  # Hosts tracked at once; the rest share one bucket
+_REFUSED_FORGET_AFTER = 3600.0  # a full table drops Hosts quiet this long
+_refused_hosts: dict[str, list[float]] = {}  # key -> [last line at, refusals since]
+
+
+def _log_refused_host(request: Request, host_header: str) -> None:
+    """Log a refused Host in full once, then one count per minute while it keeps coming."""
+    host = key = host_header[:255]
+    now = time.monotonic()
+    if key not in _refused_hosts and len(_refused_hosts) >= _REFUSED_HOSTS_MAX:
+        for old, (last, _) in list(_refused_hosts.items()):
+            if now - last >= _REFUSED_FORGET_AFTER:
+                del _refused_hosts[old]
+        if len(_refused_hosts) >= _REFUSED_HOSTS_MAX:
+            key = "(other hosts)"  # shared rate limit, but the line still names this Host
+    seen = _refused_hosts.get(key)
+    if seen is not None:
+        seen[1] += 1
+        if now - seen[0] < _REFUSED_LOG_EVERY:
+            return
+        repeats, seen[0], seen[1] = int(seen[1]), now, 0
+    else:
+        repeats = 0
+        _refused_hosts[key] = [now, 0]
+    _origin_log.warning(
+        "refused untrusted request host %r (path %r, cf-ray %r, cf-connecting-ip %r, %d more since last line)",
+        host, request.url.path[:255],
+        request.headers.get("cf-ray", "")[:64], request.headers.get("cf-connecting-ip", "")[:64], repeats)
+
+
 @app.middleware("http")
 async def request_origin_guard(request: Request, call_next):
     host_header = request.headers.get("host") or ""
@@ -619,6 +652,8 @@ async def request_origin_guard(request: Request, call_next):
         if not shell and method not in _OWNER_TEAMS_API_METHODS.get(path, ()):
             return JSONResponse({"error": "not found"}, status_code=404)
     elif not _allowed_http_hostname(hostname):
+        # Say who knocked: a refused Host is how a stray tunnel to this port shows itself.
+        _log_refused_host(request, host_header)
         return JSONResponse({"error": "untrusted request host"}, status_code=403)
 
     if request.method.upper() not in _READ_ONLY_HTTP_METHODS:
