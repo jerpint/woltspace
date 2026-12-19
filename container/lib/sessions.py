@@ -1968,10 +1968,12 @@ def recover_resume_id(data: dict, taken: set[str]) -> str:
     existing = stored_resume_id(data)
     if existing:
         return existing
-    if (data.get("native") or {}).get("kind") == "codex-app-server":  # only its own engine's report counts
+    if (data.get("native") or {}).get("kind") in ("codex-app-server", "hermes-gateway"):
         import native_adapters
         status, _, ready = native_adapters.state(data)
-        return (ready or {}).get("session_id") or "" if status == "ready" else ""
+        found = (ready or {}).get("session_id") or "" if status == "ready" else ""
+        if found or (data.get("native") or {}).get("kind") == "codex-app-server":
+            return found
     recover = get_harness(resolve_harness(data.get("harness"))).get("recover_session_id")
     return (recover(data, taken) or "") if recover else ""
 
@@ -2126,7 +2128,14 @@ def discover_session_id_for(name: str, timeout: int = 90) -> str:
         existing = stored_resume_id(current)
         if existing:
             return existing
-        session_id = discover(current, since, registry.taken_resume_ids(exclude=name))
+        session_id = ""
+        if (locator or {}).get("kind") == "hermes-gateway":
+            import native_adapters
+            status, _, ready = native_adapters.state(current)
+            if status == "ready":
+                session_id = (ready or {}).get("session_id") or ""
+        if not session_id:
+            session_id = discover(current, since, registry.taken_resume_ids(exclude=name))
         if session_id:
             # Concurrent Codex pollers can both see the same newest rollout;
             # the UNIQUE id refuses the second, which looks again next round.

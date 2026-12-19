@@ -126,12 +126,38 @@ def _auth_paths(home: Path) -> dict[str, Path]:
     codex_home = Path(os.environ.get("CODEX_HOME", home / ".codex"))
     xdg_data = Path(os.environ.get("XDG_DATA_HOME", home / ".local" / "share"))
     pi_home = Path(os.environ.get("PI_CODING_AGENT_DIR", home / ".pi" / "agent"))
+    hermes_home = Path(os.environ.get("HERMES_HOME", home / ".hermes"))
     return {
         "claude": home / ".claude" / ".credentials.json",
         "codex": codex_home / "auth.json",
         "opencode": xdg_data / "opencode" / "auth.json",
         "pi": pi_home / "auth.json",
+        "hermes": hermes_home / "auth.json",
     }
+
+
+def _hermes_dotenv_key(home: Path, env_vars: tuple[str, ...]) -> str | None:
+    """Return the first provider key name set in host ~/.hermes/.env, without reading values."""
+    hermes_home = Path(os.environ.get("HERMES_HOME", home / ".hermes"))
+    dotenv_path = hermes_home / ".env"
+    if not dotenv_path.is_file():
+        return None
+    wanted = set(env_vars)
+    try:
+        for raw in dotenv_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            key, sep, val = line.partition("=")
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if sep and key and val and (key in wanted or key.endswith(("_API_KEY", "_TOKEN"))):
+                return key
+    except OSError:
+        return None
+    return None
 
 
 def _claude_oauth_account_present(home: Path) -> bool:
@@ -459,6 +485,20 @@ def run_doctor(
         f"Install at least one supported CLI: {', '.join(names)}." if not installed else "",
     ))
 
+    missing_deps = [
+        f"{table.get(name, {}).get('label', name)} requires `{req}`"
+        for name in installed
+        for req in table.get(name, {}).get("requires_binaries", ())
+        if not shutil.which(req)
+    ]
+    if missing_deps:
+        checks.append(DoctorCheck(
+            "harness-deps",
+            "warn",
+            "; ".join(missing_deps),
+            "Install the missing runtime dependency so the harness TUI can start without prompting.",
+        ))
+
     home = Path.home()
     auth = _auth_paths(home)
     authenticated = [name for name in installed if name in auth and auth[name].is_file()]
@@ -470,6 +510,10 @@ def run_doctor(
         keys = [key for key in table.get(name, {}).get("auth_env", ()) if os.environ.get(key)]
         if keys:
             authenticated.append(f"{name} ({keys[0]})")
+    if "hermes" in installed and not any(a == "hermes" or a.startswith("hermes ") for a in authenticated):
+        env_key = _hermes_dotenv_key(home, tuple(table.get("hermes", {}).get("auth_env", ())))
+        if env_key:
+            authenticated.append(f"hermes (~/.hermes/.env: {env_key})")
     if (
         "claude" in installed
         and "claude" not in authenticated

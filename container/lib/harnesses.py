@@ -567,6 +567,53 @@ def _hermes_command(entry: dict, mode: str, *, session_id: str = "",
     return " ".join(shlex.quote(p) for p in parts)
 
 
+def _hermes_sessions(
+    data: dict, since: float, until: float | None = None,
+) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
+    """Return `(cwd_matched, cwd_null)` rows `(id, started_at)` ordered by started_at.
+
+    Classic `hermes chat` stamps `cwd` on the row; `hermes chat --tui` (used by
+    `hermes-gateway`) leaves `cwd` NULL unless the user explicitly picked a
+    workspace. Rows with a different non-empty `cwd` belong to another folder
+    and are always excluded.
+    """
+    wolt = data.get("wolt", "")
+    if not wolt:
+        return [], []
+    wolts_dir = Path(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"))
+    db = wolts_dir / wolt / ".hermes" / "state.db"
+    if not db.is_file():
+        return [], []
+    query = "SELECT id, cwd, started_at FROM sessions WHERE started_at >= ?"
+    params: list = [since]
+    if until is not None:
+        query += " AND started_at <= ?"
+        params.append(until)
+    query += " ORDER BY started_at"
+    try:
+        conn = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = conn.execute(query, params).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return [], []
+
+    session_dir = data.get("dir", "")
+    want = os.path.realpath(session_dir) if session_dir else ""
+    matched: list[tuple[str, float]] = []
+    null_cwd: list[tuple[str, float]] = []
+    for sid, cwd, started_at in rows:
+        if not want:
+            matched.append((sid, started_at))
+        elif cwd:
+            if os.path.realpath(cwd) == want:
+                matched.append((sid, started_at))
+        else:
+            null_cwd.append((sid, started_at))
+    return matched, null_cwd
+
+
 def _hermes_discover_session_id(
     data: dict, since: float, taken: set[str] | None = None,
 ) -> str | None:
@@ -574,58 +621,43 @@ def _hermes_discover_session_id(
 
     whermes points HERMES_HOME at <wolt>/.hermes, and Hermes records every
     session in the `sessions` table of state.db (id, started_at in epoch
-    seconds, cwd). Candidates started at/after `since`, not already owned by
-    another session (`taken`), and run in this session's dir.
+    seconds, cwd). Candidates started at/after `since` and not already owned
+    by another session (`taken`). Exact `cwd` matches win; `cwd IS NULL` rows
+    (written by `hermes chat --tui` / `tui_gateway`) are accepted when no exact
+    `cwd` row matches, while rows carrying a different directory are ignored.
 
     Two sessions of one wolt usually share a cwd (the wolt home), so "newest"
     would let a poller claim its sibling's row. Instead the row that started
-    first after this session was created wins: Hermes writes its row about a
-    second after spawn, so each session's own row is the earliest one at or
-    after its created_at. Without a created_at the newest row is used.
-
-    Known limit: Hermes writes its row ~5 s after spawn, so two sessions of
-    one wolt started closer together than that in the same dir can still swap
-    ids, depending on which poller claims first. Hermes offers no tag to pass
-    at spawn that only labels the row (`--source` also changes how it treats
-    the session), so an exact match needs the lodge to rank sibling sessions
-    still waiting for an id. Pi does not have this problem: it takes our id.
+    first after this session was created wins. Without a created_at the newest
+    row is used.
     """
-    wolt = data.get("wolt", "")
-    if not wolt:
-        return None
-    wolts_dir = Path(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"))
-    db = wolts_dir / wolt / ".hermes" / "state.db"
-    if not db.is_file():
-        return None
-    try:
-        conn = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=2)
-        try:
-            rows = conn.execute(
-                "SELECT id, cwd, started_at FROM sessions WHERE started_at >= ? "
-                "ORDER BY started_at",
-                (since,),
-            ).fetchall()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return None
-
+    matched, null_cwd = _hermes_sessions(data, since)
     taken = taken or set()
-    rows = [row for row in rows if row[0] not in taken]
-    session_dir = data.get("dir", "")
-    if session_dir:
-        # Compare real paths: macOS /tmp is /private/tmp, homes can be links.
-        want = os.path.realpath(session_dir)
-        rows = [row for row in rows if row[1] and os.path.realpath(row[1]) == want]
-    if not rows:
+    candidates = [row for row in matched if row[0] not in taken]
+    if not candidates:
+        candidates = [row for row in null_cwd if row[0] not in taken]
+    if not candidates:
         return None
     created = data.get("created_at")
     if isinstance(created, (int, float)):
         # created_at is stored in whole seconds; allow for the truncation.
-        own = [row for row in rows if row[2] >= created - 2]
+        own = [row for row in candidates if row[1] >= created - 2]
         if own:
             return own[0][0]
-    return rows[-1][0]
+    return candidates[-1][0]
+
+
+def _hermes_recover_session_id(data: dict, taken: set[str]) -> str | None:
+    """Recover a Hermes session id missed at spawn time (only if unambiguous)."""
+    created = data.get("created_at") or 0
+    if not created:
+        return None
+    matched, null_cwd = _hermes_sessions(data, created - 30, created + 180)
+    exact = [sid for sid, _ in matched if sid not in taken]
+    if exact:
+        return exact[0] if len(exact) == 1 else None
+    unscoped = [sid for sid, _ in null_cwd if sid not in taken]
+    return unscoped[0] if len(unscoped) == 1 else None
 
 
 def _antigravity_command(entry: dict, mode: str, *, session_id: str = "",
@@ -923,11 +955,13 @@ HARNESSES: dict[str, dict] = {
         "emoji": "☤",
         "icon": "/static/engines/hermes.svg",
         "binary": "hermes",
+        # `hermes chat --tui` (used by hermes-gateway) prompts interactively to
+        # install Node.js if `node` is missing from PATH, hanging headless boots.
+        "requires_binaries": ("node",),
         # `hermes` is a Python entry-point script: ps reports the interpreter as
         # comm and the runtime matches the script name from argv.
         "process_names": {"hermes"},
         "freeform_model": True,
-        "model_prefixes": ("openrouter/",),
         "models": OPENROUTER_TIER_MODELS,
         "model_catalog": OPENROUTER_MODEL_CATALOG + [
             {"id": "openrouter/nousresearch/hermes-4-405b", "label": "Hermes 4 405B"},
@@ -949,12 +983,22 @@ HARNESSES: dict[str, dict] = {
         "tui_ready_marker": ("Type your message", " ready │ "),
         "instructions_file": "AGENTS.md",
         "auth_file": ".hermes/auth.json",
-        # Every wolt runs on its own Hermes home, so a host login never reaches
-        # it: the lodge environment's provider key is its auth. OpenRouter only,
-        # matching model_prefixes.
-        "auth_env": ("OPENROUTER_API_KEY",),
+        # Hermes supports many providers via env keys (and host ~/.hermes/.env
+        # / ~/.hermes/config.yaml, merged by whermes).
+        "auth_env": (
+            "OPENROUTER_API_KEY",
+            "NOUS_API_KEY",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "FIREWORKS_API_KEY",
+            "XAI_API_KEY",
+        ),
         "preset_session_id": False,
         "discover_session_id": _hermes_discover_session_id,
+        "recover_session_id": _hermes_recover_session_id,
         # Benched on 0.19.0: a bracketed paste arrives as one message (an
         # unbracketed one submits at the first newline). Settle kept as margin.
         "paste_settle": 0.5,
@@ -1104,10 +1148,13 @@ def harness_install_problem(name: str | None, *, isolation: str) -> str:
             return f'{entry["label"]} requires a native Woltspace lodge.'
         return ""
     binary = entry.get("binary") or resolve_harness(name)
-    if _engine_on_path(binary):
-        return ""
     label = entry.get("label", binary)
-    return f"{label} is not installed (no `{binary}` on PATH)."
+    if not _engine_on_path(binary):
+        return f"{label} is not installed (no `{binary}` on PATH)."
+    for req in entry.get("requires_binaries", ()):
+        if not _engine_on_path(req):
+            return f"{label} requires `{req}` on PATH (not found)."
+    return ""
 
 
 # The namespace a platform skill answers to once it is delivered as the

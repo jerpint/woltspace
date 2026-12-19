@@ -226,6 +226,103 @@ def test_hermes_wrapper_quotes_odd_paths_and_never_writes_through_links(tmp_path
     assert f"external_dirs: ['{quoted}']" in (hermes_home / "config.yaml").read_text()
 
 
+def test_hermes_wrapper_merges_host_config_and_loads_host_dotenv_without_copying_secrets(tmp_path):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    probe = fake_bin / "hermes"
+    probe.write_text(
+        "#!/bin/sh\n"
+        "printf 'FEATHER=%s\\n' \"$FEATHERLESS_API_KEY\"\n"
+        "printf 'EXISTING=%s\\n' \"$OPENROUTER_API_KEY\"\n"
+    )
+    probe.chmod(0o755)
+
+    host_home = tmp_path / "host-home"
+    (host_home / ".hermes").mkdir(parents=True)
+    (host_home / ".hermes" / ".env").write_text(
+        "# comment\n"
+        "FEATHERLESS_API_KEY='fl-secret-123'\n"
+        "OPENROUTER_API_KEY='should-not-override'\n"
+    )
+    (host_home / ".hermes" / "config.yaml").write_text(
+        "providers:\n"
+        "  featherless:\n"
+        "    api: https://api.featherless.ai/v1\n"
+        "    key_env: FEATHERLESS_API_KEY\n"
+        "model:\n"
+        "  provider: featherless\n"
+        "  default: Qwen/Qwen2.5-72B-Instruct\n"
+        "memory:\n"
+        "  memory_enabled: true\n"
+        "skills:\n"
+        "  external_dirs:\n"
+        "    - /custom/skills\n"
+    )
+
+    wolt_home = tmp_path / "wolt"
+    (wolt_home / ".claude" / "skills").mkdir(parents=True)
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+        "HOME": str(host_home),
+        "OPENROUTER_API_KEY": "already-set",
+        "WOLTSPACE_ISOLATION": "host",
+        "WOLTSPACE_WOLT_HOME": str(wolt_home),
+    }
+    env.pop("HERMES_HOME", None)
+    env.pop("FEATHERLESS_API_KEY", None)
+
+    result = subprocess.run(
+        [str(ROOT / "container" / "bin" / "whermes"), "chat"],
+        env=env, cwd=wolt_home, capture_output=True, text=True, check=True,
+    )
+    assert "FEATHER=fl-secret-123" in result.stdout
+    assert "EXISTING=already-set" in result.stdout
+
+    hermes_home = wolt_home / ".hermes"
+    # Native mode never copies .env or auth.json into the wolt directory.
+    assert sorted(p.name for p in hermes_home.iterdir()) == ["SOUL.md", "config.yaml"]
+    merged = (hermes_home / "config.yaml").read_text()
+    assert "https://api.featherless.ai/v1" in merged
+    assert "Qwen/Qwen2.5-72B-Instruct" in merged
+    assert "/custom/skills" in merged
+    assert str(wolt_home / ".claude" / "skills") in merged
+    assert "memory_enabled: false" in merged
+    assert "user_profile_enabled: false" in merged
+    assert "busy_input_mode: queue" in merged
+
+
+def test_hermes_wrapper_seeds_shared_auth_in_container_mode(tmp_path):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "hermes").write_text("#!/bin/sh\nexit 0\n")
+    (fake_bin / "hermes").chmod(0o755)
+
+    wolts_dir = tmp_path / "wolts"
+    shared = wolts_dir / ".hermes"
+    shared.mkdir(parents=True)
+    (shared / "auth.json").write_text('{"token":"seed"}\n')
+    (shared / "config.yaml").write_text("model:\n  default: custom-model\n")
+
+    wolt_home = wolts_dir / "hermy"
+    (wolt_home / ".claude" / "skills").mkdir(parents=True)
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+        "WOLTSPACE_ISOLATION": "external",
+        "WOLTSPACE_WOLTS_DIR": str(wolts_dir),
+        "WOLTSPACE_WOLT_HOME": str(wolt_home),
+    }
+    subprocess.run(
+        [str(ROOT / "container" / "bin" / "whermes"), "chat"],
+        env=env, cwd=wolt_home, check=True,
+    )
+    auth = wolt_home / ".hermes" / "auth.json"
+    assert auth.is_file() and not auth.is_symlink()
+    assert auth.read_text() == '{"token":"seed"}\n'
+    assert "custom-model" in (wolt_home / ".hermes" / "config.yaml").read_text()
+
+
 @pytest.mark.parametrize("extra_args", [
     ["--settings", '{"agentMode":"","toolPermission":"request-review"}'],
     ["--mode", "auto", "--settings", '{"agentMode":"auto","toolPermission":"request-review","enableTerminalSandbox":true}'],
