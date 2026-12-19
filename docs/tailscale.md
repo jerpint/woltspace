@@ -5,7 +5,18 @@ lodge stays off the public internet, and only devices signed in to your tailnet
 can reach it. Your tailnet login is the access check, so there is no Cloudflare
 Access to set up.
 
+## The easy way: ask a wolt
+
+Install Tailscale on the lodge computer and on your phone, sign both in, then
+tell any wolt "put my lodge on my phone with Tailscale". It follows the
+`tailscale` platform skill: it checks Tailscale, adds this machine's name to the
+lodge, serves it to your tailnet, asks you to restart the lodge once, and sends
+you the link. "Take the lodge off Tailscale" undoes it.
+
 ## Steps
+
+The same thing by hand:
+
 
 1. Install Tailscale on the computer that runs the lodge and on your phone, and
    sign both in to the same tailnet. Turn on MagicDNS and HTTPS certificates in
