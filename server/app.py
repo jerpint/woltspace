@@ -509,22 +509,18 @@ def _extract_app_subdomain(host_header: str) -> str | None:
     return None
 
 
-def _loopback_name(host: str) -> bool:
-    return host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
-
-
 async def _lodge_caller_allowed(host: str, headers: dict) -> bool:
-    """The lodge's own boundary. A loopback Host is local, unless Cloudflare stamped the request
-    (a tunnel whose config rewrites Host). Anyone else needs a verified owner token once the
-    `access` block is set; a block or file that cannot be read refuses them."""
-    if _loopback_name(host) and "cf-ray" not in headers and "cf-connecting-ip" not in headers:
+    """Loopback Host without Cloudflare's stamp is local; anyone else needs the owner's token once
+    `access` is set (unreadable refuses)."""
+    loopback = host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
+    if loopback and "cf-ray" not in headers and "cf-connecting-ip" not in headers:
         return True
     try:
         settings = access_settings.cached(access_settings.config_path(WOLTS_DIR))
     except access_settings.AccessInvalid:
         return False
     if settings is None:
-        return True  # 0.6.x: the tunnel's own Access is the only lock; doctor warns
+        return True  # 0.6.x behaviour; doctor warns
     token = headers.get("cf-access-jwt-assertion", "")
     if not token:
         return False
@@ -534,9 +530,8 @@ async def _lodge_caller_allowed(host: str, headers: dict) -> bool:
 
 
 class LodgeBoundaryMiddleware:
-    """Innermost ASGI gate, the first code every websocket meets: app-host websockets go to
-    the app proxy, the Teams owner host keeps its own checks, everything else passes
-    `_lodge_caller_allowed` or gets 403 / close 1008."""
+    """Innermost ASGI gate (first code every websocket meets): app-host websockets go to the app
+    proxy, the Teams host keeps its own checks, the rest pass `_lodge_caller_allowed` or get 403/1008."""
 
     def __init__(self, inner):
         self.inner = inner
