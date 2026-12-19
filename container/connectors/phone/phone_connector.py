@@ -3106,6 +3106,9 @@ class Page(http.server.BaseHTTPRequestHandler):
                     seconds = round(min(3600, max(0, float(q.get("seconds", ["0"])[0]))), 1)
                 except ValueError:
                     seconds = 0
+                # the note's real loudness for the bubble's bars: up to 64 whole numbers 0-99, else none
+                raw = q.get("peaks", [""])[0]
+                peaks = [int(p) for p in raw.split(",")] if re.fullmatch(r"\d{1,2}(,\d{1,2}){0,63}", raw) else None
             if not 1 <= len(names) == len(sizes) <= 10 or min(sizes) < 0 or sum(sizes) != length or length > MAX_UPLOAD:
                 return self.answer(400, {"error": "invalid upload sizes or too many files"})
             body = self.rfile.read(length)
@@ -3133,7 +3136,8 @@ class Page(http.server.BaseHTTPRequestHandler):
                 for name, size in zip(names, sizes):
                     files.append(save_file(name, body[offset:offset + size]))
                     offset += size
-                fields = {"audio": Path(files[0]["url"]).name, "seconds": seconds} if voice else {"files": files}
+                fields = ({"audio": Path(files[0]["url"]).name, "seconds": seconds, **({"peaks": peaks} if peaks else {})}
+                          if voice else {"files": files})
                 if prep is not None:
                     m = append("human", cid, email=owners()[0], text=q.get("text", [""])[0][:8000], deliver=True,
                                new_chat=(prep["wolt"], prep["details"]), origin=prep["origin"], **fields)

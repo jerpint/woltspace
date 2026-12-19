@@ -1,7 +1,18 @@
 // Listening: Shell's sheet. Tap the mic, talk, tap send: it goes to the room as a voice note and gets written down.
 import { useEffect, useRef, useState } from "react";
 
-export type Recording = { blob: Blob; type: string; seconds: number };
+// peaks: the note's real loudness in 32 steps, 0-99, for the bubble's bars (none when the phone gives no levels)
+export type Recording = { blob: Blob; type: string; seconds: number; peaks?: number[] };
+
+// every level the meter saw, squeezed into n bars: the loudest moment in each slice
+export function squeeze(levels: number[], n = 32): number[] | undefined {
+  if (!levels.length) return undefined;
+  return Array.from({ length: n }, (_, i) => {
+    const from = Math.floor((i * levels.length) / n),
+      to = Math.max(from + 1, Math.floor(((i + 1) * levels.length) / n));
+    return Math.round(Math.max(...levels.slice(from, to)) * 99);
+  });
+}
 
 // Tapping send shows the note in the chat at once (onSend); the recording itself follows a moment later (onDone with
 // the same id), when the phone has finished handing it over.
@@ -31,6 +42,7 @@ export function Listening({
     keep: boolean;
     cid?: string;
     seconds?: number;
+    levels: number[];
   } | null>(null);
 
   useEffect(() => {
@@ -60,6 +72,7 @@ export function Listening({
         parts,
         start: Date.now(),
         keep: true,
+        levels: [],
       });
       recorder.ondataavailable = (e) => {
         if (e.data.size) parts.push(e.data);
@@ -68,7 +81,7 @@ export function Listening({
         stream.getTracks().forEach((t) => t.stop());
         if (!r.keep || !parts.length || (r.seconds ?? 0) < 0.7) return onDone(null, r.cid);
         const type = (parts[0].type || recorder.mimeType || "audio/mp4").split(";")[0];
-        onDone({ blob: new Blob(parts, { type }), type, seconds: r.seconds! }, r.cid);
+        onDone({ blob: new Blob(parts, { type }), type, seconds: r.seconds!, peaks: squeeze(r.levels) }, r.cid);
       };
       recorder.start(1000);
       clock = window.setInterval(() => setSecs(Math.floor((Date.now() - r.start) / 1000)), 250);
@@ -99,6 +112,7 @@ export function Listening({
           an.getByteTimeDomainData(buf);
           const peak = buf.reduce((a, v) => Math.max(a, Math.abs(v - 128)), 0) / 128;
           lv.push(Math.max(0.06, Math.min(1, peak * 2.4)));
+          r.levels.push(Math.min(1, peak * 2.4));
           lv.shift();
           if (peak > 0.01) {
             loud = now;

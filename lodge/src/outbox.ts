@@ -9,6 +9,7 @@ export type Outgoing = {
   blob: Blob;
   type: string;
   seconds: number;
+  peaks?: number[];
   thread?: string;
   wolt?: string;
   session?: string;
