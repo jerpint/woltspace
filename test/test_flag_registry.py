@@ -168,10 +168,11 @@ def test_tunnel_row_follows_the_one_tunnel_rule(monkeypatch, tmp_path):
         environ = {} if value is None else {"WOLTSPACE_PUBLIC_TUNNEL": value}
         state, _, note = _parse("WOLTSPACE_PUBLIC_TUNNEL", environ)
         server = _server_starts_tunnel(monkeypatch, tmp_path, value)
-        assert (state == "on") == server == _launcher_says_on(tmp_path, value), value
-        if value is None:
+        if value is None:  # the server alone is off; a 0.6 container launcher still hands it "true"
+            assert (state, server, _launcher_says_on(tmp_path, value)) == ("off", False, True)
             assert note == f"server default; {fr.HEALTH}"
             continue
+        assert (state == "on") == server == _launcher_says_on(tmp_path, value), value
         enabled, recognised = tunnel_flag.parse(value)
         assert enabled == server, value
         assert note == (fr.HEALTH if recognised else fr.TUNNEL_INVALID), value  # fixed text, never the value
@@ -233,7 +234,7 @@ print(json.dumps(fr.build_report({}, {}, environment="server environment", obser
     assert len(rows) == 8
     for row in rows[:7]:
         assert (row["state"], row["source"], row["note"]) == ("unknown", "report error", fr.REPORT_ERROR)
-    assert (rows[7]["flag"], rows[7]["state"]) == ("WOLTSPACE_PUBLIC_TUNNEL", "on")
+    assert (rows[7]["flag"], rows[7]["state"]) == ("WOLTSPACE_PUBLIC_TUNNEL", "off")
 
 
 def test_settings_stays_up_when_the_flag_report_fails(lodge, monkeypatch):

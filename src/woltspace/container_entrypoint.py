@@ -294,6 +294,8 @@ _CONTAINER_BASE_CONFIG = {
 _NEW_LODGE_ENV_CONTENT = (
     "# Public app sharing (set true to allow public app tunnels)\n"
     "WOLTSPACE_SHARING_ENABLED=false\n"
+    "# Public lodge tunnel (set true to expose the lodge via cloudflared)\n"
+    "WOLTSPACE_PUBLIC_TUNNEL=false\n"
 )
 
 

@@ -190,7 +190,7 @@ def _public_tunnel(environ) -> Reading:
     true, false or empty is off and reported invalid, never echoed.
     """
     if "WOLTSPACE_PUBLIC_TUNNEL" not in environ:
-        return ("on", "default", f"server default; {HEALTH}")
+        return ("off", "default", f"server default; {HEALTH}")
     word = environ["WOLTSPACE_PUBLIC_TUNNEL"].lower()
     if word not in ("true", "false", ""):
         return ("off", "env", TUNNEL_INVALID)
@@ -348,7 +348,7 @@ FLAGS = (
     Flag("WOLTSPACE_TEAMS_OWNER_HOST", "Teams owner-only gate", "env", "each use",
          "server environment, else off", _owner_gate, security=True),
     Flag("WOLTSPACE_PUBLIC_TUNNEL", "Public tunnel", "env", "at start",
-         "server environment (the launcher resolves it: environment, then .env, then native off, container on), else on", _public_tunnel, security=True),
+         "server environment (the launcher resolves it: environment, then .env, then native off, container on), else off (new lodges seed false in .env)", _public_tunnel, security=True),
     Flag("sessions.idle_timeout_seconds", "Idle session close", "config", "each use",
          "woltspace.json (null, or whole hours in seconds: 3600 to 31536000), else one day",
          _idle_timeout),
