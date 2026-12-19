@@ -1,0 +1,50 @@
+# Reach your lodge over Tailscale
+
+Cloudflare is one way to open the Lodge on your phone. Tailscale is another: your
+lodge stays off the public internet, and only devices signed in to your tailnet
+can reach it. Your tailnet login is the access check, so there is no Cloudflare
+Access to set up.
+
+## Steps
+
+1. Install Tailscale on the computer that runs the lodge and on your phone, and
+   sign both in to the same tailnet. Turn on MagicDNS and HTTPS certificates in
+   the Tailscale admin console (DNS page).
+2. On the lodge computer, find its name:
+
+   ```bash
+   tailscale status --json | grep DNSName
+   # "DNSName": "my-mac.tail1234.ts.net."
+   ```
+
+3. Tell the lodge to accept that name. Add one line to the lodge's `.env`
+   (in the data root, next to `woltspace.json`):
+
+   ```bash
+   WOLTSPACE_ALLOWED_HOSTS=my-mac.tail1234.ts.net
+   ```
+
+   With Docker, pass it with `-e WOLTSPACE_ALLOWED_HOSTS=...` instead. Then restart
+   the lodge (`woltspace restart`).
+4. Serve the lodge to your tailnet:
+
+   ```bash
+   tailscale serve --bg 7777
+   ```
+
+5. On your phone, open `https://my-mac.tail1234.ts.net`. Add it to the home screen
+   if you like.
+
+To stop: `tailscale serve --https=443 off`.
+
+## Good to know
+
+- `tailscale serve` shares with your tailnet only. Do not use `tailscale funnel`
+  for the lodge: that puts it on the public internet with no login in front.
+- Anyone on your tailnet can open the lodge. If you share the tailnet with other
+  people, limit who reaches this machine with Tailscale ACLs.
+- `WOLTSPACE_ALLOWED_HOSTS` takes exact names, separated by commas. Wildcards are
+  ignored. Every name you add is treated like `localhost`, so add only names that
+  reach the lodge through a network you trust.
+- Apps are not covered yet: the lodge routes apps by subdomain, and a tailnet
+  gives each machine one name.

@@ -1,7 +1,7 @@
 """Woltspace server — FastAPI replacement for server.js."""
 
 import asyncio
-from functools import partial
+from functools import lru_cache, partial
 import json
 import logging
 import os
@@ -385,9 +385,36 @@ def _teams_owner_hostname() -> str:
     return host if host != current else ""
 
 
+_EXTRA_HOSTS_KEY = "WOLTSPACE_ALLOWED_HOSTS"
+
+
+@lru_cache(maxsize=8)
+def _parse_extra_hosts(raw: str) -> frozenset[str]:
+    """Exact host names from a comma or space separated list.
+
+    A port, a trailing dot and case are ignored. Wildcards, URLs and anything
+    else that is not a plain host name are dropped, never widened.
+    """
+    hosts = set()
+    for entry in re.split(r"[,\s]+", raw):
+        if not entry or "/" in entry or "*" in entry:
+            continue
+        host, _port = _split_host(entry)
+        if re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host):
+            hosts.add(host)
+    return frozenset(hosts)
+
+
+def _extra_hostnames() -> frozenset[str]:
+    """Names the owner opted in to, e.g. a Tailscale or LAN name for the lodge."""
+    return _parse_extra_hosts(os.environ.get(_EXTRA_HOSTS_KEY, ""))
+
+
 def _allowed_http_hostname(hostname: str) -> bool:
-    """Allow only the lodge's loopback/tunnel names and valid app subdomains."""
+    """Allow only the lodge's loopback/tunnel/opted-in names and valid app subdomains."""
     if hostname in {"localhost", "127.0.0.1", "::1"} or hostname and hostname == _teams_owner_hostname():
+        return True
+    if hostname and hostname in _extra_hostnames():
         return True
     if hostname.endswith(".localhost"):
         return bool(_APP_HOST_RE.fullmatch(hostname.removesuffix(".localhost")))
@@ -452,7 +479,7 @@ def _extract_app_subdomain(host_header: str) -> str | None:
     Excludes: localhost, jerpint.woltspace.com (the lodge itself)
     """
     host, _port = _split_host(host_header)
-    if host and host == _teams_owner_hostname():
+    if host and (host == _teams_owner_hostname() or host in _extra_hostnames()):
         return None
     if host.endswith(".localhost") and host != "localhost":
         return host.removesuffix(".localhost")
