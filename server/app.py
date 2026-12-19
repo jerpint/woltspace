@@ -769,6 +769,29 @@ def _inject_livereload(html: str) -> str:
     return html + LIVERELOAD_SCRIPT
 
 
+def _contained_path(root: Path, rel: str, *, allow_dotfiles: bool = True) -> Path | None:
+    """Resolve `root / rel` and ensure it stays inside `root`.
+
+    Refuses NUL bytes, path escapes (including symlinks), and—when
+    `allow_dotfiles` is False—any dot-prefixed segment in either the
+    requested path or the resolved relative path.
+    """
+    if "\x00" in rel:
+        return None
+    try:
+        root_resolved = root.resolve()
+        resolved = (root / rel).resolve()
+        rel_resolved = resolved.relative_to(root_resolved)
+    except (ValueError, OSError, RuntimeError):  # RuntimeError: symlink loop
+        return None
+    if not allow_dotfiles and (
+        any(p.startswith(".") for p in Path(rel).parts)
+        or any(p.startswith(".") for p in rel_resolved.parts)
+    ):
+        return None
+    return resolved
+
+
 # jerpint: what do we serve as static vs not?
 # overall i think it might be simpler to think of each serve as a single service
 # tbd how memory intensive this is, but e.g. each session is powered by its own single python --serve index.html with
@@ -776,13 +799,8 @@ def _inject_livereload(html: str) -> str:
 # maybe static pages an have something less overkill, but it would be nice to have a unified way of doing things
 async def _serve_static(url_path: str, request: Request | None = None) -> Response | None:
     """Serve from wolt/site/."""
-    full_path = SITE_DIR / url_path.lstrip("/")
-    if not full_path.exists() or not full_path.is_file():
-        return None
-    # Security: stay inside SITE_DIR
-    try:
-        full_path.resolve().relative_to(SITE_DIR.resolve())
-    except ValueError:
+    full_path = _contained_path(SITE_DIR, url_path.lstrip("/"))
+    if full_path is None or not full_path.is_file():
         return None
     content = full_path.read_bytes()
     ext = full_path.suffix
@@ -804,8 +822,8 @@ async def _serve_platform_file(filename: str) -> Response | None:
     never registers and woltspace is quietly not installable as a PWA. The
     sibling `_serve_static` had the lookup right all along — same table here.
     """
-    path = PUBLIC_DIR / filename
-    if not path.exists() or not path.is_file():
+    path = _contained_path(PUBLIC_DIR, filename, allow_dotfiles=False)
+    if path is None or not path.is_file():
         return None
     ext = path.suffix
     mime = MIME_TYPES.get(ext) or APP_MIME_TYPES.get(ext)
@@ -1033,10 +1051,10 @@ async def memory_read(request: Request):
     if not mem_path or not isinstance(mem_path, str):
         return JSONResponse({"error": "path required"}, status_code=400)
     memory_dir = WOLT_DIR / "wolt" / "memory"
-    abs_path = (memory_dir / mem_path).resolve()
-    if not str(abs_path).startswith(str(memory_dir.resolve())):
+    abs_path = _contained_path(memory_dir, mem_path)
+    if abs_path is None:
         return JSONResponse({"error": "path outside memory directory"}, status_code=403)
-    if not abs_path.exists():
+    if not abs_path.is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
         content = abs_path.read_text()
@@ -2912,11 +2930,8 @@ async def serve_wolt_site(wolt_name: str, request: Request, path: str = ""):
     if not sdir.is_dir():
         return PlainTextResponse("Site not found", status_code=404)
 
-    target = (sdir / path) if path else sdir
-    # Security: stay inside the site dir (also catches symlinks pointing out)
-    try:
-        target.resolve().relative_to(sdir.resolve())
-    except ValueError:
+    target = _contained_path(sdir, path)
+    if target is None:
         return PlainTextResponse("Not found", status_code=404)
 
     if target.is_dir():
@@ -2928,8 +2943,8 @@ async def serve_wolt_site(wolt_name: str, request: Request, path: str = ""):
         # the lodge renders from identity.md - a real page from minute zero.
         if not path and not (target / "index.html").is_file():
             return RedirectResponse(f"/wolt/{wolt_name}/_/", status_code=307)
-        target = target / "index.html"
-    if not target.is_file():
+        target = _contained_path(sdir, f"{path}/index.html" if path else "index.html")
+    if target is None or not target.is_file():
         return PlainTextResponse("Not found", status_code=404)
 
     if target.suffix in (".html", ".htm"):
@@ -3115,28 +3130,25 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
         return RedirectResponse(target, status_code=302)
 
     # Static fallback: serve from dist/ when not running
+    rel_candidates = [path, f"{path}/index.html"] if path else ["index.html"]
     dist_dir = adir / "dist"
     if dist_dir.exists():
-        candidates = [dist_dir / path, dist_dir / path / "index.html"]
-        for candidate in candidates:
-            resolved = candidate.resolve()
-            if not str(resolved).startswith(str(dist_dir.resolve())):
-                continue
-            if resolved.exists() and resolved.is_file():
+        for rel in rel_candidates:
+            resolved = _contained_path(dist_dir, rel, allow_dotfiles=False)
+            if resolved is None:
+                return PlainTextResponse("Not found in app", status_code=404)
+            if resolved.is_file():
                 ext = resolved.suffix
                 mime = MIME_TYPES.get(ext) or APP_MIME_TYPES.get(ext, "application/octet-stream")
                 return Response(resolved.read_bytes(), media_type=mime, headers={"Cache-Control": "no-cache"})
         return PlainTextResponse("Not found in app", status_code=404)
 
     # Static fallback: serve files directly from app root (simple HTML apps)
-    candidates = [adir / path, adir / path / "index.html"]
-    if not path:
-        candidates = [adir / "index.html"]
-    for candidate in candidates:
-        resolved = candidate.resolve()
-        if not str(resolved).startswith(str(adir.resolve())):
-            continue
-        if resolved.exists() and resolved.is_file():
+    for rel in rel_candidates:
+        resolved = _contained_path(adir, rel, allow_dotfiles=False)
+        if resolved is None:
+            return PlainTextResponse("Not found in app", status_code=404)
+        if resolved.is_file():
             ext = resolved.suffix
             mime = MIME_TYPES.get(ext) or APP_MIME_TYPES.get(ext, "application/octet-stream")
             return Response(resolved.read_bytes(), media_type=mime, headers={"Cache-Control": "no-cache"})
