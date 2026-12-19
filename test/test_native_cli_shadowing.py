@@ -805,13 +805,40 @@ def test_a_rejected_run_setting_stops_start_before_rm_or_run(tmp_path, env, mess
     assert not [c for c in calls if c[0] in ("rm", "run", "build")]
 
 
-@pytest.mark.parametrize("host, published", [("127.0.0.1", "127.0.0.1:7777:7777"), ("::1", "[::1]:7777:7777"),
-                                             ("fd00::2", "[fd00::2]:7777:7777")])
+@pytest.mark.parametrize("host, published", [
+    ("127.0.0.1", "127.0.0.1:7777:7777"),
+    ("0.0.0.0", "0.0.0.0:7777:7777"),
+    ("::1", "[::1]:7777:7777"),
+    ("::", "[::]:7777:7777"),
+    ("fd00::2", "[fd00::2]:7777:7777"),
+])
 def test_the_port_is_published_on_the_host_address_ipv6_in_brackets(tmp_path, host, published):
     result, _, runs = _docker_calls(tmp_path, WOLTSPACE_PUBLISH_HOST=host)
     assert result.returncode == 0, result.stderr
     [argv] = runs
     assert argv[argv.index("-p") + 1] == published
+
+
+@pytest.mark.parametrize("env, published", [
+    ({}, "127.0.0.1:7777:7777"),
+    ({"WOLTSPACE_PUBLISH_HOST": ""}, "127.0.0.1:7777:7777"),
+    ({"WOLTSPACE_PORT": "7788"}, "127.0.0.1:7788:7777"),
+])
+def test_the_port_defaults_to_loopback_when_publish_host_is_unset_or_empty(tmp_path, env, published):
+    result, _, runs = _docker_calls(tmp_path, **env)
+    assert result.returncode == 0, result.stderr
+    [argv] = runs
+    assert argv[argv.index("-p") + 1] == published
+
+
+def test_publish_host_in_data_root_dotenv_is_ignored(tmp_path):
+    wolts_dir = _lodge(tmp_path)
+    (wolts_dir / ".env").write_text("WOLTSPACE_PUBLIC_TUNNEL=false\nWOLTSPACE_PUBLISH_HOST=0.0.0.0\n")
+    result = _launch(wolts_dir, "start")
+    assert result.returncode == 0, result.stderr
+    calls = [c.split() for c in (tmp_path / "fake-bin" / "docker.log").read_text().splitlines()]
+    [argv] = [c for c in calls if c[0] == "run"]
+    assert argv[argv.index("-p") + 1] == "127.0.0.1:7777:7777"
 
 
 @pytest.mark.parametrize("memory", ["512m", "4g", "8G"])
