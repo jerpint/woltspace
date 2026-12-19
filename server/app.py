@@ -12,12 +12,14 @@ import threading
 import time
 import contextlib
 import hashlib
+import hmac
+import secrets
 import unicodedata
 import uuid
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
 from fastapi import Body, FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -114,6 +116,7 @@ from apps import (
     discover_apps,
     get_app,
     app_dir,
+    is_state_sharing,
     app_log_file,
     running_apps,
     share_app,
@@ -487,6 +490,74 @@ class AppWebSocketRoutingMiddleware:
 app.add_middleware(AppWebSocketRoutingMiddleware)
 
 
+# Owner handoff to a private app on the tunnel domain. The Lodge (behind its own
+# access) mints a short ticket for one app; the app's host trades it for a
+# host-only cookie for that app. The secret lives in memory: a restart signs the
+# owner out of every private app, and they come back through the Lodge.
+_APP_OPEN_SECRET = secrets.token_bytes(32)
+_APP_OPEN_PARAM = "_woltspace_open"
+_APP_OPEN_TTL = 30
+_APP_OPEN_SPENT: dict[str, int] = {}
+_APP_COOKIE_HTTPS = "__Host-woltspace_app"
+_APP_COOKIE_HTTP = "_woltspace_app"
+_APP_COOKIE_TTL = 86400
+_LODGE_ONLY_COOKIES = {"CF_Authorization", _APP_COOKIE_HTTPS, _APP_COOKIE_HTTP}
+
+
+def _is_local_app_host(host_header: str) -> bool:
+    return _split_host(host_header)[0].endswith(".localhost")
+
+
+def _request_is_https(conn: Request | WebSocket) -> bool:
+    forwarded = conn.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return conn.url.scheme in {"https", "wss"} or forwarded == "https"
+
+
+def _same_app_origin(conn: Request | WebSocket, host_header: str) -> bool:
+    origin = conn.headers.get("origin") or ""
+    if not origin or not _same_http_authority(origin, host_header):
+        return False
+    want_scheme = "https" if _request_is_https(conn) else "http"
+    return urlsplit(origin).scheme == want_scheme
+
+
+def _mint_app_token(kind: str, app_name: str, ttl_s: int) -> str:
+    exp = int(time.time()) + ttl_s
+    nonce = secrets.token_hex(8)
+    sig = hmac.new(_APP_OPEN_SECRET, f"{kind}:{app_name}:{exp}:{nonce}".encode(), hashlib.sha256).hexdigest()
+    return f"{exp}.{nonce}.{sig}"
+
+
+def _verify_app_token(token: str | None, kind: str, app_name: str, *, single_use: bool = False) -> bool:
+    parts = (token or "").split(".")
+    now = int(time.time())
+    if len(parts) != 3 or not parts[0].isdigit() or not parts[1]:
+        return False
+    exp, nonce, sig = int(parts[0]), parts[1], parts[2]
+    if exp < now:
+        return False
+    expected = hmac.new(_APP_OPEN_SECRET, f"{kind}:{app_name}:{exp}:{nonce}".encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return False
+    if single_use:
+        for spent_nonce, deadline in list(_APP_OPEN_SPENT.items()):
+            if deadline < now:
+                _APP_OPEN_SPENT.pop(spent_nonce, None)
+        if nonce in _APP_OPEN_SPENT:
+            return False
+        _APP_OPEN_SPENT[nonce] = exp
+    return True
+
+
+def _has_valid_app_open_cookie(conn: Request | WebSocket, app_name: str) -> bool:
+    cookie_name = _APP_COOKIE_HTTPS if _request_is_https(conn) else _APP_COOKIE_HTTP
+    return _verify_app_token(conn.cookies.get(cookie_name), "cookie", app_name)
+
+
+def _query_without_ticket(query: str) -> str:
+    return urlencode([(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k != _APP_OPEN_PARAM])
+
+
 def _proxy_request_headers(request: Request) -> httpx.Headers:
     """Keep lodge Access credentials on the lodge side of the proxy."""
     forwarded = []
@@ -495,7 +566,7 @@ def _proxy_request_headers(request: Request) -> httpx.Headers:
             continue
         if name == "cookie":
             cookies = [cookie.strip() for cookie in value.split(";")
-                       if cookie.strip() and cookie.partition("=")[0].strip() != "CF_Authorization"]
+                       if cookie.strip() and cookie.partition("=")[0].strip() not in _LODGE_ONLY_COOKIES]
             if cookies:
                 forwarded.append((name, "; ".join(cookies)))
         else:
@@ -503,26 +574,32 @@ def _proxy_request_headers(request: Request) -> httpx.Headers:
     return httpx.Headers(forwarded)
 
 
-# Which port an app's requests go to. A page behind the proxy asks many times a minute, and
-# finding out reads the app's process, so a found port is kept for a few seconds and the look
-# runs off the event loop: no request to one app holds up the rest of the lodge. Only a
-# running app is remembered, so an app that has just started is reachable at once; a port
-# that refuses the connection is forgotten at once.
+# Which port an app's requests go to, and whether the app is publicly shared. A page behind
+# the proxy asks many times a minute, and finding out reads the app's process, so a found
+# target is kept for a few seconds and the look runs off the event loop: no request to one
+# app holds up the rest of the lodge. Only a running app is remembered, so an app that has
+# just started is reachable at once; a port that refuses the connection is forgotten at once,
+# and the lodge's own start, stop, share and unshare forget it too.
 _APP_PORT_TTL = 3.0
-_app_ports: dict[str, tuple[float, int]] = {}
+_app_ports: dict[str, tuple[float, int, bool]] = {}
 
 
-async def _proxied_app_port(name: str) -> int | None:
+async def _proxied_app_target(name: str) -> tuple[int, bool] | None:
     kept = _app_ports.get(name)
     if kept and time.monotonic() - kept[0] < _APP_PORT_TTL:
-        return kept[1]
+        return kept[1], kept[2]
     import apps
-    state = await asyncio.to_thread(apps.running_app, name)
-    if not state:
+
+    def look() -> tuple[int, bool] | None:
+        state = apps.running_app(name)
+        return (state["port"], apps.is_state_sharing(state)) if state else None
+
+    target = await asyncio.to_thread(look)
+    if target is None:
         _app_ports.pop(name, None)
         return None
-    _app_ports[name] = (time.monotonic(), state["port"])
-    return state["port"]
+    _app_ports[name] = (time.monotonic(), *target)
+    return target
 
 
 @app.middleware("http")
@@ -537,12 +614,35 @@ async def subdomain_proxy(request: Request, call_next):
     app_name = _extract_app_subdomain(host)
     if app_name:
         try:
-            port = await _proxied_app_port(app_name)
-            if port is None:
+            target = await _proxied_app_target(app_name)
+            if target is None:
                 return HTMLResponse(
                     f"<h1>App '{app_name}' is not running</h1>",
                     status_code=503,
                 )
+            port, public_shared = target
+            if not _is_local_app_host(host):
+                # On the tunnel domain an unshared app is the owner's only.
+                ticket = request.query_params.get(_APP_OPEN_PARAM)
+                if (ticket and request.method == "GET"
+                        and _verify_app_token(ticket, "open", app_name, single_use=True)):
+                    clean_qs = _query_without_ticket(request.url.query)
+                    # One leading slash: "//host/x" or "/\host/x" would send the browser to another site.
+                    clean_url = "/" + re.sub(r"^(?:/|\\|%5[cC])+", "", request.url.path) + (f"?{clean_qs}" if clean_qs else "")
+                    resp = RedirectResponse(clean_url, status_code=302, headers={"Cache-Control": "no-store"})
+                    is_https = _request_is_https(request)
+                    resp.set_cookie(
+                        key=_APP_COOKIE_HTTPS if is_https else _APP_COOKIE_HTTP,
+                        value=_mint_app_token("cookie", app_name, _APP_COOKIE_TTL),
+                        max_age=_APP_COOKIE_TTL, path="/", httponly=True, samesite="strict", secure=is_https,
+                    )
+                    return resp
+                if not public_shared and not _has_valid_app_open_cookie(request, app_name):
+                    return HTMLResponse(f"<h1>App '{app_name}' is not publicly shared</h1>", status_code=403)
+                if (not public_shared
+                        and request.method.upper() not in _READ_ONLY_HTTP_METHODS
+                        and request.headers.get("sec-fetch-site", "").lower() == "same-site"):
+                    return JSONResponse({"error": "same-site cross-origin request rejected"}, status_code=403)
             # Build the upstream URL preserving path and query string
             path = request.url.path
             qs = f"?{request.url.query}" if request.url.query else ""
@@ -2687,8 +2787,9 @@ async def list_apps_api():
         entry["running"] = run_state is not None
         entry["port"] = run_state["port"] if run_state else None
         entry["url"] = f"/app/{a.name}/"
-        entry["tunnel_url"] = run_state.get("tunnel_url") if run_state else None
-        entry["sharing"] = bool(run_state.get("tunnel_pid") and run_state.get("tunnel_url")) if run_state else False
+        sharing = is_state_sharing(run_state)
+        entry["tunnel_url"] = run_state.get("tunnel_url") if sharing else None
+        entry["sharing"] = sharing
         result.append(entry)
     return result
 
@@ -2708,8 +2809,9 @@ async def app_detail(name: str):
     entry["running"] = run_state is not None
     entry["port"] = run_state["port"] if run_state else None
     entry["url"] = f"/app/{name}/"
-    entry["tunnel_url"] = run_state.get("tunnel_url") if run_state else None
-    entry["sharing"] = bool(run_state.get("tunnel_pid") and run_state.get("tunnel_url")) if run_state else False
+    sharing = is_state_sharing(run_state)
+    entry["tunnel_url"] = run_state.get("tunnel_url") if sharing else None
+    entry["sharing"] = sharing
     return entry
 
 
@@ -2726,6 +2828,8 @@ async def app_start(name: str):
         return JSONResponse({"error": str(e)}, status_code=404)
     except RuntimeError as e:
         return JSONResponse({"error": str(e)}, status_code=409)
+    finally:
+        _app_ports.pop(name, None)
 
 
 @app.post("/apps/{name}/stop")
@@ -2737,6 +2841,8 @@ async def app_stop(name: str):
         was_running = await asyncio.to_thread(stop_app, name)
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+    finally:
+        _app_ports.pop(name, None)
     if was_running:
         print(f"[apps] stopped {name}")
         return {"ok": True, "name": name}
@@ -2753,6 +2859,8 @@ async def app_restart(name: str):
         return JSONResponse({"error": str(exc)}, status_code=404)
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+    finally:
+        _app_ports.pop(name, None)
 
 
 @app.get("/apps/{name}/logs")
@@ -2841,6 +2949,8 @@ async def app_share(name: str):
         return JSONResponse({"error": str(e)}, status_code=404)
     except RuntimeError as e:
         return JSONResponse({"error": str(e)}, status_code=503)
+    finally:
+        _app_ports.pop(name, None)
 
 
 @app.post("/apps/{name}/unshare")
@@ -2849,6 +2959,7 @@ async def app_unshare(name: str):
     if invalid := _invalid_app_name(name):
         return invalid
     was_sharing = unshare_app(name)
+    _app_ports.pop(name, None)
     if was_sharing:
         print(f"[apps] unshared {name}")
         return {"ok": True, "name": name}
@@ -2859,6 +2970,7 @@ async def app_unshare(name: str):
 async def app_unshare_all():
     """Panic button — stop ALL app tunnels."""
     unshared = unshare_all_apps()
+    _app_ports.clear()
     print(f"[apps] unshare-all: stopped {len(unshared)} tunnels: {unshared}")
     return {"ok": True, "unshared": unshared}
 
@@ -3153,16 +3265,27 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
         td = tunnel_mgr.get_tunnel_domain()
         hostname = request.url.hostname or ""
         is_local = hostname in ("localhost", "127.0.0.1") or hostname.endswith(".localhost")
+        headers = None
         if td and not is_local:
-            # Public/tunnel access → app subdomain on the tunnel domain.
-            target = f"{request.url.scheme}://{app_name}.{td}{sub_path}{qs}"
+            # Public/tunnel access → app subdomain on the tunnel domain. An app
+            # that isn't shared there is the owner's only: the Lodge hands the
+            # owner a short ticket the app's host trades for its cookie.
+            scheme = "https" if _request_is_https(request) else request.url.scheme
+            params = [(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True)
+                      if k != _APP_OPEN_PARAM]
+            if (not is_state_sharing(run_state)
+                    and request.headers.get("sec-fetch-site", "").lower() != "cross-site"):
+                params.append((_APP_OPEN_PARAM, _mint_app_token("open", app_name, _APP_OPEN_TTL)))
+            query = urlencode(params)
+            target = f"{scheme}://{app_name}.{td}{sub_path}" + (f"?{query}" if query else "")
+            headers = {"Cache-Control": "no-store"}
         else:
             # Local access (localhost, 127.0.0.1, or the desktop shell) → app
             # subdomain on .localhost, preserving the lodge's port. *.localhost
             # resolves to loopback, so WebKit/Chromium reach it without DNS.
             port_part = f":{request.url.port}" if request.url.port else ""
             target = f"{request.url.scheme}://{app_name}.localhost{port_part}{sub_path}{qs}"
-        return RedirectResponse(target, status_code=302)
+        return RedirectResponse(target, status_code=302, headers=headers)
 
     # Static fallback: serve from dist/ when not running
     rel_candidates = [path, f"{path}/index.html"] if path else ["index.html"]
@@ -3293,8 +3416,14 @@ async def subdomain_ws_proxy(ws: WebSocket, path: str):
     if not app_name:
         await ws.close(code=1008)
         return
-    port = await _proxied_app_port(app_name)
-    if port is None:
+    target = await _proxied_app_target(app_name)
+    if target is None:
+        await ws.close(code=1008)
+        return
+    port, public_shared = target
+    if not _is_local_app_host(host) and not public_shared and not (
+        _has_valid_app_open_cookie(ws, app_name) and _same_app_origin(ws, host)
+    ):
         await ws.close(code=1008)
         return
 
