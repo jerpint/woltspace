@@ -11,6 +11,30 @@ type Size = "otter" | "beaver" | "raccoon";
 type Kind = { id: string; emoji: string; size?: string };
 // what each size is like, as the lodge's classic new-wolt page says it
 const PACE: Record<Size, string> = { otter: "Quick", beaver: "Builder", raccoon: "Thinker" };
+// An engine's mark: the lodge's own line icon (the one its classic pages draw), built into this app so it shows on any
+// host the app is served from, and tinted with the text around it so it turns white on a picked pill. The emoji only
+// for an engine the app has no icon for.
+const ICONS = import.meta.glob<string>("../../public/static/engines/*.svg", {
+  eager: true,
+  query: "?url",
+  import: "default",
+});
+const iconFor = (path: string) => (path.startsWith("/static/engines/") ? ICONS[`../../public${path}`] : undefined);
+export function EngineIcon({ h }: { h: Pick<Harness, "icon" | "emoji"> }) {
+  const url = iconFor(h.icon || "");
+  if (url)
+    return (
+      <span
+        aria-hidden="true"
+        className="inline-block w-4 h-4 shrink-0 bg-current"
+        style={{
+          mask: `url("${url}") center / contain no-repeat`,
+          WebkitMask: `url("${url}") center / contain no-repeat`,
+        }}
+      />
+    );
+  return h.emoji ? <span aria-hidden="true">{h.emoji}</span> : null;
+}
 const sizeOf = (k: Kind): Size | undefined => {
   const s = k.size || k.id;
   return s in PACE ? (s as Size) : undefined;
@@ -196,7 +220,7 @@ export function NewWoltSheet({ onClose, onMade }: { onClose: () => void; onMade?
                   size="lg"
                   on={engine === h.id}
                   onClick={() => pickEngine(h.id)}
-                  icon={h.emoji ? <span aria-hidden="true">{h.emoji}</span> : undefined}
+                  icon={<EngineIcon h={h} />}
                 >
                   {h.label}
                   {h.experimental ? " · beta" : ""}

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Section } from "./ui/parts";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
+import { EngineIcon } from "./NewWolt";
 import { Pill } from "./ui/Pill";
 import { Markdown } from "./Markdown";
 import type { Wolt } from "./room";
@@ -125,8 +126,8 @@ export function WoltSettings({ w }: { w: Wolt }) {
                 on={h.id === harness}
                 disabled={busy}
                 onClick={() => h.id !== harness && setConfirmHarness(h)}
+                icon={<EngineIcon h={h} />}
               >
-                {h.emoji ? `${h.emoji} ` : ""}
                 {h.label}
                 {h.experimental ? " · experimental" : ""}
               </Pill>
