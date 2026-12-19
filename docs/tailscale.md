@@ -32,6 +32,9 @@ Access to set up.
    tailscale serve --bg 7777
    ```
 
+   The first time, Tailscale may answer "Serve is not enabled on your tailnet"
+   with a link. Open it, enable Serve, and the command finishes by itself.
+
 5. On your phone, open `https://my-mac.tail1234.ts.net`. Add it to the home screen
    if you like.
 
