@@ -398,6 +398,11 @@ def test_a_port_written_next_to_an_opted_in_name_stays_the_lodge(tailnet, monkey
     monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", f"{MAC}:4006")
     assert _is_the_lodge(f"{MAC}:4006")
     assert tailnet == []
+    # The port is the lodge's on that name only; on another opted-in name it is nobody's.
+    monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", f"{MAC}:4006, lan-box")
+    assert _is_the_lodge(f"{MAC}:4006") and _is_the_lodge("lan-box")
+    assert _is_nothing("lan-box:4006")
+    assert tailnet == []
     tailnet.manifest("private", tailnet=False)
     assert _client().post("/apps/private/tailnet", json={"on": True}).status_code == 409
 

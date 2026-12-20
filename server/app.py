@@ -431,14 +431,14 @@ def _extra_hostnames() -> frozenset[str]:
 
 
 @lru_cache(maxsize=8)
-def _parse_extra_host_ports(raw: str) -> frozenset[int]:
-    """Ports written next to a name in the list: addresses of the lodge itself."""
-    ports = set()
+def _parse_extra_host_addresses(raw: str) -> frozenset[tuple[str, int]]:
+    """(name, port) for each entry written with a port: addresses of the lodge itself."""
+    addresses = set()
     for entry in re.split(r"[,\s]+", raw.lower()):
         match = _EXTRA_HOST_RE.fullmatch(entry)
         if match and match.group(2):
-            ports.add(int(match.group(2)))
-    return frozenset(ports)
+            addresses.add((match.group(1), int(match.group(2))))
+    return frozenset(addresses)
 
 
 # An app can answer on an opted-in name at its own port: one name per machine
@@ -458,8 +458,13 @@ _TAILNET_APPS_TTL = 3.0
 _tailnet_apps_kept: tuple[float, dict[int, str]] | None = None
 
 
+def _lodge_addresses() -> frozenset[tuple[str, int]]:
+    return _parse_extra_host_addresses(os.environ.get(_EXTRA_HOSTS_KEY, ""))
+
+
 def _reserved_app_ports() -> frozenset[int]:
-    return _LODGE_SERVE_PORTS | {PORT} | _parse_extra_host_ports(os.environ.get(_EXTRA_HOSTS_KEY, ""))
+    """Ports no app may answer at, on any opted-in name."""
+    return _LODGE_SERVE_PORTS | {PORT} | {port for _name, port in _lodge_addresses()}
 
 
 def _tailnet_apps() -> dict[int, str]:
@@ -486,11 +491,11 @@ def _tailnet_app_port(name: str) -> int | None:
 def _nobodys_port(host_header: str) -> bool:
     """An opted-in name at a port that is neither the lodge's nor a turned-on app's."""
     host, port = _split_host(host_header)
-    return bool(
-        host and host in _extra_hostnames()
-        and port is not None and port not in _reserved_app_ports()
-        and _tailnet_apps().get(port) is None
-    )
+    if not host or host not in _extra_hostnames() or port is None:
+        return False
+    if port in _LODGE_SERVE_PORTS or port == PORT or (host, port) in _lodge_addresses():
+        return False  # the lodge's own address
+    return _tailnet_app_for_port(port) is None
 
 
 def _is_tailnet_app_host(host_header: str) -> bool:
