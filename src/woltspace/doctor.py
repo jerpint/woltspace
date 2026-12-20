@@ -519,6 +519,9 @@ def run_doctor(
             + " so the archive sees them first.",
         ))
 
+    if remote := remote_access_check(layout):
+        checks.append(remote)
+
     if leftovers := _lodge_db_leftovers(layout.wolts_dir):
         checks.append(DoctorCheck(
             "lodge-db-leftovers", "warn", ", ".join(map(str, leftovers)),
@@ -536,6 +539,23 @@ def run_doctor(
             "Stop the existing service or choose --port <free-port>." if not available else "",
         ))
     return checks
+
+
+def remote_access_check(layout: RuntimeLayout) -> DoctorCheck | None:
+    import access_settings
+    from . import tunnel_flag
+
+    try:
+        settings = access_settings.load(access_settings.config_path(layout.wolts_dir))
+    except access_settings.AccessInvalid as exc:
+        return DoctorCheck("remote-access", "warn", f"{exc}: remote requests refused",
+                           "woltspace access set (all flags) or woltspace access clear")
+    if settings is not None:
+        return DoctorCheck("remote-access", "pass", "remote callers need the owner's Access token "
+                           "(a quick tunnel has none, so it lets no one in)")
+    tunnel, _ = tunnel_flag.resolve(os.environ, layout.wolts_dir / ".env", default=layout.isolation != "host")
+    return DoctorCheck("remote-access", "warn", "tunnel on, lodge checks no Access token itself",
+                       "woltspace access set (cloudflare skill)") if tunnel else None
 
 
 def _lodge_db_leftovers(wolts_dir: Path) -> list[Path]:
