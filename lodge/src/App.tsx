@@ -52,7 +52,7 @@ import {
   deskOrder,
   type Spot,
 } from "./Lodge";
-import { sayHello } from "./tend";
+import { joinRunning, sayHello } from "./tend";
 import { starterWolt } from "./Welcome";
 import {
   ThreadFooter,
@@ -1835,8 +1835,12 @@ export function App() {
   const [only, setOnly] = useState(""); // a lodge phone: the new chat is a DM with this wolt
   const toWolt = (w: string) => {
     const dm = chatsByWolt(roots, replies, state, seen).find((c) => c.wolt === w);
-    if (dm) open(dm.id);
-    else draftChat(w);
+    if (dm) return open(dm.id);
+    // a session of it already runs (another wolt made it, a terminal): the lodge keeps it a chat joined to that session
+    joinRunning(w).then(({ thread }) => {
+      if (thread) refresh().then(() => open(thread));
+      else draftChat(w);
+    });
   };
   // A session just started (the welcome card's "Say hi", a wolt just made): you watch it wake, as the classic lodge
   // showed it. The lodge keeps a chat joined to that session (its notice opens it), opened here on its terminal face

@@ -1858,6 +1858,31 @@ def test_say_hi_refuses_an_unknown_wolt_and_a_lodge_that_does_not_answer(phone, 
     assert phone.chats() == [], "and no chat is left behind"
 
 
+def test_opening_a_wolt_joins_the_session_it_already_runs(phone, monkeypatch):
+    # another wolt made softie through the lodge's own API: a session runs, and no chat has it yet
+    live = [{"name": "softie-new-1", "wolt": "softie", "at": 2}, {"name": "softie-old-0", "wolt": "softie", "at": 1}]
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: list(live) if wolt == "softie" else [])
+    code, joined = phone.join_running("softie")
+    assert code == 200 and joined["session"] == "softie-new-1" and joined["thread"], "the newest live session"
+    c = phone.chat(joined["thread"])
+    assert c["wolt"] == "softie" and c["next"] == "softie-new-1", "your first words go to that session"
+    [root] = [m for m in phone.after(0) if m["id"] == joined["thread"]]
+    assert root["meta"]["note"] == "lodge" and "is working" in root["text"]
+    again = phone.join_running("softie")[1]
+    assert again["session"] == "softie-old-0", "a session that has its chat is not joined twice"
+    assert phone.join_running("softie")[1] == {"ok": True, "wolt": "softie", "session": "", "thread": ""}
+    assert len(phone.chats()) == 2
+
+
+def test_opening_a_wolt_with_nothing_running_keeps_no_chat(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    assert phone.join_running("softie") == (200, {"ok": True, "wolt": "softie", "session": "", "thread": ""})
+    assert phone.join_running("nobody")[0] == 404
+    monkeypatch.setattr(phone, "wolt_sessions", lambda *a, **k: None)
+    assert phone.join_running("softie")[0] == 502
+    assert phone.chats() == []
+
+
 def test_a_started_session_with_no_name_gets_no_chat(phone, monkeypatch):
     _lodge_answers(phone, monkeypatch, {})
     code, said = phone.say_hello("softie")

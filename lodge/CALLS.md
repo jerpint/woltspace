@@ -29,6 +29,7 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/wolts/settings` | POST | Rename a wolt, or change its engine and model |
 | `/api/creatures` | GET | What a new wolt can be |
 | `/api/wolts/hello` | POST | Say hi to a wolt: start a session with it, as classic's button did; gives `session` and `thread`, the chat the lodge keeps for it |
+| `/api/wolts/join` | POST | A wolt opened with no chat while a session of it runs: a kept chat joined to its newest live session; gives `session` and `thread`, empty when none runs |
 | `/api/wolts/new` | POST | Make a wolt; gives its first `session` and `thread`, that session's chat |
 | `/api/wolts/archive` | POST | Archive a wolt |
 | `/api/wolts/archived` | GET | The archived wolts |

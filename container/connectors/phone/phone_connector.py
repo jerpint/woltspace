@@ -957,17 +957,33 @@ def create_wolt(name, kind):
     return 200, {"ok": True, "wolt": wolt, "session": session, "thread": watch_chat(wolt, session)}
 
 
-def watch_chat(wolt: str, session: str) -> str:
+def watch_chat(wolt: str, session: str, doing: str = "is waking up") -> str:
     """A session the owner just started from the page (Say hi, a new wolt) gets its chat at once, kept like any other:
     the lodge's notice opens it, and the owner's first words there go to that session, as when a session writes
     first ("next"). The page opens it on its terminal face. "" when there is no session to join."""
     if not (wolt and session):
         return ""
     w = wolt_card(wolt)
-    line = f"{wolt} is waking up in its terminal. What you write here reaches the same session."
+    line = f"{wolt} {doing} in its terminal. What you write here reaches the same session."
     root = append("wolt", new_chat=(wolt, {"next": session}), wolt=wolt, owner=w["owner"], creature=w["creature"],
                   text=line, meta={"via": "lodge phone", "from": session, "session": session, **noted(line, "lodge")})
     return root["id"]
+
+
+def join_running(wolt):
+    """A wolt with no chat yet, opened on the page, while a session of it runs: one started some other way than the
+    page's own buttons (another wolt made it, a terminal, a cron). It gets the same kept chat as Say hi, joined to its
+    newest live session, so the owner sees it working and talks to it. Nothing when no session of it is running."""
+    if not isinstance(wolt, str) or not known_wolt(wolt):
+        return 404, {"error": "no such wolt"}
+    live = wolt_sessions(wolt)
+    if live is None:
+        return 502, {"error": "the lodge isn't answering"}
+    taken = {str(c.get("session") or c.get("next") or "") for c in chats() if c.get("wolt") == wolt and not c.get("parent")}
+    free = [x["name"] for x in live if x["name"] not in taken and not x.get("chat")]
+    if not free:
+        return 200, {"ok": True, "wolt": wolt, "session": "", "thread": ""}
+    return 200, {"ok": True, "wolt": wolt, "session": free[0], "thread": watch_chat(wolt, free[0], "is working")}
 
 
 def welcomed() -> bool:
@@ -3222,6 +3238,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, response)
         if url.path == "/api/wolts/hello" and isinstance(data, dict):
             code, response = say_hello(data.get("wolt"))
+            return self.answer(code, response)
+        if url.path == "/api/wolts/join" and isinstance(data, dict):
+            code, response = join_running(data.get("wolt"))
             return self.answer(code, response)
         if url.path == "/api/wolts/new" and isinstance(data, dict):
             code, response = create_wolt(data.get("name"), data.get("creature"))
