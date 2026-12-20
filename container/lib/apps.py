@@ -93,8 +93,9 @@ class WoltspaceApp(BaseModel):
     keeper: str = Field(description="Owning wolt name")
     emoji: str = Field(default_factory=random_emoji, description="App emoji for display")
     public: bool = Field(default=False, description="Whether this app should be publicly shared via tunnel")
+    tailnet: bool = Field(default=False, description="Whether this app answers on the lodge's opted-in names, at its own port")
 
-    @field_validator("public", mode="before")
+    @field_validator("public", "tailnet", mode="before")
     @classmethod
     def _public_flag(cls, value):
         """The lodge's one on/off rule; anything else is the default, off."""
@@ -541,6 +542,55 @@ def set_app_keeper(name: str, keeper: str) -> WoltspaceApp:
     if state:
         state["keeper"] = keeper
         _write_state(name, state)
+    return updated
+
+
+def is_restored_copy() -> bool:
+    """A lodge made by `woltspace restore` keeps its source's manifests, not its reach."""
+    return (WOLTS_DIR / ".space" / "platform" / "restored.json").is_file()
+
+
+def tailnet_apps(reserved: frozenset[int] = frozenset()) -> dict[int, str]:
+    """Manifest port -> name, for apps turned on for the lodge's opted-in names.
+
+    A port two such apps claim, or one in `reserved`, belongs to neither.
+    A restored copy has none.
+    """
+    if is_restored_copy():
+        return {}
+    by_port: dict[int, list[str]] = {}
+    for app in discover_apps():
+        if app.tailnet:
+            by_port.setdefault(app.port, []).append(app.name)
+    return {port: names[0] for port, names in by_port.items() if len(names) == 1 and port not in reserved}
+
+
+def set_app_tailnet(name: str, on: bool, reserved: frozenset[int] = frozenset()) -> WoltspaceApp:
+    """Turn an app on or off for the lodge's opted-in names. Atomic.
+
+    Raises ValueError for an unknown app, RuntimeError when the app's port
+    cannot be an address of its own.
+    """
+    path = app_dir(name) / MANIFEST
+    current = get_app(name)
+    if current is None:
+        raise ValueError(f"App {name} not found")
+    if on:
+        if is_restored_copy():
+            raise RuntimeError("this lodge is a restored copy and serves no app on its private names until it becomes the machine's lodge")
+        if current.port in reserved:
+            raise RuntimeError(f"port {current.port} is one of the lodge's own; give {name} another port")
+        other = next((a.name for a in discover_apps() if a.tailnet and a.port == current.port and a.name != name), None)
+        if other:
+            raise RuntimeError(f"port {current.port} is already used by {other}; give {name} another port")
+    try:
+        with edit_json(path, allow_missing=False) as data:
+            data["tailnet"] = bool(on)
+            updated = WoltspaceApp(**data)
+            data.clear()
+            data.update(updated.model_dump())
+    except FileNotFoundError:
+        raise ValueError(f"App {name} not found") from None
     return updated
 
 

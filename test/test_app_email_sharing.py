@@ -12,6 +12,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -105,6 +106,29 @@ def test_forged_identity_header_never_reaches_an_app(notes):
     TestClient(lodge.app, base_url="http://notes.localhost:7777").get(
         "/", headers={"X-Woltspace-Verified-Email": "alice@example.com"})
     assert "x-woltspace-verified-email" not in seen[-1]
+
+
+def test_an_app_at_its_port_on_an_opted_in_name_is_told_no_identity(notes, sign, monkeypatch):
+    """No Access login happens on that path, so the app must never be handed an email there."""
+    lodge_dir, seen = notes
+    app_sharing.set_shares(lodge_dir, "notes", ["dana@example.org"])
+    monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", "my-mac.tail0000.ts.net")
+    monkeypatch.setattr(lodge, "_tailnet_apps", lambda: {4006: "notes"})
+    mac = TestClient(lodge.app, base_url="https://my-mac.tail0000.ts.net:4006")
+    for extra in ({}, {"Cf-Access-Jwt-Assertion": sign("dana@example.org")}):
+        seen.clear()
+        assert mac.get("/", headers={"X-Woltspace-Verified-Email": "alice@example.com", **extra}).status_code == 200
+        assert "x-woltspace-verified-email" not in seen[-1]
+    seen.clear()
+    for marker in ({"Cf-Ray": "1"}, {"Cf-Ray": ""}, {"Cf-Connecting-Ip": ""}):  # an empty marker is a marker
+        stamped = mac.get("/", headers={**marker, "Cf-Access-Jwt-Assertion": sign("dana@example.org")})
+        assert stamped.status_code == 403 and seen == []  # Cloudflare never serves an app at a port
+        with pytest.raises(WebSocketDisconnect) as refused:
+            with mac.websocket_connect("/live", headers={
+                    **marker, "Origin": "https://my-mac.tail0000.ts.net:4006",
+                    "Cf-Access-Jwt-Assertion": sign("dana@example.org")}):
+                pass
+        assert refused.value.code == 1008
 
 
 def test_an_app_localhost_name_stamped_by_cloudflare_is_not_local(notes):

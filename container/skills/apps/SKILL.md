@@ -59,6 +59,7 @@ Then write `woltspace.json` — **this is required** for the platform to discove
 | `source` | no | Origin URL if cloned |
 | `emoji` | no | Display emoji (auto-assigned) |
 | `public` | no | If `true`, the app is shared publicly when started. With a named tunnel: served at `{name}.{domain}` (e.g. `corework.woltspace.com`). Without: a random quick tunnel URL. Default: `false`. |
+| `tailnet` | no | If `true`, the app also answers on the lodge's private names (a Tailscale name in `WOLTSPACE_ALLOWED_HOSTS`) at its own port, e.g. `my-mac.tail1234.ts.net:4006`. Separate from `public`. Set it through the API (`POST /apps/<name>/tailnet`); load the woltspace tailscale skill. Default: `false`. |
 
 **Important:** Only `woltspace.json` is recognized. Not `project.json`, not `app.json`.
 
