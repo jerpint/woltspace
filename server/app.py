@@ -510,10 +510,10 @@ def _extract_app_subdomain(host_header: str) -> str | None:
 
 
 async def _lodge_caller_allowed(host: str, headers: dict) -> bool:
-    """Loopback Host without Cloudflare's stamp is local; anyone else needs the owner's token once
-    `access` is set (unreadable refuses)."""
+    """Loopback or opted-in (WOLTSPACE_ALLOWED_HOSTS) Host without Cloudflare's stamp is local;
+    anyone else needs the owner's token once `access` is set (unreadable refuses)."""
     loopback = host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
-    if loopback and "cf-ray" not in headers and "cf-connecting-ip" not in headers:
+    if (loopback or host in _extra_hostnames()) and "cf-ray" not in headers and "cf-connecting-ip" not in headers:
         return True
     try:
         settings = access_settings.cached(access_settings.config_path(WOLTS_DIR))

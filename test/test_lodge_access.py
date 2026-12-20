@@ -78,6 +78,15 @@ def test_loopback_host_is_local_unless_cloudflare_stamped_it(lodge_dir):
     assert _get("localhost:7777", **{"cf-connecting-ip": "192.0.2.1"}) == 403
 
 
+def test_an_opted_in_name_is_local_unless_cloudflare_stamped_it(lodge_dir, monkeypatch):
+    monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", "box.tail0000.ts.net")
+    assert _get("box.tail0000.ts.net") == 200
+    assert _get("box.tail0000.ts.net", **{"cf-ray": "abc"}) == 403
+    assert _get("box.tail0000.ts.net", **{"cf-connecting-ip": "192.0.2.1"}) == 403
+    monkeypatch.delenv("WOLTSPACE_ALLOWED_HOSTS")
+    assert _get("box.tail0000.ts.net") == 403
+
+
 def test_unset_block_keeps_06_behaviour_and_unreadable_file_refuses(lodge_dir):
     (lodge_dir / "woltspace.json").write_text("{}")
     assert _get("lodge.example.org") == 200
