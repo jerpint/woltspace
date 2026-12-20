@@ -98,7 +98,7 @@ for hp, on in (d.get("AllowFunnel") or {}).items():
     ports = [target_port(t) for t in targets]
     if port in ports:
         public.append(hp)
-    elif None in ports:
+    elif not ports or None in ports:
         unknown.append(hp)
     else:
         elsewhere.append(hp)
