@@ -333,12 +333,52 @@ def test_an_app_turned_on_answers_at_its_port_on_the_opted_in_name(tailnet):
     assert _ws(f"wss://{MAC}:4006/live", origin=f"https://{MAC}:4006") == "echo ping"
 
 
-@pytest.mark.parametrize("port", [4010, 4999, 7777, 443, None])
-def test_only_the_port_of_an_app_turned_on_reaches_an_app(tailnet, port):
-    """An app left off, an unknown port and the lodge's own ports all stay the lodge."""
-    authority = MAC if port is None else f"{MAC}:{port}"
-    assert _get(f"https://{authority}/apps/private").json()["name"] == "private"  # the lodge's own answer
-    _ws(f"wss://{authority}/live")
+LODGE_ANSWER = "/apps/private"  # a lodge route: its JSON names the app
+
+
+def _is_the_lodge(authority):
+    response = _get(f"https://{authority}{LODGE_ANSWER}")
+    return response.status_code == 200 and response.json()["name"] == "private"
+
+
+def _lodge_socket(url):
+    """Whether a lodge socket opens there: "open", or the close code it was refused with."""
+    try:
+        with _client().websocket_connect(url):
+            return "open"
+    except WebSocketDisconnect as exc:
+        return exc.code
+
+
+def _is_nothing(authority):
+    """Neither the lodge nor an app: no page, no lodge route, no lodge socket."""
+    return (
+        _get(f"https://{authority}{LODGE_ANSWER}").status_code == 404
+        and _get(f"https://{authority}/").status_code == 404
+        and _request("POST", f"https://{authority}/apps/private/stop").status_code == 404
+        and _lodge_socket(f"wss://{authority}/livereload") == 1008
+    )
+
+
+@pytest.mark.parametrize("port", [7777, 443, 8443, 10000, None])
+def test_the_lodge_keeps_its_own_ports_on_the_opted_in_name(tailnet, port):
+    assert _is_the_lodge(MAC if port is None else f"{MAC}:{port}")
+    assert tailnet == []
+
+
+@pytest.mark.parametrize("port", [4010, 4999])
+def test_a_port_with_no_app_turned_on_is_nothing_and_never_the_lodge(tailnet, port):
+    """An app's address must not become a lodge address: its pages keep their origin."""
+    assert _is_nothing(f"{MAC}:{port}")
+    assert tailnet == []
+    assert apps.running_app("private") is not None  # the refused POST stopped nothing
+
+
+def test_an_app_address_is_nothing_once_the_app_is_turned_off(tailnet):
+    assert _get(f"https://{MAC}:4006/page").status_code == 200
+    assert _client().post("/apps/private/tailnet", json={"on": False}).status_code == 200
+    del tailnet[:]
+    assert _is_nothing(f"{MAC}:4006")
     assert tailnet == []
 
 
@@ -347,6 +387,7 @@ def test_an_app_never_takes_a_port_the_lodge_may_be_served_on(tailnet, port):
     tailnet.manifest("private", port=port, tailnet=True)
     _get(f"https://{MAC}:{port}/page")
     assert tailnet == []
+    assert _is_the_lodge(f"{MAC}:{port}")
     tailnet.manifest("private", port=port, tailnet=False)
     refused = _client().post("/apps/private/tailnet", json={"on": True})
     assert refused.status_code == 409
@@ -355,7 +396,7 @@ def test_an_app_never_takes_a_port_the_lodge_may_be_served_on(tailnet, port):
 
 def test_a_port_written_next_to_an_opted_in_name_stays_the_lodge(tailnet, monkeypatch):
     monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", f"{MAC}:4006")
-    assert _get(f"https://{MAC}:4006/apps/private").json()["name"] == "private"
+    assert _is_the_lodge(f"{MAC}:4006")
     assert tailnet == []
     tailnet.manifest("private", tailnet=False)
     assert _client().post("/apps/private/tailnet", json={"on": True}).status_code == 409
@@ -363,7 +404,7 @@ def test_a_port_written_next_to_an_opted_in_name_stays_the_lodge(tailnet, monkey
 
 def test_two_apps_claiming_one_port_reach_neither(tailnet):
     tailnet.manifest("other", port=4006, tailnet=True)
-    _get(f"https://{MAC}:4006/page")
+    assert _is_nothing(f"{MAC}:4006")
     assert tailnet == []
 
 
@@ -371,7 +412,7 @@ def test_a_restored_copy_serves_no_app_on_opted_in_names(tailnet, tmp_path):
     marker = tmp_path / ".space" / "platform" / "restored.json"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("{}")
-    assert _get(f"https://{MAC}:4006/apps/private").json()["name"] == "private"
+    assert _is_nothing(f"{MAC}:4006")
     assert tailnet == []
     assert _client().post("/apps/other/tailnet", json={"on": True}).status_code == 409
     assert apps.get_app("other").tailnet is False
@@ -379,7 +420,17 @@ def test_a_restored_copy_serves_no_app_on_opted_in_names(tailnet, tmp_path):
     marker.unlink()  # the copy became the machine's lodge
     assert _client().post("/apps/other/tailnet", json={"on": True}).status_code == 200
     assert _get(f"https://{MAC}:4010/page").text == "hello /page"
-    assert _get(f"https://{MAC}:4006/apps/private").json()["name"] == "private"
+    assert _is_nothing(f"{MAC}:4006")
+
+
+def test_an_app_left_on_answers_again_once_the_copy_becomes_the_lodge(tailnet, tmp_path, monkeypatch):
+    marker = tmp_path / ".space" / "platform" / "restored.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}")
+    assert _is_nothing(f"{MAC}:4006")
+    marker.unlink()
+    monkeypatch.setattr(server_app, "_tailnet_apps_kept", None)  # as after a restart or a few seconds
+    assert _get(f"https://{MAC}:4006/page").text == "hello /page"
 
 
 def test_an_app_turned_on_but_stopped_says_so_at_its_port(tailnet):
@@ -398,7 +449,7 @@ def test_the_private_name_and_public_sharing_are_separate_switches(tailnet, publ
     detail = _client().get("/apps/other").json()
     assert (detail["sharing"], detail["tailnet"]) == (public, on)
     del tailnet[:]
-    _get(f"https://{MAC}:4010/page")
+    assert _get(f"https://{MAC}:4010/page").status_code == (200 if on else 404)
     assert _reached(tailnet) == ([("http", "/page")] if on else [])
     del tailnet[:]
     assert _get(f"https://other.{TD}/page").status_code == (200 if public else 403)
@@ -421,6 +472,8 @@ def test_one_port_cannot_write_to_or_listen_on_another(tailnet):
     assert native.status_code == 200
     for site in ("same-site", "cross-site"):
         assert _request("POST", f"https://{MAC}:4006/save", **{"sec-fetch-site": site}).status_code == 403
+    for elsewhere in (f"https://{MAC}:4010", f"https://{MAC}"):  # a browser without Fetch Metadata
+        assert _request("POST", f"https://{MAC}:4006/save", origin=elsewhere).status_code == 403
     assert _ws(f"wss://{MAC}:4006/live", origin=f"https://{MAC}:4010") == 1008
     assert _ws(f"wss://{MAC}:4006/live", origin=f"https://{MAC}") == 1008
     assert _reached(tailnet) == [("http", "/save"), ("http", "/save")]
@@ -445,7 +498,7 @@ def test_the_owner_turns_an_app_on_and_off(tailnet):
     assert _client().get("/apps/other").json()["tailnet"] is True
     assert _client().post("/apps/other/tailnet", json={"on": False}).json()["tailnet"] is False
     del tailnet[:]
-    _get(f"https://{MAC}:4010/page")
+    assert _is_nothing(f"{MAC}:4010")
     assert tailnet == []
     assert _client().post("/apps/other/tailnet", json={"on": "yes"}).status_code == 400
     assert _client().post("/apps/missing/tailnet", json={"on": True}).status_code == 404

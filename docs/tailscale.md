@@ -98,15 +98,20 @@ To stop: `tailscale serve --https=4006 off`, then the same `curl` with
 `{"on": false}`.
 
 - The switch in the lodge is what keeps an app private, not the Serve rule.
-  The lodge only passes a request to an app that is turned on and running;
-  any other port on your name shows the lodge.
-- An app cannot use port 443, 8443 or 10000, the lodge's own port, or a port
-  you wrote next to a name in `WOLTSPACE_ALLOWED_HOSTS`. Those stay the
-  lodge's. Two apps turned on with the same port are both left off.
+  The lodge only passes a request to an app that is turned on and running.
+- On your name the lodge itself answers at no port (443), at 8443 and 10000,
+  at its own port, and at a port you wrote next to the name in
+  `WOLTSPACE_ALLOWED_HOSTS`. Any other port is the app turned on there or
+  nothing at all (404), so an app's address never turns into the lodge's.
+  If you serve the lodge at another port, write it down:
+  `WOLTSPACE_ALLOWED_HOSTS=my-mac.tail1234.ts.net:9443`.
+- An app cannot use one of those lodge ports. Two apps turned on with the
+  same port are both left off.
 - Everything on one name shares cookies, whatever the port. The lodge keeps
   its own cookies away from apps and refuses a page on one port that writes to
-  another, but two apps you turn on can see each other's cookies. Turn on
-  only apps you trust with that.
+  another, but two apps you turn on can see each other's cookies, and an app
+  can set a cookie the lodge receives. The lodge trusts no cookie on these
+  names. Turn on only apps you trust with that.
 - A lodge restored from a backup serves no app this way while it is still
   marked as a copy, and turning one on is refused until then. Once the copy
   becomes the machine's lodge (`docs/backup.md`), the apps that were on are

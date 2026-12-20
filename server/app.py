@@ -448,6 +448,11 @@ def _parse_extra_host_ports(raw: str) -> frozenset[int]:
 # manifest) is ever reached, and never through a port the lodge itself may be
 # served on. 443, 8443 and 10000 are also the only ports Tailscale can make
 # public, so no app answers there.
+#
+# Each port is an origin of its own, and a page keeps its origin (and any
+# service worker) after its app is turned off. So the lodge answers on such a
+# name only with no port or one of its own ports; every other port is the
+# app turned on there, or nothing. An app's origin never becomes the lodge's.
 _LODGE_SERVE_PORTS = frozenset({443, 8443, 10000})
 _TAILNET_APPS_TTL = 3.0
 _tailnet_apps_kept: tuple[float, dict[int, str]] | None = None
@@ -457,20 +462,35 @@ def _reserved_app_ports() -> frozenset[int]:
     return _LODGE_SERVE_PORTS | {PORT} | _parse_extra_host_ports(os.environ.get(_EXTRA_HOSTS_KEY, ""))
 
 
-def _tailnet_app_for_port(port: int | None) -> str | None:
-    """The app turned on for opted-in names whose manifest port is `port`."""
+def _tailnet_apps() -> dict[int, str]:
+    """Port -> app turned on for opted-in names, kept for a few seconds."""
     global _tailnet_apps_kept
-    if port is None or port in _reserved_app_ports():
-        return None
     kept = _tailnet_apps_kept
     if kept is None or time.monotonic() - kept[0] >= _TAILNET_APPS_TTL:
         kept = _tailnet_apps_kept = (time.monotonic(), tailnet_apps(_reserved_app_ports()))
-    return kept[1].get(port)
+    return kept[1]
+
+
+def _tailnet_app_for_port(port: int | None) -> str | None:
+    """The app turned on for opted-in names whose manifest port is `port`."""
+    if port is None or port in _reserved_app_ports():
+        return None
+    return _tailnet_apps().get(port)
 
 
 def _tailnet_app_port(name: str) -> int | None:
     """The port an app answers at on opted-in names, or None when it is off there."""
-    return next((port for port, app_name in tailnet_apps(_reserved_app_ports()).items() if app_name == name), None)
+    return next((port for port, app_name in _tailnet_apps().items() if app_name == name), None)
+
+
+def _nobodys_port(host_header: str) -> bool:
+    """An opted-in name at a port that is neither the lodge's nor a turned-on app's."""
+    host, port = _split_host(host_header)
+    return bool(
+        host and host in _extra_hostnames()
+        and port is not None and port not in _reserved_app_ports()
+        and _tailnet_apps().get(port) is None
+    )
 
 
 def _is_tailnet_app_host(host_header: str) -> bool:
@@ -531,7 +551,7 @@ def _websocket_request_allowed(ws: WebSocket) -> bool:
     """Apply the localhost/tunnel authority boundary before WS acceptance."""
     host_header = ws.headers.get("host") or ""
     hostname, _port = _split_host(host_header)
-    if not _allowed_http_hostname(hostname):
+    if not _allowed_http_hostname(hostname) or _nobodys_port(host_header):
         return False
     origin = ws.headers.get("origin")
     # Browser WebSocket handshakes always carry Origin. Keeping an Origin-less
@@ -866,6 +886,8 @@ async def request_origin_guard(request: Request, call_next):
         # Say who knocked: a refused Host is how a stray tunnel to this port shows itself.
         _log_refused_host(request, host_header)
         return JSONResponse({"error": "untrusted request host"}, status_code=403)
+    elif _nobodys_port(host_header):
+        return JSONResponse({"error": "nothing is served at this port"}, status_code=404)
 
     if request.method.upper() not in _READ_ONLY_HTTP_METHODS:
         if request.headers.get("sec-fetch-site", "").lower() == "cross-site":

@@ -179,6 +179,9 @@ It takes effect when the lodge restarts (step 6).
   way; if it is free, ask the owner and use
   `"$TS" serve --bg --yes --https=8443 <port>` (the link then ends in `:8443`).
   If 8443 is taken too, stop and ask the owner which port to use.
+  The lodge answers on its name only at 443, 8443, 10000 and its own port,
+  so for any other port also add `<name>:<port>` in step 4 (as `NAME`), or
+  that address answers 404.
 - "Serve is not enabled on your tailnet" with a link: send the owner that link
   to enable Serve, then run the command again.
 
@@ -270,8 +273,9 @@ from sharing an app through Cloudflare (`public`); do not change that here.
    curl -s -o /dev/null -w '%{http_code}\n' https://<name>:<app port>/
    ```
 
-   The app's own answer (often `200`) means it works. The Lodge's page
-   instead means the app is not turned on or the port does not match.
+   The app's own answer (often `200`) means it works. A `404` with "nothing
+   is served at this port" means the app is not turned on or the port does
+   not match.
 
 6. Send the owner the link with `notify`. Tell them anyone on their tailnet
    can open it, and that apps on one name can see each other's cookies.
