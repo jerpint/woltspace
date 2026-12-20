@@ -66,5 +66,46 @@ To stop: `tailscale serve --https=443 off`.
   ignored, and so is a name under `localhost` or your apps' domain (it stays an
   app address). Every name you add is treated like `localhost`, so add only names that
   reach the lodge through a network you trust.
-- Apps are not covered yet: the lodge routes apps by subdomain, and a tailnet
-  gives each machine one name.
+- Apps are off on the tailnet until you turn one on: see the next section.
+
+## Apps on your tailnet
+
+A tailnet gives each machine one name, so an app cannot have a name of its
+own there. It gets a port instead: the app's own port from its
+`woltspace.json`, on the same name as the lodge, for example
+`https://my-mac.tail1234.ts.net:4006`.
+
+Apps are off there by default. Each app is turned on by itself, and this
+is separate from sharing through Cloudflare (`public`): an app can be on one,
+both or neither.
+
+The easy way: tell a wolt "put the corework app on Tailscale". By hand, for
+an app on port 4006 and a lodge on port 7777:
+
+```bash
+curl -X POST http://localhost:7777/apps/corework/tailnet \
+  -H 'Content-Type: application/json' -d '{"on": true}'
+tailscale serve --bg --https=4006 7777   # the app's port outside, the lodge's port inside
+tailscale funnel status                  # every line should say "(tailnet only)"
+```
+
+The Serve rule points at the lodge, not at the app: the lodge reads the port
+from the address and passes the request to the app. With Docker it points at
+the one port the container already publishes, so no extra `-p` is needed.
+Opening the app from the Lodge on your tailnet name now goes to this address.
+
+To stop: `tailscale serve --https=4006 off`, then the same `curl` with
+`{"on": false}`.
+
+- The switch in the lodge is what keeps an app private, not the Serve rule.
+  The lodge only passes a request to an app that is turned on and running;
+  any other port on your name shows the lodge.
+- An app cannot use port 443, 8443 or 10000, the lodge's own port, or a port
+  you wrote next to a name in `WOLTSPACE_ALLOWED_HOSTS`. Those stay the
+  lodge's. Two apps turned on with the same port are both left off.
+- Everything on one name shares cookies, whatever the port. The lodge keeps
+  its own cookies away from apps and refuses a page on one port that writes to
+  another, but two apps you turn on can see each other's cookies. Turn on
+  only apps you trust with that.
+- A lodge restored from a backup serves no app this way until you turn the
+  apps on again in the restored lodge.

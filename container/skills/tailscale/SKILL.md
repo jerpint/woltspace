@@ -217,7 +217,67 @@ Also tell them:
 
 - Anyone on their tailnet can open the lodge. If they share the tailnet with
   other people, Tailscale ACLs limit who reaches this machine.
-- Apps are not covered: they still go through Cloudflare or their own port.
+- Apps are off on the tailnet until they ask for one: see "An app on the
+  tailnet" below.
+
+## An app on the tailnet
+
+Use this when the owner asks for an app on Tailscale, by name. The lodge
+itself must already be on the tailnet (steps 1 to 7). An app gets no name of
+its own there: it answers on the lodge's name at the app's own port, for
+example `https://my-mac.tail1234.ts.net:4006`.
+
+Do one app at a time, and only the app the owner named. This is separate
+from sharing an app through Cloudflare (`public`); do not change that here.
+
+1. Read the app's port and state. The app must be running:
+
+   ```bash
+   curl -s http://localhost:<lodge port>/apps/<app>
+   ```
+
+   Use `configured_port` as `<app port>`. Stop and tell the owner if it is
+   443, 8443, 10000 or the lodge's port: the app needs another port first.
+
+2. Run the step 3 check. Anything but `PRIVATE` or `FUNNEL-ELSEWHERE ...`:
+   stop and tell the owner.
+
+3. Turn the app on in the lodge. This is the switch that decides; without it
+   the lodge never passes a request to the app:
+
+   ```bash
+   curl -s -X POST http://localhost:<lodge port>/apps/<app>/tailnet \
+     -H 'Content-Type: application/json' -d '{"on": true}'
+   ```
+
+   A `409` says why the port cannot be used. Tell the owner; do not pick
+   another app or port yourself.
+
+4. Serve the app's port to the tailnet, pointing at the **lodge's** port, not
+   the app's (for a container lodge: the port the container publishes):
+
+   ```bash
+   "$TS" serve status        # is https://<name>:<app port> free?
+   "$TS" serve --bg --yes --https=<app port> <lodge port>
+   ```
+
+   If that port already goes somewhere else, do not replace it: stop and ask.
+   Never add `--funnel`.
+
+5. Run the step 3 check again, then check the link from this machine:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' https://<name>:<app port>/
+   ```
+
+   The app's own answer (often `200`) means it works. The Lodge's page
+   instead means the app is not turned on or the port does not match.
+
+6. Send the owner the link with `notify`. Tell them anyone on their tailnet
+   can open it, and that apps on one name can see each other's cookies.
+
+To take an app off: `"$TS" serve --https=<app port> off`, then the same
+`curl` as in 3 with `{"on": false}`.
 
 ## Turning it off
 

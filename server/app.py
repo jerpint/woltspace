@@ -124,6 +124,8 @@ from apps import (
     stop_app,
     restart_app,
     set_app_keeper,
+    set_app_tailnet,
+    tailnet_apps,
     unshare_all_apps,
     unshare_app,
 )
@@ -389,7 +391,7 @@ _EXTRA_HOSTS_KEY = "WOLTSPACE_ALLOWED_HOSTS"
 
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
-_EXTRA_HOST_RE = re.compile(rf"({_LABEL}(?:\.{_LABEL})*)\.?(?::[0-9]{{1,5}})?")
+_EXTRA_HOST_RE = re.compile(rf"({_LABEL}(?:\.{_LABEL})*)\.?(?::([0-9]{{1,5}}))?")
 
 
 @lru_cache(maxsize=8)
@@ -426,6 +428,57 @@ def _extra_hostnames() -> frozenset[str]:
         h for h in _parse_extra_hosts(os.environ.get(_EXTRA_HOSTS_KEY, ""))
         if not _in_app_namespace(h)
     )
+
+
+@lru_cache(maxsize=8)
+def _parse_extra_host_ports(raw: str) -> frozenset[int]:
+    """Ports written next to a name in the list: addresses of the lodge itself."""
+    ports = set()
+    for entry in re.split(r"[,\s]+", raw.lower()):
+        match = _EXTRA_HOST_RE.fullmatch(entry)
+        if match and match.group(2):
+            ports.add(int(match.group(2)))
+    return frozenset(ports)
+
+
+# An app can answer on an opted-in name at its own port: one name per machine
+# is all a private network such as Tailscale gives, so the port tells apps
+# apart there. The port in Host is the caller's word, so nothing rests on it
+# but the choice of app: only an app the owner turned on (`tailnet` in its
+# manifest) is ever reached, and never through a port the lodge itself may be
+# served on. 443, 8443 and 10000 are also the only ports Tailscale can make
+# public, so no app answers there.
+_LODGE_SERVE_PORTS = frozenset({443, 8443, 10000})
+_TAILNET_APPS_TTL = 3.0
+_tailnet_apps_kept: tuple[float, dict[int, str]] | None = None
+
+
+def _reserved_app_ports() -> frozenset[int]:
+    return _LODGE_SERVE_PORTS | {PORT} | _parse_extra_host_ports(os.environ.get(_EXTRA_HOSTS_KEY, ""))
+
+
+def _tailnet_app_for_port(port: int | None) -> str | None:
+    """The app turned on for opted-in names whose manifest port is `port`."""
+    global _tailnet_apps_kept
+    if port is None or port in _reserved_app_ports():
+        return None
+    kept = _tailnet_apps_kept
+    if kept is None or time.monotonic() - kept[0] >= _TAILNET_APPS_TTL:
+        kept = _tailnet_apps_kept = (time.monotonic(), tailnet_apps(_reserved_app_ports()))
+    return kept[1].get(port)
+
+
+def _tailnet_app_port(name: str) -> int | None:
+    """The port an app answers at on opted-in names, or None when it is off there."""
+    return next((port for port, app_name in tailnet_apps(_reserved_app_ports()).items() if app_name == name), None)
+
+
+def _is_tailnet_app_host(host_header: str) -> bool:
+    return _split_host(host_header)[0] in _extra_hostnames()
+
+
+def _came_through_cloudflare(conn: Request | WebSocket) -> bool:
+    return bool(conn.headers.get("cf-ray") or conn.headers.get("cf-connecting-ip"))
 
 
 def _allowed_http_hostname(hostname: str) -> bool:
@@ -493,12 +546,15 @@ def _lodge_websocket_request_allowed(ws: WebSocket) -> bool:
 def _extract_app_subdomain(host_header: str) -> str | None:
     """Extract app name from subdomain hostname, or None if not an app subdomain.
 
-    Matches: corework.localhost, corework.woltspace.com
+    Matches: corework.localhost, corework.woltspace.com, and an opted-in name
+    at the port of an app turned on for it (mac.tailnet.ts.net:4006)
     Excludes: localhost, jerpint.woltspace.com (the lodge itself)
     """
-    host, _port = _split_host(host_header)
-    if host and (host == _teams_owner_hostname() or host in _extra_hostnames()):
+    host, port = _split_host(host_header)
+    if host and host == _teams_owner_hostname():
         return None
+    if host and host in _extra_hostnames():
+        return _tailnet_app_for_port(port)
     if host.endswith(".localhost") and host != "localhost":
         return host.removesuffix(".localhost")
     td = tunnel_mgr.get_tunnel_domain()
@@ -550,7 +606,8 @@ _LODGE_ONLY_COOKIES = {"CF_Authorization", _APP_COOKIE_HTTPS, _APP_COOKIE_HTTP}
 
 
 def _is_local_app_host(host_header: str) -> bool:
-    return _split_host(host_header)[0].endswith(".localhost")
+    """An app address only the owner's own network reaches: no sharing, no ticket."""
+    return _split_host(host_header)[0].endswith(".localhost") or _is_tailnet_app_host(host_header)
 
 
 def _request_is_https(conn: Request | WebSocket) -> bool:
@@ -666,6 +723,15 @@ async def subdomain_proxy(request: Request, call_next):
                     status_code=503,
                 )
             port, public_shared = target
+            if _is_tailnet_app_host(host):
+                # Same name, other ports: the lodge and every other app are
+                # same-site here, and cookies ignore ports. A page on one port
+                # must not write to another, and nothing arrives by Cloudflare.
+                if _came_through_cloudflare(request):
+                    return JSONResponse({"error": "untrusted request host"}, status_code=403)
+                if (request.method.upper() not in _READ_ONLY_HTTP_METHODS
+                        and request.headers.get("sec-fetch-site", "").lower() in {"same-site", "cross-site"}):
+                    return JSONResponse({"error": "cross-origin request rejected"}, status_code=403)
             if not _is_local_app_host(host):
                 # On the tunnel domain an unshared app is the owner's only.
                 ticket = request.query_params.get(_APP_OPEN_PARAM)
@@ -2979,6 +3045,32 @@ async def app_update(name: str, request: Request):
         return JSONResponse({"error": str(exc)}, status_code=404)
 
 
+@app.post("/apps/{name}/tailnet")
+async def app_tailnet(name: str, request: Request):
+    """Turn an app on or off for the lodge's opted-in names. Body: {"on": true|false}."""
+    global _tailnet_apps_kept
+    if invalid := _invalid_app_name(name):
+        return invalid
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+        return JSONResponse({"error": 'JSON body {"on": true|false} required'}, status_code=400)
+    try:
+        updated = await asyncio.to_thread(set_app_tailnet, name, body["on"], _reserved_app_ports())
+    except SettingsCorruptError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    finally:
+        _tailnet_apps_kept = None
+    print(f"[apps] {name} {'on' if updated.tailnet else 'off'} for opted-in names")
+    return {"ok": True, "name": name, "tailnet": updated.tailnet, "port": updated.port}
+
+
 @app.post("/apps/{name}/share")
 async def app_share(name: str):
     """Start a cloudflared tunnel to the app port and return the public URL."""
@@ -3311,7 +3403,12 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
         hostname = request.url.hostname or ""
         is_local = hostname in ("localhost", "127.0.0.1") or hostname.endswith(".localhost")
         headers = None
-        if td and not is_local:
+        tailnet_port = _tailnet_app_port(app_name) if hostname in _extra_hostnames() else None
+        if tailnet_port is not None:
+            # Opened from an opted-in name: the app answers on that name at its own port.
+            scheme = "https" if _request_is_https(request) else request.url.scheme
+            target = f"{scheme}://{hostname}:{tailnet_port}{sub_path}{qs}"
+        elif td and not is_local:
             # Public/tunnel access → app subdomain on the tunnel domain. An app
             # that isn't shared there is the owner's only: the Lodge hands the
             # owner a short ticket the app's host trades for its cookie.
@@ -3466,6 +3563,11 @@ async def subdomain_ws_proxy(ws: WebSocket, path: str):
         await ws.close(code=1008)
         return
     port, public_shared = target
+    if _is_tailnet_app_host(host) and (
+        _came_through_cloudflare(ws) or (ws.headers.get("origin") and not _same_app_origin(ws, host))
+    ):
+        await ws.close(code=1008)
+        return
     if not _is_local_app_host(host) and not public_shared and not (
         _has_valid_app_open_cookie(ws, app_name) and _same_app_origin(ws, host)
     ):
