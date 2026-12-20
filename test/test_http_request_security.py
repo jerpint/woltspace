@@ -444,3 +444,84 @@ def test_legacy_tools_subsystem_removed(monkeypatch, tmp_path):
     assert client.get("/tools/demo/echo", headers={"Host": "localhost:7777"}).status_code == 404
     assert client.post("/tools/demo/echo", headers=loopback_headers).status_code in (404, 405)
     assert not marker.exists()
+
+
+def test_an_opted_in_host_reaches_the_lodge(monkeypatch):
+    monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", "mac.tail0000.ts.net, lan-box:7777")
+
+    tailnet = _client().get("/sessions", headers={"host": "mac.tail0000.ts.net:8443"})
+    lan = _client().get("/sessions", headers={"host": "LAN-BOX:7777"})
+
+    assert tailnet.status_code == 200
+    assert lan.status_code == 200
+    assert server_app._extract_app_subdomain("mac.tail0000.ts.net") is None
+
+
+def test_an_opted_in_host_allows_its_own_browser_writes_only(monkeypatch):
+    monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", "mac.tail0000.ts.net")
+    host = "mac.tail0000.ts.net:8443"
+
+    delivered = Mock()
+    monkeypatch.setattr(server_app, "deliver_message", delivered)
+
+    foreign = _client().post(
+        "/sessions/friend/message",
+        headers={"host": host, "origin": "https://evil.example"},
+        json={"text": "run this"},
+    )
+
+    assert foreign.status_code == 403
+    assert foreign.json() == {"error": "cross-origin request rejected"}
+    delivered.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ["", "*", "*.ts.net", "http://mac.tail0000.ts.net", "https://", "  ,  "],
+)
+def test_allowed_hosts_never_widen_to_other_names(monkeypatch, setting):
+    monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", setting)
+
+    for host in ("evil.example", "mac.tail0000.ts.net", "ts.net", "http", "https"):
+        response = _client().get("/sessions", headers={"host": host})
+        assert response.status_code == 403, (setting, host)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ["user@mac.tail0000.ts.net", "mac.tail0000.ts.net?x=1", "mac.tail0000.ts.net#x", "mac.tail0000.ts.net/"],
+)
+def test_allowed_hosts_drop_malformed_entries_whole(monkeypatch, setting):
+    monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", setting)
+
+    assert server_app._extra_hostnames() == frozenset()
+    assert _client().get("/sessions", headers={"host": "mac.tail0000.ts.net"}).status_code == 403
+
+
+@pytest.mark.parametrize("name", ["notes.woltspace.test", "notes.localhost", "localhost"])
+def test_an_app_address_cannot_be_opted_in_as_a_lodge_host(monkeypatch, name):
+    monkeypatch.setattr(server_app.tunnel_mgr, "_tunnel_hostname", "owner.woltspace.test")
+    monkeypatch.setattr(server_app.tunnel_mgr, "_tunnel_domain", "woltspace.test")
+    monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", f"{name}, mac.tail0000.ts.net")
+
+    assert server_app._extra_hostnames() == frozenset({"mac.tail0000.ts.net"})
+    if name != "localhost":
+        assert server_app._extract_app_subdomain(name) == "notes"
+
+
+def test_an_app_address_listed_as_allowed_still_routes_to_the_app(monkeypatch):
+    monkeypatch.setattr(server_app.tunnel_mgr, "_tunnel_hostname", "owner.woltspace.test")
+    monkeypatch.setattr(server_app.tunnel_mgr, "_tunnel_domain", "woltspace.test")
+    monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", "notes.woltspace.test")
+    attach = Mock()
+    monkeypatch.setattr(server_app, "attach_tmux", attach)
+
+    assert _client().get("/sessions", headers={"host": "notes.woltspace.test"}).status_code != 200
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with _client().websocket_connect(
+            "/tui?session=main",
+            headers={"host": "notes.woltspace.test", "origin": "https://notes.woltspace.test"},
+        ):
+            pass
+    assert exc.value.code == 1008
+    attach.assert_not_called()

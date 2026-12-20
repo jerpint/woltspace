@@ -1,7 +1,7 @@
 """Woltspace server — FastAPI replacement for server.js."""
 
 import asyncio
-from functools import partial
+from functools import lru_cache, partial
 import json
 import logging
 import os
@@ -385,9 +385,54 @@ def _teams_owner_hostname() -> str:
     return host if host != current else ""
 
 
+_EXTRA_HOSTS_KEY = "WOLTSPACE_ALLOWED_HOSTS"
+
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+_EXTRA_HOST_RE = re.compile(rf"({_LABEL}(?:\.{_LABEL})*)\.?(?::[0-9]{{1,5}})?")
+
+
+@lru_cache(maxsize=8)
+def _parse_extra_hosts(raw: str) -> frozenset[str]:
+    """Exact host names from a comma or space separated list.
+
+    Each whole entry must be a host name with an optional port; a trailing dot
+    and case are ignored. Wildcards, URLs, user info and anything else are
+    dropped, never trimmed into a name.
+    """
+    hosts = set()
+    for entry in re.split(r"[,\s]+", raw.lower()):
+        match = _EXTRA_HOST_RE.fullmatch(entry)
+        if match:
+            hosts.add(match.group(1))
+    return frozenset(hosts)
+
+
+def _in_app_namespace(host: str) -> bool:
+    """True for names the lodge routes to apps: *.localhost and *.<tunnel domain>."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    domain = tunnel_mgr.get_tunnel_domain().lower().rstrip(".")
+    return bool(domain) and host.endswith(f".{domain}")
+
+
+def _extra_hostnames() -> frozenset[str]:
+    """Names the owner opted in to, e.g. a Tailscale or LAN name for the lodge.
+
+    A name inside an app namespace is refused: it would turn an app's address
+    into a lodge address and skip that app's own checks.
+    """
+    return frozenset(
+        h for h in _parse_extra_hosts(os.environ.get(_EXTRA_HOSTS_KEY, ""))
+        if not _in_app_namespace(h)
+    )
+
+
 def _allowed_http_hostname(hostname: str) -> bool:
-    """Allow only the lodge's loopback/tunnel names and valid app subdomains."""
+    """Allow only the lodge's loopback/tunnel/opted-in names and valid app subdomains."""
     if hostname in {"localhost", "127.0.0.1", "::1"} or hostname and hostname == _teams_owner_hostname():
+        return True
+    if hostname and hostname in _extra_hostnames():
         return True
     if hostname.endswith(".localhost"):
         return bool(_APP_HOST_RE.fullmatch(hostname.removesuffix(".localhost")))
@@ -452,7 +497,7 @@ def _extract_app_subdomain(host_header: str) -> str | None:
     Excludes: localhost, jerpint.woltspace.com (the lodge itself)
     """
     host, _port = _split_host(host_header)
-    if host and host == _teams_owner_hostname():
+    if host and (host == _teams_owner_hostname() or host in _extra_hostnames()):
         return None
     if host.endswith(".localhost") and host != "localhost":
         return host.removesuffix(".localhost")
