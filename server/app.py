@@ -504,7 +504,8 @@ def _is_tailnet_app_host(host_header: str) -> bool:
 
 
 def _came_through_cloudflare(conn: Request | WebSocket) -> bool:
-    return bool(conn.headers.get("cf-ray") or conn.headers.get("cf-connecting-ip"))
+    # Presence, as in `_local_request`: an empty marker is still a marker.
+    return "cf-ray" in conn.headers or "cf-connecting-ip" in conn.headers
 
 
 def _allowed_http_hostname(hostname: str) -> bool:
