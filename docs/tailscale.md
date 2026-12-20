@@ -112,6 +112,12 @@ To stop: `tailscale serve --https=4006 off`, then the same `curl` with
   another, but two apps you turn on can see each other's cookies, and an app
   can set a cookie the lodge receives. The lodge trusts no cookie on these
   names. Turn on only apps you trust with that.
+- On the tailnet there is no login, so an app is never told who is calling
+  there. Sharing an app with named people (`woltspace app share`) works only
+  on the Cloudflare address.
+- Everyone on your tailnet reaches the whole lodge, not one app. Do not share
+  this machine with a guest's tailnet or add a guest to yours. To give a
+  guest a single app, share it on the Cloudflare address.
 - A lodge restored from a backup serves no app this way while it is still
   marked as a copy, and turning one on is refused until then. Once the copy
   becomes the machine's lodge (`docs/backup.md`), the apps that were on are
