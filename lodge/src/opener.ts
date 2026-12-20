@@ -114,7 +114,8 @@ export function terminalFor(list: Msg[], wolt: string, lodgeBase: string, own = 
   let frame = "";
   if (own) {
     try {
-      const chosen = list.filter((m) => m.meta?.session).at(-1)?.meta?.session || "";
+      // the session a message last named; else the one the chat was opened on (a chat joined to a running session)
+      const chosen = list.filter((m) => m.meta?.session).at(-1)?.meta?.session || list[0]?.session || "";
       const session =
         (link && new URL(link).searchParams.get("session")) || (chosen.startsWith(`${wolt}-`) ? chosen : "");
       if (session) {

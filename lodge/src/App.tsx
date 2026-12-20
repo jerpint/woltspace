@@ -18,6 +18,7 @@ import {
   useRoom,
   type Msg,
   type PageOrigin,
+  woltName,
 } from "./room";
 import { buildSessionStream, replyCount, SessionContextBar, shortSession } from "./SessionStream";
 import { drop, keep, waiting, type Outgoing } from "./outbox";
@@ -51,6 +52,8 @@ import {
   deskOrder,
   type Spot,
 } from "./Lodge";
+import { sayHello } from "./tend";
+import { starterWolt } from "./Welcome";
 import {
   ThreadFooter,
   threadColor,
@@ -1512,7 +1515,10 @@ function NameFirst({ done }: { done: () => void }) {
 }
 
 export function App() {
-  const dockRef = useRef<{ open: (s: Shown, from: From) => void } | null>(null); // set while the dock is up: what opens in its tabs, sides and faces
+  const dockRef = useRef<{
+    open: (s: Shown, from: From) => void;
+    watch: (thread: string) => void;
+  } | null>(null); // set while the dock is up: what opens in its tabs, sides and faces
   useFit();
   const { state, msgs, setMsgs, error, setError, person, after, refresh, link: line } = useRoom();
   // the page's own line to the lodge, said the way a terminal says its connection: the pill in a chat's bar shows it
@@ -1832,6 +1838,46 @@ export function App() {
     if (dm) open(dm.id);
     else draftChat(w);
   };
+  // A session just started (the welcome card's "Say hi", a wolt just made): you watch it wake, as the classic lodge
+  // showed it. The lodge keeps a chat joined to that session (its notice opens it), opened here on its terminal face
+  // (its site beside it on the desk); the chat face is one tap away and talks to the same session. Nothing is typed
+  // for you. A lodge that kept no chat: a placeholder on this page, as before.
+  const watch = useRef((_w: string, _s: string, _t = "") => {});
+  watch.current = (w, s, kept) => {
+    if (!s || !state.terminal_here) return toWolt(w);
+    const show = (t: string) => {
+      if (kept) open(t);
+      if (dockRef.current) dockRef.current.watch(t);
+      else setTermOver({ url: `/tui?session=${encodeURIComponent(s)}&view=terminal`, wolt: w }); // phone, medium: over the chat
+    };
+    if (kept)
+      refresh().then(() => show(kept)); // the room has the chat before it opens, so its tab is never "gone"
+    else show(draftChat(w, true, false, { session: s }));
+  };
+  const hello = (w: string) =>
+    sayHello(w).then(({ session, thread }) =>
+      session
+        ? watch.current(w, session, thread)
+        : setError(`Couldn't wake ${woltName(w, state.members.wolts)}. Try again.`),
+    );
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ wolt: string; session: string; thread?: string }>).detail;
+      if (d?.wolt) watch.current(d.wolt, d.session, d.thread || "");
+    };
+    window.addEventListener("lodge:watch", on);
+    return () => window.removeEventListener("lodge:watch", on);
+  }, []);
+  // a new lodge (no chat yet, its starter wolt waiting) opens on Home, where the welcome card is, not on an empty list
+  const welcomed = useRef(false);
+  useEffect(() => {
+    if (loading || welcomed.current) return;
+    welcomed.current = true;
+    if (!chatsByWolt(roots, replies, state, seen).length && starterWolt(state)) {
+      setMob("home");
+      place("home");
+    }
+  }, [loading, roots, replies, state, seen, place]); // looked at once, when the room first answers
   // a wolt tapped on the lodge map: its chat slides up over the map, which stays; a wolt you have no chat with yet opens its card
   // a wolt tapped on the lodge map: its chat where opener.ts says (a popup over the map on a phone), else its card
   const chatOnMap = (w: string) => {
@@ -1865,7 +1911,14 @@ export function App() {
     mob === "home" ? (
       <div key="home">
         {backBar("Home")}
-        <LodgeHome narrow state={state} chats={chatsByWolt(roots, replies, state, seen)} onOpen={open} onWolt={card} />
+        <LodgeHome
+          narrow
+          state={state}
+          chats={chatsByWolt(roots, replies, state, seen)}
+          onOpen={open}
+          onWolt={card}
+          onHello={hello}
+        />
       </div>
     ) : mob === "wolts" ? (
       <div key="wolts">
@@ -1894,6 +1947,7 @@ export function App() {
           talkTo(wolt, name);
         }}
         onStartWolt={toWolt}
+        onHello={hello}
       />
     </div>
   ) : null;
@@ -2411,7 +2465,7 @@ export function App() {
     const old = !another && !opts?.origin?.page && msgs.find((m) => m.draft === w && !m.origin?.page);
     if (old) {
       if (!stay) open(old.id);
-      return;
+      return old.id;
     }
     const cid = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     setMsgs((m) => [
@@ -2431,6 +2485,7 @@ export function App() {
       },
     ]);
     if (!stay) open(cid);
+    return cid;
   }
   // a chat started from the new-chat sheet: the first message carries who's in, so the agents picked hear it too
   async function startChat(
@@ -3020,6 +3075,7 @@ export function App() {
                 onAttachSession={talkTo}
                 onNew={() => setStarting(true)}
                 onWolt={toWolt}
+                onHello={hello}
               />
             );
           })()
@@ -3063,7 +3119,13 @@ export function App() {
                 )}
               </>
             ) : lodgeDesk && spot === "home" ? (
-              <LodgeHome state={state} chats={chatsByWolt(roots, replies, state, seen)} onOpen={open} onWolt={card} />
+              <LodgeHome
+                state={state}
+                chats={chatsByWolt(roots, replies, state, seen)}
+                onOpen={open}
+                onWolt={card}
+                onHello={hello}
+              />
             ) : lodgeDesk && spot === "wolts" ? (
               <WoltsPage
                 state={state}
@@ -3310,6 +3372,7 @@ export function App() {
               wolves={state.lodge ? () => setWolves({}) : undefined}
               push={push}
               toWolt={toWolt}
+              hello={hello}
               newWith={(w) => draftChat(w, true)}
               draftHere={(w) => draftChat(w, false, true)}
               lodgeBase={lodgeBase}

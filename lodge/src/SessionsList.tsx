@@ -26,6 +26,7 @@ import { Pill } from "./ui/Pill";
 import { Press } from "./ui/Press";
 import { Switch } from "./ui/Switch";
 import { Tabs } from "./ui/Tabs";
+import { Welcome, starterWolt } from "./Welcome";
 
 const TAB_STORAGE_KEY = "lodge-list-tab";
 
@@ -57,6 +58,8 @@ export function SessionsList({
   onAttachSession,
   onOpenTerminal,
   onStartWolt,
+  onHello,
+  helloCompact,
   onNew,
   onCollapse,
   fill,
@@ -74,6 +77,8 @@ export function SessionsList({
   onAttachSession?: (wolt: string, sessionName: string) => void;
   onOpenTerminal?: (session: LodgeSession) => void;
   onStartWolt?: (wolt: string) => void;
+  onHello?: (wolt: string) => Promise<unknown>; // a new lodge: the empty chat list is the welcome card, with Say hi
+  helloCompact?: boolean; // the welcome as one line: the list sits beside Home, which has the card
   onNew?: () => void;
   onCollapse?: () => void;
   fill?: boolean;
@@ -351,12 +356,19 @@ export function SessionsList({
     </div>
   );
 
+  const greet = !query.trim() && !chats.length && onHello ? starterWolt(state) : undefined; // a new lodge
   const chatsBody = (
     <>
       {visibleChats.length === 0 ? (
-        <p className="px-4 py-6 text-center text-body text-dim">
-          {query.trim() ? "No matching chats." : "No chats yet."}
-        </p>
+        greet && onHello ? (
+          <div className="p-3">
+            <Welcome compact={helloCompact} wolt={greet} state={state} onHello={onHello} />
+          </div>
+        ) : (
+          <p className="px-4 py-6 text-center text-body text-dim">
+            {query.trim() ? "No matching chats." : "No chats yet."}
+          </p>
+        )
       ) : (
         <section>
           {visibleChats.map((c) =>

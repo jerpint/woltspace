@@ -17,6 +17,7 @@ export type Wolt = {
   description?: string;
   emoji?: string;
   display_name?: string;
+  origin?: string; // "starter": the wolt a new lodge greets you with
 }; // a lodge phone: from the wolt's wolt.json  // paused: off, the room hands it nothing
 
 // a wolt's name, wherever one is shown: its own rename if it has one, else its folder name

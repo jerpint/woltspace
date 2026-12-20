@@ -386,8 +386,10 @@ def _fetch_wolts(refresh: bool = False) -> list[dict]:
                 _WOLTS_CACHE["retry_after"] = time.monotonic() + _WOLTS_FAIL_TTL
             return list(_WOLTS_CACHE["value"])
     me = (owners() or [""])[0]
-    # the wolt card shows what drives it and what it says it is (short strings from its wolt.json, nothing else)
-    about = lambda w: {k: str(w[k])[:240] for k in ("harness", "model", "role", "description", "emoji", "display_name") if isinstance(w.get(k), str) and w[k]}
+    # the wolt card shows what drives it and what it says it is (short strings from its wolt.json, nothing else);
+    # origin "starter" marks the wolt a new lodge greets you with, until you have said hi to it once (say_hello)
+    keys = ("harness", "model", "role", "description", "emoji", "display_name") + (() if welcomed() else ("origin",))
+    about = lambda w: {k: str(w[k])[:240] for k in keys if isinstance(w.get(k), str) and w[k]}
     cards = [{"wolt": w["name"], "owner": me, "creature": w.get("base_type") or w.get("type") or "raccoon", **about(w),
               **({"look": w["look"]} if isinstance(w.get("look"), dict) else {})}
              for w in listed if isinstance(w, dict) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,28}", str(w.get("name", "")))]
@@ -951,7 +953,47 @@ def create_wolt(name, kind):
     except Exception:
         return 502, {"error": "the lodge isn't answering"}
     invalidate_wolts()
-    return 200, {"ok": True, "wolt": str(d.get("wolt") or ""), "session": str(d.get("name") or "")}
+    wolt, session = str(d.get("wolt") or ""), str(d.get("name") or "")
+    return 200, {"ok": True, "wolt": wolt, "session": session, "thread": watch_chat(wolt, session)}
+
+
+def watch_chat(wolt: str, session: str) -> str:
+    """A session the owner just started from the page (Say hi, a new wolt) gets its chat at once, kept like any other:
+    the lodge's notice opens it, and the owner's first words there go to that session, as when a session writes
+    first ("next"). The page opens it on its terminal face. "" when there is no session to join."""
+    if not (wolt and session):
+        return ""
+    w = wolt_card(wolt)
+    line = f"{wolt} is waking up in its terminal. What you write here reaches the same session."
+    root = append("wolt", new_chat=(wolt, {"next": session}), wolt=wolt, owner=w["owner"], creature=w["creature"],
+                  text=line, meta={"via": "lodge phone", "from": session, "session": session, **noted(line, "lodge")})
+    return root["id"]
+
+
+def welcomed() -> bool:
+    """Whether the owner has said hi to the starter wolt once: the welcome card is shown until then."""
+    with LOCK, db() as c:
+        return bool(c.execute("select 1 from kv where k='welcomed'").fetchone())
+
+
+def say_hello(wolt):
+    """A new lodge's welcome card: "Say hi" to the starter wolt starts a session with it, as the classic lodge's
+    button did. The wolt opens the conversation itself; nothing is typed for the owner. Once it has started, the
+    card is gone for good (welcomed)."""
+    if not isinstance(wolt, str) or not known_wolt(wolt):
+        return 404, {"error": "no such wolt"}
+    req = urllib.request.Request(f"{LODGE_API}/sessions/new/lodge", method="POST", headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"wolt": wolt}).encode())
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            d = json.load(r)
+    except Exception:
+        return 502, {"error": "the lodge could not start it"}
+    with LOCK, db() as c:
+        c.execute("insert or replace into kv values ('welcomed', 'true')")
+    invalidate_wolts()
+    session = str(d.get("name") or "")
+    return 200, {"ok": True, "wolt": wolt, "session": session, "thread": watch_chat(wolt, session)}
 
 
 def stop_session(wolt, name):
@@ -3177,6 +3219,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, result)
         if url.path in ("/api/sessions/talk", "/api/sessions/new") and isinstance(data, dict):
             code, response = session_action(data.get("thread"), url.path.rsplit("/", 1)[1], data.get("name"))
+            return self.answer(code, response)
+        if url.path == "/api/wolts/hello" and isinstance(data, dict):
+            code, response = say_hello(data.get("wolt"))
             return self.answer(code, response)
         if url.path == "/api/wolts/new" and isinstance(data, dict):
             code, response = create_wolt(data.get("name"), data.get("creature"))

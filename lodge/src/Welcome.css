@@ -1,0 +1,118 @@
+/* Welcome: classic Home's starter scene (public/static/home.css, .home-starter-*), ported as it was: a pixel speech
+   bubble, the wolt bobbing, and a "press start" button that glows in hard steps. Its two greens are classic's. */
+.ws-start {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  margin: 8px auto 0;
+  animation: ws-start-up 0.5s ease;
+}
+.ws-start-bubble {
+  position: relative;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.45;
+  padding: 12px 16px;
+  text-align: center;
+  box-shadow:
+    0 -4px 0 #3f190e,
+    0 4px 0 #3f190e,
+    -4px 0 0 #3f190e,
+    4px 0 0 #3f190e,
+    0 8px 0 rgba(0, 0, 0, 0.12);
+}
+.ws-start-bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -16px;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  background: var(--color-panel);
+  box-shadow:
+    4px 0 0 #3f190e,
+    -4px 0 0 #3f190e,
+    0 4px 0 #3f190e;
+}
+.ws-start-sprite {
+  width: 132px;
+  height: 132px;
+  margin-top: 6px;
+  filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.18));
+  animation: ws-start-bob 1.1s steps(2) infinite;
+}
+.ws-start-button {
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: white;
+  background: #3a6644;
+  border: none;
+  padding: 14px 26px;
+  cursor: pointer;
+  box-shadow:
+    0 -4px 0 #1f3a26,
+    0 4px 0 #1f3a26,
+    -4px 0 0 #1f3a26,
+    4px 0 0 #1f3a26,
+    0 10px 0 #1f3a26;
+  animation: ws-start-glow 1.6s steps(1) infinite;
+}
+.ws-start-button:hover,
+.ws-start-button:focus-visible {
+  animation: none;
+  background: #4a8457;
+}
+.ws-start-button:focus-visible {
+  outline: 3px solid #c98b2a;
+  outline-offset: 8px;
+}
+.ws-start-sub {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--color-ink-soft, var(--color-ink));
+  margin-top: 10px;
+  background: rgba(250, 247, 240, 0.92);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+@keyframes ws-start-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes ws-start-bob {
+  50% {
+    transform: translateY(-6px);
+  }
+}
+@keyframes ws-start-glow {
+  50% {
+    background: #4a8457;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-start,
+  .ws-start-sprite,
+  .ws-start-button {
+    animation: none;
+  }
+}
+@media (max-width: 620px) {
+  .ws-start-button {
+    font-size: 16px;
+    padding: 14px 22px;
+  }
+}

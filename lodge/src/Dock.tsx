@@ -60,6 +60,7 @@ import { Profile } from "./Profile";
 import type { Chat } from "./Home";
 import { woltColor, woltFace, type Ctx } from "./Message";
 import { woltName } from "./room";
+import { starterWolt } from "./Welcome";
 import type { Msg, State } from "./room";
 import { buildSessionStream, replyCount, SessionContextBar } from "./SessionStream";
 import { place as placeOf, terminalFor, type From, type Surface } from "./opener";
@@ -78,6 +79,7 @@ type Data = {
   lodgeLink?: TermLink; // how this page's own line to the lodge stands: the pill in a chat's bar, while the chat shows
   termHere?: string; // this page's own address, when the lodge's terminal page is here and may be framed (opener.ts terminalFor)
   toWolt: (wolt: string) => void; // a wolt picked on the Wolts page: its chat, or a new one with it
+  hello?: (wolt: string) => Promise<unknown>; // a new lodge's welcome card: say hi to the starter wolt
   newWith?: (wolt: string) => void;
   draftHere?: (wolt: string) => void; // a new chat with this wolt, shown where it was asked for (the map's popup), no tab  // a new chat with this wolt, even when there is one already (the wolt card's New chat)
   onActive: (thread: string) => void;
@@ -478,7 +480,7 @@ function HomeTab() {
     to = useContext(Open)!;
   return (
     <div className="h-full min-h-0 flex overflow-hidden bg-paper">
-      <LodgeHome state={d.state} chats={d.chats} onOpen={to.chat} onWolt={d.card} />
+      <LodgeHome state={d.state} chats={d.chats} onOpen={to.chat} onWolt={d.card} onHello={d.hello} />
     </div>
   );
 }
@@ -1087,7 +1089,10 @@ export default function Dock({
   apps: () => void;
   wolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   push: Push;
-  bridge: MutableRefObject<{ open: (s: Shown, from: From) => void } | null>;
+  bridge: MutableRefObject<{
+    open: (s: Shown, from: From) => void;
+    watch: (thread: string) => void;
+  } | null>;
 }) {
   const api = useRef<DockviewApi | null>(null),
     live = useRef(data);
@@ -1100,6 +1105,13 @@ export default function Dock({
   // as they were. Messages, or anything that opens a chat, puts it away.
   const [over, setOver] = useState<"" | "home" | "wolts" | "map">("");
   const setHomeOn = (on: boolean) => setOver(on ? "home" : "");
+  // a new lodge (no chat yet, its starter wolt waiting) opens on Home, where the welcome card is
+  const welcomed = useRef(false);
+  useEffect(() => {
+    if (welcomed.current) return;
+    welcomed.current = true; // looked at once, when the desk first opens
+    if (!data.chats.length && starterWolt(data.state)) setOver("home");
+  }, [data.chats.length, data.state]);
   const away =
     <T extends unknown[]>(f: (...a: T) => void) =>
     (...a: T) => {
@@ -1232,6 +1244,12 @@ export default function Dock({
     const home = (a.getPanel("chat:" + chatNow) || a.panels.find((x) => x.id.startsWith("chat:")))?.group;
     show("chat:" + id, "chat", chatTitle(c), { thread: id }, home);
   };
+  // a chat joined to a session you watch wake (App's watch): it opens on its terminal face, its site beside it, in
+  // front of Home or the map; its chat face is one tap away, as on every chat
+  const watch = (thread: string) => {
+    setOver("");
+    setFace(thread, "term");
+  };
   // each chat tab shows its chat or its terminal (its face), remembered while the page is open
   const [faces, setFaces] = useState<Record<string, Face>>({});
   const setFace = (thread: string, v: Face) => setFaces((f) => (f[thread] === v ? f : { ...f, [thread]: v }));
@@ -1270,7 +1288,7 @@ export default function Dock({
   const opens: Opens = { chat: (id) => openChat(id), open };
   const openSite = (wolt: string) => open({ kind: "site", wolt }, "list");
   useEffect(() => {
-    bridge.current = { open };
+    bridge.current = { open, watch };
     return () => {
       bridge.current = null;
     };
@@ -1344,7 +1362,17 @@ export default function Dock({
     } else data.toWolt(w);
   };
   return (
-    <Live.Provider value={{ ...data, toWolt, card, face: (t) => faces[t] || "chat", setFace, side }}>
+    <Live.Provider
+      value={{
+        ...data,
+        hello: data.hello,
+        toWolt,
+        card,
+        face: (t) => faces[t] || "chat",
+        setFace,
+        side,
+      }}
+    >
       <Open.Provider value={opens}>
         <div className="lodge-dock relative h-full w-full flex bg-paper text-ink">
           {/* the rail is the desk's own: Home and Wolts open as tabs here, Messages folds the chat list, the last button opens the command menu */}
@@ -1423,6 +1451,8 @@ export default function Dock({
                   }}
                   onNew={newChat}
                   onWolt={openSite}
+                  onHello={data.hello}
+                  helloCompact
                   noSearch
                   fill
                 />
