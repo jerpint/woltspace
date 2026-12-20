@@ -133,6 +133,19 @@ def cmd_app_action(args):
         raise SystemExit(1)
 
 
+def cmd_app_share(args):
+    status, result = _req("GET", f"/apps/{args.name}/shares")
+    if status < 300 and not args.list:
+        shares = result.get("shares", [])
+        entry = (args.to or args.revoke).strip().lower()
+        shares = sorted(set(shares) | {entry}) if args.to else [s for s in shares if s != entry]
+        status, result = _req("PUT", f"/apps/{args.name}/shares", {"shares": shares})
+    if status >= 300:
+        print(result.get("error", f"HTTP {status}"), file=sys.stderr)
+        raise SystemExit(1)
+    print("\n".join(result.get("shares", [])) or f"{args.name}: shared with no one")
+
+
 def cmd_app_logs(args):
     status, result = _req("GET", f"/apps/{args.name}/logs?tail={args.tail}")
     if status >= 300:
@@ -586,7 +599,7 @@ LOCAL_NOUNS = {"session", "status", "auto", "app", "wolt", "tui", "inbox"}
 
 # Nouns the python CLI serves that only talk to this lodge's API, so they
 # belong to it in the container too — there is no host to send them to.
-PLANE_NOUNS = {"wolf", "flags"}
+PLANE_NOUNS = {"wolf", "flags", "access"}
 
 
 def _running_in_container():
@@ -790,6 +803,13 @@ def main():
         action.add_argument("name")
         action.add_argument("--json", action="store_true")
         action.set_defaults(func=cmd_app_action)
+    share = app_sub.add_parser("share", help="share a private app with an email or @domain")
+    share.add_argument("name")
+    which = share.add_mutually_exclusive_group(required=True)
+    which.add_argument("--to", help="alice@example.com or @example.org")
+    which.add_argument("--revoke", help="an entry to remove")
+    which.add_argument("--list", action="store_true")
+    share.set_defaults(func=cmd_app_share)
     logs = app_sub.add_parser("logs")
     logs.add_argument("name")
     logs.add_argument("--tail", type=int, default=200)

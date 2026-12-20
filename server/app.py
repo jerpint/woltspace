@@ -138,7 +138,8 @@ from site_shell import (inject_lodge_selection, inject_shell, load_site_config, 
                         shell_manifest, shell_tags, shell_wanted)
 from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
-from . import team_message, team_settings, teams_owner
+from . import access, app_sharing, team_message, team_settings, teams_owner
+import access_settings
 from . import lodge_page
 import team_room
 from notify_prompt import session_send_reply_instruction
@@ -589,20 +590,52 @@ def _extract_app_subdomain(host_header: str) -> str | None:
     return None
 
 
-class AppWebSocketRoutingMiddleware:
-    """Route every app-host websocket to the app proxy before FastAPI routing."""
+def _local_request(host: str, headers) -> bool:
+    """A loopback or opted-in (WOLTSPACE_ALLOWED_HOSTS) Host name Cloudflare did not stamp
+    (a tunnel that rewrites Host still sends cf-ray)."""
+    return ((host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
+             or host in _extra_hostnames())
+            and "cf-ray" not in headers and "cf-connecting-ip" not in headers)
+
+
+async def _lodge_caller_allowed(host: str, headers: dict) -> bool:
+    """Local (`_local_request`) passes; anyone else needs the owner's token once `access` is set
+    (unreadable refuses)."""
+    if _local_request(host, headers):
+        return True
+    try:
+        settings = access_settings.cached(access_settings.config_path(WOLTS_DIR))
+    except access_settings.AccessInvalid:
+        return False
+    if settings is None:
+        return True  # 0.6.x behaviour; doctor warns
+    token = headers.get("cf-access-jwt-assertion", "")
+    if not token:
+        return False
+    email = await run_in_threadpool(
+        access.verified_email, token, team_domain=settings.team_domain, audience=settings.lodge_aud)
+    return email is not None and email.casefold() == settings.owner_email.casefold()
+
+
+class LodgeBoundaryMiddleware:
+    """Innermost ASGI gate (first code every websocket meets): app-host websockets go to the app
+    proxy, the Teams host keeps its own checks, the rest pass `_lodge_caller_allowed` or get 403/1008."""
 
     def __init__(self, inner):
         self.inner = inner
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "websocket":
-            headers = {
-                key.decode("latin-1").lower(): value.decode("latin-1")
-                for key, value in scope.get("headers", [])
-            }
-            host, _port = _split_host(headers.get("host", ""))
-            if host and host == _teams_owner_hostname():
+        kind = scope.get("type")
+        if kind not in {"http", "websocket"}:
+            return await self.inner(scope, receive, send)
+        headers = {
+            key.decode("latin-1").lower(): value.decode("latin-1")
+            for key, value in scope.get("headers", [])
+        }
+        host, _port = _split_host(headers.get("host", ""))
+        teams_host = bool(host) and host == _teams_owner_hostname()
+        if kind == "websocket":
+            if teams_host:
                 await send({"type": "websocket.close", "code": 1008})
                 return
             if _extract_app_subdomain(headers.get("host", "")) is not None:
@@ -610,10 +643,17 @@ class AppWebSocketRoutingMiddleware:
                 scope = dict(scope)
                 scope["path"] = f"/__woltspace_app_ws__{original}"
                 scope["raw_path"] = scope["path"].encode()
+                return await self.inner(scope, receive, send)
+        if not teams_host and not await _lodge_caller_allowed(host, headers):
+            if kind == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            else:
+                await JSONResponse({"error": "lodge access required"}, status_code=403)(scope, receive, send)
+            return
         await self.inner(scope, receive, send)
 
 
-app.add_middleware(AppWebSocketRoutingMiddleware)
+app.add_middleware(LodgeBoundaryMiddleware)
 
 
 # Owner handoff to a private app on the tunnel domain. The Lodge (behind its own
@@ -628,11 +668,6 @@ _APP_COOKIE_HTTPS = "__Host-woltspace_app"
 _APP_COOKIE_HTTP = "_woltspace_app"
 _APP_COOKIE_TTL = 86400
 _LODGE_ONLY_COOKIES = {"CF_Authorization", _APP_COOKIE_HTTPS, _APP_COOKIE_HTTP}
-
-
-def _is_local_app_host(host_header: str) -> bool:
-    """An app address only the owner's own network reaches: no sharing, no ticket."""
-    return _split_host(host_header)[0].endswith(".localhost") or _is_tailnet_app_host(host_header)
 
 
 def _request_is_https(conn: Request | WebSocket) -> bool:
@@ -689,7 +724,8 @@ def _proxy_request_headers(request: Request) -> httpx.Headers:
     """Keep lodge Access credentials on the lodge side of the proxy."""
     forwarded = []
     for name, value in request.headers.items():
-        if name in {"host", "cf-access-jwt-assertion", "cf-access-authenticated-user-email"}:
+        if name in {"host", "cf-access-jwt-assertion", "cf-access-authenticated-user-email",
+                    "x-woltspace-verified-email"}:
             continue
         if name == "cookie":
             cookies = [cookie.strip() for cookie in value.split(";")
@@ -708,18 +744,21 @@ def _proxy_request_headers(request: Request) -> httpx.Headers:
 # just started is reachable at once; a port that refuses the connection is forgotten at once,
 # and the lodge's own start, stop, share and unshare forget it too.
 _APP_PORT_TTL = 3.0
-_app_ports: dict[str, tuple[float, int, bool]] = {}
+_app_ports: dict[str, tuple[float, int, bool, list[str]]] = {}
 
 
-async def _proxied_app_target(name: str) -> tuple[int, bool] | None:
+async def _proxied_app_target(name: str) -> tuple[int, bool, list[str]] | None:
+    """(port, publicly shared, guest list) of a running app."""
     kept = _app_ports.get(name)
     if kept and time.monotonic() - kept[0] < _APP_PORT_TTL:
-        return kept[1], kept[2]
+        return kept[1], kept[2], kept[3]
     import apps
 
-    def look() -> tuple[int, bool] | None:
+    def look() -> tuple[int, bool, list[str]] | None:
         state = apps.running_app(name)
-        return (state["port"], apps.is_state_sharing(state)) if state else None
+        if not state:
+            return None
+        return state["port"], apps.is_state_sharing(state), app_sharing.shares(WOLTS_DIR, name)
 
     target = await asyncio.to_thread(look)
     if target is None:
@@ -727,6 +766,22 @@ async def _proxied_app_target(name: str) -> tuple[int, bool] | None:
         return None
     _app_ports[name] = (time.monotonic(), *target)
     return target
+
+
+async def _verified_app_caller(conn: Request | WebSocket, guests: list[str]) -> str | None:
+    """Verified `apps_aud` token email of the owner or a guest, else None."""
+    token = conn.headers.get("cf-access-jwt-assertion", "")
+    try:
+        settings = access_settings.cached(access_settings.config_path(WOLTS_DIR))
+    except access_settings.AccessInvalid:
+        return None
+    if not token or settings is None or not settings.apps_aud:
+        return None
+    email = await run_in_threadpool(
+        access.verified_email, token, team_domain=settings.team_domain, audience=settings.apps_aud)
+    if email and (email.casefold() == settings.owner_email.casefold() or app_sharing.is_shared(email, guests)):
+        return email
+    return None
 
 
 @app.middleware("http")
@@ -747,7 +802,8 @@ async def subdomain_proxy(request: Request, call_next):
                     f"<h1>App '{app_name}' is not running</h1>",
                     status_code=503,
                 )
-            port, public_shared = target
+            port, public_shared, guests = target
+            verified = None
             if _is_tailnet_app_host(host):
                 # Same name, other ports: the lodge and every other app are
                 # same-site here, and cookies ignore ports. A page on one port
@@ -757,7 +813,7 @@ async def subdomain_proxy(request: Request, call_next):
                 if (request.method.upper() not in _READ_ONLY_HTTP_METHODS
                         and request.headers.get("sec-fetch-site", "").lower() in {"same-site", "cross-site"}):
                     return JSONResponse({"error": "cross-origin request rejected"}, status_code=403)
-            if not _is_local_app_host(host):
+            if not _local_request(_split_host(host)[0], request.headers):
                 # On the tunnel domain an unshared app is the owner's only.
                 ticket = request.query_params.get(_APP_OPEN_PARAM)
                 if (ticket and request.method == "GET"
@@ -774,7 +830,9 @@ async def subdomain_proxy(request: Request, call_next):
                     )
                     return resp
                 if not public_shared and not _has_valid_app_open_cookie(request, app_name):
-                    return HTMLResponse(f"<h1>App '{app_name}' is not publicly shared</h1>", status_code=403)
+                    verified = await _verified_app_caller(request, guests)
+                    if verified is None:
+                        return HTMLResponse(f"<h1>App '{app_name}' is not publicly shared</h1>", status_code=403)
                 if (not public_shared
                         and request.method.upper() not in _READ_ONLY_HTTP_METHODS
                         and request.headers.get("sec-fetch-site", "").lower() == "same-site"):
@@ -788,6 +846,8 @@ async def subdomain_proxy(request: Request, call_next):
             client = httpx.AsyncClient()
             headers = _proxy_request_headers(request)
             headers["host"] = f"localhost:{port}"
+            if verified:
+                headers["x-woltspace-verified-email"] = verified
             body = await request.body()
             req = client.build_request(
                 method=request.method,
@@ -3117,6 +3177,32 @@ async def app_share(name: str):
         _app_ports.pop(name, None)
 
 
+@app.get("/apps/{name}/shares")
+async def app_shares(name: str):
+    if invalid := _invalid_app_name(name):
+        return invalid
+    return {"app": name, "shares": await asyncio.to_thread(app_sharing.shares, WOLTS_DIR, name)}
+
+
+@app.put("/apps/{name}/shares")
+async def app_set_shares(name: str, payload: dict = Body(...)):
+    if invalid := _invalid_app_name(name):
+        return invalid
+    entries = payload.get("shares")
+    if not isinstance(entries, list):
+        return JSONResponse({"error": "shares must be a list"}, status_code=422)
+    if entries and not await asyncio.to_thread(get_app, name):
+        # Clearing stays allowed, so a removed app's leftover list can still be emptied.
+        return JSONResponse({"error": f"App {name} not found"}, status_code=404)
+    try:
+        stored = await asyncio.to_thread(app_sharing.set_shares, WOLTS_DIR, name, entries)
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    finally:
+        _app_ports.pop(name, None)
+    return {"app": name, "shares": stored}
+
+
 @app.post("/apps/{name}/unshare")
 async def app_unshare(name: str):
     """Stop the cloudflared tunnel for an app."""
@@ -3589,17 +3675,22 @@ async def subdomain_ws_proxy(ws: WebSocket, path: str):
     if target is None:
         await ws.close(code=1008)
         return
-    port, public_shared = target
+    port, public_shared, guests = target
+    verified = None
     if _is_tailnet_app_host(host) and (
         _came_through_cloudflare(ws) or (ws.headers.get("origin") and not _same_app_origin(ws, host))
     ):
         await ws.close(code=1008)
         return
-    if not _is_local_app_host(host) and not public_shared and not (
-        _has_valid_app_open_cookie(ws, app_name) and _same_app_origin(ws, host)
-    ):
-        await ws.close(code=1008)
-        return
+    if not _local_request(_split_host(host)[0], ws.headers) and not public_shared:
+        if not _same_app_origin(ws, host):
+            await ws.close(code=1008)
+            return
+        if not _has_valid_app_open_cookie(ws, app_name):
+            verified = await _verified_app_caller(ws, guests)
+            if verified is None:
+                await ws.close(code=1008)
+                return
 
     # Preserve subprotocols (Vite uses "vite-ping" for keep-alive checks)
     subprotocols = ws.headers.get("sec-websocket-protocol", "").split(", ")
@@ -3612,7 +3703,8 @@ async def subdomain_ws_proxy(ws: WebSocket, path: str):
         async with websockets.connect(
             upstream_url,
             subprotocols=subprotocols or None,
-            additional_headers={"host": f"localhost:{port}"},
+            additional_headers={"host": f"localhost:{port}",
+                                **({"x-woltspace-verified-email": verified} if verified else {})},
         ) as upstream:
             async def client_to_upstream():
                 try:
@@ -3793,6 +3885,8 @@ async def teams_directory(request: Request):
     headers = {"Cache-Control": "no-store"}
     try:
         if _teams_available(request):
+            if not await _teams_owner(request):
+                return JSONResponse({"error": "forbidden"}, status_code=403, headers=headers)
             teams = await run_in_threadpool(team_roster.directory, WOLTS_DIR)
             return JSONResponse({"teams": teams}, headers=headers)
     except (OSError, sqlite3.Error):
@@ -3806,8 +3900,7 @@ async def teams_message(request: Request):
     try:
         if not _teams_available(request) or not inbox.enabled(WOLTS_DIR):
             return JSONResponse({"error": "unsupported"}, status_code=404, headers=headers)
-        host, _port = _split_host(request.headers.get("host", ""))
-        if host and host == _teams_owner_hostname() and not await _teams_owner(request):
+        if not await _teams_owner(request):
             return JSONResponse({"error": "forbidden"}, status_code=403, headers=headers)
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
             return JSONResponse({"error": "json_required"}, status_code=422, headers=headers)

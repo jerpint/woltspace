@@ -8,7 +8,7 @@ from starlette.datastructures import Headers
 from starlette.testclient import TestClient
 
 from server import app as lodge
-from server import teams_owner
+from server import access, teams_owner
 
 
 @pytest.fixture(scope="module")
@@ -27,11 +27,11 @@ def sign(monkeypatch, keys):
     monkeypatch.setenv("WOLTSPACE_TEAMS_ACCESS_AUD", "application")
     monkeypatch.setenv("WOLTSPACE_TEAMS_ACCESS_OWNER_EMAIL", "Owner@example.test")
 
-    def key_client(issuer):
+    def key_client(issuer):  # the shared verifier's key client, so nothing leaves the box
         assert issuer == claims["iss"]
         return SimpleNamespace(get_signing_key_from_jwt=lambda token: SimpleNamespace(key=trusted.public_key()))
 
-    monkeypatch.setattr(teams_owner, "_access_keys", key_client)
+    monkeypatch.setattr(access, "_client", key_client)
 
     def headers(*, trusted_key=True, **overrides):
         token = jwt.encode(claims | overrides, trusted if trusted_key else other, algorithm="RS256")
@@ -119,3 +119,13 @@ def test_every_owner_write_requires_host_origin_and_dedicated_audience(surfaces,
         **headers, "Origin": "https://lodge.owner.test"
     }).status_code == 403
     assert client.get("https://lodge.owner.test/health").status_code == 200
+
+
+def test_directory_and_composer_need_the_owner_once_an_owner_host_is_set(surfaces, monkeypatch):
+    client, _ = surfaces
+    origin = {"Origin": "https://lodge.owner.test"}
+    assert client.get("https://lodge.owner.test/api/teams/directory", headers=origin).status_code == 403
+    assert client.post("https://lodge.owner.test/api/teams/message", json={}, headers=origin).status_code == 403
+    monkeypatch.delenv("WOLTSPACE_TEAMS_OWNER_HOST")
+    assert client.get("https://lodge.owner.test/api/teams/directory", headers=origin).status_code != 403
+    assert client.post("https://lodge.owner.test/api/teams/message", json={}, headers=origin).status_code == 422

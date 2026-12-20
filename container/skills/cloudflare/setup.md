@@ -183,6 +183,19 @@ curl -s -X POST \
   }"
 ```
 
+Then make the lodge check the same login itself, so a paused or mis-scoped Access rule never opens it (works with the lodge stopped; the running lodge picks it up on the next request):
+
+```bash
+LODGE_AUD=$(echo "$APP_RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['aud'])")
+TEAM_DOMAIN=$(curl -s "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/access/organizations" \
+  -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['auth_domain'])")
+woltspace access set --team-domain "$TEAM_DOMAIN" --lodge-aud "$LODGE_AUD" --owner-email "<user-email>"
+woltspace access show   # the block as saved; on the host, `woltspace doctor` also reports remote-access
+```
+
+From then on a remote request without the owner's Access token gets 403 (websockets close 1008); `localhost` keeps working. `woltspace access clear` undoes it.
+
 To add more users later, see `add-access.md` (or load the woltspace cloudflare skill again and pick "add a person"). More identity providers (GitHub, Google) can be added from **Cloudflare Zero Trust → Access → Applications**.
 
 ## Step 6: Enable app subdomains (optional)
@@ -250,6 +263,15 @@ curl -s -X POST \
 ```
 
 The auth cookie is scoped to `.{domain}`, so logging in once (at the lodge or any app) covers all subdomains. After this, any app with `"public": true` in `woltspace.json` is automatically accessible at `{app-name}.{domain}`.
+
+To share one private app with a person or a whole domain (no `"public": true`), let the lodge check the apps login too, then name the guests. The guest also needs to be allowed by the wildcard policy above (add their email or domain to it):
+
+```bash
+woltspace access set --apps-aud "$(echo "$APP_RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['aud'])")"
+woltspace app share <app> --to friend@example.com   # or --to @example.org, --revoke <entry>, --list
+```
+
+The app receives the verified login as an `X-Woltspace-Verified-Email` header only when the lodge let the request in by its Access token (not for public apps, local hosts, or the owner's cookie handoff); a header of that name sent by the browser is always removed.
 
 See `docs/wildcard-subdomain-setup.md` for full details and troubleshooting.
 
