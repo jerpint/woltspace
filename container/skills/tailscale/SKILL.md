@@ -250,8 +250,8 @@ from sharing an app through Cloudflare (`public`); do not change that here.
      -H 'Content-Type: application/json' -d '{"on": true}'
    ```
 
-   A `409` says why the port cannot be used. Tell the owner; do not pick
-   another app or port yourself.
+   A `409` says why: the port cannot be used, or this lodge is a restored
+   copy. Tell the owner; do not pick another app or port yourself.
 
 4. Serve the app's port to the tailnet, pointing at the **lodge's** port, not
    the app's (for a container lodge: the port the container publishes):

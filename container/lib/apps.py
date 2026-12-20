@@ -576,6 +576,8 @@ def set_app_tailnet(name: str, on: bool, reserved: frozenset[int] = frozenset())
     if current is None:
         raise ValueError(f"App {name} not found")
     if on:
+        if is_restored_copy():
+            raise RuntimeError("this lodge is a restored copy and serves no app on its private names until it becomes the machine's lodge")
         if current.port in reserved:
             raise RuntimeError(f"port {current.port} is one of the lodge's own; give {name} another port")
         other = next((a.name for a in discover_apps() if a.tailnet and a.port == current.port and a.name != name), None)

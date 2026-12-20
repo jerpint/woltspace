@@ -337,7 +337,7 @@ def test_an_app_turned_on_answers_at_its_port_on_the_opted_in_name(tailnet):
 def test_only_the_port_of_an_app_turned_on_reaches_an_app(tailnet, port):
     """An app left off, an unknown port and the lodge's own ports all stay the lodge."""
     authority = MAC if port is None else f"{MAC}:{port}"
-    _get(f"https://{authority}/page")
+    assert _get(f"https://{authority}/apps/private").json()["name"] == "private"  # the lodge's own answer
     _ws(f"wss://{authority}/live")
     assert tailnet == []
 
@@ -355,8 +355,10 @@ def test_an_app_never_takes_a_port_the_lodge_may_be_served_on(tailnet, port):
 
 def test_a_port_written_next_to_an_opted_in_name_stays_the_lodge(tailnet, monkeypatch):
     monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", f"{MAC}:4006")
-    _get(f"https://{MAC}:4006/page")
+    assert _get(f"https://{MAC}:4006/apps/private").json()["name"] == "private"
     assert tailnet == []
+    tailnet.manifest("private", tailnet=False)
+    assert _client().post("/apps/private/tailnet", json={"on": True}).status_code == 409
 
 
 def test_two_apps_claiming_one_port_reach_neither(tailnet):
@@ -369,8 +371,39 @@ def test_a_restored_copy_serves_no_app_on_opted_in_names(tailnet, tmp_path):
     marker = tmp_path / ".space" / "platform" / "restored.json"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("{}")
-    _get(f"https://{MAC}:4006/page")
+    assert _get(f"https://{MAC}:4006/apps/private").json()["name"] == "private"
     assert tailnet == []
+    assert _client().post("/apps/other/tailnet", json={"on": True}).status_code == 409
+    assert apps.get_app("other").tailnet is False
+    assert _client().post("/apps/private/tailnet", json={"on": False}).json()["tailnet"] is False
+    marker.unlink()  # the copy became the machine's lodge
+    assert _client().post("/apps/other/tailnet", json={"on": True}).status_code == 200
+    assert _get(f"https://{MAC}:4010/page").text == "hello /page"
+    assert _get(f"https://{MAC}:4006/apps/private").json()["name"] == "private"
+
+
+def test_an_app_turned_on_but_stopped_says_so_at_its_port(tailnet):
+    apps._clear_state("private")
+    stopped = _get(f"https://{MAC}:4006/page")
+    assert stopped.status_code == 503 and "not running" in stopped.text
+    assert tailnet == []
+
+
+@pytest.mark.parametrize("public", [False, True])
+@pytest.mark.parametrize("on", [False, True])
+def test_the_private_name_and_public_sharing_are_separate_switches(tailnet, public, on):
+    if public:
+        assert _client().post("/apps/other/share").status_code == 200
+    assert _client().post("/apps/other/tailnet", json={"on": on}).status_code == 200
+    detail = _client().get("/apps/other").json()
+    assert (detail["sharing"], detail["tailnet"]) == (public, on)
+    del tailnet[:]
+    _get(f"https://{MAC}:4010/page")
+    assert _reached(tailnet) == ([("http", "/page")] if on else [])
+    del tailnet[:]
+    assert _get(f"https://other.{TD}/page").status_code == (200 if public else 403)
+    assert _client().post("/apps/other/unshare").status_code == (200 if public else 404)
+    assert _client().get("/apps/other").json()["tailnet"] is on
 
 
 def test_an_app_port_takes_nothing_that_came_through_cloudflare(tailnet):

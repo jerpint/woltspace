@@ -107,5 +107,8 @@ To stop: `tailscale serve --https=4006 off`, then the same `curl` with
   its own cookies away from apps and refuses a page on one port that writes to
   another, but two apps you turn on can see each other's cookies. Turn on
   only apps you trust with that.
-- A lodge restored from a backup serves no app this way until you turn the
-  apps on again in the restored lodge.
+- A lodge restored from a backup serves no app this way while it is still
+  marked as a copy, and turning one on is refused until then. Once the copy
+  becomes the machine's lodge (`docs/backup.md`), the apps that were on are
+  on again.
+- An app that is turned on but stopped answers "not running" at its port.
