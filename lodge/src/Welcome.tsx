@@ -12,9 +12,12 @@ import "./Welcome.css";
 import type { State, Wolt } from "./room";
 
 // the wolt to greet: the lodge's starter, while it is in the lodge and switched on. The lodge stops marking it once
-// you have said hi to it (phone_connector say_hello), so the card goes for good.
+// you have said hi to it (phone_connector say_hello), so the card goes for good. `origin` is read here only, so it
+// stays out of room.ts's Wolt.
 export const starterWolt = (state: State): Wolt | undefined =>
-  state.lodge ? state.members.wolts.find((w) => w.origin === "starter" && !w.paused) : undefined;
+  state.lodge
+    ? state.members.wolts.find((w) => (w as Wolt & { origin?: string }).origin === "starter" && !w.paused)
+    : undefined;
 
 export function Welcome({
   wolt,
