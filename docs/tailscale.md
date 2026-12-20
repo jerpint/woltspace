@@ -1,9 +1,14 @@
 # Reach your lodge over Tailscale
 
-Cloudflare is one way to open the Lodge on your phone. Tailscale is another: your
-lodge stays off the public internet, and only devices signed in to your tailnet
-can reach it. Your tailnet login is the access check, so there is no Cloudflare
-Access to set up.
+Cloudflare is one way to open the Lodge on your phone. Tailscale is another:
+`tailscale serve` adds a private way in that only devices signed in to your
+tailnet can reach. Your tailnet login is the access check, so there is no
+Cloudflare Access to set up for it.
+
+Turning it on does not close any other way in. A Cloudflare tunnel or a
+Tailscale Funnel you already run stays public. Before you start, check what
+already reaches the lodge (`tailscale funnel status`, your tunnel settings) and
+who is on your tailnet.
 
 ## The easy way: ask a wolt
 
@@ -17,15 +22,14 @@ you the link. "Take the lodge off Tailscale" undoes it.
 
 The same thing by hand:
 
-
 1. Install Tailscale on the computer that runs the lodge and on your phone, and
    sign both in to the same tailnet. Turn on MagicDNS and HTTPS certificates in
    the Tailscale admin console (DNS page).
 2. On the lodge computer, find its name:
 
    ```bash
-   tailscale status --json | grep DNSName
-   # "DNSName": "my-mac.tail1234.ts.net."
+   tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"])'
+   # my-mac.tail1234.ts.net.   (drop the final dot)
    ```
 
 3. Tell the lodge to accept that name. Add one line to the lodge's `.env`
@@ -40,6 +44,7 @@ The same thing by hand:
 4. Serve the lodge to your tailnet:
 
    ```bash
+   tailscale funnel status    # every line should say "(tailnet only)"
    tailscale serve --bg 7777
    ```
 
@@ -58,7 +63,8 @@ To stop: `tailscale serve --https=443 off`.
 - Anyone on your tailnet can open the lodge. If you share the tailnet with other
   people, limit who reaches this machine with Tailscale ACLs.
 - `WOLTSPACE_ALLOWED_HOSTS` takes exact names, separated by commas. Wildcards are
-  ignored. Every name you add is treated like `localhost`, so add only names that
+  ignored, and so is a name under `localhost` or your apps' domain (it stays an
+  app address). Every name you add is treated like `localhost`, so add only names that
   reach the lodge through a network you trust.
 - Apps are not covered yet: the lodge routes apps by subdomain, and a tailnet
   gives each machine one name.

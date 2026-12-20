@@ -388,26 +388,44 @@ def _teams_owner_hostname() -> str:
 _EXTRA_HOSTS_KEY = "WOLTSPACE_ALLOWED_HOSTS"
 
 
+_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+_EXTRA_HOST_RE = re.compile(rf"({_LABEL}(?:\.{_LABEL})*)\.?(?::[0-9]{{1,5}})?")
+
+
 @lru_cache(maxsize=8)
 def _parse_extra_hosts(raw: str) -> frozenset[str]:
     """Exact host names from a comma or space separated list.
 
-    A port, a trailing dot and case are ignored. Wildcards, URLs and anything
-    else that is not a plain host name are dropped, never widened.
+    Each whole entry must be a host name with an optional port; a trailing dot
+    and case are ignored. Wildcards, URLs, user info and anything else are
+    dropped, never trimmed into a name.
     """
     hosts = set()
-    for entry in re.split(r"[,\s]+", raw):
-        if not entry or "/" in entry or "*" in entry:
-            continue
-        host, _port = _split_host(entry)
-        if re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host):
-            hosts.add(host)
+    for entry in re.split(r"[,\s]+", raw.lower()):
+        match = _EXTRA_HOST_RE.fullmatch(entry)
+        if match:
+            hosts.add(match.group(1))
     return frozenset(hosts)
 
 
+def _in_app_namespace(host: str) -> bool:
+    """True for names the lodge routes to apps: *.localhost and *.<tunnel domain>."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    domain = tunnel_mgr.get_tunnel_domain().lower().rstrip(".")
+    return bool(domain) and host.endswith(f".{domain}")
+
+
 def _extra_hostnames() -> frozenset[str]:
-    """Names the owner opted in to, e.g. a Tailscale or LAN name for the lodge."""
-    return _parse_extra_hosts(os.environ.get(_EXTRA_HOSTS_KEY, ""))
+    """Names the owner opted in to, e.g. a Tailscale or LAN name for the lodge.
+
+    A name inside an app namespace is refused: it would turn an app's address
+    into a lodge address and skip that app's own checks.
+    """
+    return frozenset(
+        h for h in _parse_extra_hosts(os.environ.get(_EXTRA_HOSTS_KEY, ""))
+        if not _in_app_namespace(h)
+    )
 
 
 def _allowed_http_hostname(hostname: str) -> bool:
