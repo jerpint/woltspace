@@ -55,6 +55,7 @@ def notes(tmp_path, monkeypatch, key):
     import apps
     monkeypatch.setattr(apps, "running_app", lambda name: {"port": 45999} if name == "notes" else None)
     monkeypatch.setattr(apps, "is_state_sharing", lambda state: False)
+    monkeypatch.setattr(lodge, "get_app", lambda name: SimpleNamespace(name=name) if name == "notes" else None)
     lodge._app_ports.clear()
     seen = []
 
@@ -174,6 +175,33 @@ def test_share_routes_and_cli(notes, monkeypatch, capsys):
                                                                      "dana@example.org"]):
         ctl(argv)
     assert app_sharing.shares(lodge_dir, "notes") == ["@partner.org"]
+
+
+def test_sharing_an_app_that_does_not_exist_is_refused_but_clearing_it_works(notes):
+    lodge_dir, _ = notes
+    app_sharing.set_shares(lodge_dir, "gone", ["dana@example.org"])  # left from a removed app
+    client = TestClient(lodge.app, base_url="http://localhost:7777")
+    response = client.put("/apps/gone/shares", json={"shares": ["eve@example.org"]})
+    assert response.status_code == 404 and app_sharing.shares(lodge_dir, "gone") == ["dana@example.org"]
+    assert client.put("/apps/gone/shares", json={"shares": []}).json()["shares"] == []
+    assert app_sharing.shares(lodge_dir, "gone") == []
+
+
+def test_the_share_file_is_never_swapped_in_readable_by_others(tmp_path, monkeypatch):
+    import os
+    modes = []
+    real_replace = os.replace
+
+    def replace(src, dst):
+        modes.append(os.stat(src).st_mode & 0o777)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    app_sharing.set_shares(tmp_path, "notes", ["dana@example.org"])  # new file
+    app_sharing.path(tmp_path).chmod(0o644)  # e.g. widened by hand or a copy
+    app_sharing.set_shares(tmp_path, "notes", ["eve@example.org"])
+    assert modes == [0o600, 0o600]
+    assert app_sharing.path(tmp_path).stat().st_mode & 0o777 == 0o600
 
 
 def _ctl(client, monkeypatch):

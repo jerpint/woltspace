@@ -33,7 +33,7 @@ def _restored(wolts_dir: Path) -> bool:
 
 
 def shares(wolts_dir: Path, app: str) -> list[str]:
-    """None on a restored copy or when the file cannot be read."""
+    """The app's guest list; empty on a restored copy or when the file cannot be read."""
     if _restored(wolts_dir):
         return []
     try:
@@ -48,6 +48,10 @@ def set_shares(wolts_dir: Path, app: str, entries: list[str]) -> list[str]:
         raise ValueError("this is a restored copy: delete .space/platform/restored.json first")
     clean = sorted({normalize(entry) for entry in entries})
     target = path(wolts_dir)
+    try:  # the rewrite copies this mode, so the list is never readable by others, not even briefly
+        os.chmod(target, 0o600)
+    except FileNotFoundError:
+        pass  # a new file starts 0600 (mkstemp)
     with edit_json(target) as data:
         apps = data.setdefault("apps", {})
         if not isinstance(apps, dict):
@@ -56,7 +60,6 @@ def set_shares(wolts_dir: Path, app: str, entries: list[str]) -> list[str]:
             apps[app] = clean
         else:
             apps.pop(app, None)
-    os.chmod(target, 0o600)
     return clean
 
 

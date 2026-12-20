@@ -3073,6 +3073,9 @@ async def app_set_shares(name: str, payload: dict = Body(...)):
     entries = payload.get("shares")
     if not isinstance(entries, list):
         return JSONResponse({"error": "shares must be a list"}, status_code=422)
+    if entries and not await asyncio.to_thread(get_app, name):
+        # Clearing stays allowed, so a removed app's leftover list can still be emptied.
+        return JSONResponse({"error": f"App {name} not found"}, status_code=404)
     try:
         stored = await asyncio.to_thread(app_sharing.set_shares, WOLTS_DIR, name, entries)
     except (ValueError, OSError) as exc:
