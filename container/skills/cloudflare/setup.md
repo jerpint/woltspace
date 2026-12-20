@@ -264,6 +264,15 @@ curl -s -X POST \
 
 The auth cookie is scoped to `.{domain}`, so logging in once (at the lodge or any app) covers all subdomains. After this, any app with `"public": true` in `woltspace.json` is automatically accessible at `{app-name}.{domain}`.
 
+To share one private app with a person or a whole domain (no `"public": true`), let the lodge check the apps login too, then name the guests. The guest also needs to be allowed by the wildcard policy above (add their email or domain to it):
+
+```bash
+woltspace access set --apps-aud "$(echo "$APP_RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['aud'])")"
+woltspace app share <app> --to friend@example.com   # or --to @example.org, --revoke <entry>, --list
+```
+
+The app receives the verified login as an `X-Woltspace-Verified-Email` header only when the lodge let the request in by its Access token (not for public apps, local hosts, or the owner's cookie handoff); a header of that name sent by the browser is always removed.
+
 See `docs/wildcard-subdomain-setup.md` for full details and troubleshooting.
 
 ## Step 7: Test the tunnel
