@@ -62,29 +62,62 @@ later cannot tell the two apart, so check first:
 
 ```bash
 PORT=7777   # the port from step 1
-"$TS" serve status --json | python3 -c '
+if J=$("$TS" serve status --json); then :; else J=""; fi
+printf '%s' "$J" | python3 -c '
 import json, sys
-port = sys.argv[1]
+from urllib.parse import urlsplit
+port = int(sys.argv[1])
+
+def target_port(proxy):
+    """The port a Serve handler proxies to, or None if it cannot be read."""
+    proxy = (proxy or "").strip()
+    if proxy.isdigit():
+        return int(proxy)
+    try:
+        return urlsplit(proxy if "://" in proxy else "//" + proxy).port
+    except ValueError:
+        return None
+
+raw = sys.stdin.read().strip()
 try:
-    d = json.loads(sys.stdin.read() or "{}")
+    d = json.loads(raw) if raw else None
 except ValueError:
+    d = None
+if not isinstance(d, dict) or not isinstance(d.get("AllowFunnel") or {}, dict):
     print("UNKNOWN"); sys.exit()
-funnel = {k for k, v in (d.get("AllowFunnel") or {}).items() if v}
-public = [
-    hp for hp, web in (d.get("Web") or {}).items() if hp in funnel
-    for h in (web.get("Handlers") or {}).values()
-    if (h.get("Proxy") or "").rstrip("/").endswith(":" + port)
-]
-print("PUBLIC " + " ".join(public) if public else ("FUNNEL-ELSEWHERE" if funnel else "PRIVATE"))
+public, unknown, elsewhere = [], [], []
+for hp, on in (d.get("AllowFunnel") or {}).items():
+    if not on:
+        continue
+    web = (d.get("Web") or {}).get(hp)
+    tcp = ((d.get("TCP") or {}).get(hp.rsplit(":", 1)[-1]) or {}).get("TCPForward")
+    if web is None and not tcp:
+        unknown.append(hp); continue
+    targets = [h.get("Proxy") for h in ((web or {}).get("Handlers") or {}).values() if h.get("Proxy")]
+    targets += [tcp] if tcp else []
+    ports = [target_port(t) for t in targets]
+    if port in ports:
+        public.append(hp)
+    elif None in ports:
+        unknown.append(hp)
+    else:
+        elsewhere.append(hp)
+if public or unknown:
+    print("PUBLIC " + " ".join(public + unknown))
+elif elsewhere:
+    print("FUNNEL-ELSEWHERE " + " ".join(elsewhere))
+else:
+    print("PRIVATE")
 ' "$PORT"
 ```
 
 - `PRIVATE`: carry on.
-- `PUBLIC ...` or `UNKNOWN`: stop. Tell the owner the lodge is (or may be)
+- `PUBLIC ...` or `UNKNOWN`: stop. `UNKNOWN` means the status command failed
+  or printed something unexpected. Tell the owner the lodge is (or may be)
   public through Tailscale Funnel at those addresses, and change nothing. Only
   the owner decides to turn that Funnel off.
-- `FUNNEL-ELSEWHERE`: a Funnel serves something else, not the lodge. Carry on,
-  and mention it to the owner.
+- `FUNNEL-ELSEWHERE ...`: a Funnel serves another port, not the lodge. Carry
+  on, and mention those addresses to the owner.
 
 ## 4. The lodge accepts that name
 
@@ -99,27 +132,29 @@ ENV_FILE=<wolts_dir>/.env     # from step 1
 python3 - "$ENV_FILE" "$NAME" <<'PY'
 import os, re, sys, tempfile
 path, name = sys.argv[1], sys.argv[2]
-key = b"WOLTSPACE_ALLOWED_HOSTS="
+key = b"WOLTSPACE_ALLOWED_HOSTS"
 data = open(path, "rb").read() if os.path.exists(path) else b""
 lines = data.splitlines(keepends=True)
-hits = [i for i, l in enumerate(lines) if l.lstrip().startswith(key) or l.lstrip().startswith(b"export " + key)]
+# Any line that might set the key, however it is spaced, is a candidate.
+hits = [i for i, l in enumerate(lines) if re.match(rb"\s*(export\s+)?" + key + rb"\s*=", l)]
 if len(hits) > 1:
     sys.exit("stop: WOLTSPACE_ALLOWED_HOSTS is set more than once; ask the owner")
 if hits:
     line = lines[hits[0]]
     body = line.rstrip(b"\r\n")
     end = line[len(body):]
-    value = body.split(b"=", 1)[1]
-    if not re.fullmatch(rb"[A-Za-z0-9.:,-]*", value):
-        sys.exit("stop: the line has quotes, comments or spaces; ask the owner to edit it")
-    names = [n for n in value.decode().split(",") if n]
+    # Only the plain form is edited: [export ]KEY=name,name
+    m = re.fullmatch(rb"(export )?" + key + rb"=([A-Za-z0-9.:,-]*)", body)
+    if not m:
+        sys.exit("stop: the line has spaces, quotes or comments; ask the owner to edit it")
+    names = [n for n in m.group(2).decode().split(",") if n]
     if name in names:
         print("already there"); sys.exit()
-    lines[hits[0]] = key + ",".join(names + [name]).encode() + end
+    lines[hits[0]] = (m.group(1) or b"") + key + b"=" + ",".join(names + [name]).encode() + end
 else:
     if lines and not lines[-1].endswith((b"\n", b"\r")):
         lines[-1] += b"\n"
-    lines.append(key + name.encode() + b"\n")
+    lines.append(key + b"=" + name.encode() + b"\n")
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".env.")
 with os.fdopen(fd, "wb") as f:
     f.write(b"".join(lines))
@@ -151,8 +186,8 @@ Never add `--funnel`, and never run `tailscale funnel`.
 
 ## 6. The owner restarts the lodge
 
-Run the step 3 check again first. Anything but `PRIVATE` or `FUNNEL-ELSEWHERE`:
-stop and tell the owner before they restart.
+Run the step 3 check again first. Anything but `PRIVATE` or
+`FUNNEL-ELSEWHERE ...`: stop and tell the owner before they restart.
 
 Then ask the owner to restart the lodge so it reads the new name. On a native
 lodge:
