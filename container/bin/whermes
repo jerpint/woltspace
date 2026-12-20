@@ -25,9 +25,13 @@ run_engine() {
     exec hermes "$@"
 }
 
-# Safely export missing KEY=VALUE pairs from a host .env file without sourcing it.
+# Safely export missing provider env vars from a host .env file without sourcing it.
+# Only provider keys/endpoints (known Hermes auth vars, *_API_KEY/*_BASE_URL, or
+# key_env names explicitly referenced in host config.yaml) are exported so runtime
+# variables like PYTHONPATH, LD_PRELOAD, NODE_OPTIONS or HERMES_HOME can never leak in.
 load_host_dotenv() {
     local dotenv_path="$1"
+    local config_path="${2:-}"
     [ -f "$dotenv_path" ] || return 0
     local py=""
     if [ -x "$BIN_DIR/woltspace-python" ]; then
@@ -38,11 +42,54 @@ load_host_dotenv() {
         return 0
     fi
     local exports
-    exports=$("$py" - "$dotenv_path" <<'PY' 2>/dev/null || true
+    exports=$("$py" - "$dotenv_path" "$config_path" <<'PY' 2>/dev/null || true
 import os, re, shlex, sys
 from pathlib import Path
 
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+ALLOWED_EXACT = frozenset({
+    "OPENROUTER_API_KEY", "NOUS_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL",
+    "ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+    "DEEPSEEK_API_KEY", "FIREWORKS_API_KEY", "XAI_API_KEY", "GROQ_API_KEY",
+    "MISTRAL_API_KEY", "GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY",
+    "KIMI_API_KEY", "KIMI_CODING_API_KEY", "MINIMAX_API_KEY", "OLLAMA_API_KEY",
+    "DEEPINFRA_API_KEY", "DASHSCOPE_API_KEY", "NOVITA_API_KEY", "HF_TOKEN",
+    "STEPFUN_API_KEY", "ARCEEAI_API_KEY", "GMI_API_KEY", "NVIDIA_API_KEY",
+    "LM_API_KEY", "UPSTAGE_API_KEY", "AZURE_FOUNDRY_API_KEY", "QWEN_API_KEY",
+})
+DENIED_PREFIXES = ("WOLTSPACE_", "WOLT_", "LD_", "DYLD_", "PYTHON", "NODE_", "CLOUDFLARE_", "TELEGRAM_", "SLACK_", "GITHUB_", "GH_")
+DENIED_EXACT = frozenset({"PATH", "HOME", "SHELL", "HERMES_HOME", "IFS", "ENV", "BASH_ENV"})
+
+referenced = set()
+cfg_arg = sys.argv[2] if len(sys.argv) > 2 else ""
+if cfg_arg and Path(cfg_arg).is_file():
+    try:
+        import yaml
+        cfg = yaml.safe_load(Path(cfg_arg).read_text(encoding="utf-8", errors="replace"))
+        if isinstance(cfg, dict):
+            provs = cfg.get("providers")
+            if isinstance(provs, dict):
+                for entry in provs.values():
+                    if isinstance(entry, dict) and isinstance(entry.get("key_env"), str):
+                        referenced.add(entry["key_env"].strip())
+            customs = cfg.get("custom_providers")
+            if isinstance(customs, list):
+                for entry in customs:
+                    if isinstance(entry, dict) and isinstance(entry.get("key_env"), str):
+                        referenced.add(entry["key_env"].strip())
+            model = cfg.get("model")
+            if isinstance(model, dict) and isinstance(model.get("key_env"), str):
+                referenced.add(model["key_env"].strip())
+    except Exception:
+        pass
+
+def allowed(key: str) -> bool:
+    if not IDENT.match(key) or key in DENIED_EXACT or key.startswith(DENIED_PREFIXES):
+        return False
+    if key in ALLOWED_EXACT or key in referenced:
+        return True
+    return key.endswith(("_API_KEY", "_BASE_URL"))
+
 try:
     lines = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines()
 except OSError:
@@ -55,7 +102,7 @@ for raw in lines:
         line = line[7:].strip()
     key, sep, val = line.partition("=")
     key = key.strip()
-    if not sep or not IDENT.match(key) or os.environ.get(key):
+    if not sep or not allowed(key) or os.environ.get(key):
         continue
     val = val.strip()
     if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
@@ -70,7 +117,8 @@ PY
 }
 
 # Merge seed config.yaml (host ~/.hermes/config.yaml or shared container seed)
-# underneath Woltspace's managed keys. Returns 0 if written, 1 to fall back.
+# underneath Woltspace's managed keys, stripping any inline secrets so credentials
+# never land inside the wolt directory. Returns 0 if written, 1 to fall back.
 merge_hermes_config() {
     local seed_cfg="$1" dst_cfg="$2" skills_dir="$3"
     [ -f "$seed_cfg" ] || return 1
@@ -87,9 +135,31 @@ import os, sys, tempfile
 from pathlib import Path
 import yaml
 
+SECRET_KEYS = frozenset({
+    "api_key", "apikey", "secret", "password", "token",
+    "access_token", "refresh_token", "private_key", "auth_token",
+})
+SECRET_SUFFIXES = ("_api_key", "_apikey", "_secret", "_password", "_token", "_private_key")
+SECRET_HEADERS = frozenset({"authorization", "proxy-authorization", "x-api-key", "api-key"})
+
+def scrub(obj, *, in_headers: bool = False):
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            kl = str(k).strip().lower()
+            if in_headers and kl in SECRET_HEADERS:
+                continue
+            if kl in SECRET_KEYS or kl.endswith(SECRET_SUFFIXES):
+                continue
+            out[k] = scrub(v, in_headers=(kl in ("headers", "extra_headers")))
+        return out
+    if isinstance(obj, list):
+        return [scrub(item, in_headers=in_headers) for item in obj]
+    return obj
+
 seed_path, dst_path, skills_dir = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 raw = yaml.safe_load(seed_path.read_text(encoding="utf-8"))
-data = raw if isinstance(raw, dict) else {}
+data = scrub(raw) if isinstance(raw, dict) else {}
 
 skills = data.get("skills")
 if not isinstance(skills, dict):
@@ -144,23 +214,28 @@ if [ -n "$WOLTSPACE_HOME_DIR" ] && [ -d "$WOLTSPACE_HOME_DIR" ]; then
         SHARED_HERMES="${WOLTSPACE_WOLTS_DIR:-/workspace/wolts}/.hermes"
         SEED_CONFIG="$SHARED_HERMES/config.yaml"
     else
-        # Native mode: inherit host ~/.hermes/.env in-memory (never copy secrets
-        # into the wolt dir) and merge host ~/.hermes/config.yaml providers.
+        # Native mode: inherit host ~/.hermes/.env provider keys in-memory (never
+        # copy secrets into the wolt dir) and merge host ~/.hermes/config.yaml.
         if [ -n "$ORIG_HERMES_HOME" ] && [ "$ORIG_HERMES_HOME" != "$WOLTSPACE_HOME_DIR/.hermes" ]; then
-            load_host_dotenv "$ORIG_HERMES_HOME/.env"
             SEED_CONFIG="$ORIG_HERMES_HOME/config.yaml"
+            load_host_dotenv "$ORIG_HERMES_HOME/.env" "$SEED_CONFIG"
         fi
     fi
     export HERMES_HOME="$WOLTSPACE_HOME_DIR/.hermes"
     mkdir -p "$HERMES_HOME"
 
-    # Container mode: seed shared auth once, never symlink it (Hermes may
-    # rewrite auth.json on OAuth token refresh).
+    # Container mode: seed shared auth (and refresh atomically when the shared
+    # login is newer, after a re-auth), never symlink it (Hermes may rewrite
+    # auth.json on OAuth token refresh).
     if [ "${WOLTSPACE_ISOLATION:-external}" != "host" ]; then
         SHARED_AUTH="${WOLTSPACE_WOLTS_DIR:-/workspace/wolts}/.hermes/auth.json"
-        if [ ! -e "$HERMES_HOME/auth.json" ] && [ -f "$SHARED_AUTH" ]; then
-            cp "$SHARED_AUTH" "$HERMES_HOME/auth.json"
-            chmod 600 "$HERMES_HOME/auth.json" 2>/dev/null || true
+        if [ -f "$SHARED_AUTH" ] && { [ ! -e "$HERMES_HOME/auth.json" ] || [ "$SHARED_AUTH" -nt "$HERMES_HOME/auth.json" ]; }; then
+            TMP_AUTH="$(mktemp "$HERMES_HOME/.auth.XXXXXX" 2>/dev/null || true)"
+            if [ -n "$TMP_AUTH" ] && cp "$SHARED_AUTH" "$TMP_AUTH" && chmod 600 "$TMP_AUTH" 2>/dev/null; then
+                mv -f "$TMP_AUTH" "$HERMES_HOME/auth.json"
+            else
+                rm -f "${TMP_AUTH:-}"
+            fi
         fi
     fi
 

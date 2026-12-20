@@ -332,18 +332,26 @@ def test_doctor_counts_a_provider_key_as_hermes_auth(tmp_path, monkeypatch):
         # Missing node for Hermes TUI is flagged clearly.
         assert checks["harness-deps"].status == "warn"
         assert "node" in checks["harness-deps"].detail
-        # An unrelated key does not count.
+        # An unrelated key or bare GITHUB_TOKEN in ~/.hermes/.env does not count.
         monkeypatch.setenv("UNRELATED_KEY", "sk-nope")
+        (home / ".hermes").mkdir(parents=True)
+        (home / ".hermes" / ".env").write_text("GITHUB_TOKEN=ghp_not_hermes\n")
         checks = {c.name: c for c in run_doctor(layout, check_port=False)}
         assert checks["host-auth"].status == "warn"
-        # Host ~/.hermes/.env counts as Hermes auth.
-        (home / ".hermes").mkdir(parents=True)
+        # A provider *_API_KEY in host ~/.hermes/.env counts as Hermes auth.
         (home / ".hermes" / ".env").write_text("FEATHERLESS_API_KEY=fl-test\n")
         checks = {c.name: c for c in run_doctor(layout, check_port=False)}
         assert checks["host-auth"].status == "pass"
         assert checks["host-auth"].detail == "hermes (~/.hermes/.env: FEATHERLESS_API_KEY)"
         (home / ".hermes" / ".env").unlink()
-        # Env provider key counts.
+        # Non-OpenRouter env key counts and notes the openrouter/ tier default.
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+        checks = {c.name: c for c in run_doctor(layout, check_port=False)}
+        assert checks["host-auth"].status == "pass"
+        assert "ANTHROPIC_API_KEY" in checks["host-auth"].detail
+        assert "openrouter/" in checks["host-auth"].detail
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        # OpenRouter env provider key counts cleanly.
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
         checks = {c.name: c for c in run_doctor(layout, check_port=False)}
 

@@ -233,7 +233,12 @@ def test_hermes_wrapper_merges_host_config_and_loads_host_dotenv_without_copying
     probe.write_text(
         "#!/bin/sh\n"
         "printf 'FEATHER=%s\\n' \"$FEATHERLESS_API_KEY\"\n"
+        "printf 'CUSTOM_REF=%s\\n' \"$CUSTOM_OR_TOKEN\"\n"
         "printf 'EXISTING=%s\\n' \"$OPENROUTER_API_KEY\"\n"
+        "printf 'BLOCKED_PY=%s\\n' \"$PYTHONPATH\"\n"
+        "printf 'BLOCKED_LD=%s\\n' \"$LD_PRELOAD\"\n"
+        "printf 'BLOCKED_NODE=%s\\n' \"$NODE_OPTIONS\"\n"
+        "printf 'BLOCKED_GH=%s\\n' \"$GITHUB_TOKEN\"\n"
     )
     probe.chmod(0o755)
 
@@ -242,16 +247,31 @@ def test_hermes_wrapper_merges_host_config_and_loads_host_dotenv_without_copying
     (host_home / ".hermes" / ".env").write_text(
         "# comment\n"
         "FEATHERLESS_API_KEY='fl-secret-123'\n"
+        "CUSTOM_OR_TOKEN='ref-secret-456'\n"
         "OPENROUTER_API_KEY='should-not-override'\n"
+        "PYTHONPATH='/evil/py'\n"
+        "LD_PRELOAD='/evil/lib.so'\n"
+        "NODE_OPTIONS='--require /evil.js'\n"
+        "HERMES_HOME='/evil/home'\n"
+        "GITHUB_TOKEN='ghp_not_a_provider'\n"
     )
     (host_home / ".hermes" / "config.yaml").write_text(
         "providers:\n"
         "  featherless:\n"
         "    api: https://api.featherless.ai/v1\n"
-        "    key_env: FEATHERLESS_API_KEY\n"
+        "    key_env: CUSTOM_OR_TOKEN\n"
+        "    api_key: inline-provider-secret\n"
+        "    extra_headers:\n"
+        "      Authorization: Bearer inline-header-secret\n"
+        "      X-Custom: keep-me\n"
+        "custom_providers:\n"
+        "  - name: local\n"
+        "    base_url: http://127.0.0.1:8000/v1\n"
+        "    api_key: inline-custom-secret\n"
         "model:\n"
         "  provider: featherless\n"
         "  default: Qwen/Qwen2.5-72B-Instruct\n"
+        "  api_key: inline-model-secret\n"
         "memory:\n"
         "  memory_enabled: true\n"
         "skills:\n"
@@ -269,15 +289,22 @@ def test_hermes_wrapper_merges_host_config_and_loads_host_dotenv_without_copying
         "WOLTSPACE_ISOLATION": "host",
         "WOLTSPACE_WOLT_HOME": str(wolt_home),
     }
-    env.pop("HERMES_HOME", None)
-    env.pop("FEATHERLESS_API_KEY", None)
+    for drop in ("HERMES_HOME", "FEATHERLESS_API_KEY", "CUSTOM_OR_TOKEN",
+                 "PYTHONPATH", "LD_PRELOAD", "NODE_OPTIONS", "GITHUB_TOKEN"):
+        env.pop(drop, None)
 
     result = subprocess.run(
         [str(ROOT / "container" / "bin" / "whermes"), "chat"],
         env=env, cwd=wolt_home, capture_output=True, text=True, check=True,
     )
     assert "FEATHER=fl-secret-123" in result.stdout
+    assert "CUSTOM_REF=ref-secret-456" in result.stdout
     assert "EXISTING=already-set" in result.stdout
+    # Runtime / unrelated vars in ~/.hermes/.env are never exported into the session.
+    assert "BLOCKED_PY=\n" in result.stdout
+    assert "BLOCKED_LD=\n" in result.stdout
+    assert "BLOCKED_NODE=\n" in result.stdout
+    assert "BLOCKED_GH=\n" in result.stdout
 
     hermes_home = wolt_home / ".hermes"
     # Native mode never copies .env or auth.json into the wolt directory.
@@ -285,14 +312,19 @@ def test_hermes_wrapper_merges_host_config_and_loads_host_dotenv_without_copying
     merged = (hermes_home / "config.yaml").read_text()
     assert "https://api.featherless.ai/v1" in merged
     assert "Qwen/Qwen2.5-72B-Instruct" in merged
+    assert "X-Custom: keep-me" in merged
     assert "/custom/skills" in merged
     assert str(wolt_home / ".claude" / "skills") in merged
     assert "memory_enabled: false" in merged
     assert "user_profile_enabled: false" in merged
     assert "busy_input_mode: queue" in merged
+    # Inline secrets from host config.yaml are stripped before writing into the wolt.
+    for leaked in ("inline-provider-secret", "inline-header-secret",
+                   "inline-custom-secret", "inline-model-secret"):
+        assert leaked not in merged
 
 
-def test_hermes_wrapper_seeds_shared_auth_in_container_mode(tmp_path):
+def test_hermes_wrapper_seeds_and_refreshes_shared_auth_in_container_mode(tmp_path):
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     (fake_bin / "hermes").write_text("#!/bin/sh\nexit 0\n")
@@ -301,8 +333,8 @@ def test_hermes_wrapper_seeds_shared_auth_in_container_mode(tmp_path):
     wolts_dir = tmp_path / "wolts"
     shared = wolts_dir / ".hermes"
     shared.mkdir(parents=True)
-    (shared / "auth.json").write_text('{"token":"seed"}\n')
-    (shared / "config.yaml").write_text("model:\n  default: custom-model\n")
+    (shared / "auth.json").write_text('{"token":"seed-v1"}\n')
+    (shared / "config.yaml").write_text("model:\n  default: custom-model\n  api_key: nope\n")
 
     wolt_home = wolts_dir / "hermy"
     (wolt_home / ".claude" / "skills").mkdir(parents=True)
@@ -319,8 +351,19 @@ def test_hermes_wrapper_seeds_shared_auth_in_container_mode(tmp_path):
     )
     auth = wolt_home / ".hermes" / "auth.json"
     assert auth.is_file() and not auth.is_symlink()
-    assert auth.read_text() == '{"token":"seed"}\n'
-    assert "custom-model" in (wolt_home / ".hermes" / "config.yaml").read_text()
+    assert auth.read_text() == '{"token":"seed-v1"}\n'
+    cfg = (wolt_home / ".hermes" / "config.yaml").read_text()
+    assert "custom-model" in cfg and "nope" not in cfg
+
+    # Newer shared auth refreshes the wolt's copy atomically after token rotation.
+    (shared / "auth.json").write_text('{"token":"seed-v2"}\n')
+    future = auth.stat().st_mtime + 10
+    os.utime(shared / "auth.json", (future, future))
+    subprocess.run(
+        [str(ROOT / "container" / "bin" / "whermes"), "chat"],
+        env=env, cwd=wolt_home, check=True,
+    )
+    assert auth.read_text() == '{"token":"seed-v2"}\n'
 
 
 @pytest.mark.parametrize("extra_args", [

@@ -136,13 +136,46 @@ def _auth_paths(home: Path) -> dict[str, Path]:
     }
 
 
+def _hermes_config_key_envs(hermes_home: Path) -> set[str]:
+    """Return any `key_env` names referenced in host ~/.hermes/config.yaml."""
+    cfg_path = hermes_home / "config.yaml"
+    if not cfg_path.is_file():
+        return set()
+    try:
+        import yaml
+        cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return set()
+    if not isinstance(cfg, dict):
+        return set()
+    found: set[str] = set()
+    provs = cfg.get("providers")
+    if isinstance(provs, dict):
+        for entry in provs.values():
+            if isinstance(entry, dict) and isinstance(entry.get("key_env"), str) and entry["key_env"].strip():
+                found.add(entry["key_env"].strip())
+    customs = cfg.get("custom_providers")
+    if isinstance(customs, list):
+        for entry in customs:
+            if isinstance(entry, dict) and isinstance(entry.get("key_env"), str) and entry["key_env"].strip():
+                found.add(entry["key_env"].strip())
+    model = cfg.get("model")
+    if isinstance(model, dict) and isinstance(model.get("key_env"), str) and model["key_env"].strip():
+        found.add(model["key_env"].strip())
+    return found
+
+
 def _hermes_dotenv_key(home: Path, env_vars: tuple[str, ...]) -> str | None:
-    """Return the first provider key name set in host ~/.hermes/.env, without reading values."""
+    """Return the first provider key name set in host ~/.hermes/.env, without reading values.
+
+    Only counts explicit Hermes auth_env names, `*_API_KEY` keys, or `key_env` names
+    referenced by host ~/.hermes/config.yaml — never generic `*_TOKEN` vars like GITHUB_TOKEN.
+    """
     hermes_home = Path(os.environ.get("HERMES_HOME", home / ".hermes"))
     dotenv_path = hermes_home / ".env"
     if not dotenv_path.is_file():
         return None
-    wanted = set(env_vars)
+    wanted = set(env_vars) | _hermes_config_key_envs(hermes_home)
     try:
         for raw in dotenv_path.read_text(encoding="utf-8", errors="replace").splitlines():
             line = raw.strip()
@@ -153,7 +186,7 @@ def _hermes_dotenv_key(home: Path, env_vars: tuple[str, ...]) -> str | None:
             key, sep, val = line.partition("=")
             key = key.strip()
             val = val.strip().strip('"').strip("'")
-            if sep and key and val and (key in wanted or key.endswith(("_API_KEY", "_TOKEN"))):
+            if sep and key and val and (key in wanted or key.endswith("_API_KEY")):
                 return key
     except OSError:
         return None
@@ -509,7 +542,12 @@ def run_doctor(
             continue
         keys = [key for key in table.get(name, {}).get("auth_env", ()) if os.environ.get(key)]
         if keys:
-            authenticated.append(f"{name} ({keys[0]})")
+            note = ""
+            if name == "hermes" and keys[0] != "OPENROUTER_API_KEY":
+                default_models = table.get("hermes", {}).get("models", {})
+                if any(str(m).startswith("openrouter/") for m in default_models.values()):
+                    note = "; default tier models use openrouter/"
+            authenticated.append(f"{name} ({keys[0]}{note})")
     if "hermes" in installed and not any(a == "hermes" or a.startswith("hermes ") for a in authenticated):
         env_key = _hermes_dotenv_key(home, tuple(table.get("hermes", {}).get("auth_env", ())))
         if env_key:
