@@ -58,3 +58,28 @@ export async function saveWoltSettings(
   const data = await r.json().catch(() => ({}));
   return r.ok ? data : { error: data.error || "That didn't save." };
 }
+
+// "Say hi" on a new lodge's welcome card: the lodge starts a session with the wolt (it opens the conversation itself,
+// nothing is typed for you), as classic's button did. The session's name and the chat the lodge kept for it (empty
+// when the lodge didn't answer).
+// a wolt opened with no chat while a session of it runs (started some other way): the lodge keeps it a chat joined to
+// that session. Empty when none runs.
+export async function joinRunning(wolt: string): Promise<{ session: string; thread: string }> {
+  const r = await send("/api/wolts/join", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wolt }),
+  });
+  const d = r?.ok ? ((await r.json().catch(() => ({}))) as { session?: string; thread?: string }) : {};
+  return { session: d.session || "", thread: d.thread || "" };
+}
+
+export async function sayHello(wolt: string): Promise<{ session: string; thread: string }> {
+  const r = await send("/api/wolts/hello", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wolt }),
+  });
+  const d = r?.ok ? ((await r.json().catch(() => ({}))) as { session?: string; thread?: string }) : {};
+  return { session: d.session || "", thread: d.thread || "" };
+}

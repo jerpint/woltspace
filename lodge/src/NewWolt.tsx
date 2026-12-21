@@ -1,5 +1,6 @@
 // A new wolt, made from the map: a name and a creature, as the lodge's own new-wolt page asks. The lodge checks both,
-// makes the wolt and starts its first session; it then walks onto the map with the next update.
+// makes the wolt and starts its first session; the page shows that session's terminal beside its site (App.tsx,
+// "lodge:watch"), as the classic lodge did. It walks onto the map with the next update.
 import { useEffect, useState } from "react";
 import { Button, LinkButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
@@ -111,8 +112,14 @@ export function NewWoltSheet({ onClose, onMade }: { onClose: () => void; onMade?
         setBusy(false);
         return;
       }
-      onMade?.(d.wolt || name.trim());
       bye();
+      if (d.session)
+        window.dispatchEvent(
+          new CustomEvent("lodge:watch", {
+            detail: { wolt: d.wolt || name.trim(), session: d.session, thread: d.thread || "" },
+          }),
+        );
+      else onMade?.(d.wolt || name.trim());
     } catch {
       setError("Couldn't reach the lodge. Try again.");
       setBusy(false);

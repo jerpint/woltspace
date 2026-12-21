@@ -32,6 +32,7 @@ import type { PageOrigin, State } from "./room";
 import { parsePageQuoteMessage } from "./SessionStream";
 import { preview, type Chat } from "./Home";
 import { LodgeScene } from "./LodgeScene";
+import { Welcome, starterWolt } from "./Welcome";
 import { LodgeMap } from "./LodgeMap";
 import { QUOTES } from "./lodgeArt";
 import { useEffect, useRef, useState } from "react";
@@ -188,6 +189,8 @@ type DeskListProps = {
   onAttachSession?: (wolt: string, sessionName: string) => void;
   onNew: () => void;
   onWolt: (wolt: string) => void;
+  onHello?: (wolt: string) => Promise<unknown>; // a new lodge: the empty list greets you with the starter wolt
+  helloCompact?: boolean;
   noSearch?: boolean;
   fill?: boolean;
 };
@@ -203,6 +206,8 @@ export function DeskList(props: DeskListProps) {
         onOpenChat={props.onOpen}
         onAttachSession={props.onAttachSession}
         onStartWolt={props.onWolt}
+        onHello={props.onHello}
+        helloCompact={props.helloCompact}
         onNew={props.onNew}
         onCollapse={props.onCollapse}
         fill={props.fill}
@@ -1064,15 +1069,18 @@ export function LodgeHome({
   chats,
   onOpen,
   onWolt,
+  onHello,
   narrow,
 }: {
   state: State;
   chats: Chat[];
   onOpen: (id: string) => void;
   onWolt: (wolt: string) => void;
+  onHello?: (wolt: string) => Promise<unknown>; // say hi to the starter wolt: a new lodge's first chat
   narrow?: boolean;
 }) {
   // narrow: a phone (the map is in its ☰ menu)
+  const first = onHello && !chats.length ? starterWolt(state) : undefined; // a new lodge: lead with the starter wolt
   const waiting = chats.filter((c) => c.fresh && c.last.kind === "wolt");
   const busy = Object.keys(state.working || {});
   const shown = waiting.slice(0, 6),
@@ -1080,7 +1088,9 @@ export function LodgeHome({
   const line = [
     waiting.length
       ? `${waiting.length} ${waiting.length === 1 ? "chat waits" : "chats wait"} on you`
-      : "nothing waits on you",
+      : first
+        ? "welcome to your lodge"
+        : "nothing waits on you",
     busy.length ? `${busy.length} ${busy.length === 1 ? "wolt is" : "wolts are"} working` : "",
   ]
     .filter(Boolean)
@@ -1101,6 +1111,7 @@ export function LodgeHome({
           {greeting()}
         </h1>
         <p className="relative z-[1] m-0 mb-6 text-reading text-ink-soft">{line}</p>
+        {first && onHello && <Welcome wolt={first} state={state} onHello={onHello} />}
         <div className="relative z-[1] w-full max-w-[720px] grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] items-start gap-3">
           {shown.map((c) => (
             <button
@@ -1148,7 +1159,7 @@ export function LodgeHome({
               );
             })}
         </div>
-        <Quote />
+        {!first && <Quote />}
         {!narrow && state.terminal_here && <ClassicLink />}
         {!narrow && (
           <button
