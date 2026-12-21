@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize("shadow_helper", [False, True], ids=["missing-helper", "shadow-helper"])
 @pytest.mark.parametrize(
     "args, expected_code, expected_help",
-    [([], 1, "woltspace control CLI"), (["list", "--help"], 0, "--alive")],
+    [([], 1, "usage: woltspace session "), (["list", "--help"], 0, "--alive")],
     ids=["bare-session", "list-help"],
 )
 def test_native_session_uses_its_own_interpreter(
@@ -63,6 +63,20 @@ def test_native_wolt_reaches_the_bundled_client(tmp_path):
     )
     assert result.returncode == 2
     assert result.stderr == "woltspace: wolt delete needs --yes (the wolt will not be recoverable)\n"
+
+
+@pytest.mark.parametrize("noun, verb", [("session", "spawn"), ("wolt", "archive"), ("inbox", "fetch")])
+def test_a_bare_noun_shows_its_own_verbs(tmp_path, noun, verb):
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "WOLTSPACE_DIR": str(ROOT),
+           "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), *sys.path]),
+           "WOLTSPACE_API": "http://127.0.0.1:9", "WOLTSPACE_ISOLATION": "host"}
+    result = subprocess.run(
+        [sys.executable, "-c", "from woltspace.cli import main; raise SystemExit(main())", noun],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.startswith(f"usage: woltspace {noun} ")
+    assert verb in result.stdout
 
 
 def test_a_lodge_that_does_not_answer_in_time_is_not_a_traceback(monkeypatch, capsys):

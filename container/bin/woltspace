@@ -912,7 +912,9 @@ def main():
 
     args = p.parse_args(argv)
     if not getattr(args, "func", None):
-        p.print_help()
+        # A bare noun (`woltspace session`) shows that noun's verbs, not the
+        # top-level list of nouns.
+        sub.choices.get(args.noun, p).print_help()
         sys.exit(1)
     args.func(args)
 
