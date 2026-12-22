@@ -726,7 +726,7 @@ def _proxy_request_headers(request: Request) -> httpx.Headers:
     forwarded = []
     for name, value in request.headers.items():
         if name in {"host", "cf-access-jwt-assertion", "cf-access-authenticated-user-email",
-                    "x-woltspace-verified-email"}:
+                    "x-woltspace-verified-email"} or name.startswith("cf-access-client-"):
             continue
         if name == "cookie":
             cookies = [cookie.strip() for cookie in value.split(";")
