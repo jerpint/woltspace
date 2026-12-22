@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -519,6 +520,9 @@ def run_doctor(
             + " so the archive sees them first.",
         ))
 
+    if bad_hosts := _allowed_hosts_check(_raw_allowed_hosts(layout)):
+        checks.append(bad_hosts)
+
     if remote := remote_access_check(layout):
         checks.append(remote)
 
@@ -541,21 +545,119 @@ def run_doctor(
     return checks
 
 
+_TAILSCALE_TIMEOUT_S = 3.0
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+_ALLOWED_HOST_RE = re.compile(rf"({_HOST_LABEL}(?:\.{_HOST_LABEL})*)\.?(?::([0-9]{{1,5}}))?")
+
+
+def _raw_allowed_hosts(layout: RuntimeLayout) -> str:
+    env_val = os.environ.get("WOLTSPACE_ALLOWED_HOSTS")
+    if env_val is not None:
+        return env_val
+    env_file = layout.wolts_dir / ".env"
+    if not env_file.is_file():
+        return ""
+    value = ""
+    try:
+        for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("WOLTSPACE_ALLOWED_HOSTS="):
+                value = stripped.split("=", 1)[1].strip().strip("\"'")
+    except OSError:
+        return ""
+    return value
+
+
+def _allowed_hosts_check(raw: str) -> DoctorCheck | None:
+    if not raw.strip():
+        return None
+    bad: list[str] = []
+    for token in re.split(r"[,\s]+", raw.strip()):
+        if not token:
+            continue
+        match = _ALLOWED_HOST_RE.fullmatch(token.lower())
+        if not match or (match.group(2) and not (1 <= int(match.group(2)) <= 65535)):
+            bad.append(token)
+    if not bad:
+        return None
+    return DoctorCheck(
+        "allowed-hosts",
+        "warn",
+        f"ignored malformed WOLTSPACE_ALLOWED_HOSTS entries: {', '.join(bad)}",
+        "Fix or remove invalid hostnames in WOLTSPACE_ALLOWED_HOSTS",
+    )
+
+
+def _check_tailscale_funnel(raw_hosts: str) -> tuple[str, str] | None:
+    ts_bin = shutil.which("tailscale")
+    if not ts_bin and not raw_hosts.strip():
+        return None
+    if not ts_bin:
+        return ("warn", "tailscale CLI not found; could not verify Tailscale Funnel is off")
+    try:
+        res = subprocess.run(
+            [ts_bin, "serve", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=_TAILSCALE_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return ("warn", "could not check Tailscale Funnel status (timed out)")
+    except OSError:
+        return ("warn", "could not check Tailscale Funnel status (exec failed)")
+    if res.returncode != 0:
+        return ("warn", "could not check Tailscale Funnel status (tailscale not running or failed)")
+    try:
+        data = json.loads(res.stdout or "{}")
+    except ValueError:
+        return ("warn", "could not check Tailscale Funnel status (invalid JSON)")
+    if not isinstance(data, dict):
+        return ("warn", "could not check Tailscale Funnel status (unexpected JSON)")
+    allow_funnel = data.get("AllowFunnel")
+    if isinstance(allow_funnel, dict):
+        enabled = sorted(str(k) for k, v in allow_funnel.items() if v)
+        if enabled:
+            return (
+                "fail",
+                f"Tailscale Funnel is enabled ({', '.join(enabled)}); exposes lodge publicly without Cloudflare Access",
+            )
+    return ("ok", "")
+
+
 def remote_access_check(layout: RuntimeLayout) -> DoctorCheck | None:
     import access_settings
     from . import tunnel_flag
 
+    ts_result = _check_tailscale_funnel(_raw_allowed_hosts(layout))
+    if ts_result and ts_result[0] == "fail":
+        return DoctorCheck("remote-access", "fail", ts_result[1], "Disable Funnel: tailscale funnel off")
+
+    base: DoctorCheck | None = None
     try:
         settings = access_settings.load(access_settings.config_path(layout.wolts_dir))
     except access_settings.AccessInvalid as exc:
-        return DoctorCheck("remote-access", "warn", f"{exc}: remote requests refused",
+        base = DoctorCheck("remote-access", "warn", f"{exc}: remote requests refused",
                            "woltspace access set (all flags) or woltspace access clear")
-    if settings is not None:
-        return DoctorCheck("remote-access", "pass", "remote callers need the owner's Access token "
-                           "(a quick tunnel has none, so it lets no one in)")
-    tunnel, _ = tunnel_flag.resolve(os.environ, layout.wolts_dir / ".env", default=layout.isolation != "host")
-    return DoctorCheck("remote-access", "warn", "tunnel on, lodge checks no Access token itself",
-                       "woltspace access set (cloudflare skill)") if tunnel else None
+    else:
+        if settings is not None:
+            base = DoctorCheck("remote-access", "pass", "remote callers need the owner's Access token "
+                               "(a quick tunnel has none, so it lets no one in)")
+        else:
+            tunnel, _ = tunnel_flag.resolve(os.environ, layout.wolts_dir / ".env", default=layout.isolation != "host")
+            if tunnel:
+                base = DoctorCheck("remote-access", "warn", "tunnel on, lodge checks no Access token itself",
+                                   "woltspace access set (cloudflare skill)")
+
+    if ts_result and ts_result[0] == "warn":
+        if base is None:
+            return DoctorCheck("remote-access", "warn", ts_result[1], "Check tailscale serve status")
+        return DoctorCheck(
+            "remote-access",
+            "warn",
+            f"{base.detail}; {ts_result[1]}",
+            base.remedy or "Check tailscale serve status",
+        )
+    return base
 
 
 def _lodge_db_leftovers(wolts_dir: Path) -> list[Path]:
