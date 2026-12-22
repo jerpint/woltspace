@@ -17,6 +17,8 @@ if LIB_DIR not in sys.path:
 import conftest  # noqa: E402
 import tunnel  # noqa: E402
 
+_IMPORT_TIME_WOLTS_DIR = os.environ.get("WOLTSPACE_WOLTS_DIR", "")
+
 
 def test_run_tests_sh_reads_named_keys_without_sourcing(tmp_path):
     script = (REPO_ROOT / "test" / "run-tests.sh").read_text()
@@ -68,12 +70,10 @@ def test_run_tests_sh_tg_send_passes_token_via_curl_stdin(tmp_path):
     assert "999:secret-token-xyz" in stdin_text
 
 
-@pytest.mark.parametrize("wolts_dir", [None, "/workspace/wolts"])
-def test_conftest_refuses_non_temp_wolts_dir(wolts_dir):
+def test_conftest_refuses_non_temp_wolts_dir():
     env = {k: v for k, v in os.environ.items()
-           if k not in ("WOLTSPACE_WOLTS_DIR", "WOLTS_DIR", "CI", "GITHUB_ACTIONS", "WOLTSPACE_TEST_ALLOW_LIVE")}
-    if wolts_dir is not None:
-        env["WOLTSPACE_WOLTS_DIR"] = wolts_dir
+           if k not in ("WOLTSPACE_WOLTS_DIR", "WOLTS_DIR", "WOLTSPACE_TEST_ALLOW_LIVE")}
+    env["WOLTSPACE_WOLTS_DIR"] = "/workspace/wolts"
     res = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", str(REPO_ROOT / "test" / "test_no_real_cloudflared.py")],
         env=env,
@@ -82,6 +82,27 @@ def test_conftest_refuses_non_temp_wolts_dir(wolts_dir):
     )
     assert res.returncode != 0
     assert "WOLTSPACE_WOLTS_DIR" in (res.stdout + res.stderr)
+
+
+def test_conftest_unset_wolts_dir_creates_temp_before_module_imports():
+    """When WOLTSPACE_WOLTS_DIR is unset, conftest sets a temp dir at import time
+    before any test module imports platform code that reads WOLTS_DIR."""
+    if os.environ.get("_WOLTSPACE_PROBE_AUTO_TEMP") == "1":
+        assert _IMPORT_TIME_WOLTS_DIR and "woltspace-pytest-" in _IMPORT_TIME_WOLTS_DIR
+        assert Path(_IMPORT_TIME_WOLTS_DIR).is_dir()
+        return
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("WOLTSPACE_WOLTS_DIR", "WOLTS_DIR", "CI", "GITHUB_ACTIONS", "WOLTSPACE_TEST_ALLOW_LIVE")}
+    env["_WOLTSPACE_PROBE_AUTO_TEMP"] = "1"
+    res = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q",
+         f"{REPO_ROOT / 'test' / 'test_test_safety.py'}::test_conftest_unset_wolts_dir_creates_temp_before_module_imports"],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
 
 
 def test_conftest_server_up_requires_explicit_opt_in(monkeypatch):

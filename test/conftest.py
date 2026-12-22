@@ -1,5 +1,6 @@
 """Shared fixtures for woltspace integration tests."""
 
+import atexit
 import json
 import os
 import shutil
@@ -11,19 +12,6 @@ from pathlib import Path
 
 import pytest
 
-# The platform modules. Put on sys.path only when missing: tests hand
-# os.pathsep.join(sys.path) to child processes as PYTHONPATH, and an insert on
-# every fixture use grew that one variable past the kernel's 128 KiB limit for
-# a single string (E2BIG).
-LIB_DIR = str(Path(__file__).resolve().parent.parent / "container" / "lib")
-if LIB_DIR not in sys.path:
-    sys.path.insert(0, LIB_DIR)
-from env_compat import get_env  # noqa: E402
-
-
-# ---------------------------------------------------------------------------
-# Environment detection
-# ---------------------------------------------------------------------------
 
 def _truthy_env(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
@@ -44,7 +32,9 @@ def _is_temp_dir(path_str: str) -> bool:
     return any(resolved == root or root in resolved.parents for root in roots)
 
 
-def pytest_configure(config):
+def _init_test_env() -> None:
+    """Isolate the test environment at conftest import time, before any
+    platform or test module reads WOLTSPACE_WOLTS_DIR / WOLTS_DIR."""
     os.environ.setdefault("WOLTSPACE_TEST", "1")
     if _truthy_env("WOLTSPACE_TEST_ALLOW_LIVE"):
         return
@@ -56,17 +46,27 @@ def pytest_configure(config):
                 "Point WOLTSPACE_WOLTS_DIR at a temp folder (or set WOLTSPACE_TEST_ALLOW_LIVE=1 to opt in)."
             )
         return
-    if (os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")) and not Path("/workspace/wolts").exists():
-        ci_wolts = tempfile.mkdtemp(prefix="woltspace-pytest-")
-        os.environ["WOLTSPACE_WOLTS_DIR"] = ci_wolts
-        os.environ["WOLTS_DIR"] = ci_wolts
-        config._ci_temp_wolts_dir = ci_wolts
-        return
-    raise pytest.UsageError(
-        "Refusing to run pytest without WOLTSPACE_WOLTS_DIR pointing to a temp directory "
-        "(set WOLTSPACE_WOLTS_DIR=/tmp/... or WOLTSPACE_TEST_ALLOW_LIVE=1 to opt in)."
-    )
+    auto_dir = tempfile.mkdtemp(prefix="woltspace-pytest-")
+    os.environ["WOLTSPACE_WOLTS_DIR"] = auto_dir
+    os.environ["WOLTS_DIR"] = auto_dir
+    atexit.register(shutil.rmtree, auto_dir, True)
 
+
+_init_test_env()
+
+# The platform modules. Put on sys.path only when missing: tests hand
+# os.pathsep.join(sys.path) to child processes as PYTHONPATH, and an insert on
+# every fixture use grew that one variable past the kernel's 128 KiB limit for
+# a single string (E2BIG).
+LIB_DIR = str(Path(__file__).resolve().parent.parent / "container" / "lib")
+if LIB_DIR not in sys.path:
+    sys.path.insert(0, LIB_DIR)
+from env_compat import get_env  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Environment detection
+# ---------------------------------------------------------------------------
 
 def _server_up() -> bool:
     """Check if the woltspace server is running on localhost:7777 (opt-in only)."""
@@ -246,9 +246,6 @@ def pytest_sessionfinish(session, exitstatus):
     """Child processes are out of the fixture's reach: fail the run if any
     quick tunnel appeared while it ran. They are listed, never killed: one
     could be a lodge's own."""
-    ci_wolts = getattr(session.config, "_ci_temp_wolts_dir", None)
-    if ci_wolts:
-        shutil.rmtree(ci_wolts, ignore_errors=True)
     new = _quick_tunnels() - getattr(session.config, "_quick_tunnels_before", set())
     if new:
         print(f"\nFAIL: cloudflared quick tunnel(s) started during the test run, still running: pids {sorted(new)}."

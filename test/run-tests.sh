@@ -146,10 +146,12 @@ case "$TIER" in
     ;;
   integration)
     echo "=== Integration tests (requires server + tmux) ==="
+    export WOLTSPACE_TEST_SERVER=1
     _run_tests "integration" uv run --extra test --project "$WOLTSPACE_DIR" pytest test/test_server_health.py test/test_session_lifecycle.py test/test_telegram_loop.py::TestNotifyRoundTrip -v "${@:2}"
     ;;
   closed-loop)
     echo "=== Closed-loop tests (full chain: telegram + server + tmux + registry) ==="
+    export WOLTSPACE_TEST_SERVER=1
     _run_tests "closed-loop" uv run --extra test --project "$WOLTSPACE_DIR" pytest test/test_closed_loop.py -v "${@:2}"
     ;;
   agent)
@@ -179,6 +181,7 @@ case "$TIER" in
     fi
     echo "  chat: $TEST_CHAT_ID — every message lands here"
     echo "  wolt: test-shadow — created and removed per test; no real wolt is touched"
+    export WOLTSPACE_TEST_SERVER=1
     export WOLTSPACE_TEST_REAL_SPAWN=1
     export WOLTSPACE_TEST_LIVE_SEND=1  # also unlocks the live getUpdates probes
     _run_tests "opt-in" uv run --extra test --project "$WOLTSPACE_DIR" pytest \
