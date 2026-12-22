@@ -4,6 +4,7 @@ import { Button, IconButton, LinkButton } from "./ui/Button";
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronLeft, Ellipsis, X } from "lucide-react";
 import { canOpenApp, type LodgeApp } from "./apps";
+import { Dialog } from "./ui/Dialog";
 import { Section } from "./ui/parts";
 import { Pill } from "./ui/Pill";
 import { Sheet } from "./ui/Sheet";
@@ -49,17 +50,8 @@ const cardReach = (a: LodgeApp) => {
   return "local only";
 };
 
-type Change =
-  | "start"
-  | "stop"
-  | "restart"
-  | "share"
-  | "unshare"
-  | "local"
-  | "tailnet_on"
-  | "tailnet_off"
-  | "cloudflare_on"
-  | "cloudflare_off";
+type ExposureOn = "tailnet_on" | "cloudflare_on" | "share";
+type Change = "start" | "stop" | "restart" | "unshare" | "local" | "tailnet_off" | "cloudflare_off" | ExposureOn;
 const DOING: Record<Change, string> = {
   start: "Starting…",
   stop: "Stopping…",
@@ -72,6 +64,85 @@ const DOING: Record<Change, string> = {
   cloudflare_on: "Turning on Cloudflare…",
   cloudflare_off: "Turning off Cloudflare…",
 };
+
+const EXPOSURE_LABEL: Record<ExposureOn, string> = {
+  tailnet_on: "Tailscale",
+  cloudflare_on: "Cloudflare",
+  share: "Public link",
+};
+
+// Turning an outside switch ON widens who can reach the app, so ask first in a centered window over the sheet.
+function ExposureConfirm({
+  app,
+  what,
+  onCancel,
+  onConfirm,
+}: {
+  app: LodgeApp;
+  what: ExposureOn;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const guests = app.guests ?? 0;
+  return (
+    <Dialog label="Are you sure?" onClose={onCancel} kind="window" className="w-full max-w-sm border border-line p-4">
+      <div className="font-mono text-label font-semibold uppercase tracking-wider text-acc">
+        {EXPOSURE_LABEL[what]} · {app.name}
+      </div>
+      <div className="mt-0.5 text-lead font-semibold text-ink">Are you sure?</div>
+      <div className="mt-2 flex flex-col gap-1.5 text-ui text-ink-soft leading-snug">
+        {what === "tailnet_on" && (
+          <>
+            <p className="m-0">
+              Anyone on your Tailscale network can open <span className="font-mono text-ink">{app.name}</span>
+              {app.port ? (
+                <>
+                  {" "}
+                  at <span className="font-mono text-ink">:{app.port}</span>
+                </>
+              ) : null}{" "}
+              without signing in.
+            </p>
+            <p className="m-0">
+              Apps on the same Tailscale name share cookies, and host{" "}
+              <span className="font-mono text-ink">
+                {app.port ? `tailscale serve --https=${app.port}` : "tailscale serve"}
+              </span>{" "}
+              must forward {app.port ? "to the lodge" : "its port to the lodge"}.
+            </p>
+          </>
+        )}
+        {what === "cloudflare_on" && (
+          <>
+            <p className="m-0">
+              <span className="font-mono text-ink">{app.name}</span> becomes reachable at its Cloudflare address for
+              whoever can open this Lodge.
+            </p>
+            {guests > 0 && (
+              <p className="m-0 rounded-field border border-acc-edge bg-acc-soft px-3 py-2 text-small text-ink">
+                {guests} saved guest{guests === 1 ? "" : "s"} will also regain access right away.
+              </p>
+            )}
+          </>
+        )}
+        {what === "share" && (
+          <p className="m-0">
+            Anyone on the internet with the link will be able to open{" "}
+            <span className="font-mono text-ink">{app.name}</span> without signing in.
+          </p>
+        )}
+      </div>
+      <div className="flex gap-2 mt-4">
+        <Button size="lg" tone="plain" onClick={onCancel} className="flex-1">
+          Cancel
+        </Button>
+        <Button size="lg" tone="main" onClick={onConfirm} className="flex-1">
+          {what === "share" ? "Share link" : "Turn on"}
+        </Button>
+      </div>
+    </Dialog>
+  );
+}
 // one app, for its owner: what it is, whether it runs, what can be done to it and where it answers. Stopping asks first.
 function AppDetail({
   app,
@@ -86,8 +157,14 @@ function AppDetail({
 }) {
   const [doing, setDoing] = useState<Change | "">(""),
     [note, setNote] = useState(""),
-    [asking, setAsking] = useState(false);
+    [asking, setAsking] = useState(false),
+    [confirming, setConfirming] = useState<ExposureOn | null>(null);
   const [lines, setLines] = useState<string[] | null>(null);
+  const askExposure = (what: ExposureOn) => {
+    setNote("");
+    setAsking(false);
+    setConfirming(what);
+  };
   const change = async (what: Change) => {
     setDoing(what);
     setNote("");
@@ -175,10 +252,20 @@ function AppDetail({
           <Pill size="lg" on={localOnly} disabled={busy} onClick={() => !localOnly && change("local")}>
             Local only
           </Pill>
-          <Pill size="lg" on={ts} disabled={busy} onClick={() => change(ts ? "tailnet_off" : "tailnet_on")}>
+          <Pill
+            size="lg"
+            on={ts}
+            disabled={busy}
+            onClick={() => (ts ? change("tailnet_off") : askExposure("tailnet_on"))}
+          >
             Tailscale
           </Pill>
-          <Pill size="lg" on={cf} disabled={busy} onClick={() => change(cf ? "cloudflare_off" : "cloudflare_on")}>
+          <Pill
+            size="lg"
+            on={cf}
+            disabled={busy}
+            onClick={() => (cf ? change("cloudflare_off") : askExposure("cloudflare_on"))}
+          >
             Cloudflare
           </Pill>
         </div>
@@ -229,7 +316,7 @@ function AppDetail({
               </p>
               {app.running && (
                 <div>
-                  <Button size="tool" tone="plain" disabled={busy} onClick={() => change("share")}>
+                  <Button size="tool" tone="plain" disabled={busy} onClick={() => askExposure("share")}>
                     Share
                   </Button>
                 </div>
@@ -238,6 +325,18 @@ function AppDetail({
           )}
         </div>
       </Section>
+      {confirming && (
+        <ExposureConfirm
+          app={app}
+          what={confirming}
+          onCancel={() => setConfirming(null)}
+          onConfirm={() => {
+            const what = confirming;
+            setConfirming(null);
+            change(what);
+          }}
+        />
+      )}
       {lines && (
         <pre className="mt-3 mb-0 max-h-64 overflow-auto rounded-xl border border-line bg-white p-2.5 font-mono text-label leading-snug whitespace-pre-wrap break-all">
           {lines.length ? lines.join("\n") : "Nothing written yet."}
