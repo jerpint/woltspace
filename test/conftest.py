@@ -12,6 +12,15 @@ from pathlib import Path
 
 import pytest
 
+# The platform modules. Put on sys.path only when missing: tests hand
+# os.pathsep.join(sys.path) to child processes as PYTHONPATH, and an insert on
+# every fixture use grew that one variable past the kernel's 128 KiB limit for
+# a single string (E2BIG).
+LIB_DIR = str(Path(__file__).resolve().parent.parent / "container" / "lib")
+if LIB_DIR not in sys.path:
+    sys.path.insert(0, LIB_DIR)
+from env_compat import get_env  # noqa: E402
+
 
 def _truthy_env(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
@@ -38,7 +47,7 @@ def _init_test_env() -> None:
     os.environ.setdefault("WOLTSPACE_TEST", "1")
     if _truthy_env("WOLTSPACE_TEST_ALLOW_LIVE"):
         return
-    wolts_dir = os.environ.get("WOLTSPACE_WOLTS_DIR") or os.environ.get("WOLTS_DIR")
+    wolts_dir = get_env("WOLTSPACE_WOLTS_DIR", "")
     if wolts_dir:
         if not _is_temp_dir(wolts_dir):
             raise pytest.UsageError(
@@ -53,15 +62,6 @@ def _init_test_env() -> None:
 
 
 _init_test_env()
-
-# The platform modules. Put on sys.path only when missing: tests hand
-# os.pathsep.join(sys.path) to child processes as PYTHONPATH, and an insert on
-# every fixture use grew that one variable past the kernel's 128 KiB limit for
-# a single string (E2BIG).
-LIB_DIR = str(Path(__file__).resolve().parent.parent / "container" / "lib")
-if LIB_DIR not in sys.path:
-    sys.path.insert(0, LIB_DIR)
-from env_compat import get_env  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
