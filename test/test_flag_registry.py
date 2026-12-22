@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import http.client
-import importlib
 import io
 import json
 import os
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -111,17 +111,14 @@ WORDS = [None, "", "1", "0", "true", "TRUE", "True", "false", "False", "no", "Of
 
 
 def test_sharing_parser_matches_the_apps_module(monkeypatch):
-    try:
-        for word in WORDS:
-            _setenv(monkeypatch, "WOLTSPACE_SHARING_ENABLED", word)
-            importlib.reload(apps)
-            environ = {} if word is None else {"WOLTSPACE_SHARING_ENABLED": word}
-            state, _, note = _parse("WOLTSPACE_SHARING_ENABLED", environ)
-            assert (state == "on") == apps.SHARING_ENABLED, word
-            assert (note == fr.NOT_RECOGNISED) == (word in ("", "maybe")), word
-    finally:
-        monkeypatch.undo()
-        importlib.reload(apps)
+    for word in WORDS:
+        _setenv(monkeypatch, "WOLTSPACE_SHARING_ENABLED", word)
+        # A private copy: reloading the shared module would give it a new AppPolicyError that server.app does not catch.
+        sharing = runpy.run_path(apps.__file__)["SHARING_ENABLED"]
+        environ = {} if word is None else {"WOLTSPACE_SHARING_ENABLED": word}
+        state, _, note = _parse("WOLTSPACE_SHARING_ENABLED", environ)
+        assert (state == "on") == sharing, word
+        assert (note == fr.NOT_RECOGNISED) == (word in ("", "maybe")), word
 
 
 HOSTS = [None, "", "   ", "teams.owner.test", " Teams.Owner.Test ", "lodge.localhost", "not a host", "x"]
