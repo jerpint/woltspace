@@ -150,9 +150,14 @@ def test_lodge_paths_and_own_apps_stay_internal(isolated_lodge, monkeypatch):
     (app_dir / "woltspace.json").write_text(json.dumps({
         "name": "notes", "keeper": "pal", "port": 4123, "tailnet": True,
     }))
-    monkeypatch.setattr(apps_mod, "running_apps", lambda: [
-        {"name": "notes", "port": 4123, "tunnel_url": "https://notes-live.trycloudflare.com"},
-    ])
+    apps_mod._write_state("notes", {
+        "name": "notes",
+        "pid": 12345,
+        "port": 4123,
+        "keeper": "pal",
+        "tunnel_url": "https://notes-live.trycloudflare.com",
+    })
+    monkeypatch.setattr(apps_mod, "_is_own_app", lambda name, state: name == "notes")
     monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", "box.tail.ts.net")
 
     for url in (
@@ -266,3 +271,53 @@ def test_tui_websocket_allows_main_and_registered_sessions_and_refuses_unregiste
         with client.websocket_connect(f"/tui?session={name}", headers=ws_headers):
             pass
     assert attached == ["main", "pal-oak-111111", "pal-resting-222222", "pal-custom-tmux-999"]
+
+
+def test_viewport_classification_checks_zero_app_processes_for_outside_urls_and_one_for_match(
+    isolated_lodge, monkeypatch,
+):
+    client, _reg, _wolts, _sparks = isolated_lodge
+    for idx in range(10):
+        name = f"app-{idx}"
+        apps_mod._write_state(name, {
+            "name": name,
+            "pid": 20000 + idx,
+            "port": 4200 + idx,
+            "keeper": "pal",
+            "tunnel_url": f"https://{name}-quick.trycloudflare.com",
+        })
+    checked = []
+
+    def fake_is_own(name, state):
+        checked.append(name)
+        return True
+
+    monkeypatch.setattr(apps_mod, "_is_own_app", fake_is_own)
+
+    # Outside links need zero process checks across all 10 stored apps, both on write and poll.
+    assert client.post(
+        "/current?session=pal-oak-111111",
+        json={"url": "https://docs.example.com/page"},
+    ).status_code == 200
+    checked.clear()
+    meta = client.get("/current/meta?session=pal-oak-111111").json()
+    assert meta["external"] is True
+    assert checked == []
+
+    # Matching app port or tunnel checks only that single app, not all 10.
+    assert client.post(
+        "/current?session=pal-oak-111111",
+        json={"url": "http://localhost:4207/view"},
+    ).status_code == 200
+    checked.clear()
+    assert client.get("/current/meta?session=pal-oak-111111").json()["external"] is False
+    assert checked == ["app-7"]
+
+    assert client.post(
+        "/current?session=pal-oak-111111",
+        json={"url": "https://app-3-quick.trycloudflare.com/"},
+    ).status_code == 200
+    checked.clear()
+    assert client.get("/current/meta?session=pal-oak-111111").json()["external"] is False
+    assert checked == ["app-3"]
+

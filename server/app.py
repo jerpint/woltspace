@@ -1191,7 +1191,7 @@ async def post_current(request: Request):
         return JSONResponse({"error": "invalid request body"}, status_code=400)
     if "url" in body and body["url"] is not None:
         url = body["url"]
-        checked = classify_viewport_url(url)
+        checked = await asyncio.to_thread(classify_viewport_url, url)
         if checked is None:
             return JSONResponse({"error": "invalid viewport url"}, status_code=400)
         # set_viewport writes the record under the session's flock, which a rest
@@ -1200,13 +1200,13 @@ async def post_current(request: Request):
         log_view(checked[0], body.get("title"))
         if checked[1]:
             return {"url": checked[0], "external": True}
-    return {"url": get_current_url(session)}
+    return {"url": await asyncio.to_thread(get_current_url, session)}
 
 
 @app.get("/current")
 async def get_current(request: Request):
     session = sanitize_session(request.query_params.get("session", "main"))
-    url = get_current_url(session)
+    url = await asyncio.to_thread(get_current_url, session)
     if url:
         return RedirectResponse(url, status_code=302)
     return Response(status_code=204)
@@ -1215,7 +1215,7 @@ async def get_current(request: Request):
 @app.get("/current/meta")
 async def get_current_meta_route(request: Request):
     session = sanitize_session(request.query_params.get("session", "main"))
-    return get_current_meta(session)
+    return await asyncio.to_thread(get_current_meta, session)
 
 
 # jerpint: why this?

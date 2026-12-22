@@ -238,22 +238,8 @@ def _is_internal_http_viewport(scheme: str, host: str, port: int | None) -> bool
     from . import tunnel as tunnel_mgr
 
     effective_port = port or (443 if scheme == "https" else 80)
-    try:
-        import apps as apps_mod
-        running = apps_mod.running_apps()
-        get_app = apps_mod.get_app
-    except Exception:
-        running = []
-        get_app = lambda _name: None  # noqa: E731
-
-    running_ports = {r["port"] for r in running if isinstance(r.get("port"), int)}
-    if host in {"localhost", "127.0.0.1", "::1"}:
-        return effective_port == PORT or effective_port in running_ports
-    if host.endswith(".localhost"):
-        app_name = host.removesuffix(".localhost")
-        return bool(app_name) and effective_port == PORT and (
-            get_app(app_name) is not None or any(r.get("name") == app_name for r in running)
-        )
+    if host in {"localhost", "127.0.0.1", "::1"} and effective_port == PORT:
+        return True
 
     if scheme == "https" and port in (None, 443):
         tunnel_host = tunnel_mgr.get_tunnel_hostname().lower().rstrip(".")
@@ -265,25 +251,49 @@ def _is_internal_http_viewport(scheme: str, host: str, port: int | None) -> bool
             live_tunnel = ""
         if live_tunnel and host == live_tunnel:
             return True
+
+    try:
+        import apps as apps_mod
+    except Exception:
+        apps_mod = None
+
+    if host.endswith(".localhost"):
+        app_name = host.removesuffix(".localhost")
+        if not app_name or effective_port != PORT or apps_mod is None:
+            return False
+        return apps_mod.get_app(app_name) is not None or apps_mod.running_app(app_name) is not None
+
+    if scheme == "https" and port in (None, 443):
         tunnel_domain = tunnel_mgr.get_tunnel_domain().lower().rstrip(".")
         if tunnel_domain and host.endswith(f".{tunnel_domain}"):
             app_name = host.removesuffix(f".{tunnel_domain}")
-            if app_name and (get_app(app_name) is not None or any(r.get("name") == app_name for r in running)):
+            if app_name and apps_mod is not None and (
+                apps_mod.get_app(app_name) is not None or apps_mod.running_app(app_name) is not None
+            ):
                 return True
-        for r in running:
-            t_url = r.get("tunnel_url")
-            if isinstance(t_url, str) and t_url:
-                try:
-                    t_host = (urlsplit(t_url).hostname or "").lower().rstrip(".")
-                except ValueError:
-                    t_host = ""
-                if t_host and host == t_host:
-                    return True
 
     from . import app as server_app
     if host in server_app._extra_hostnames():
         host_header = f"{host}:{port}" if port is not None else host
         return not server_app._nobodys_port(host_header)
+
+    if apps_mod is None:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        for state in apps_mod._all_states():
+            if state.get("port") == effective_port and apps_mod.running_app(state["name"]) is not None:
+                return True
+        return False
+    if scheme == "https" and port in (None, 443):
+        for state in apps_mod._all_states():
+            t_url = state.get("tunnel_url")
+            if isinstance(t_url, str) and t_url:
+                try:
+                    t_host = (urlsplit(t_url).hostname or "").lower().rstrip(".")
+                except ValueError:
+                    t_host = ""
+                if t_host and host == t_host and apps_mod.running_app(state["name"]) is not None:
+                    return True
     return False
 
 
@@ -364,9 +374,8 @@ def get_current_meta(session: str = "main") -> dict:
         app_match = re.match(r"^/app/([^/]+)", vp_url)
         if app_match:
             try:
-                from apps import running_apps
-                running = {r["name"]: r for r in running_apps()}
-                run_state = running.get(app_match.group(1))
+                from apps import running_app
+                run_state = running_app(app_match.group(1))
                 if run_state and run_state.get("tunnel_url"):
                     meta["tunnel_url"] = run_state["tunnel_url"]
             except Exception:
