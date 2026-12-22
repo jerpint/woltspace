@@ -19,6 +19,7 @@ class _Proc:
 
 
 def test_named_tunnel_token_goes_in_the_environment_not_argv(monkeypatch):
+    monkeypatch.delenv("WOLTSPACE_TEST", raising=False)
     seen = {}
 
     def fake_popen(cmd, **kwargs):

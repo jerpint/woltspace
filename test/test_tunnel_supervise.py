@@ -369,6 +369,7 @@ def test_retry_countdown_ignores_wall_clock_jumps(lodge, monkeypatch):
 
 
 def test_the_tunnel_log_is_private_and_outside_the_data_root(lodge, monkeypatch):
+    monkeypatch.delenv("WOLTSPACE_TEST", raising=False)
     monkeypatch.setenv("CLOUDFLARE_TUNNEL_TOKEN", "t")
     monkeypatch.setenv("CLOUDFLARE_TUNNEL_URL", "https://lodge.example.test")
     monkeypatch.setattr(lib.time, "sleep", lambda s: None)

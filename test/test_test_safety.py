@@ -120,3 +120,5 @@ def test_start_cloudflared_blocked_when_woltspace_test_set(monkeypatch, tmp_path
     monkeypatch.setattr(tunnel.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned cloudflared"))
     with pytest.raises(RuntimeError, match="WOLTSPACE_TEST"):
         tunnel.start_cloudflared(7777, log_path=str(tmp_path / "cf.log"))
+    with pytest.raises(RuntimeError, match="WOLTSPACE_TEST"):
+        tunnel.start_named_tunnel("dummy-token", log_path=str(tmp_path / "cf-named.log"))
