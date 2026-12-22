@@ -1,4 +1,5 @@
-"""An app on the tunnel domain answers only while it is shared, or to the owner through the Lodge.
+"""An app answers on the tunnel domain only while its Cloudflare switch is on, and there only while it
+is shared, or to the owner through the Lodge.
 
 Every test runs the lodge's real proxy against a real loopback HTTP + WebSocket app.
 """
@@ -57,6 +58,7 @@ def lodge(tmp_path, monkeypatch):
     monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
     monkeypatch.setenv("CLOUDFLARE_TUNNEL_URL", f"https://{LODGE}")
     monkeypatch.setattr(apps, "WOLTS_DIR", tmp_path)
+    monkeypatch.setattr(server_app, "WOLTS_DIR", tmp_path)
     monkeypatch.setattr(apps, "APPS_DIR", tmp_path / "apps")
     monkeypatch.setattr(apps, "LEGACY_PROJECTS_DIR", tmp_path / "projects")
     monkeypatch.setattr(apps, "_RUNNING_STATE_DIR", tmp_path / ".space" / "apps")
@@ -73,12 +75,36 @@ def lodge(tmp_path, monkeypatch):
         folder = tmp_path / "apps" / name
         folder.mkdir(parents=True)
         (folder / "woltspace.json").write_text(json.dumps(
-            {"woltspace_version": "0.1", "name": name, "keeper": "wolt-a", "start": "true", "port": port}))
+            {"woltspace_version": "0.1", "name": name, "keeper": "wolt-a", "start": "true", "port": port,
+             "cloudflare": True}))
         apps._write_state(name, {"name": name, "port": port, "pid": 4321})
     try:
         yield seen
     finally:
         backend.shutdown()
+
+
+@pytest.fixture
+def manifest(tmp_path):
+    """Rewrite fields of an app's woltspace.json; None drops one. Called with no fields, reads it."""
+    def rewrite(name, **fields):
+        path = tmp_path / "apps" / name / "woltspace.json"
+        data = {k: v for k, v in {**json.loads(path.read_text()), **fields}.items() if v is not None}
+        path.write_text(json.dumps(data))
+        server_app._evict_app_port(name)
+        return data
+    return rewrite
+
+
+@pytest.fixture
+def restored(tmp_path):
+    marker = tmp_path / ".space" / "platform" / "restored.json"
+
+    def mark():
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("{}")
+        server_app._evict_app_port()
+    return mark
 
 
 def _client():
@@ -492,8 +518,10 @@ def test_lodge_cookies_stay_out_of_an_app_on_a_port(tailnet):
 def test_the_lodge_on_an_opted_in_name_opens_an_app_at_its_port(tailnet):
     opened = _get(f"http://{MAC}/app/private/sub?a=1", **{"x-forwarded-proto": "https"})
     assert (opened.status_code, opened.headers["location"]) == (302, f"https://{MAC}:4006/sub?a=1")
+    # On for Cloudflare only: refused here, not sent out to the tunnel domain with an owner's ticket.
     off = _get(f"http://{MAC}/app/other/", **{"x-forwarded-proto": "https"})
-    assert off.status_code == 302 and off.headers["location"].startswith(f"https://other.{TD}/")
+    assert off.status_code == 403 and "Turn on Tailscale for other" in off.text
+    assert off.headers["cache-control"] == "no-store" and "location" not in off.headers
 
 
 def test_the_owner_turns_an_app_on_and_off(tailnet):
@@ -511,3 +539,240 @@ def test_the_owner_turns_an_app_on_and_off(tailnet):
     assert taken.status_code == 200
     tailnet.manifest("private", port=4010, tailnet=False)
     assert _client().post("/apps/private/tailnet", json={"on": True}).status_code == 409
+
+
+# --- The Cloudflare switch ---
+
+
+def _pass(name="private"):
+    """An owner's cookie for an app, minted as the ticket exchange would."""
+    return f"__Host-woltspace_app={server_app._mint_app_token('cookie', name, 600)}"
+
+
+def _set(on, name="private"):
+    return _client().post(f"/apps/{name}/cloudflare", json={"on": on})
+
+
+def _guests(*entries, name="private"):
+    return _client().put(f"/apps/{name}/shares", json={"shares": list(entries)})
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_an_app_off_on_cloudflare_answers_nobody_there(lodge, manifest, running):
+    """Not a ticket, an owner's cookie or a hand-written `public`; and running looks like stopped."""
+    ticket = server_app._mint_app_token("open", "private", 30)
+    manifest("private", cloudflare=False, public=True)
+    apps._write_state("private", {**apps._read_state("private"), "tunnel_url": f"https://private.{TD}"})
+    assert _shared("private") == (False, None)
+    if not running:
+        apps._clear_state("private")
+    for url, cookie in ((f"https://private.{TD}/", None), (f"https://private.{TD}/", _pass()),
+                        (f"https://private.{TD}/?_woltspace_open={ticket}", None)):
+        refused = _get(url, cookie)
+        assert refused.status_code == 403 and "Turn on Cloudflare for private" in refused.text
+        assert refused.headers["cache-control"] == "no-store" and "set-cookie" not in refused.headers
+    assert _ws(f"wss://private.{TD}/hmr", _pass(), origin=f"https://private.{TD}") == 1008
+    # A tunnel that rewrites Host is still Cloudflare.
+    assert _get("http://private.localhost:7777/", **{"cf-ray": "x"}).status_code == 403
+    assert _ws("ws://private.localhost:7777/hmr", **{"cf-connecting-ip": "203.0.113.9"}) == 1008
+    assert lodge == []
+    if running:
+        assert _get("http://private.localhost:7777/").text == "hello /"
+        assert _ws("ws://private.localhost:7777/hmr") == "echo ping"
+
+
+@pytest.mark.parametrize("fields,guests,on", [
+    ({}, (), False),
+    ({"public": True}, (), True),
+    ({}, ("dana@example.org",), True),
+    ({"cloudflare": "maybe", "public": True}, ("dana@example.org",), False),  # a typo is off, not unset
+    ({"cloudflare": False, "public": True}, ("dana@example.org",), False),
+    ({"cloudflare": "yes"}, (), True),
+])
+def test_an_app_nobody_set_is_on_only_if_it_was_already_shared(lodge, manifest, tmp_path, fields, guests, on):
+    if guests:
+        server_app.app_sharing.set_shares(tmp_path, "private", list(guests))
+    path = tmp_path / "apps" / "private" / "woltspace.json"
+    manifest("private", **{"cloudflare": None, **fields})
+    spellings = [json.loads(path.read_text())]
+    if "cloudflare" not in fields:
+        spellings.append({**spellings[0], "cloudflare": None})
+    for data in spellings:
+        path.write_text(json.dumps(data))
+        server_app._evict_app_port()
+        assert _client().get("/apps/private").json()["cloudflare_on"] is on
+        assert _get(f"https://private.{TD}/", _pass()).status_code == (200 if on else 403)
+    listed = next(a for a in _client().get("/apps").json() if a["name"] == "private")
+    assert (listed["cloudflare_on"], listed["tailnet_on"], listed["guests"]) == (on, False, len(guests))
+
+
+def test_the_owner_turns_cloudflare_on_and_off(lodge, manifest):
+    _client().post("/apps/private/share")
+    _guests("dana@example.org")
+    assert _get(f"https://private.{TD}/").status_code == 200
+    assert _set(False).json() == {"ok": True, "name": "private", "cloudflare": False, "cloudflare_on": False,
+                                  "public": False}
+    assert _get(f"https://private.{TD}/", _pass()).status_code == 403  # at once: nothing expires in this fixture
+    assert _shared("private") == (False, None) and _client().get("/apps/private").json()["guests"] == 1
+    assert _set(True).json()["cloudflare_on"] is True
+    assert _get(f"https://private.{TD}/").status_code == 403  # back for its owner, not the public
+    assert _get(f"https://private.{TD}/", _pass()).status_code == 200
+    assert _client().post("/apps/private/cloudflare", json={"on": "yes"}).status_code == 400
+    assert _set(True, "missing").status_code == 404
+
+
+def test_only_the_switch_reopens_an_app_that_was_turned_off(lodge, manifest, monkeypatch):
+    _guests("dana@example.org", "eve@example.org")
+    apps._clear_state("private")
+    manifest("private", public=True)
+    assert _set(False).status_code == 200  # stopped: `public` goes too, so no later start shares it again
+    assert manifest("private")["public"] is False
+    manifest("private", public=True)  # by hand
+    monkeypatch.setattr(apps, "share_app", lambda name: pytest.fail("shared at start"))
+    monkeypatch.setattr(apps.subprocess, "Popen", lambda *a, **kw: type("P", (), {"pid": 4321})())
+    apps._RUNNING_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(apps, "running_apps", lambda: [])
+    apps.start_app("private")
+    assert _guests("dana@example.org", "finn@example.org").status_code == 409  # a new guest
+    assert _guests("Dana@example.org").json()["shares"] == ["dana@example.org"]  # one taken off
+    assert _guests().json()["shares"] == []
+    assert manifest("private")["cloudflare"] is False
+
+
+def test_sharing_an_app_that_is_off_is_refused(lodge, manifest, monkeypatch):
+    monkeypatch.delenv("CLOUDFLARE_TUNNEL_URL")  # a share would start a tunnel of its own
+    manifest("private", cloudflare=False)
+    monkeypatch.setattr(apps, "start_cloudflared", lambda **kw: pytest.fail("a tunnel was started"))
+    refused = _client().post("/apps/private/share")
+    assert refused.status_code == 409 and "turn Cloudflare on first" in refused.json()["error"]
+    assert manifest("private").get("public", False) is False
+
+
+@pytest.mark.parametrize("end", ["/apps/private/unshare", "/apps/unshare-all"])
+def test_an_app_from_before_the_switch_keeps_cloudflare_when_its_share_ends(lodge, manifest, end):
+    manifest("private", cloudflare=None, public=True)
+    apps._write_state("private", {**apps._read_state("private"), "tunnel_url": f"https://private.{TD}"})
+    assert _client().post(end).status_code == 200
+    assert manifest("private")["cloudflare"] is True
+    assert _get(f"https://private.{TD}/").status_code == 403
+    assert _get(f"https://private.{TD}/", _pass()).status_code == 200
+
+
+def test_sharing_writes_the_switch_down_and_a_refused_list_does_not(lodge, manifest):
+    manifest("private", cloudflare=None)
+    assert _guests("not an email").status_code == 422
+    assert "cloudflare" not in manifest("private")
+    assert _guests("dana@example.org").status_code == 200
+    assert manifest("private")["cloudflare"] is True
+    manifest("other", cloudflare=None)
+    assert _client().post("/apps/other/share").status_code == 200
+    assert manifest("other")["cloudflare"] is True
+
+
+def test_other_edits_leave_an_unset_switch_out_and_keep_the_todos(lodge, manifest):
+    manifest("private", cloudflare=None)
+    apps.set_app_keeper("private", "wolt-b")
+    apps.set_app_tailnet("private", False)
+    written = json.loads((apps.app_dir("private") / "woltspace.json").read_text())
+    assert "cloudflare" not in written and written["install"] is None and written["keeper"] == "wolt-b"
+
+
+def test_a_restored_copy_serves_and_shares_nothing_on_cloudflare(lodge, manifest, restored, monkeypatch):
+    monkeypatch.delenv("CLOUDFLARE_TUNNEL_URL")
+    monkeypatch.setattr(apps, "start_cloudflared", lambda **kw: pytest.fail("a tunnel was started"))
+    manifest("private", public=True)
+    before = manifest("private")
+    apps._write_state("private", {**apps._read_state("private"), "tunnel_url": f"https://private.{TD}"})
+    restored()
+    assert _get(f"https://private.{TD}/", _pass()).status_code == 403
+    assert _shared("private") == (False, None)
+    assert _set(True).status_code == 409 and _client().post("/apps/private/share").status_code == 409
+    apps.apps_restore()
+    assert apps._read_state("private")["tunnel_url"] is None
+    assert manifest("private") == before  # kept for when the copy becomes the lodge
+    assert _set(False).status_code == 200
+
+
+def test_a_quick_tunnel_that_will_not_stop_is_reported_not_forgotten(lodge, manifest, monkeypatch):
+    tunnel = {"tunnel_pid": 777, "tunnel_url": "https://q.trycloudflare.com"}
+    apps._write_state("private", {**apps._read_state("private"), **tunnel})
+    runs = ["cloudflared"]
+    monkeypatch.setattr(apps, "_TUNNEL_STOP_WAIT", 0.0)
+    monkeypatch.setattr(apps, "stop_cloudflared", lambda pid: True)
+    monkeypatch.setattr(apps, "_is_pid_alive", lambda pid: True)
+    monkeypatch.setattr(apps, "process_executable", lambda pid: runs[0])
+    for runs[0] in ("cloudflared", ""):  # "" is a process nobody could read
+        refused = _set(False)
+        assert refused.status_code == 409 and "777" in refused.json()["error"]
+        assert apps._read_state("private")["tunnel_pid"] == 777
+        assert manifest("private")["cloudflare"] is False
+    runs[0] = "python3"  # the pid is another program's by now
+    assert _set(False).status_code == 200
+    assert apps._read_state("private")["tunnel_pid"] is None
+
+
+def test_turning_cloudflare_off_while_a_tunnel_starts_takes_the_link_back(lodge, manifest, monkeypatch):
+    monkeypatch.delenv("CLOUDFLARE_TUNNEL_URL")
+    stopped = []
+
+    def start(port, host_header):
+        apps.set_app_cloudflare("private", False)
+        return {"pid": 777, "url": "https://q.trycloudflare.com"}
+
+    monkeypatch.setattr(apps, "start_cloudflared", start)
+    monkeypatch.setattr(apps, "stop_cloudflared", stopped.append)
+    monkeypatch.setattr(apps, "_is_pid_alive", lambda pid: False)
+    assert _client().post("/apps/private/share").status_code == 409
+    assert stopped == [777] and apps._read_state("private")["tunnel_url"] is None
+    assert manifest("private")["public"] is False
+
+
+def test_a_look_under_way_when_an_app_is_turned_off_is_not_kept(lodge, monkeypatch):
+    real = apps.running_app
+
+    def slow(name):  # the switch flips after the look read the manifest
+        found = real(name)
+        monkeypatch.setattr(apps, "running_app", real)
+        apps.set_app_cloudflare(name, False)
+        server_app._evict_app_port(name)
+        return found
+
+    monkeypatch.setattr(apps, "running_app", slow)
+    _get(f"https://private.{TD}/", _pass())
+    assert _get(f"https://private.{TD}/", _pass()).status_code == 403
+
+
+CHANNELS = {"local": "http://localhost:7777", "tailnet": f"https://{MAC}:8443", "cloudflare": f"https://{LODGE}"}
+
+
+@pytest.mark.parametrize("running", [True, False])
+@pytest.mark.parametrize("ts", [False, True])
+@pytest.mark.parametrize("cf", [False, True])
+def test_an_app_opens_where_the_lodge_was_opened_or_not_at_all(tailnet, tmp_path, cf, ts, running):
+    tailnet.manifest("private", cloudflare=cf, tailnet=ts)
+    (tmp_path / "apps" / "private" / "index.html").write_text("a stopped app's page")
+    if not running:
+        apps._clear_state("private")
+    opens = {"local": ("http://private.localhost:7777/x", True), "tailnet": (f"https://{MAC}:4006/x", ts),
+             "cloudflare": (f"https://private.{TD}/x", cf)}
+    for channel, (target, allowed) in opens.items():
+        got = _get(f"{CHANNELS[channel]}/app/private/" + ("x" if running else ""))
+        location = got.headers.get("location", "")
+        if not allowed:
+            assert (got.status_code, got.headers["cache-control"], location) == (403, "no-store", ""), channel
+        elif running:
+            assert got.status_code == 302 and location.split("?")[0] == target, channel
+            assert ("_woltspace_open" in location) == (channel == "cloudflare")
+        else:
+            assert (got.status_code, got.text) == (200, "a stopped app's page"), channel
+    if not cf:
+        said = _get(f"{CHANNELS['cloudflare']}/app/private/").text
+        assert ("enabled on Tailscale" in said) == ts and MAC not in said
+        stamped = _get(f"{CHANNELS['tailnet']}/app/private/", **{"cf-ray": "x"})
+        assert stamped.status_code == 403
+
+
+def test_a_lodge_with_no_app_domain_does_not_send_a_cloudflare_visitor_to_localhost(lodge, monkeypatch):
+    monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_domain", lambda: "")
+    got = _get(f"https://{LODGE}/app/private/")
+    assert got.status_code == 403 and "location" not in got.headers

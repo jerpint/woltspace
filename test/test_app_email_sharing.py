@@ -55,8 +55,11 @@ def notes(tmp_path, monkeypatch, key):
     monkeypatch.setattr(access, "_fetch_down_until", 0.0)
     import apps
     monkeypatch.setattr(apps, "running_app", lambda name: {"port": 45999} if name == "notes" else None)
-    monkeypatch.setattr(apps, "is_state_sharing", lambda state: False)
-    monkeypatch.setattr(lodge, "get_app", lambda name: SimpleNamespace(name=name) if name == "notes" else None)
+    monkeypatch.setattr(apps, "WOLTS_DIR", tmp_path)
+    monkeypatch.setattr(apps, "APPS_DIR", tmp_path / "apps")
+    (tmp_path / "apps" / "notes").mkdir(parents=True)
+    (tmp_path / "apps" / "notes" / "woltspace.json").write_text(json.dumps(
+        {"name": "notes", "keeper": "wolt-a", "port": 45999, "cloudflare": True}))
     lodge._app_ports.clear()
     seen = []
 
@@ -150,7 +153,10 @@ def test_no_apps_aud_refuses_tokens_and_a_restored_copy_shares_nothing(notes, si
     (lodge_dir / ".space" / "platform" / "restored.json").write_text("{}")
     lodge._app_ports.clear()
     assert _open(sign("dana@example.org")) == 403
-    assert _open(sign()) == 200  # the owner is not a share
+    assert _open(sign()) == 403  # nor does it answer its owner there
+    (lodge_dir / ".space" / "platform" / "restored.json").unlink()
+    lodge._app_ports.clear()
+    assert _open(sign()) == 200
     (lodge_dir / "woltspace.json").write_text(json.dumps({"access": {**BLOCK, "apps_aud": ""}}))
     assert _open(sign()) == 403
 

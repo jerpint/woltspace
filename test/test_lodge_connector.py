@@ -2531,18 +2531,44 @@ def test_the_owner_changes_only_a_listed_app_and_only_in_the_listed_ways(phone, 
     apps = [{"name": "notes", "running": False}]
     monkeypatch.setattr(phone, "lodge_apps", lambda: apps)
     asked = _asked_lodge(phone, monkeypatch, b'{"port": 4000}')
-    for change in phone.APP_CHANGES:
+    plain = ["restart", "share", "start", "stop", "unshare"]
+    for change in plain:
         assert phone.change_app("notes", change) == (200, {"ok": True, "app": apps[0]})
-    assert asked == [("POST", f"{phone.LODGE_API}/apps/notes/{change}") for change in phone.APP_CHANGES]
-    assert sorted(phone.APP_CHANGES) == ["restart", "share", "start", "stop", "unshare"]
+    assert asked == [("POST", f"{phone.LODGE_API}/apps/notes/{change}") for change in plain]
+    assert sorted(phone.APP_CHANGES) == ["cloudflare_off", "cloudflare_on", "local", *plain[:4], "tailnet_off",
+                                         "tailnet_on", "unshare"]
     assert phone.change_app("notes", "logs")[0] == 400 and phone.change_app("notes", "../../wolts/softie/archive")[0] == 400
     for name in ["other", "../notes", None, ""]:
         assert phone.change_app(name, "start")[0] == 404
-    assert len(asked) == len(phone.APP_CHANGES)
+    assert len(asked) == len(plain)
     _asked_lodge(phone, monkeypatch, refuse=(409, "notes is already running"))
     assert phone.change_app("notes", "start") == (409, {"error": "notes is already running"})
     monkeypatch.setattr(phone, "lodge_apps", lambda: None)
     assert phone.change_app("notes", "start")[0] == 502
+
+
+@pytest.mark.parametrize("change,switches", [
+    ("tailnet_on", [("tailnet", True)]), ("tailnet_off", [("tailnet", False)]),
+    ("cloudflare_on", [("cloudflare", True)]), ("cloudflare_off", [("cloudflare", False)]),
+    ("local", [("cloudflare", False), ("tailnet", False)]),
+])
+def test_the_owner_changes_where_an_app_answers(phone, monkeypatch, change, switches):
+    """Every switch is tried, and the first refusal is what comes back."""
+    row = {"name": "notes"}
+    monkeypatch.setattr(phone, "lodge_apps", lambda: [row])
+    sent, refuse = [], []
+
+    def fetch(req, timeout=None):
+        sent.append((req.full_url, req.get_header("Content-type"), json.loads(req.data)))
+        if refuse:
+            raise phone.urllib.error.HTTPError(req.full_url, 409, "no", {}, io.BytesIO(json.dumps({"error": refuse.pop(0)}).encode()))
+        return _LodgeSays(b"{}")
+
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    want = [(f"{phone.LODGE_API}/apps/notes/{switch}", "application/json", {"on": on}) for switch, on in switches]
+    assert phone.change_app("notes", change) == (200, {"ok": True, "app": row}) and sent == want
+    refuse[:] = ["still closing"]
+    assert phone.change_app("notes", change) == (409, {"error": "still closing"}) and sent == want * 2
 
 
 def test_an_apps_last_lines_are_read_only_for_a_listed_app(phone, monkeypatch):
@@ -2561,6 +2587,18 @@ def test_an_app_is_listed_with_its_path_and_its_public_link_only_while_shared(ph
     _asked_lodge(phone, monkeypatch, json.dumps(rows).encode())
     got = {a["name"]: (a["url"], a["path"], a["shared"]) for a in phone.lodge_apps()}
     assert got == {"notes": ("", "/app/notes/", "https://x.trycloudflare.com"), "draft": ("", "/app/draft/", ""), "odd": ("", "", "")}
+
+
+def test_an_app_is_listed_with_where_it_answers_and_the_tunnel_is_not_asked(phone, monkeypatch):
+    rows = [{"name": "a", "configured_port": 4006, "port": None, "cloudflare": None, "cloudflare_on": True,
+             "tailnet": True, "tailnet_on": False, "guests": 2},
+            {"name": "b", "configured_port": 99999, "guests": 5000},
+            {"name": "c", "configured_port": True, "guests": "3"}]
+    monkeypatch.setattr(phone, "LODGE_URL", "")
+    asked = _asked_lodge(phone, monkeypatch, json.dumps(rows).encode())
+    got = {a["name"]: (a["port"], a["cloudflare"], a["tailnet"], a["guests"]) for a in phone.lodge_apps()}
+    assert got == {"a": (4006, True, False, 2), "b": (0, False, False, 1000), "c": (0, False, False, 0)}
+    assert asked == [("GET", phone.LODGE_API + "/apps")]
 
 
 # --- wolves: scheduled wake-ups --------------------------------------------------------------------

@@ -6,6 +6,7 @@ import { Sheet, Grabber } from "./ui/Sheet";
 import { Action, Actions, Chip, Row, Section, Dot } from "./ui/parts";
 import { Button, IconButton, LinkButton } from "./ui/Button";
 import { Face } from "./ui/Face";
+import { appLink, canOpenApp, type LodgeApp } from "./apps";
 import type { Wolt } from "./room";
 import { Play, Plus, Square, SquareTerminal, X } from "lucide-react";
 import { HatGrid, putFace, putLook } from "./HatShop";
@@ -686,25 +687,40 @@ function WoltMore({
 }
 
 // a lodge phone, further down the wolt's card: what it says it is, and the lodge apps it keeps (from the tray's list)
-type App = { name: string; emoji: string; keeper: string; running: boolean; url: string; path?: string };
-let appsOnce: Promise<App[]> | null = null;
+const shortReach = (a: LodgeApp) => {
+  const cf = a.cloudflare || a.shared;
+  if (a.tailnet && cf) return a.shared ? "tailscale · public" : "tailscale · cf";
+  if (a.tailnet) return "tailscale";
+  if (cf) return a.shared ? "public" : "cloudflare";
+  return "local";
+};
+let appsOnce: Promise<LodgeApp[]> | null = null;
 let wolvesOnce: Promise<WolvesData | null> | null = null;
 function WoltAbout({ w, onWolves }: { w: Wolt; onWolves?: (wolt: string) => void }) {
-  const [apps, setApps] = useState<App[]>([]);
+  const [apps, setApps] = useState<LodgeApp[]>([]);
   const [wolves, setWolves] = useState<WolfCron[]>([]);
   const [tz, setTz] = useState("");
   useEffect(() => {
     let on = true;
-    appsOnce ||= fetch("/api/apps")
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then((d) => d.apps || [])
-      .catch(() => {
-        appsOnce = null;
-        return [];
+    const readApps = () => {
+      appsOnce ||= fetch("/api/apps")
+        .then((r) => (r.ok ? r.json() : Promise.reject()))
+        .then((d) => d.apps || [])
+        .catch(() => {
+          appsOnce = null;
+          return [];
+        });
+      appsOnce.then((all) => {
+        if (on) setApps(all.filter((a) => a.keeper === w.wolt));
       });
-    appsOnce.then((all) => {
-      if (on) setApps(all.filter((a) => a.keeper === w.wolt));
-    });
+    };
+    readApps();
+    // an app changed in the apps sheet (Tray.tsx): ask again
+    const refresh = () => {
+      appsOnce = null;
+      readApps();
+    };
+    window.addEventListener("apps:refresh", refresh);
     wolvesOnce ||= fetchWolves().catch(() => null);
     wolvesOnce.then((d) => {
       if (!on || !d) return;
@@ -713,6 +729,7 @@ function WoltAbout({ w, onWolves }: { w: Wolt; onWolves?: (wolt: string) => void
     });
     return () => {
       on = false;
+      window.removeEventListener("apps:refresh", refresh);
     };
   }, [w.wolt]);
   const about = (w.description || "").trim() || (w.role && !/ creature$/i.test(w.role) ? w.role : "");
@@ -735,8 +752,8 @@ function WoltAbout({ w, onWolves }: { w: Wolt; onWolves?: (wolt: string) => void
                   {a.name}
                 </>
               }
-              aside={a.running ? "up" : "down"}
-              onClick={a.url || a.path ? () => window.open(a.url || a.path, "_blank", "noopener") : undefined}
+              aside={`${a.running ? "up" : "down"} · ${shortReach(a)}`}
+              onClick={canOpenApp(a) ? () => window.open(appLink(a), "_blank", "noopener") : undefined}
             />
           ))}
         </Section>

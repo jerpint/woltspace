@@ -117,10 +117,10 @@ def test_configured_tunnel_lodge_and_app_hosts_remain_valid(monkeypatch):
     )
 
     assert lodge.status_code == 200
-    # It passed the request guard and reached the app proxy. The app is simply
-    # not running in this isolated test.
-    assert app.status_code == 503
-    assert "not running" in app.text
+    # It passed the request guard and reached the app proxy, which says no more
+    # of an app that is not on for Cloudflare than that.
+    assert app.status_code == 403
+    assert "Turn on Cloudflare for notes" in app.text
 
 
 def test_quick_tunnel_exact_host_remains_valid(monkeypatch):

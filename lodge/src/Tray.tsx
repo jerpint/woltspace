@@ -1,8 +1,11 @@
 // A lodge phone's apps: the lodge's apps as a sheet. A running one opens in its own tab; ⋯ is where its owner
-// starts, stops, restarts and shares it, and reads what it last wrote.
+// starts, stops, restarts and shares it, chooses where it answers, and reads what it last wrote.
 import { Button, IconButton, LinkButton } from "./ui/Button";
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronLeft, Ellipsis, X } from "lucide-react";
+import { canOpenApp, type LodgeApp } from "./apps";
+import { Section } from "./ui/parts";
+import { Pill } from "./ui/Pill";
 import { Sheet } from "./ui/Sheet";
 
 // the apps sheet on the kit's Sheet, as it always looked: as tall as its list, a title and a ✕ on top
@@ -37,28 +40,39 @@ function AppsFrame({
   );
 }
 
-export type LodgeApp = {
-  name: string;
-  description: string;
-  emoji: string;
-  keeper: string;
-  running: boolean;
-  url: string;
-  path?: string;
-  shared?: string;
+// where an app answers, in one short line for its card
+const cardReach = (a: LodgeApp) => {
+  const cf = a.cloudflare || a.shared;
+  if (a.tailnet && cf) return a.shared ? "tailscale · public" : "tailscale · cloudflare";
+  if (a.tailnet) return a.port ? `tailscale :${a.port}` : "tailscale";
+  if (cf) return a.shared ? "public link" : a.guests ? `cloudflare · +${a.guests}` : "cloudflare";
+  return "local only";
 };
-// where an app opens: its link on the lodge's public address, or its path when the page is at the lodge's own address
-export const appLink = (a: { url: string; path?: string }) => a.url || a.path || "";
 
-type Change = "start" | "stop" | "restart" | "share" | "unshare";
+type Change =
+  | "start"
+  | "stop"
+  | "restart"
+  | "share"
+  | "unshare"
+  | "local"
+  | "tailnet_on"
+  | "tailnet_off"
+  | "cloudflare_on"
+  | "cloudflare_off";
 const DOING: Record<Change, string> = {
   start: "Starting…",
   stop: "Stopping…",
   restart: "Restarting…",
   share: "Getting a public link…",
   unshare: "Taking the link back…",
+  local: "Closing outside access…",
+  tailnet_on: "Turning on Tailscale…",
+  tailnet_off: "Turning off Tailscale…",
+  cloudflare_on: "Turning on Cloudflare…",
+  cloudflare_off: "Turning off Cloudflare…",
 };
-// one app, for its owner: what it is, whether it runs, and what can be done to it. Stopping asks first.
+// one app, for its owner: what it is, whether it runs, what can be done to it and where it answers. Stopping asks first.
 function AppDetail({
   app,
   onOpen,
@@ -85,8 +99,10 @@ function AppDetail({
         body: JSON.stringify({ name: app.name, change: what }),
       });
       const d = await r.json().catch(() => ({}));
-      if (r.ok && d.app) onChanged(d.app);
-      else setNote(d.error || "The lodge couldn't do that.");
+      if (r.ok && d.app) {
+        onChanged(d.app);
+        window.dispatchEvent(new Event("apps:refresh")); // the wolt's card keeps its own list (Profile.tsx)
+      } else setNote(d.error || "The lodge couldn't do that.");
     } catch {
       setNote("Couldn't reach the lodge. Try again.");
     }
@@ -104,7 +120,9 @@ function AppDetail({
     }
   };
   const busy = !!doing,
-    link = appLink(app);
+    cf = Boolean(app.cloudflare || app.shared),
+    ts = Boolean(app.tailnet),
+    localOnly = !cf && !ts;
   return (
     <div className="mt-1">
       <LinkButton tone="quiet" onClick={onBack} icon={<ChevronLeft size={16} />}>
@@ -121,7 +139,7 @@ function AppDetail({
         <p className="mt-1 mb-0 text-small text-dim">{app.description || `${app.keeper}'s app`}</p>
       )}
       <div className="mt-3 flex flex-wrap gap-2">
-        {app.running && link && (
+        {canOpenApp(app) && (
           <Button size="tool" tone="main" onClick={() => onOpen(app)}>
             Open
           </Button>
@@ -146,30 +164,80 @@ function AppDetail({
               Stop
             </Button>
           ))}
-        {app.running &&
-          (app.shared ? (
-            <Button size="tool" tone="plain" disabled={busy} onClick={() => change("unshare")}>
-              Stop sharing
-            </Button>
-          ) : (
-            <Button size="tool" tone="plain" disabled={busy} onClick={() => change("share")}>
-              Share
-            </Button>
-          ))}
         <Button size="tool" tone="plain" onClick={logs}>
           Logs
         </Button>
       </div>
       {doing && <p className="mt-2 mb-0 text-small text-dim">{DOING[doing]}</p>}
       {note && <p className="mt-2 mb-0 text-small text-acc">{note}</p>}
-      {app.shared && (
-        <p className="mt-2 mb-0 text-small text-dim break-all">
-          Anyone with this link can open it:{" "}
-          <a href={app.shared} target="_blank" rel="noopener noreferrer" className="text-acc">
-            {app.shared}
-          </a>
-        </p>
-      )}
+      <Section title="Reach">
+        <div className="flex flex-wrap gap-1.5">
+          <Pill size="lg" on={localOnly} disabled={busy} onClick={() => !localOnly && change("local")}>
+            Local only
+          </Pill>
+          <Pill size="lg" on={ts} disabled={busy} onClick={() => change(ts ? "tailnet_off" : "tailnet_on")}>
+            Tailscale
+          </Pill>
+          <Pill size="lg" on={cf} disabled={busy} onClick={() => change(cf ? "cloudflare_off" : "cloudflare_on")}>
+            Cloudflare
+          </Pill>
+        </div>
+        <div className="mt-2 flex flex-col gap-1.5 text-small text-dim">
+          {localOnly && <p className="m-0">Only on this computer (.localhost).</p>}
+          {ts && (
+            <p className="m-0">
+              Tailscale: answers on your tailnet name
+              {app.port ? (
+                <>
+                  {" "}
+                  at <span className="font-mono text-ink">:{app.port}</span> when host{" "}
+                  <span className="font-mono text-ink">tailscale serve --https={app.port}</span> forwards to the lodge.
+                </>
+              ) : (
+                <>
+                  {" "}
+                  when host <span className="font-mono text-ink">tailscale serve</span> forwards its port to the lodge.
+                </>
+              )}
+            </p>
+          )}
+          {!cf && (app.guests ?? 0) > 0 && (
+            <p className="m-0">
+              {app.guests} saved guest{app.guests === 1 ? "" : "s"} will regain access if you turn Cloudflare back on.
+            </p>
+          )}
+          {cf && app.shared && (
+            <>
+              <p className="m-0 break-all">
+                Anyone with this link can open it:{" "}
+                <a href={app.shared} target="_blank" rel="noopener noreferrer" className="text-acc">
+                  {app.shared}
+                </a>
+              </p>
+              <div>
+                <Button size="tool" tone="plain" disabled={busy} onClick={() => change("unshare")}>
+                  Stop sharing
+                </Button>
+              </div>
+            </>
+          )}
+          {cf && !app.shared && (
+            <>
+              <p className="m-0">
+                Cloudflare: {app.guests ? `you and ${app.guests} guest${app.guests === 1 ? "" : "s"}` : "only you"}{" "}
+                (sign-in required).
+              </p>
+              {app.running && (
+                <div>
+                  <Button size="tool" tone="plain" disabled={busy} onClick={() => change("share")}>
+                    Share
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </Section>
       {lines && (
         <pre className="mt-3 mb-0 max-h-64 overflow-auto rounded-xl border border-line bg-white p-2.5 font-mono text-label leading-snug whitespace-pre-wrap break-all">
           {lines.length ? lines.join("\n") : "Nothing written yet."}
@@ -220,7 +288,7 @@ export function AppsSheet({ onOpen, onClose }: { onOpen: (a: LodgeApp) => void; 
             <div key={a.name} className="relative">
               <button
                 type="button"
-                onClick={() => (a.running && appLink(a) ? onOpen(a) : setMore(a.name))}
+                onClick={() => (canOpenApp(a) ? onOpen(a) : setMore(a.name))}
                 className={`flex flex-col items-start gap-1 p-3 w-full h-full rounded-2xl border border-line bg-white text-left cursor-pointer active:scale-[.97] transition-transform ${a.running ? "" : "opacity-60"}`}
               >
                 <span className="flex items-center gap-1.5 w-full pr-8">
@@ -232,6 +300,11 @@ export function AppsSheet({ onOpen, onClose }: { onOpen: (a: LodgeApp) => void; 
                 <b className="font-mono text-ui-lg truncate w-full">{a.name}</b>
                 <span className="text-small text-dim leading-snug line-clamp-2">
                   {a.description || (a.keeper ? a.keeper + "'s app" : "")}
+                </span>
+                <span
+                  className={`mt-auto pt-1 font-mono text-label truncate w-full ${a.shared ? "text-acc" : "text-dim"}`}
+                >
+                  {cardReach(a)}
                 </span>
               </button>
               <span className="absolute top-1.5 right-1.5">

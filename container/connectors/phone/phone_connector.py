@@ -1171,11 +1171,12 @@ def mark_read(marks):
     return 200, {"ok": True, "read": kept}
 
 
-def lodge_change(path, timeout, failed):
-    """Ask the lodge for one change (a POST with no body). Its own refusal comes back in its own words, with its
+def lodge_change(path, timeout, failed, body=None):
+    """Ask the lodge for one change (a POST, with `body` as JSON when there is one). Its own refusal comes back in its own words, with its
     own 4xx; anything else is a 502 and `failed`."""
+    data, headers = (b"", {}) if body is None else (json.dumps(body).encode(), {"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(urllib.request.Request(LODGE_API + path, data=b"", method="POST"), timeout=timeout) as r:
+        with urllib.request.urlopen(urllib.request.Request(LODGE_API + path, data=data, headers=headers, method="POST"), timeout=timeout) as r:
             said = json.load(r)
     except urllib.error.HTTPError as e:
         try:
@@ -1236,22 +1237,34 @@ def unarchive_wolt(wolt):
     return code, ({"ok": True} if code == 200 else said)
 
 
-APP_CHANGES = {"start": 40, "stop": 20, "restart": 60, "share": 45, "unshare": 20}  # what an owner may do to an app: seconds to wait
+# what an owner may do to an app: seconds to wait
+APP_CHANGES = {"start": 40, "stop": 20, "restart": 60, "share": 45, "unshare": 20,
+               "tailnet_on": 20, "tailnet_off": 20, "cloudflare_on": 20, "cloudflare_off": 20, "local": 20}
+# the changes to where an app answers: the lodge's switches each one sets
+_APP_REACH = {"tailnet_on": {"tailnet": True}, "tailnet_off": {"tailnet": False},
+              "cloudflare_on": {"cloudflare": True}, "cloudflare_off": {"cloudflare": False},
+              "local": {"cloudflare": False, "tailnet": False}}
 
 
 def change_app(name, change):
-    """A lodge phone: its owner starts, stops, restarts or shares one of the lodge's apps, or takes its public link
-    back. Only an app the lodge lists, only these changes; the app's new line for the tray comes back."""
+    """A lodge phone: its owner starts, stops, restarts or shares one of the lodge's apps, takes its public link
+    back, or changes where it answers. Only an app the lodge lists, only these changes; the app's new line for the tray comes back."""
     apps = lodge_apps()
     if apps is None:
         return 502, {"error": "the lodge isn't answering"}
     if not isinstance(name, str) or name not in {a["name"] for a in apps}:
         return 404, {"error": "no such app"}
     if change not in APP_CHANGES:
-        return 400, {"error": "an app can be started, stopped, restarted, shared or unshared"}
-    code, said = lodge_change(f"/apps/{urllib.parse.quote(name, safe='')}/{change}", APP_CHANGES[change], f"the lodge could not {change} it")
-    if code != 200:
-        return code, said
+        return 400, {"error": "an app can be started, stopped, restarted, shared or unshared, or have where it answers changed"}
+    app, wait = f"/apps/{urllib.parse.quote(name, safe='')}", APP_CHANGES[change]
+    if change in _APP_REACH:  # every switch is tried, so one refusal does not leave the other open
+        done = [lodge_change(f"{app}/{switch}", wait, "the lodge could not change where it answers", {"on": on})
+                for switch, on in _APP_REACH[change].items()]
+    else:
+        done = [lodge_change(f"{app}/{change}", wait, f"the lodge could not {change} it")]
+    for code, said in done:
+        if code != 200:
+            return code, said
     return 200, {"ok": True, "app": next((a for a in lodge_apps() or [] if a["name"] == name), None)}
 
 
@@ -1272,14 +1285,10 @@ def app_logs(name):
 
 def lodge_apps():
     """A lodge phone: the lodge's apps for the tray (name, what it is, its emoji, running, its link on the lodge's
-    address, and its public link while it is shared)."""
+    address, its public link while it is shared, and where it answers: its port, Cloudflare, Tailscale, its guests)."""
     try:
         with urllib.request.urlopen(LODGE_API + "/apps", timeout=3) as r:
             d = json.load(r)
-        base = LODGE_URL
-        if not base:
-            with urllib.request.urlopen(LODGE_API + "/tunnel", timeout=3) as r:
-                base = str(json.load(r).get("url") or "").rstrip("/")
     except Exception:
         return None
     out = []
@@ -1287,11 +1296,15 @@ def lodge_apps():
         if not isinstance(x, dict) or not x.get("name"):
             continue
         path = str(x.get("url") or "")
+        port, guests = x.get("configured_port") or x.get("port"), x.get("guests")
         out.append({"name": str(x["name"])[:60], "description": str(x.get("description") or "")[:200], "emoji": str(x.get("emoji") or "")[:8],
                     "keeper": str(x.get("keeper") or "")[:60], "running": bool(x.get("running")),
                     "shared": str(x.get("tunnel_url") or "")[:300] if x.get("sharing") else "",
-                    "url": base + path if base.startswith("https://") and path.startswith("/") else "",
-                    "path": path if re.fullmatch(r"/app/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/", path) else ""})
+                    "url": LODGE_URL + path if LODGE_URL.startswith("https://") and path.startswith("/") else "",
+                    "path": path if re.fullmatch(r"/app/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/", path) else "",
+                    "port": port if type(port) is int and 1 <= port <= 65535 else 0,
+                    "cloudflare": bool(x.get("cloudflare_on")), "tailnet": bool(x.get("tailnet_on")),
+                    "guests": max(0, min(guests, 1000)) if type(guests) is int else 0})
     return sorted(out, key=lambda a: (not a["running"], a["name"]))
 
 
