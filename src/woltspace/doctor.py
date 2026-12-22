@@ -658,7 +658,12 @@ def remote_access_check(layout: RuntimeLayout) -> DoctorCheck | None:
     lodge_port = getattr(layout, "port", 7777)
     ts_result = _check_tailscale_funnel(_raw_allowed_hosts(layout), lodge_port)
     if ts_result and ts_result[0] == "funnel":
-        return DoctorCheck("remote-access", "warn", ts_result[1], "Disable Funnel: tailscale funnel off")
+        return DoctorCheck(
+            "remote-access",
+            "warn",
+            ts_result[1],
+            "Run `tailscale funnel status` to see what is public, then turn it off",
+        )
 
     base: DoctorCheck | None = None
     try:
