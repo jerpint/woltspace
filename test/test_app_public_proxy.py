@@ -711,6 +711,33 @@ def test_a_quick_tunnel_that_will_not_stop_is_reported_not_forgotten(lodge, mani
     assert apps._read_state("private")["tunnel_pid"] is None
 
 
+def test_a_quick_tunnel_still_running_is_listed_while_the_switch_is_off(lodge, manifest, monkeypatch):
+    """Its link goes past the lodge, so "local only" would be untrue. The lodge's own gates stay shut."""
+    alive = {777}
+    monkeypatch.setattr(apps, "_is_pid_alive", lambda pid: pid in alive)
+    monkeypatch.setattr(apps, "stop_cloudflared", alive.discard)
+    url = "https://q.trycloudflare.com"
+    apps._write_state("private", {**apps._read_state("private"), "tunnel_pid": 777, "tunnel_url": url})
+    manifest("private", cloudflare=False, public=True)  # by hand
+    assert _shared("private") == (True, url)
+    assert _client().get("/apps/private").json()["cloudflare_on"] is False
+    assert _get(f"https://private.{TD}/", _pass()).status_code == 403
+    assert _ws(f"wss://private.{TD}/hmr", _pass(), origin=f"https://private.{TD}") == 1008
+    assert _get(f"https://{LODGE}/app/private/").status_code == 403
+    assert _set(False).status_code == 200
+    assert _shared("private") == (False, None)
+
+
+def test_taking_the_last_guest_off_keeps_the_owner_on_cloudflare(lodge, manifest, tmp_path):
+    manifest("private", cloudflare=None)
+    assert _guests().status_code == 200  # there was nobody: nothing is turned on
+    assert "cloudflare" not in manifest("private")
+    server_app.app_sharing.set_shares(tmp_path, "private", ["dana@example.org"])  # from before the switch
+    assert _guests().json()["shares"] == []
+    assert manifest("private")["cloudflare"] is True
+    assert _get(f"https://private.{TD}/", _pass()).status_code == 200
+
+
 def test_turning_cloudflare_off_while_a_tunnel_starts_takes_the_link_back(lodge, manifest, monkeypatch):
     monkeypatch.delenv("CLOUDFLARE_TUNNEL_URL")
     stopped = []

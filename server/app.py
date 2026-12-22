@@ -121,6 +121,7 @@ from apps import (
     discover_apps,
     get_app,
     app_dir,
+    has_live_quick_tunnel,
     is_state_sharing,
     keep_app_on_cloudflare,
     app_log_file,
@@ -3035,9 +3036,10 @@ async def list_apps_api():
 
 def _app_entry(app_obj: WoltspaceApp, run_state: dict | None) -> dict:
     """An app's manifest, its running state, and where it answers. `cloudflare` and `tailnet` are
-    the switches as written; `cloudflare_on` and `tailnet_on` are what holds now."""
+    the switches as written; `cloudflare_on` and `tailnet_on` are what holds now. A quick tunnel
+    still running is listed as shared even when the switch is off: its link is open."""
     guests = app_sharing.shares(WOLTS_DIR, app_obj.name)
-    sharing = is_state_sharing(run_state, app_obj)
+    sharing = is_state_sharing(run_state, app_obj) or has_live_quick_tunnel(run_state)
     return {
         **app_obj.model_dump(),
         "configured_port": app_obj.port,
@@ -3280,8 +3282,11 @@ async def app_set_shares(name: str, payload: dict = Body(...)):
         if app_obj and app_obj.cloudflare is False:  # taking a guest off stays allowed
             if {app_sharing.normalize(entry) for entry in entries} - set(app_sharing.shares(WOLTS_DIR, name)):
                 raise AppPolicyError(CLOUDFLARE_OFF)
+        before = app_sharing.shares(WOLTS_DIR, name)
         stored = app_sharing.set_shares(WOLTS_DIR, name, entries)
-        if stored:  # after the list, so a refused list turns nothing on; the legacy rule covers the gap
+        # Written after the list, so a refused list turns nothing on. Taking the last guest off
+        # counts too: the app stays on Cloudflare for its owner, as when a public share ends.
+        if app_obj and app_obj.cloudflare is None and (before or stored):
             keep_app_on_cloudflare(name)
         return stored
 

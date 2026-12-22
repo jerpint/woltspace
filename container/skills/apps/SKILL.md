@@ -113,17 +113,19 @@ A new app is local only: it opens on this machine (`my-app.localhost`) and nowhe
 
 ```bash
 # On the Cloudflare address, for the owner (and for guests or everyone, if shared)
-curl -X POST http://localhost:7777/apps/my-app/cloudflare \
+curl -X POST http://localhost:<lodge port>/apps/my-app/cloudflare \
   -H 'Content-Type: application/json' -d '{"on": true}'
 
 # On the lodge's private names, such as Tailscale
-curl -X POST http://localhost:7777/apps/my-app/tailnet \
+curl -X POST http://localhost:<lodge port>/apps/my-app/tailnet \
   -H 'Content-Type: application/json' -d '{"on": true}'
 ```
 
 Both off is local only. An app opened from the Lodge on an address where it is off gets a 403 that names the switch, never a redirect to another address. Turn a switch on only when the user asks. `GET /apps/<name>` shows what holds now in `cloudflare_on` and `tailnet_on`.
 
 Two limits: a WebSocket already open when a switch goes off stays open until the app restarts, and an edit made to `woltspace.json` by hand counts after up to 3 seconds (the API counts at once).
+
+A hand edit to `woltspace.json` does not close a quick tunnel that is running: its link stays open. Turn Cloudflare off through the API.
 
 ## Sharing (public access)
 

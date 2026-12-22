@@ -224,8 +224,8 @@ function AppDetail({
           {cf && !app.shared && (
             <>
               <p className="m-0">
-                Cloudflare: {app.guests ? `you and ${app.guests} guest${app.guests === 1 ? "" : "s"}` : "only you"}{" "}
-                (sign-in required).
+                Cloudflare: whoever can open this Lodge
+                {app.guests ? `, plus ${app.guests} guest${app.guests === 1 ? "" : "s"}` : ""}.
               </p>
               {app.running && (
                 <div>

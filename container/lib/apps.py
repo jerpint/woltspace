@@ -714,6 +714,13 @@ def is_state_sharing(state: dict | None, app: WoltspaceApp | None = None) -> boo
     return True
 
 
+def has_live_quick_tunnel(state: dict | None) -> bool:
+    """Whether the app's own quick tunnel is running, whatever its switches say: it goes straight
+    to the app's port, so its link works until that process stops."""
+    return bool(state and state.get("tunnel_url") and state.get("tunnel_pid")
+                and _is_pid_alive(state["tunnel_pid"]))
+
+
 CLOUDFLARE_OFF = "Cloudflare is off for this app; turn Cloudflare on first"
 
 
