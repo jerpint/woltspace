@@ -1,6 +1,8 @@
-// Built-in /wolt/<name>/_/ pages keep site.json theme tokens & safe web fonts,
-// never fetch or innerHTML raw header_html / footer_html slots, and reject CSS
-// token breakouts or unsafe fonts_href URLs.
+// Built-in /wolt/<name>/_/ pages take their built-in status and active tab from
+// the server-stamped manifest (builtin_tab), never raw location.pathname — so
+// percent-encoded paths (/wolt/pal/%5F/, /wolt/pal/%5f/settings, /wolt/p%61l/_/settings)
+// never fetch or innerHTML raw header_html / footer_html slots and highlight the
+// right tab while keeping the wolt's site.json theme.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -30,8 +32,8 @@ function element(tag) {
   return n;
 }
 
-function makeManifest(site = {}) {
-  return {
+function makeManifest(site = {}, builtinTab = undefined) {
+  const m = {
     v: 1,
     wolt: { name: 'pal', type: 'beaver', role: 'builder' },
     site,
@@ -39,9 +41,11 @@ function makeManifest(site = {}) {
     base: '/wolt/pal/site/',
     builtin: '/wolt/pal/_/',
   };
+  if (builtinTab) m.builtin_tab = builtinTab;
+  return m;
 }
 
-function mountShell(pathname, site) {
+function mountShell(pathname, site, builtinTab) {
   const fetched = [];
   const head = element('head');
   const body = element('body');
@@ -58,24 +62,22 @@ function mountShell(pathname, site) {
     },
     addEventListener: () => {},
   };
-  const window = { __WOLT_SHELL__: makeManifest(site) };
-  const context = {
+  const window = { __WOLT_SHELL__: makeManifest(site, builtinTab) };
+  vm.runInNewContext(SHELL_JS, {
     window,
     document,
-    URL,
     encodeURIComponent,
     location: { pathname },
     fetch: async url => {
       fetched.push(url);
       return { ok: true, text: async () => '<img src=x onerror=alert(1)>' };
     },
-  };
-  vm.runInNewContext(SHELL_JS, context);
+  });
   const host = body.children.find(c => c.attributes.id === 'wolt-shell-host');
   return { host, head, body, fetched };
 }
 
-function runBuiltinPage(pathname, site) {
+function runBuiltinPage(pathname, site, builtinTab) {
   const props = {};
   const head = element('head');
   const app = element('main');
@@ -89,43 +91,53 @@ function runBuiltinPage(pathname, site) {
     querySelector: () => ({ src: '/static/wolt-shell/shell.js' }),
     createElement: element,
   };
-  const window = { __WOLT_SHELL__: makeManifest(site) };
+  const window = { __WOLT_SHELL__: makeManifest(site, builtinTab) };
   vm.runInNewContext(WOLT_INLINE_JS, {
     window,
     document,
-    URL,
     location: { pathname },
     fetch: async () => ({ json: async () => ({ identity: '# Pal', context: '', context_window: 80, context_lines: 0, learnings: '', learnings_window: 40, learnings_lines: 0, archive: [] }) }),
   });
-  return { props, head, app };
+  return { props, head, app, document };
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test('built-in /_/ pages never fetch or inject header_html or footer_html slots', async () => {
-  for (const path of ['/wolt/pal/_/', '/wolt/pal/_/memory', '/wolt/pal/_/settings']) {
+test('built-in /_/ pages never fetch slots and mark the right tab even on %5F and %61 paths', async () => {
+  const cases = [
+    ['/wolt/pal/_/', 'about', 'About'],
+    ['/wolt/pal/%5F/', 'about', 'About'],
+    ['/wolt/pal/%5f/settings', 'settings', 'Settings'],
+    ['/wolt/p%61l/_/settings', 'settings', 'Settings'],
+    ['/wolt/p%61l/%5F/memory', 'memory', 'Memory'],
+  ];
+  for (const [path, tab, label] of cases) {
     const { host, fetched } = mountShell(path, {
       header_html: 'header.html',
       footer_html: 'footer.html',
-    });
+    }, tab);
     await tick();
     assert.deepEqual(fetched, [], `unexpected slot fetch on ${path}`);
     assert.equal(host.shadowRoot.querySelectorAll('slot').length, 0, `unexpected .slot on ${path}`);
+    const activeBuiltins = host.shadowRoot
+      .querySelectorAll('builtin')
+      .filter(a => a.classList.contains('active'));
+    assert.equal(activeBuiltins.length, 1, path);
+    assert.equal(activeBuiltins[0].textContent, label, path);
   }
 });
 
-test('regular wolt site pages still render header_html and footer_html slots', async () => {
+test('regular wolt site pages (no builtin_tab) still render header_html and footer_html slots', async () => {
   const { host, fetched } = mountShell('/wolt/pal/site/index.html', {
     header_html: 'header.html',
     footer_html: 'footer.html',
   });
   await tick();
   assert.deepEqual(fetched, ['/wolt/pal/site/header.html', '/wolt/pal/site/footer.html']);
-  const slots = host.shadowRoot.querySelectorAll('slot');
-  assert.equal(slots.length, 2);
+  assert.equal(host.shadowRoot.querySelectorAll('slot').length, 2);
 });
 
-test('built-in /_/ pages keep valid theme tokens and https fonts_href', () => {
+test('built-in wolt.html uses server builtin_tab and keeps theme on percent-encoded URLs', () => {
   const site = {
     title: 'Dark Lodge',
     tokens: {
@@ -138,47 +150,13 @@ test('built-in /_/ pages keep valid theme tokens and https fonts_href', () => {
     header_html: '<script>alert(1)</script>',
   };
 
-  const { host, head } = mountShell('/wolt/pal/_/settings', site);
-  const styleText = host.shadowRoot.children.find(c => c.tagName === 'STYLE').textContent;
-  assert.match(styleText, /--s-accent:#34d399;/);
-  assert.match(styleText, /--s-bg:#0b0f17;/);
-  assert.equal(head.children[0].attributes.href, site.fonts_href);
-
-  const page = runBuiltinPage('/wolt/pal/_/settings', site);
-  assert.equal(page.props['--s-accent'], '#34d399');
-  assert.equal(page.props['--s-bg'], '#0b0f17');
-  assert.equal(page.head.children[0].href, site.fonts_href);
-  assert.doesNotMatch(page.app.innerHTML, /<script>alert\(1\)<\/script>/);
-  assert.match(page.app.innerHTML, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-});
-
-test('hostile CSS token breakouts and unsafe fonts_href values are rejected', () => {
-  const hostile = {
-    tokens: {
-      accent: 'red;} .drawer{background:url(https://evil.example/leak)} :host{--x:1',
-      bg: '</style><script>alert(1)</script>',
-      ink: 'url(https://evil.example/p.png)',
-      line: '@import "https://evil.example/a.css"',
-    },
-    fonts_href: 'javascript:alert(1)',
-  };
-
-  const { host, head } = mountShell('/wolt/pal/_/', hostile);
-  const styleText = host.shadowRoot.children.find(c => c.tagName === 'STYLE').textContent;
-  assert.doesNotMatch(styleText, /evil\.example|<\/style>|@import/);
-  assert.match(styleText, /--s-accent:#C4531E;/);
-  assert.match(styleText, /--s-bg:#F6F2EA;/);
-  assert.equal(head.children.filter(c => c.tagName === 'LINK').length, 0);
-
-  for (const badHref of [
-    'javascript:alert(1)',
-    'data:text/css,body{display:none}',
-    '//evil.example/font.css',
-    'http://insecure.example/font.css',
-    'https://user:pass@evil.example/font.css',
-  ]) {
-    const page = runBuiltinPage('/wolt/pal/_/', { tokens: hostile.tokens, fonts_href: badHref });
-    assert.deepEqual(page.props, {});
-    assert.equal(page.head.children.length, 0, badHref);
+  for (const path of ['/wolt/pal/%5f/settings', '/wolt/p%61l/_/settings']) {
+    const page = runBuiltinPage(path, site, 'settings');
+    assert.equal(page.document.title, 'Dark Lodge - settings', path);
+    assert.equal(page.props['--s-accent'], '#34d399');
+    assert.equal(page.props['--s-bg'], '#0b0f17');
+    assert.equal(page.head.children[0].href, site.fonts_href);
+    assert.doesNotMatch(page.app.innerHTML, /<script>alert\(1\)<\/script>/);
+    assert.match(page.app.innerHTML, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   }
 });

@@ -239,7 +239,56 @@ class TestLightweight:
             assert "https://fonts.googleapis.com" not in text
         assert "fonts_href" in client.get("/static/wolt-shell/shell.js").text
 
-    def test_builtin_pages_skip_raw_html_slots_and_validate_theme_tokens(self):
+    def test_builtin_pages_skip_raw_html_slots_and_validate_theme_tokens(self, client, tmp_wolts):
+        (site_dir(tmp_wolts) / "site.json").write_text(json.dumps({
+            "title": "Themed",
+            "tokens": {
+                "accent": "#34d399",
+                "bg": 'red;} .drawer{background:url(https://evil.example/leak)} :host{--x:1',
+                "ink": "</style><script>alert(1)</script>",
+                "line": '@import "https://evil.example/a.css"',
+                "emoji": "🦦",
+            },
+            "fonts_href": "javascript:alert(1)",
+            "header_html": "header.html",
+            "footer_html": "footer.html",
+        }))
+
+        for path, expected_tab in (
+            ("/wolt/testwolt/_/", "about"),
+            ("/wolt/testwolt/%5F/", "about"),
+            ("/wolt/testwolt/%5f/settings", "settings"),
+            ("/wolt/t%65stwolt/_/settings", "settings"),
+            ("/wolt/t%65stwolt/%5F/memory", "memory"),
+        ):
+            resp = client.get(path)
+            assert resp.status_code == 200, path
+            m = manifest_of(resp.text)
+            assert m["builtin_tab"] == expected_tab, path
+            assert m["site"]["tokens"] == {"accent": "#34d399", "emoji": "🦦"}
+            assert "fonts_href" not in m["site"]
+
+        site_m = manifest_of(client.get("/wolt/testwolt/site/").text)
+        assert "builtin_tab" not in site_m
+        assert site_m["site"]["tokens"] == {"accent": "#34d399", "emoji": "🦦"}
+        assert "fonts_href" not in site_m["site"]
+
+        json_m = client.get("/wolt/testwolt/_/manifest.json").json()
+        assert "builtin_tab" not in json_m
+        assert json_m["site"]["tokens"] == {"accent": "#34d399", "emoji": "🦦"}
+        assert "fonts_href" not in json_m["site"]
+
+        for bad_href in (
+            "javascript:alert(1)",
+            "data:text/css,body{display:none}",
+            "//evil.example/font.css",
+            "http://insecure.example/font.css",
+            "https://user:pass@evil.example/font.css",
+        ):
+            assert site_shell.clean_fonts_href(bad_href) == ""
+        assert site_shell.clean_fonts_href("https://fonts.googleapis.com/css2?family=DM+Sans") != ""
+        assert site_shell.clean_fonts_href("/static/fonts.css") == "/static/fonts.css"
+
         root = Path(__file__).resolve().parent.parent
         out = subprocess.run(
             ["node", "--test", str(root / "test" / "site-shell-slots.test.mjs")],

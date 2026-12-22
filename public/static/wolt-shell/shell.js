@@ -30,22 +30,6 @@
   function norm(p) { return p.replace(/index\.html?$/, ''); }
   // Filenames are data: a '#', '?' or '%' in one must not turn into URL syntax.
   function enc(p) { return String(p).split('/').map(encodeURIComponent).join('/'); }
-  function cleanToken(v, fallback) {
-    if (typeof v !== 'string') return fallback;
-    var s = v.trim();
-    if (!s || s.length > 200 || /[;{}<>\\\x00-\x1f\x7f@]|\burl\s*\(/i.test(s)) return fallback;
-    return s;
-  }
-  function cleanFontsHref(v) {
-    if (typeof v !== 'string') return '';
-    var s = v.trim();
-    if (!s || s.length > 1024 || /[\s\\"'<>`\x00-\x1f\x7f]/.test(s)) return '';
-    if (/^\/(?!\/|%5c)/i.test(s)) return s;
-    try {
-      var u = new URL(s);
-      return u.protocol === 'https:' && !u.username && !u.password ? s : '';
-    } catch (e) { return ''; }
-  }
 
   function start(m) {
     if (document.body) mount(m);
@@ -65,11 +49,9 @@
 
     // No third-party fonts by default: the stacks below use the lodge fonts
     // when the page already has them and system fonts otherwise. A wolt opts
-    // into web fonts with site.json "fonts_href". (@font-face does not apply
-    // inside a shadow root, so that link goes on the document.)
-    var fontsHref = cleanFontsHref(site.fonts_href);
-    if (fontsHref && !document.querySelector('link[data-wolt-shell-fonts]')) {
-      document.head.appendChild(el('link', { rel: 'stylesheet', href: fontsHref, 'data-wolt-shell-fonts': '' }));
+    // into web fonts with site.json "fonts_href" (validated in site_shell.py).
+    if (site.fonts_href && !document.querySelector('link[data-wolt-shell-fonts]')) {
+      document.head.appendChild(el('link', { rel: 'stylesheet', href: site.fonts_href, 'data-wolt-shell-fonts': '' }));
     }
 
     var host = el('div', { id: 'wolt-shell-host' });
@@ -77,23 +59,14 @@
     document.body.appendChild(host);
     var root = host.attachShadow({ mode: 'open' });
 
-    var safeTokens = {
-      accent: cleanToken(t.accent, '#C4531E'),
-      bg: cleanToken(t.bg, '#F6F2EA'),
-      ink: cleanToken(t.ink, '#2a2622'),
-      muted: cleanToken(t.muted, '#6b645b'),
-      line: cleanToken(t.line, '#d9d2c4'),
-      display_font: cleanToken(t.display_font, '"Preahvihear", ui-serif, Georgia, serif'),
-      body_font: cleanToken(t.body_font, '"DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif'),
-    };
     var vars = ':host{all:initial;' +
-      '--s-accent:' + safeTokens.accent + ';' +
-      '--s-bg:' + safeTokens.bg + ';' +
-      '--s-ink:' + safeTokens.ink + ';' +
-      '--s-muted:' + safeTokens.muted + ';' +
-      '--s-line:' + safeTokens.line + ';' +
-      '--s-display:' + safeTokens.display_font + ';' +
-      '--s-body:' + safeTokens.body_font + ';}';
+      '--s-accent:' + (t.accent || '#C4531E') + ';' +
+      '--s-bg:' + (t.bg || '#F6F2EA') + ';' +
+      '--s-ink:' + (t.ink || '#2a2622') + ';' +
+      '--s-muted:' + (t.muted || '#6b645b') + ';' +
+      '--s-line:' + (t.line || '#d9d2c4') + ';' +
+      '--s-display:' + (t.display_font || '"Preahvihear", ui-serif, Georgia, serif') + ';' +
+      '--s-body:' + (t.body_font || '"DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif') + ';}';
     root.appendChild(el('style', { text: vars }));
     var css = el('link', { rel: 'stylesheet', href: ASSETS + 'shell.css' });
     css.addEventListener('load', function () { host.style.visibility = ''; });
@@ -102,8 +75,8 @@
     if (site.custom_css) root.appendChild(el('link', { rel: 'stylesheet', href: m.base + enc(site.custom_css) }));
 
     var here = norm(location.pathname);
-    var onBuiltin = Boolean(m.builtin && location.pathname.indexOf(m.builtin) === 0);
-    var tabHere = onBuiltin ? (location.pathname.slice(m.builtin.length).split('/')[0] || 'about') : '';
+    var onBuiltin = Boolean(m.builtin_tab);
+    var tabHere = m.builtin_tab || '';
 
     function link(item) {
       var href = m.base + enc(item.path);
@@ -160,7 +133,7 @@
     // The lodge inbox: its own module, the same pill on the right (inbox-viewer.js).
     var inbox = el('script', { src: ASSETS + 'inbox-viewer.js' + VER });
     inbox.addEventListener('load', function () {
-      if (window.__woltInbox) window.__woltInbox.drawer({ wolt: w.name, tokens: safeTokens, shellVars: vars });
+      if (window.__woltInbox) window.__woltInbox.drawer({ wolt: w.name, tokens: t, shellVars: vars });
     });
     document.head.appendChild(inbox);
   }

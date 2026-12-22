@@ -3417,7 +3417,7 @@ async def wolt_builtin_page(wolt_name: str, tab: str = "about"):
         return PlainTextResponse("Not found", status_code=404)
     sdir = site_dir(wolt_name)
     site_cfg = load_site_config(sdir)
-    manifest = shell_manifest(wolt_name, wolt_dir, sdir, site_cfg)
+    manifest = shell_manifest(wolt_name, wolt_dir, sdir, site_cfg, builtin_tab=tab)
     page = (STATIC_DIR / "wolt-shell" / "wolt.html").read_text(encoding="utf-8")
     # The built-in page always needs the manifest; the drawer only when the
     # wolt has not switched the shell off.
