@@ -146,6 +146,7 @@ from notify_prompt import session_send_reply_instruction
 from starlette.concurrency import run_in_threadpool
 from .state import (
     bot_log,
+    classify_viewport_url,
     get_current_meta,
     get_current_url,
     log_view,
@@ -1186,12 +1187,19 @@ async def version():
 async def post_current(request: Request):
     session = sanitize_session(request.query_params.get("session", "main"))
     body = await request.json()
-    url = body.get("url")
-    if url:
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "invalid request body"}, status_code=400)
+    if "url" in body and body["url"] is not None:
+        url = body["url"]
+        checked = classify_viewport_url(url)
+        if checked is None:
+            return JSONResponse({"error": "invalid viewport url"}, status_code=400)
         # set_viewport writes the record under the session's flock, which a rest
         # holds while it stops tmux: never wait for it on the event loop.
-        await asyncio.to_thread(set_current_url, url, session, body.get("port", 7777))
-        log_view(url, body.get("title"))
+        await asyncio.to_thread(set_current_url, checked[0], session, body.get("port", 7777))
+        log_view(checked[0], body.get("title"))
+        if checked[1]:
+            return {"url": checked[0], "external": True}
     return {"url": get_current_url(session)}
 
 
@@ -2099,6 +2107,12 @@ async def history_meta(spark_id: str):
         return JSONResponse({"error": "not found"}, status_code=404)
 
 
+_SPARK_SECURITY_HEADERS = {
+    "content-security-policy": "sandbox allow-scripts",
+    "x-content-type-options": "nosniff",
+}
+
+
 @app.get("/history/{spark_id}")
 async def history_detail(spark_id: str):
     try:
@@ -2106,6 +2120,7 @@ async def history_detail(spark_id: str):
         return HTMLResponse(
             data["html"],
             headers={
+                **_SPARK_SECURITY_HEADERS,
                 "x-spark-id": data["id"],
                 "x-spark-parent": data.get("parentId") or "",
                 "x-spark-child": data.get("childId") or "",
@@ -2114,7 +2129,7 @@ async def history_detail(spark_id: str):
             },
         )
     except Exception:
-        return PlainTextResponse("spark not found", status_code=404)
+        return PlainTextResponse("spark not found", status_code=404, headers=_SPARK_SECURITY_HEADERS)
 
 
 # --- Wolts ---
@@ -3599,9 +3614,25 @@ async def tui_proxy(ws: WebSocket):
         await ws.close(code=1008)
         return
     session = ws.query_params.get("session", "main")
+    if session == "main":
+        tmux_name = "main"
+    else:
+        safe = "".join(c for c in session if c.isalnum() or c in "-_")
+        if not safe or safe != session:
+            await ws.close(code=1008)
+            return
+        from session_runtime import RuntimeHandle
+        from sessions import SessionRegistry
+        record = await asyncio.to_thread(
+            SessionRegistry(WOLTS_DIR).get, safe, check_alive=False,
+        )
+        if record is None:
+            await ws.close(code=1008)
+            return
+        tmux_name = RuntimeHandle.from_record(record).tmux_session_name or safe
     await ws.accept()
     try:
-        attachment = await attach_tmux(session, WOLTS_DIR)
+        attachment = await attach_tmux(tmux_name, WOLTS_DIR)
     except PtyBridgeError as error:
         try:
             await ws.send_text(f"\r\n[tui] connection failed: {error}\r\n")
