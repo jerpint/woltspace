@@ -58,6 +58,26 @@ def test_doctor_warns_not_fail_when_lodge_is_funnelled_and_doctor_ok_stays_true(
     assert doctor.doctor_ok([check]) is True
 
 
+def test_doctor_warns_not_fail_when_lodge_is_funnelled_in_foreground(tmp_path, monkeypatch):
+    layout = _layout(tmp_path, port=7777)
+    _enable_access(layout)
+    payload = json.dumps({
+        "Foreground": {
+            "sess-abc123": {
+                "AllowFunnel": {"box.tail0000.ts.net:443": True},
+                "Web": {"box.tail0000.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:7777"}}}},
+            }
+        }
+    })
+    fake_bin = _make_fake_tailscale(tmp_path, f"printf '%s' '{payload}'")
+    monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+    check = doctor.remote_access_check(layout)
+    assert check is not None
+    assert check.status == "warn"
+    assert check.detail.startswith("the lodge is public")
+    assert doctor.doctor_ok([check]) is True
+
+
 def test_doctor_ignores_funnel_for_other_service_port(tmp_path, monkeypatch):
     layout = _layout(tmp_path, port=7777)
     _enable_access(layout)

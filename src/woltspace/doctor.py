@@ -632,17 +632,22 @@ def _check_tailscale_funnel(raw_hosts: str, port: int) -> tuple[str, str] | None
         return ("warn", "could not check Tailscale Funnel status (invalid JSON)") if has_hosts else None
     if not isinstance(data, dict):
         return ("warn", "could not check Tailscale Funnel status (unexpected JSON)") if has_hosts else None
-    allow_funnel = data.get("AllowFunnel")
-    if isinstance(allow_funnel, dict):
-        lodge_funnels = sorted(
-            str(k) for k, v in allow_funnel.items()
-            if v and _funnel_targets_lodge(data, str(k), port)
+    configs = [data]
+    fg = data.get("Foreground")
+    if isinstance(fg, dict):
+        configs.extend(cfg for cfg in fg.values() if isinstance(cfg, dict))
+    lodge_funnels: set[str] = set()
+    for cfg in configs:
+        allow_funnel = cfg.get("AllowFunnel")
+        if isinstance(allow_funnel, dict):
+            for k, v in allow_funnel.items():
+                if v and _funnel_targets_lodge(cfg, str(k), port):
+                    lodge_funnels.add(str(k))
+    if lodge_funnels:
+        return (
+            "funnel",
+            f"the lodge is public via Tailscale Funnel ({', '.join(sorted(lodge_funnels))}) without Cloudflare Access",
         )
-        if lodge_funnels:
-            return (
-                "funnel",
-                f"the lodge is public via Tailscale Funnel ({', '.join(lodge_funnels)}) without Cloudflare Access",
-            )
     return ("ok", "")
 
 
