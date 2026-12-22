@@ -80,7 +80,7 @@ def test_an_unreadable_retry_queue_never_stops_a_backup(lodge, tmp_path):
     assert [item["path"] for item in result.manifest["unreadable"]] == [backup.RETRY_DB]
 
 
-def test_a_held_message_is_kept_but_never_handed_over(lodge, tmp_path):
+def test_a_held_message_still_waits_for_its_wolt_choice(lodge, tmp_path):
     now = time.time()
     with lodge_db.write(lodge) as conn:
         assert held_messages.hold(conn, "slack", "c1", "u1", "e1", "hello", now) == "held"
@@ -88,14 +88,9 @@ def test_a_held_message_is_kept_but_never_handed_over(lodge, tmp_path):
     restored = _restore(lodge, tmp_path)
 
     with lodge_db.write(restored.wolts_dir) as conn:
-        assert held_messages.claim(conn, "slack", "c1", "u1", None, now) is None
-        assert held_messages.waiting(conn, "slack", "c1", now) is None
-        # The chat's next message does not overwrite it.
-        assert held_messages.hold(conn, "slack", "c1", "u1", "e2", "again", now) == "held"
-        assert conn.execute("SELECT text FROM pending_messages WHERE state='restored'").fetchone()[0] == "hello"
+        assert held_messages.claim(conn, "slack", "c1", "u1", None, now).text == "hello"
         # What was already accepted is still known, so a resend is no second message.
         assert conn.execute("SELECT count(*) FROM connector_events").fetchone()[0] == 1
-    assert restored.disarmed["held_messages"] == 1
 
 
 def _fired(root, monkeypatch, now, *, catching_up):

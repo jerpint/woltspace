@@ -368,10 +368,8 @@ live lodge's.
   `.imported` copies a newer lodge left behind are what a downgrade puts back.
   Both are disarmed in place by the rules above.
 
-- **Nothing the old lodge had yet to send goes out.** Unsent notices to the
+- **Unsent notices do not go out.** Those the old lodge had yet to send its
   owner move, whole, to `restore-quarantine/.space/inbox-outcome-retry.sqlite3`.
-  A chat message held for a wolt choice stays in `lodge.db`'s
-  `pending_messages` as `restored`, text and all, and is never handed over.
 - **Crons that were due before the restore do not run.** The wolf reads the
   time of the restore from `.space/wolf/restored_at.txt`: a recurring cron waits
   for its next time, and a one-off whose time has passed stays in `wolf.json`

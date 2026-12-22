@@ -1562,12 +1562,6 @@ def _disarm_lodge_db(wolts_dir: Path, source: str, target: Path, report: dict) -
             counts = dict(conn.execute("SELECT state, count(*) FROM inbox_messages GROUP BY state").fetchall())
             report["inbox"] = {"queued": counts.get("queued", 0), "requeued": len(claimed),
                                "acknowledged": counts.get("acknowledged", 0)}
-        if "pending_messages" in tables and {"id", "state"} <= _columns(conn, "pending_messages"):
-            # Held for a wolt choice. The lodge hands over only 'pending' rows, and
-            # reuses a chat's id: under its own id each row stays readable.
-            report["held_messages"] = conn.execute(
-                "UPDATE pending_messages SET state='restored', id='restored:' || rowid || ':' || id"
-                " WHERE state='pending'").rowcount
         if "apps_running" in tables and {"name", "record"} <= _columns(conn, "apps_running"):
             # On the machine a backup lands on, an old pid may be any live
             # process: the lodge would take the app as running, and stopping
@@ -1759,7 +1753,7 @@ def disarm(wolts_dir: Path, source: str, target: Path) -> dict:
         "source": source, "runtime_records": [], "apps": [], "sessions_stopped": 0,
         "sessions_rebased": 0, "sessions_set_aside": [], "grants_rebased": 0,
         "grants_dropped": [], "inbox": None, "phone": None, "links_set_aside": [],
-        "retry_queue_set_aside": False, "held_messages": 0,
+        "retry_queue_set_aside": False,
     }
     _refuse_native_state(target, wolts_dir)  # first: before any other check or removal
     _guard(wolts_dir, wolts_dir)
@@ -2073,12 +2067,8 @@ def disarm_lines(result: RestoreResult) -> list[str]:
             f"links set aside: {len(done['links_set_aside'])} symlink(s) that led out of the lodge, "
             f"listed in {result.target / QUARANTINE_NAME / 'symlinks.json'}"
         )
-    if done["retry_queue_set_aside"] or done["held_messages"]:
-        lines.append(
-            f"not sent: {done['held_messages']} message(s) held for a wolt choice stay in lodge.db as "
-            "'restored'" + (f"; unsent notices are in {result.target / QUARANTINE_NAME / RETRY_DB}"
-                            if done["retry_queue_set_aside"] else "")
-        )
+    if done["retry_queue_set_aside"]:
+        lines.append(f"not sent: unsent notices are in {result.target / QUARANTINE_NAME / RETRY_DB}")
     lines.append("crons: nothing that was due before this restore runs; the next times do")
     mail = done.get("inbox")
     if mail and (mail["queued"] or mail["acknowledged"]):
