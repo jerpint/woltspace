@@ -555,17 +555,14 @@ def _raw_allowed_hosts(layout: RuntimeLayout) -> str:
     if env_val is not None:
         return env_val
     env_file = layout.wolts_dir / ".env"
-    if not env_file.is_file():
-        return ""
-    value = ""
     try:
-        for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            stripped = line.strip()
-            if stripped.startswith("WOLTSPACE_ALLOWED_HOSTS="):
-                value = stripped.split("=", 1)[1].strip().strip("\"'")
-    except OSError:
+        if not env_file.is_file():
+            return ""
+        from dotenv import dotenv_values
+
+        return dotenv_values(env_file).get("WOLTSPACE_ALLOWED_HOSTS") or ""
+    except (OSError, ImportError, UnicodeDecodeError):
         return ""
-    return value
 
 
 def _allowed_hosts_check(raw: str) -> DoctorCheck | None:
@@ -588,12 +585,34 @@ def _allowed_hosts_check(raw: str) -> DoctorCheck | None:
     )
 
 
-def _check_tailscale_funnel(raw_hosts: str) -> tuple[str, str] | None:
+def _target_matches_port(target: object, port: int) -> bool:
+    if not isinstance(target, str):
+        return False
+    return bool(re.search(rf"(?:^|//)(?:127\.0\.0\.1|localhost|\[::1\]):{port}(?:$|/)", target.strip().lower()))
+
+
+def _funnel_targets_lodge(data: dict, addr: str, port: int) -> bool:
+    web = data.get("Web")
+    if isinstance(web, dict):
+        entry = web.get(addr)
+        if isinstance(entry, dict) and isinstance(entry.get("Handlers"), dict):
+            for handler in entry["Handlers"].values():
+                if isinstance(handler, dict) and _target_matches_port(handler.get("Proxy"), port):
+                    return True
+    tcp = data.get("TCP")
+    if isinstance(tcp, dict):
+        port_key = addr.rsplit(":", 1)[-1]
+        entry = tcp.get(port_key)
+        if isinstance(entry, dict) and _target_matches_port(entry.get("TCPForward"), port):
+            return True
+    return False
+
+
+def _check_tailscale_funnel(raw_hosts: str, port: int) -> tuple[str, str] | None:
+    has_hosts = bool(raw_hosts.strip())
     ts_bin = shutil.which("tailscale")
-    if not ts_bin and not raw_hosts.strip():
-        return None
     if not ts_bin:
-        return ("warn", "tailscale CLI not found; could not verify Tailscale Funnel is off")
+        return ("warn", "tailscale CLI not found; could not verify Tailscale Funnel is off") if has_hosts else None
     try:
         res = subprocess.run(
             [ts_bin, "serve", "status", "--json"],
@@ -602,24 +621,27 @@ def _check_tailscale_funnel(raw_hosts: str) -> tuple[str, str] | None:
             timeout=_TAILSCALE_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:
-        return ("warn", "could not check Tailscale Funnel status (timed out)")
+        return ("warn", "could not check Tailscale Funnel status (timed out)") if has_hosts else None
     except OSError:
-        return ("warn", "could not check Tailscale Funnel status (exec failed)")
+        return ("warn", "could not check Tailscale Funnel status (exec failed)") if has_hosts else None
     if res.returncode != 0:
-        return ("warn", "could not check Tailscale Funnel status (tailscale not running or failed)")
+        return ("warn", "could not check Tailscale Funnel status (tailscale not running or failed)") if has_hosts else None
     try:
         data = json.loads(res.stdout or "{}")
     except ValueError:
-        return ("warn", "could not check Tailscale Funnel status (invalid JSON)")
+        return ("warn", "could not check Tailscale Funnel status (invalid JSON)") if has_hosts else None
     if not isinstance(data, dict):
-        return ("warn", "could not check Tailscale Funnel status (unexpected JSON)")
+        return ("warn", "could not check Tailscale Funnel status (unexpected JSON)") if has_hosts else None
     allow_funnel = data.get("AllowFunnel")
     if isinstance(allow_funnel, dict):
-        enabled = sorted(str(k) for k, v in allow_funnel.items() if v)
-        if enabled:
+        lodge_funnels = sorted(
+            str(k) for k, v in allow_funnel.items()
+            if v and _funnel_targets_lodge(data, str(k), port)
+        )
+        if lodge_funnels:
             return (
-                "fail",
-                f"Tailscale Funnel is enabled ({', '.join(enabled)}); exposes lodge publicly without Cloudflare Access",
+                "funnel",
+                f"the lodge is public via Tailscale Funnel ({', '.join(lodge_funnels)}) without Cloudflare Access",
             )
     return ("ok", "")
 
@@ -628,9 +650,10 @@ def remote_access_check(layout: RuntimeLayout) -> DoctorCheck | None:
     import access_settings
     from . import tunnel_flag
 
-    ts_result = _check_tailscale_funnel(_raw_allowed_hosts(layout))
-    if ts_result and ts_result[0] == "fail":
-        return DoctorCheck("remote-access", "fail", ts_result[1], "Disable Funnel: tailscale funnel off")
+    lodge_port = getattr(layout, "port", 7777)
+    ts_result = _check_tailscale_funnel(_raw_allowed_hosts(layout), lodge_port)
+    if ts_result and ts_result[0] == "funnel":
+        return DoctorCheck("remote-access", "warn", ts_result[1], "Disable Funnel: tailscale funnel off")
 
     base: DoctorCheck | None = None
     try:
