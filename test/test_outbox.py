@@ -326,11 +326,20 @@ def test_each_sending_only_rule_has_its_own_name(rel, rule):
     assert outbox.credential_rule(Path(rel)) == rule
 
 
-def test_the_sending_only_rules_are_not_backup_s(tmp_path):
-    # A backup keeps a key; only a send refuses one. backup.py is not to change.
-    from woltspace.backup import secret_rule
-    for rel in (".ssh/deploy", "id_ed25519", "tls.key", ".netrc"):
-        assert secret_rule(rel) is None
+@pytest.mark.parametrize("rel, rule", [
+    (".local/share/opencode/auth.json", "auth-file"), (".pi/agent/auth.json", "auth-file"),
+    (".hermes/auth.json", "auth-file"), (".config/gh/hosts.yml", "github-cli"),
+    (".ssh/id_work", "ssh-folder"), ("id_ed25519", "ssh-key"), ("tls.key", "key-file"),
+    (".netrc", "password-file"), (".aws/credentials", "aws-credentials"), ("me.kdbx", "password-vault"),
+    ("app/.credentials.json", "auth-file"), ("credentials.json", "auth-file"),
+    ("secrets.json", "auth-file"), ("Token.json", "auth-file"), (".ENV", "dotenv"),
+])
+def test_a_send_a_backup_and_a_seed_refuse_the_same_files(rel, rule):
+    from woltspace import backup, seed
+    assert outbox.credential_rule(Path("/lodge/wolts/pal") / rel) == rule
+    assert backup.secret_rule(f"pal/{rel}") == rule
+    with pytest.raises(seed.SeedError, match="secret-shaped"):
+        seed._audit_relative_path(rel)
 
 
 @pytest.mark.parametrize("name", ["server.pem", "id_ed25519", ".netrc"])

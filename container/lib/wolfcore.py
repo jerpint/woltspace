@@ -57,6 +57,8 @@ CATCH_UP_WINDOW = timedelta(hours=24)
 NEXT_RUN_HORIZON_DAYS = 366
 
 WOLF_JSON = "wolf.json"
+# Written by `woltspace restore` (backup.WOLF_RESTORED_AT): epoch seconds.
+RESTORED_AT = "restored_at.txt"
 JOURNAL = "jobs.jsonl"
 
 
@@ -264,6 +266,15 @@ def parse_at(value: str) -> datetime:
     except ValueError:
         raise CronError(f"at '{value}' is not a timestamp like 2026-03-22T14:30", "at") from None
     return when.astimezone() if when.tzinfo is None else when
+
+
+def restored_at(wolts_dir: Path) -> float:
+    """When this lodge was restored from a backup, or 0. What was due before
+    then was the old lodge's to run."""
+    try:
+        return float((space_wolf_dir(Path(wolts_dir)) / RESTORED_AT).read_text())
+    except (OSError, ValueError):
+        return 0.0
 
 
 def due_slot(entry: dict, now: datetime, last_stamp: Optional[str],

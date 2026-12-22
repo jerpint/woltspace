@@ -46,6 +46,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable, Iterator
 
 from . import __version__
+from .secret_files import RULES, secret_rule as _shared_secret_rule
 
 #: Everything inside the archive lives under this prefix, so a restore lands a
 #: single directory the human can point WOLTSPACE_WOLTS_DIR at, with the manifest beside
@@ -93,6 +94,7 @@ EXCLUDED_PATH_SUFFIXES = (
     ".space/phone/phone.db-wal",
     ".space/phone/phone.db-shm",
     ".space/native",
+    ".space/inbox-outcome-retry.sqlite3-journal",
 )
 
 #: The lodge's own database goes in as an in-memory snapshot: one member,
@@ -103,6 +105,8 @@ LODGE_DB = ".space/lodge.db"
 #: The Lodge page's chats (the bundled phone connector) go in the same way.
 #: Without encryption the copy leaves out the Web Push key and subscriptions.
 PHONE_DB = ".space/phone/phone.db"
+#: Notices to the owner that wait to be sent again: the same snapshot.
+RETRY_DB = ".space/inbox-outcome-retry.sqlite3"
 
 #: `.codex/shell_snapshots` earns its place twice over. Codex snapshots the
 #: shell environment into runnable `.sh` files, so every exported secret — the
@@ -202,55 +206,23 @@ SLIM_EXCLUDED_DIR_NAMES = frozenset({
 #: These rules are explicit names and paths. Nothing here sniffs content: a
 #: heuristic that reads files looking for secrets is a heuristic that reads
 #: secrets, and one that guesses wrong drops data.
-SECRET_RULES = (
-    ("dotenv", ".env or .env.* at any depth, except .example / .sample templates"),
-    ("claude-credentials", ".credentials.json* directly inside a .claude directory"),
-    ("codex-auth", "auth.json directly inside a .codex directory"),
-    ("antigravity-auth", "antigravity-oauth-token directly inside a .gemini/antigravity-cli directory"),
-    ("antigravity-credential", "credential-user-scope directly inside a .gemini/antigravity-config or .config/antigravity directory"),
-    ("platform-config", ".space/platform/config.json at the data root (bot tokens)"),
-)
+#: The list itself is the lodge's one, shared with seeds and `notify --file`.
+SECRET_RULES = RULES
 
 #: The withheld files that travel inside the archive when it is encrypted.
 #: Never the OAuth chains: encrypted or not, a restored stale one revokes the
 #: live one.
 ENCRYPTED_RULES = ("dotenv", "platform-config")
+#: The OAuth chains. Every rule in neither list only keeps a file out of a
+#: plaintext archive: an encrypted one holds it like any other file.
+NEVER_RULES = ("claude-credentials", "codex-auth", "antigravity-auth", "antigravity-credential")
 AGE_RECIPIENT_ENV = "WOLTSPACE_BACKUP_AGE_RECIPIENT"
 AGE_HEADER = b"age-encryption.org/v1\n"
 
 
-#: `.env.local`, `.env.production`, `.env.staging` — in every app ecosystem a
-#: wolt builds in, a suffixed dotenv holds real values. `.env.example` and
-#: `.env.sample` are the two conventions for the opposite: a checked-in
-#: template with the values blanked out.
-DOTENV_TEMPLATE_SUFFIXES = (".example", ".sample")
-
-
 def secret_rule(rel: str) -> str | None:
     """Which secret rule a path trips, if any. Names and paths only."""
-    path = PurePosixPath(rel)
-    name = path.name
-    parent = path.parent.name
-    if name == ".env" or (
-        name.startswith(".env.") and not name.endswith(DOTENV_TEMPLATE_SUFFIXES)
-    ):
-        return "dotenv"
-    if parent == ".claude" and name.startswith(".credentials.json"):
-        return "claude-credentials"
-    if parent == ".codex" and name == "auth.json":
-        return "codex-auth"
-    if ((name == "antigravity-oauth-token" or name.startswith(".seed."))
-            and parent == "antigravity-cli"
-            and path.parent.parent.name == ".gemini"):
-        return "antigravity-auth"
-    if name == "credential-user-scope" and (
-        (parent == "antigravity-config" and path.parent.parent.name == ".gemini")
-        or (parent == "antigravity" and path.parent.parent.name == ".config")
-    ):
-        return "antigravity-credential"
-    if rel == ".space/platform/config.json":
-        return "platform-config"
-    return None
+    return _shared_secret_rule(PurePosixPath(rel))
 
 #: `.git` is deliberately absent from all of the above: a wolt's history is
 #: data, and a snapshot that loses it is not a snapshot.
@@ -473,7 +445,7 @@ def _probe_excluded(path: Path) -> tuple[int, int, bool]:
     return total, count, has_wolt
 
 
-def scan_tree(wolts_dir: Path, *, full: bool = True) -> Scan:
+def scan_tree(wolts_dir: Path, *, full: bool = True, encrypted: bool = False) -> Scan:
     """Walk the data root once, deciding membership before anything is written.
 
     Symlinks are never followed. The plugin-delivery links point into the
@@ -581,7 +553,7 @@ def scan_tree(wolts_dir: Path, *, full: bool = True) -> Scan:
             child = here / name
             rel = _rel(wolts_dir, child)
             rule = secret_rule(rel)
-            if rule:
+            if rule and not (encrypted and rule not in ENCRYPTED_RULES + NEVER_RULES):
                 # Withheld, not excluded: the human is told to put it back.
                 scan.withheld.append({"path": rel, "rule": rule})
                 continue
@@ -963,7 +935,7 @@ def create_backup(
     encryption = _encryption()
     archive = out / archive_name(tag, encrypted=bool(encryption))
 
-    scan = scan_tree(wolts_dir, full=full)
+    scan = scan_tree(wolts_dir, full=full, encrypted=bool(encryption))
     for item in scan.unreadable:
         if item["path"] in (".space", LODGE_DB):
             raise ValueError(f"lodge.db could not be read: {item['path']}: {item['error']}")
@@ -1014,8 +986,15 @@ def _write_members(tar: tarfile.TarFile, scan: Scan, manifest: dict, *, scratch_
                 manifest["lodge_db"] = meta
             continue
         try:
-            _add_entry(tar, entry)
-        except OSError as exc:
+            if rel == RETRY_DB:
+                with _snapshot_sqlite_file(entry.path, label="retry queue", tmp_dir=scratch_dir) as (snap, _):
+                    info = tar.gettarinfo(str(entry.path), entry.arcname)
+                    info.size = snap.stat().st_size
+                    with open(snap, "rb") as payload:
+                        tar.addfile(info, payload)
+            else:
+                _add_entry(tar, entry)
+        except (OSError, sqlite3.Error) as exc:
             # A file that vanished or turned unreadable between the scan
             # and the write is a warning, never a failed backup.
             manifest["unreadable"].append({
@@ -1143,6 +1122,9 @@ QUARANTINE_NAME = "restore-quarantine"
 #: stop its source's sessions. Delete it to make the copy the machine's lodge.
 RESTORED_MARKER = ".space/platform/restored.json"
 RESTORED_TMUX_NAME = "tmux"
+#: When the copy was restored. The wolf runs nothing that was due before it
+#: (wolfcore.restored_at), also after the marker above is deleted.
+WOLF_RESTORED_AT = ".space/wolf/restored_at.txt"
 #: Session statuses a control plane would adopt on boot (by tmux name).
 _LIVE_SESSION_STATUSES = ("running", "orphaned", "starting", "pending", "stopping")
 _SESSION_PATH_KEYS = ("workdir", "dir")
@@ -1208,7 +1190,7 @@ def _disarm_path(rel: str) -> bool:
     if parts[0] == ".space":
         name = parts[1]
         return len(parts) <= 3 and (
-            name in {"apps", "platform", "phone"} or name.startswith(("lodge.db", "auto-grants.json"))
+            name in {"apps", "platform", "phone", "wolf"} or name.startswith(("lodge.db", "auto-grants.json"))
         )
     return parts[1] == ".state" and (
         len(parts) == 2 or (parts[2].startswith("sessions") and len(parts) <= 4)
@@ -1226,8 +1208,10 @@ def _refuse_disarm_links(members: list[tarfile.TarInfo]) -> None:
     """
     for member in members:
         name = member.name.rstrip("/")
-        if not member.issym() or not (name == ARCHIVE_ROOT or name.startswith(ARCHIVE_ROOT + "/")):
+        if not member.issym():
             continue
+        if not (name == ARCHIVE_ROOT or name.startswith(ARCHIVE_ROOT + "/")):
+            raise ValueError(f"refusing archive: {name} is a symlink beside the lodge")
         rel = name[len(ARCHIVE_ROOT) + 1:]
         link = PurePosixPath(member.linkname)
         if rel and "/" not in rel and not link.is_absolute() and ".." not in link.parts:
@@ -1248,6 +1232,48 @@ def _guard(wolts_dir: Path, path: Path) -> Path:
         if here == wolts_dir or here.parent == here:
             return path
         here = here.parent
+
+
+def _set_aside_links(wolts_dir: Path, source: str, target: Path, report: dict) -> None:
+    """No link in the copy leads out of it: a write through one would land in
+    the source lodge, or anywhere on this machine.
+
+    An absolute link into the old lodge is re-pointed at the copy. Any other
+    that ends outside is removed and listed with its target in the quarantine;
+    boot makes the platform's own links to its install again.
+    """
+    links = {}
+    for folder, dirs, files in os.walk(wolts_dir):
+        for name in dirs + files:
+            path = Path(folder, name)
+            if path.is_symlink():
+                links[path] = os.readlink(path)
+    for path, to in links.items():
+        moved = _rebase(to, source, wolts_dir)
+        if moved is not None:
+            path.unlink()
+            path.symlink_to(os.path.relpath(moved, path.parent))
+    root = os.path.realpath(wolts_dir)
+    outside = [path for path in links if not Path(os.path.realpath(path)).is_relative_to(root)]
+    for path in outside:
+        path.unlink()
+        report["links_set_aside"].append({"path": _rel(wolts_dir, path), "target": links[path]})
+    if outside:
+        aside = target / QUARANTINE_NAME / "symlinks.json"
+        aside.parent.mkdir(parents=True, exist_ok=True)
+        _write_json(aside, report["links_set_aside"])
+
+
+def _set_aside_retry_queue(wolts_dir: Path, target: Path, report: dict) -> None:
+    """Notices the old lodge had yet to send go to the quarantine: every row
+    kept and readable, none where the copy's lodge would send it."""
+    for companion in ("", *SQLITE_COMPANIONS):
+        path = _guard(wolts_dir, wolts_dir / (RETRY_DB + companion))
+        if path.is_file():
+            aside = target / QUARANTINE_NAME / (RETRY_DB + companion)
+            aside.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(aside)
+            report["retry_queue_set_aside"] = True
 
 
 def _wolt_dirs(wolts_dir: Path) -> list[Path]:
@@ -1536,6 +1562,12 @@ def _disarm_lodge_db(wolts_dir: Path, source: str, target: Path, report: dict) -
             counts = dict(conn.execute("SELECT state, count(*) FROM inbox_messages GROUP BY state").fetchall())
             report["inbox"] = {"queued": counts.get("queued", 0), "requeued": len(claimed),
                                "acknowledged": counts.get("acknowledged", 0)}
+        if "pending_messages" in tables and {"id", "state"} <= _columns(conn, "pending_messages"):
+            # Held for a wolt choice. The lodge hands over only 'pending' rows, and
+            # reuses a chat's id: under its own id each row stays readable.
+            report["held_messages"] = conn.execute(
+                "UPDATE pending_messages SET state='restored', id='restored:' || rowid || ':' || id"
+                " WHERE state='pending'").rowcount
         if "apps_running" in tables and {"name", "record"} <= _columns(conn, "apps_running"):
             # On the machine a backup lands on, an old pid may be any live
             # process: the lodge would take the app as running, and stopping
@@ -1726,10 +1758,12 @@ def disarm(wolts_dir: Path, source: str, target: Path) -> dict:
     report = {
         "source": source, "runtime_records": [], "apps": [], "sessions_stopped": 0,
         "sessions_rebased": 0, "sessions_set_aside": [], "grants_rebased": 0,
-        "grants_dropped": [], "inbox": None, "phone": None,
+        "grants_dropped": [], "inbox": None, "phone": None, "links_set_aside": [],
+        "retry_queue_set_aside": False, "held_messages": 0,
     }
     _refuse_native_state(target, wolts_dir)  # first: before any other check or removal
     _guard(wolts_dir, wolts_dir)
+    _set_aside_links(wolts_dir, source, target, report)
     for rel in RUNTIME_RECORDS:
         path = _guard(wolts_dir, wolts_dir / rel)
         if path.is_file():
@@ -1738,6 +1772,10 @@ def disarm(wolts_dir: Path, source: str, target: Path) -> dict:
     _disarm_lodge_db(wolts_dir, source, target, report)
     _disarm_phone_db(wolts_dir, report)
     _disarm_legacy_files(wolts_dir, source, target, report)
+    _set_aside_retry_queue(wolts_dir, target, report)
+    restored_at = _guard(wolts_dir, wolts_dir / WOLF_RESTORED_AT)
+    restored_at.parent.mkdir(parents=True, exist_ok=True)
+    restored_at.write_text(f"{datetime.now(timezone.utc).timestamp()}\n")
 
     marker = _guard(wolts_dir, wolts_dir / RESTORED_MARKER)
     marker.parent.mkdir(parents=True, exist_ok=True)
@@ -1924,6 +1962,8 @@ REPROVISION = {
     "antigravity-auth": "re-authenticate Antigravity: run `agy` and sign in",
     "antigravity-credential": "re-authenticate Antigravity: run `agy` and sign in",
     "platform-config": "re-provision config.json (bot tokens) — reconnect the channels",
+    "auth-file": "sign in to that tool again, or copy the file from the source by hand",
+    "github-cli": "re-authenticate GitHub: `gh auth login`",
 }
 
 
@@ -2028,6 +2068,18 @@ def disarm_lines(result: RestoreResult) -> list[str]:
             f"approvals dropped: {len(done['grants_dropped'])} for folders outside the lodge; "
             "auto mode asks again"
         )
+    if done["links_set_aside"]:
+        lines.append(
+            f"links set aside: {len(done['links_set_aside'])} symlink(s) that led out of the lodge, "
+            f"listed in {result.target / QUARANTINE_NAME / 'symlinks.json'}"
+        )
+    if done["retry_queue_set_aside"] or done["held_messages"]:
+        lines.append(
+            f"not sent: {done['held_messages']} message(s) held for a wolt choice stay in lodge.db as "
+            "'restored'" + (f"; unsent notices are in {result.target / QUARANTINE_NAME / RETRY_DB}"
+                            if done["retry_queue_set_aside"] else "")
+        )
+    lines.append("crons: nothing that was due before this restore runs; the next times do")
     mail = done.get("inbox")
     if mail and (mail["queued"] or mail["acknowledged"]):
         lines.append(

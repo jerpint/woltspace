@@ -4,8 +4,8 @@ A row of the lodge DB's pending_messages per connector chat, id "<connector>:<ch
 verified sender, the original event id (the slot's generation, which its picker carries) and
 the text the wolt will read (an upload's line keeps its saved path). Every function takes the
 caller's open write connection, so a claim can commit in one transaction with the inbox
-admission it feeds. Expiry is lazy, at the next hold or claim: no timer, so a restored copy
-has nothing to disarm and replays nothing.
+admission it feeds. Expiry is lazy, at the next hold or claim: no timer. A restore marks what
+was held 'restored' under its own id: kept, and never handed over.
 """
 
 from __future__ import annotations

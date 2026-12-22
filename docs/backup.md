@@ -168,6 +168,14 @@ handed back to you as a checklist.
 | `.codex/auth.json` | `auth.json` directly inside a `.codex` directory |
 | `.gemini/antigravity-cli/antigravity-oauth-token` | the Antigravity CLI's file-backed login (the container has no keyring) |
 | `.space/platform/config.json` | the lodge's own (bot tokens), at the top of the data root only |
+| `auth.json`, `.credentials.json`, `credentials.json`, `secrets.json`, `token.json` | by name, at any depth: opencode, pi and hermes keep their login in an `auth.json` |
+| `gh/hosts.yml` | the GitHub CLI's login |
+| `.ssh/*`, `id_rsa`, `id_ed25519`, … | private keys; `*.pub`, `known_hosts`, `authorized_keys` and `config` are kept |
+| `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.netrc`, `.git-credentials`, `.pgpass`, `.aws/credentials`, `.aws/config`, password vaults | keys and password files |
+
+It is one list (`container/lib/secret_files.py`): a colony seed and
+`notify --file` refuse the same files. The last four rows are withheld from a
+plaintext backup only; an encrypted one holds those files like any other.
 
 **Why, and it is not just tidiness.** A rotating OAuth chain has exactly one
 live owner. Restoring a *stale* credentials file replays a refresh token that
@@ -360,6 +368,18 @@ live lodge's.
   `.imported` copies a newer lodge left behind are what a downgrade puts back.
   Both are disarmed in place by the rules above.
 
+- **Nothing the old lodge had yet to send goes out.** Unsent notices to the
+  owner move, whole, to `restore-quarantine/.space/inbox-outcome-retry.sqlite3`.
+  A chat message held for a wolt choice stays in `lodge.db`'s
+  `pending_messages` as `restored`, text and all, and is never handed over.
+- **Crons that were due before the restore do not run.** The wolf reads the
+  time of the restore from `.space/wolf/restored_at.txt`: a recurring cron waits
+  for its next time, and a one-off whose time has passed stays in `wolf.json`
+  until you give it a new one. This holds after `restored.json` is deleted.
+- **No symlink leads out of the copy.** An absolute link into the old lodge is
+  re-pointed at the copy. Any other that ends outside is removed and listed,
+  with its target, in `restore-quarantine/symlinks.json`; the next boot makes
+  the platform's own skill links again.
 - **The copy gets its own tmux server.** A session's tmux name is its own
   name, so a copy on the machine's shared tmux server could stop its source's
   sessions. Restore writes `.space/platform/restored.json`, and while it is
@@ -376,7 +396,7 @@ WOLTSPACE_PORT=7788 WOLTSPACE_PUBLIC_TUNNEL=false \
 ```
 
 Disarming rewrites and deletes files, so it never does that through a
-symlink: an archive with a link at the data root, in `.space` (`lodge.db`
+symlink: an archive with a link beside or at the data root, in `.space` (`lodge.db`
 and its companions included), or in a wolt's `.state` is refused before
 extraction (a top-level link pointing inside the
 lodge is fine), and disarm itself fails closed if it meets one.
