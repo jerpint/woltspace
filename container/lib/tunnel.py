@@ -62,6 +62,8 @@ def start_cloudflared(
     """
     if host_header and int(port) == _control_plane_port() and _is_loopback_host(host_header):
         raise ValueError("refusing a loopback host header on the lodge port")
+    if os.environ.get("WOLTSPACE_TEST", "").strip().lower() in {"1", "true", "yes", "on"}:
+        raise RuntimeError("refusing to start cloudflared when WOLTSPACE_TEST is set")
     log_file = tempfile.mktemp(suffix="-cloudflared.log")
     if log_path:
         log_file = log_path

@@ -64,6 +64,7 @@ def test_a_loopback_host_header_on_the_lodge_port_is_refused(monkeypatch, tmp_pa
     (8000, "localhost", "localhost"),      # a per-app tunnel keeps its header
 ])
 def test_other_quick_tunnels_still_start(monkeypatch, tmp_path, port, host, flag):
+    monkeypatch.delenv("WOLTSPACE_TEST", raising=False)
     monkeypatch.delenv("WOLTSPACE_PORT", raising=False)
     monkeypatch.delenv("PORT", raising=False)
     log = tmp_path / "cloudflared.log"

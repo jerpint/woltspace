@@ -190,6 +190,7 @@ def test_stop_tunnel_stops_the_watcher_and_nothing_restarts(lodge, monkeypatch):
 
 
 def test_retries_reuse_one_log_and_reap_a_timed_out_child(lodge, monkeypatch, tmp_path):
+    monkeypatch.delenv("WOLTSPACE_TEST", raising=False)
     temp = tmp_path / "temp"
     temp.mkdir()
     monkeypatch.setattr(lib.tempfile, "tempdir", str(temp))

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -24,8 +25,53 @@ from env_compat import get_env  # noqa: E402
 # Environment detection
 # ---------------------------------------------------------------------------
 
+def _truthy_env(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _is_temp_dir(path_str: str) -> bool:
+    try:
+        resolved = Path(path_str).resolve()
+    except OSError:
+        return False
+    roots = {Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
+    for candidate in ("/var/tmp", "/private/tmp", os.environ.get("TMPDIR", "")):
+        if candidate:
+            try:
+                roots.add(Path(candidate).resolve())
+            except OSError:
+                pass
+    return any(resolved == root or root in resolved.parents for root in roots)
+
+
+def pytest_configure(config):
+    os.environ.setdefault("WOLTSPACE_TEST", "1")
+    if _truthy_env("WOLTSPACE_TEST_ALLOW_LIVE"):
+        return
+    wolts_dir = os.environ.get("WOLTSPACE_WOLTS_DIR") or os.environ.get("WOLTS_DIR")
+    if wolts_dir:
+        if not _is_temp_dir(wolts_dir):
+            raise pytest.UsageError(
+                f"Refusing to run pytest with WOLTSPACE_WOLTS_DIR={wolts_dir!r} outside a temp directory. "
+                "Point WOLTSPACE_WOLTS_DIR at a temp folder (or set WOLTSPACE_TEST_ALLOW_LIVE=1 to opt in)."
+            )
+        return
+    if (os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")) and not Path("/workspace/wolts").exists():
+        ci_wolts = tempfile.mkdtemp(prefix="woltspace-pytest-")
+        os.environ["WOLTSPACE_WOLTS_DIR"] = ci_wolts
+        os.environ["WOLTS_DIR"] = ci_wolts
+        config._ci_temp_wolts_dir = ci_wolts
+        return
+    raise pytest.UsageError(
+        "Refusing to run pytest without WOLTSPACE_WOLTS_DIR pointing to a temp directory "
+        "(set WOLTSPACE_WOLTS_DIR=/tmp/... or WOLTSPACE_TEST_ALLOW_LIVE=1 to opt in)."
+    )
+
+
 def _server_up() -> bool:
-    """Check if the woltspace server is running on localhost:7777."""
+    """Check if the woltspace server is running on localhost:7777 (opt-in only)."""
+    if not _truthy_env("WOLTSPACE_TEST_SERVER"):
+        return False
     import urllib.request
     try:
         urllib.request.urlopen("http://localhost:7777/", timeout=2)
@@ -200,6 +246,9 @@ def pytest_sessionfinish(session, exitstatus):
     """Child processes are out of the fixture's reach: fail the run if any
     quick tunnel appeared while it ran. They are listed, never killed: one
     could be a lodge's own."""
+    ci_wolts = getattr(session.config, "_ci_temp_wolts_dir", None)
+    if ci_wolts:
+        shutil.rmtree(ci_wolts, ignore_errors=True)
     new = _quick_tunnels() - getattr(session.config, "_quick_tunnels_before", set())
     if new:
         print(f"\nFAIL: cloudflared quick tunnel(s) started during the test run, still running: pids {sorted(new)}."
