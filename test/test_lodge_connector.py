@@ -770,6 +770,108 @@ def test_owner_creates_fixed_group_through_phone(door):
     assert ask("POST", "/api/messages", dict(body, who={"softie": "in", "commie": "in"}), Cookie=cookie)[0] == 409
 
 
+GROUP_FILE = "/api/files?group=1&wolt=commie&wolt=softie&name=a.png&size=3"
+GROUP_VOICE = "/api/voice?group=1&wolt=commie&wolt=softie&seconds=2"
+OGG = {"Content-Type": "audio/ogg"}
+
+
+def handed_attachments(phone, thread):
+    """Who got which attachment, once the group's queue has been handed to the lodge."""
+    asyncio.run_coroutine_threadsafe(phone.drain_thread(thread), phone.LOOP).result(5)
+    return [(phone.chat_of_route(r)["wolt"], b["media"], b["caption"]) for k, r, _, b in phone.CLIENT.events if k == "attachment"]
+
+
+def written(phone):
+    uploads = phone.DATA / "uploads"
+    return len(phone.after(0)), len(phone.chats()), len(list(uploads.iterdir())) if uploads.exists() else 0
+
+
+@pytest.mark.parametrize("text, woken", [("", ["commie", "softie"]), ("@softie look", ["softie"])])
+def test_files_start_a_group_in_the_order_picked(door, text, woken):
+    phone, ask = door
+    path = GROUP_FILE + "&name=b.txt&size=2&cid=g1&text=" + text.replace(" ", "%20")
+    status, _, raw = ask("POST", path, b"imgok")
+    assert status == 200
+    m = json.loads(raw)
+    assert [f["name"] for f in m["files"]] == ["a.png", "b.txt"]
+    assert phone.state(0)["groups"] == {m["id"]: {"thread": m["id"], "gid": m["id"], "lead": "commie",
+                                                  "members": ["commie", "softie"], "closed": False}}
+    got = handed_attachments(phone, m["id"])
+    assert sorted(got) == sorted((w, *a) for w in woken for a in (("image", text), ("file", "")))
+
+
+def test_a_voice_note_with_no_words_starts_a_group_and_reaches_every_member(door):
+    phone, ask = door
+    status, _, raw = ask("POST", GROUP_VOICE + "&cid=g1", b"OggS-note", **OGG)
+    assert status == 200
+    m = json.loads(raw)
+    assert m["seconds"] == 2 and "text" not in m
+    group = phone.state(0)["groups"][m["id"]]
+    assert (group["lead"], group["members"]) == ("commie", ["commie", "softie"])
+    assert sorted(handed_attachments(phone, m["id"])) == [("commie", "voice", ""), ("softie", "voice", "")]
+
+
+@pytest.mark.parametrize("path, headers", [("/api/files?name=a&size=3", {}), ("/api/voice?seconds=1", OGG)])
+def test_a_refused_group_upload_writes_nothing(door, path, headers):
+    phone, ask = door
+    names = [f"wolt{i}" for i in range(9)]
+    phone.wolts = lambda: [{"wolt": w, "owner": ME, "creature": "beaver"} for w in names]
+    pair = "&wolt=wolt0&wolt=wolt1"
+    many = lambda n: "".join("&wolt=" + w for w in names[:n])
+    for bad in ("", "&wolt=wolt0", "&wolt=wolt0&wolt=wolt0", "&wolt=wolt0&wolt=nobody", "&wolt=wolt0&wolt=", many(9),
+                pair + "&session=recent", pair + "&page=/wolt/wolt0/site/x.html", pair + "&quote=x", pair + "&thread=x"):
+        assert ask("POST", path + "&group=1" + bad, b"abc", **headers)[0] == 400, bad
+    assert written(phone) == (0, 0, 0)
+    assert ask("POST", path + "&group=1" + many(8), b"abc", **headers)[0] == 200
+
+
+@pytest.mark.parametrize("path, headers", [(GROUP_FILE, {}), (GROUP_VOICE, OGG)])
+def test_a_repeated_group_upload_is_one_group_and_its_id_is_no_other_chats(door, path, headers):
+    phone, ask = door
+    send = lambda path: ask("POST", path, b"abc", **headers)
+    first = send(path + "&cid=g1")
+    assert first[0] == 200 and send(path + "&cid=g1")[::2] == first[::2]
+    swapped = path.replace("wolt=commie&wolt=softie", "wolt=softie&wolt=commie")
+    assert send(swapped + "&cid=g1")[0] == 409
+    thread = json.loads(first[2])["id"]
+    one, inside = path.replace("group=1&wolt=commie&", ""), path.replace("group=1&wolt=commie&wolt=softie", "thread=" + thread)
+    assert send(one + "&cid=solo")[0] == send(inside + "&cid=inside")[0] == 200
+    before = written(phone)
+    assert send(path + "&cid=solo")[0] == 409  # a one-wolt chat's
+    assert send(path + "&cid=inside")[0] == 409  # a later message's, in a group of the same wolts
+    assert written(phone) == before and len(phone.state(0)["groups"]) == 1
+
+
+def test_group_uploads_sent_twice_at_once_are_one_group(door, monkeypatch):
+    phone, ask = door
+    both, save, answers = threading.Barrier(2, timeout=5), phone.save_file, []
+
+    def save_together(name, content):  # both are past the first look for the cid
+        both.wait()
+        return save(name, content)
+    monkeypatch.setattr(phone, "save_file", save_together)
+    paths = [GROUP_FILE + "&cid=g1", GROUP_FILE.replace("wolt=commie&wolt=softie", "wolt=softie&wolt=commie") + "&cid=g1"]
+    for pair, codes in ((paths[:1] * 2, [200, 200]), ([p + "x" for p in paths], [200, 409])):
+        answers.clear()
+        threads = [threading.Thread(target=lambda p=p: answers.append(ask("POST", p, b"abc")[0])) for p in pair]
+        [t.start() for t in threads]
+        [t.join(10) for t in threads]
+        assert sorted(answers) == codes
+    assert written(phone)[2] == len(phone.state(0)["groups"]) == 2
+    for thread in phone.state(0)["groups"]:
+        got = handed_attachments(phone, thread)
+    assert sorted(got) == [("commie", "image", "")] * 2 + [("softie", "image", "")] * 2  # each group's file once a member
+
+
+def test_an_upload_without_group_is_still_a_chat_with_one_wolt(door):
+    phone, ask = door
+    status, _, raw = ask("POST", GROUP_FILE.replace("group=1&", ""), b"abc")
+    assert status == 200
+    m = json.loads(raw)
+    assert phone.chat(m["id"])["wolt"] == "commie" and phone.state(0)["groups"] == {}
+    assert handed_attachments(phone, m["id"]) == [("commie", "image", "")]
+
+
 def test_closed_group_and_context_watermark(phone):
     async def run():
         c, opening = new_chat(phone, text="opening")
