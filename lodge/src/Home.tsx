@@ -55,7 +55,7 @@ export function chatsByWolt(
   for (const r of roots) {
     const list = [r, ...(replies.get(r.id) || [])],
       last = list.at(-1)!;
-    const g = state.groups?.[r.id];
+    const g = state.groups?.[r.id] || (r.to && r.to.length >= 2 ? { members: r.to } : undefined);
     if (g) {
       // a lodge phone group: you + several wolts; never any one wolt's chat
       const list2 = [r, ...(replies.get(r.id) || [])],
@@ -73,7 +73,7 @@ export function chatsByWolt(
       });
       continue;
     }
-    let wolt = r.draft || (r.kind === "wolt" ? r.wolt || "" : "");
+    let wolt = r.draft || (r.to?.length === 1 ? r.to[0] : "") || (r.kind === "wolt" ? r.wolt || "" : "");
     if (!wolt) {
       const inThere = Object.entries(state.who?.[r.id] || {})
         .filter(([, s]) => s === "in")

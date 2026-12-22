@@ -12,6 +12,7 @@ export type Outgoing = {
   peaks?: number[];
   thread?: string;
   wolt?: string;
+  group?: string[];
   session?: string;
   origin?: PageOrigin;
   at: number;

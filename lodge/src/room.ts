@@ -60,6 +60,7 @@ export type Msg = {
   terminal?: string;
   meta?: Record<string, string>; // from a lodge connector: its session's terminal ("Open terminal") and what it knows of it ("Info")
   draft?: string; // a chat opened with a wolt and nothing said yet: that wolt. Only on this page; it starts on your first words
+  to?: string[]; // new-chat recipients on this page until /api/state brings who or groups
   localUrl?: string;
   pending?: boolean;
   failed?: boolean;
@@ -167,10 +168,17 @@ export const sendText = (text: string, thread?: string) =>
     body: JSON.stringify({ text, cid: Math.random().toString(36).slice(2, 12), ...(thread ? { thread } : {}) }),
   }); // a cid: sent twice, it lands once
 
-export type ChatTarget = { thread?: string; wolt?: string; session?: string; origin?: PageOrigin };
+export type ChatTarget = {
+  thread?: string;
+  wolt?: string;
+  group?: string[];
+  session?: string;
+  origin?: PageOrigin;
+};
 const enc = encodeURIComponent;
 function targetQuery(t: ChatTarget): string {
   if (t.thread) return `&thread=${enc(t.thread)}`;
+  if (t.group?.length) return `&group=1${t.group.map((w) => `&wolt=${enc(w)}`).join("")}`;
   const p = [t.wolt && `&wolt=${enc(t.wolt)}`, t.session && `&session=${enc(t.session)}`].filter(Boolean);
   if (t.origin?.page) p.push(`&page=${enc(t.origin.page)}&quote=${enc(t.origin.quote || "")}`);
   return p.join("");
@@ -221,12 +229,10 @@ export const postChatVoice = (
     onUp,
   );
 
-// A lodge phone (one owner, their own wolts) remembers its last screen on the phone: opened again, it shows that at once
-// (faces, chats, the last messages) while it asks the room for what's new. A shared room never does: whoever opens
-// it next on this browser could be someone else.
+// Lodge phones cache the last screen locally so reopening draws at once; shared rooms never cache.
 const SNAP = "lodge-snapshot",
   SNAP_MSGS = 150;
-const FULL = 500; // the most messages the room puts in one answer
+const FULL = 500;
 function snapshot(): { state: State; msgs: Msg[] } | null {
   if (relayRoom) return null;
   try {
@@ -237,9 +243,7 @@ function snapshot(): { state: State; msgs: Msg[] } | null {
   }
 }
 
-// The iPhone's home-screen app: its own edge swipe goes back through the browser's history, on top of the page's own
-// swipe back (useSwipeBack). Both at once draw two screens sliding apart, one of them an old snapshot. There, the page
-// keeps no history steps of its own and its swipe is the only one.
+// On iOS standalone home-screen apps, disable browser history steps so useSwipeBack is the sole edge-swipe gesture.
 export const iosApp = typeof navigator !== "undefined" && (navigator as { standalone?: boolean }).standalone === true;
 
 export function useRoom() {
@@ -260,7 +264,7 @@ export function useRoom() {
         latest = new Map<string, Msg>();
       for (const m of real) if (m.thread) latest.set(m.thread, m);
       const ends = new Set<Msg>([...real.filter((m) => !m.thread), ...latest.values(), ...real.slice(-SNAP_MSGS)]);
-      const keep = real.filter((m) => ends.has(m)).map(({ localUrl: _, ...m }) => m);
+      const keep = real.filter((m) => ends.has(m)).map(({ localUrl: _, to: _t, ...m }) => m);
       const { reactions: _r, cached: _c, ...rest } = state;
       try {
         localStorage.setItem(SNAP, JSON.stringify({ state: rest, msgs: keep }));

@@ -9,6 +9,8 @@ import { sendHandoff } from "./sendHandoff";
 import { Listening, type Recording } from "./Listening";
 import { Message, type Ctx, woltFace, roomWolts } from "./Message";
 import {
+  type ChatTarget,
+  type FileInfo,
   iosApp,
   postChatFiles,
   postChatMessage,
@@ -1620,6 +1622,8 @@ export function App() {
       }
     });
   };
+  const isGroupChat = (id?: string) =>
+    !!id && Boolean(state.groups?.[id] || (msgs.find((m) => m.id === id)?.to?.length || 0) >= 2);
   const ctx: Ctx = {
     openWho: (w: string) => setWho(w),
     sayIn: (t: string, text: string) => sayIn(t, text),
@@ -1640,9 +1644,9 @@ export function App() {
     openPage: (id: string) => openHere({ kind: "page", id }, "chat"),
     terminals: state.terminals,
     pages: roomPages,
-    freshChat: (place) => !!place && !state.groups?.[place],
+    freshChat: (place) => !!place && !isGroupChat(place),
     chatTerminal: (place, wolt) => {
-      if (!place || state.groups?.[place]) return undefined;
+      if (!place || isGroupChat(place)) return undefined;
       const root = msgs.find((m) => m.id === place);
       if (!root) return undefined;
       const chat = chatsByWolt([root], replies, state, seen)[0];
@@ -2127,24 +2131,39 @@ export function App() {
     session?: string;
     origin?: PageOrigin;
   };
-  const outgoing = useRef(new Map<string, Outgoing | Typed>());
+  type Uploaded = ChatTarget & {
+    cid: string;
+    files: File[];
+    local: FileInfo[];
+    text: string;
+  };
+  const targetTo = (tgt?: ChatTarget): string[] | undefined =>
+    tgt?.group?.length ? tgt.group : tgt?.wolt ? [tgt.wolt] : undefined;
+  const outgoing = useRef(new Map<string, Outgoing | Typed | Uploaded>());
+  const voiceTarget = useRef<ChatTarget | null>(null);
   // A voice note shows as sent the moment you tap send; the room's copy takes its place under the same id once the
   // words are written down. The recording joins it a moment later, when the phone has handed it over.
-  const voiceAt = useRef(
-    new Map<string, { thread?: string; wolt?: string; session?: string; origin?: PageOrigin; at: number }>(),
-  );
+  const voiceAt = useRef(new Map<string, ChatTarget & { at: number }>());
   function voiceStart(seconds: number) {
-    const d = draftEntry(thread);
+    const picked = voiceTarget.current;
+    voiceTarget.current = null;
+    const d = picked ? undefined : draftEntry(thread);
     const cid = d ? d.id : `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-      t = d ? undefined : thread || undefined,
+      t = picked || d ? undefined : thread || undefined,
       at = Date.now() / 1000;
+    const tgt: ChatTarget = picked
+      ? picked
+      : d?.draft
+        ? { wolt: d.draft, session: d.session, origin: d.origin }
+        : { thread: t };
     markSentMotion(cid);
-    voiceAt.current.set(cid, {
-      thread: t,
-      ...(d?.draft ? { wolt: d.draft, session: d.session, origin: d.origin } : {}),
-      at,
-    });
+    voiceAt.current.set(cid, { ...tgt, at });
     setListening(false);
+    if (picked) {
+      setStarting(false);
+      setOnly("");
+    }
+    const to = targetTo(tgt);
     setMsgs((m) => [
       ...m.filter((x) => x.id !== cid),
       {
@@ -2159,10 +2178,12 @@ export function App() {
         seconds,
         pending: true,
         thread: t,
-        ...(d?.session ? { session: d.session } : {}),
-        ...(d?.origin ? { origin: d.origin } : {}),
+        ...(to ? { to } : {}),
+        ...(tgt.session ? { session: tgt.session } : {}),
+        ...(tgt.origin ? { origin: tgt.origin } : {}),
       },
     ]);
+    if (picked) setThread(cid);
     stick();
     return cid;
   }
@@ -2183,6 +2204,7 @@ export function App() {
       ...(r.peaks ? { peaks: r.peaks } : {}),
       thread: started.thread,
       ...(started.wolt ? { wolt: started.wolt } : {}),
+      ...(started.group?.length ? { group: started.group } : {}),
       ...(started.session ? { session: started.session } : {}),
       ...(started.origin ? { origin: started.origin } : {}),
       at: started.at,
@@ -2216,6 +2238,7 @@ export function App() {
           cid: o.cid,
           thread: o.thread,
           wolt: o.wolt,
+          group: o.group,
           session: o.session,
           origin: o.origin,
         },
@@ -2231,27 +2254,32 @@ export function App() {
   msgsNow.current = msgs;
   // The room's answer to a send: its copy takes the place of the one shown while sending (keeping a recording already
   // loaded). If it failed but a poll already brought the room's copy, it did get there: nothing to retry.
-  async function settle(cid: string, r: Response | null) {
+  async function settle(cid: string, r: Response | null): Promise<boolean> {
     const real = r?.ok ? ((await r.json().catch(() => null)) as Msg | null) : null;
     if (real?.id || msgsNow.current.some((x) => x.cid === cid && x.id !== cid)) {
       outgoing.current.delete(cid);
       drop(cid);
-      if (real?.id)
+      if (real?.id) {
+        for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
         setMsgs((m) => {
           const local = m.find((x) => x.id === cid);
           if (local?.localUrl) real.localUrl = local.localUrl;
+          if (local?.to) real.to = local.to;
           return (
             m.some((x) => x.id === real.id) ? m.filter((x) => x.id !== cid) : m.map((x) => (x.id === cid ? real : x))
           ).sort((a, b) => a.n - b.n);
         });
-      return;
+        if (!real.thread) window.dispatchEvent(new Event("room:refresh"));
+      }
+      return true;
     }
-    shown(cid, { pending: false, failed: true });
+    shown(cid, { pending: false, failed: true, progress: undefined });
     report(
       r
         ? ((await r.json().catch(() => ({}))) as { error?: string }).error || `That didn't send (${r.status}).`
         : "Can't reach the room.",
     );
+    return false;
   }
   // after a reload or a closed app: notes the room never got come back, ready to send again
   useEffect(() => {
@@ -2271,8 +2299,9 @@ export function App() {
       if (lost.length)
         setMsgs((m) => [
           ...m,
-          ...lost.map(
-            (o): Msg => ({
+          ...lost.map((o): Msg => {
+            const to = targetTo(o);
+            return {
               id: o.cid,
               cid: o.cid,
               n: after.current + 0.9,
@@ -2283,10 +2312,14 @@ export function App() {
               audio: "local",
               localUrl: URL.createObjectURL(o.blob),
               seconds: o.seconds,
+              ...(o.peaks ? { peaks: o.peaks } : {}),
               failed: true,
               thread: o.thread,
-            }),
-          ),
+              ...(to ? { to } : {}),
+              ...(o.session ? { session: o.session } : {}),
+              ...(o.origin ? { origin: o.origin } : {}),
+            };
+          }),
         ]);
     });
   }, [state.me]);
@@ -2296,13 +2329,19 @@ export function App() {
     if (!o || !msgsNow.current.some((x) => x.id === cid)) return;
     if ("blob" in o) {
       if (o.owner === state.me) sendVoice(o);
-    } else sendTyped(o);
+    } else if ("files" in o) sendFiles(o);
+    else sendTyped(o);
   }
   // shown at once, from the phone's own copies, with how far the upload has got; the room's copy takes its place when it lands
-  async function files(list: File[], text: string, at: string = thread) {
-    const d = draftEntry(at);
-    const t = d ? undefined : at || undefined,
+  async function files(list: File[], text: string, at: string = thread, newTarget?: ChatTarget) {
+    const d = newTarget ? undefined : draftEntry(at);
+    const t = newTarget || d ? undefined : at || undefined,
       cid = d ? d.id : `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const tgt: ChatTarget = newTarget
+      ? newTarget
+      : d?.draft
+        ? { wolt: d.draft, session: d.session, origin: d.origin }
+        : { thread: t };
     markSentMotion(cid);
     const local = list.map((f) => ({
       name: f.name,
@@ -2310,6 +2349,7 @@ export function App() {
       size: f.size,
       url: URL.createObjectURL(f),
     })); // its type as the room says it: the extension
+    const to = targetTo(tgt);
     stick();
     setMsgs((m) => [
       ...m.filter((x) => x.id !== cid),
@@ -2325,42 +2365,28 @@ export function App() {
         pending: true,
         progress: "sending",
         thread: t,
-        ...(d?.session ? { session: d.session } : {}),
-        ...(d?.origin ? { origin: d.origin } : {}),
+        ...(to ? { to } : {}),
+        ...(tgt.session ? { session: tgt.session } : {}),
+        ...(tgt.origin ? { origin: tgt.origin } : {}),
       },
     ]);
-    // all of them in one message, one after another in the body; their sizes tell the room where each ends
-    const r = await postChatFiles(
-      {
-        files: list,
-        text,
-        cid,
-        thread: t,
-        ...(d?.draft ? { wolt: d.draft, session: d.session, origin: d.origin } : {}),
-      },
-      (part) => shown(cid, { progress: part < 1 ? `sending ${Math.round(part * 100)}%` : "almost there" }),
-    );
-    const real = r?.ok ? ((await r.json().catch(() => null)) as Msg | null) : null;
-    if (real?.id) {
-      for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
-      setMsgs((m) =>
-        (m.some((x) => x.id === real.id)
-          ? m.filter((x) => x.id !== cid)
-          : m.map((x) => (x.id === cid ? real : x))
-        ).sort((a, b) => a.n - b.n),
-      );
-    } else {
-      setMsgs((m) => (d ? m.map((x) => (x.id === cid ? d : x)) : m.filter((x) => x.id !== cid)));
-      report(
-        r
-          ? ((await r.json().catch(() => ({}))) as { error?: string }).error || `That didn't send (${r.status}).`
-          : "Can't reach the room.",
-      );
-    }
-    setTimeout(() => local.forEach((f) => URL.revokeObjectURL(f.url)), 60000); // the room's copy has loaded by then
+    if (newTarget) setThread(cid);
+    await sendFiles({ ...tgt, cid, files: list, local, text });
   }
-  function mic() {
+  async function sendFiles(u: Uploaded) {
+    outgoing.current.set(u.cid, u);
+    shown(u.cid, { pending: true, failed: false, progress: "sending" });
+    // all of them in one message, one after another in the body; their sizes tell the room where each ends
+    const r = await postChatFiles(u, (part) =>
+      shown(u.cid, { progress: part < 1 ? `sending ${Math.round(part * 100)}%` : "almost there" }),
+    );
+    if (await settle(u.cid, r)) {
+      setTimeout(() => u.local.forEach((f) => URL.revokeObjectURL(f.url)), 60000); // the room's copy has loaded by then
+    }
+  }
+  function mic(newTarget?: ChatTarget) {
     if (!navigator.mediaDevices || !window.MediaRecorder) return setError("This browser can't record here.");
+    voiceTarget.current = newTarget || null;
     setMicBlocked(false);
     setListening(null);
   }
@@ -2508,10 +2534,11 @@ export function App() {
     setOnly("");
     // every agent's place in it, as chosen, so the chat starts with exactly that audience (the room asks permission
     // only for a real change from where an agent already stands)
+    const picked = Object.keys(agents).filter((w) => agents[w]);
     const who: Record<string, "in" | "paused"> = {};
-    for (const w of Object.keys(agents)) if (agents[w]) who[w] = "in"; // in the order picked: the first one leads a group
+    for (const w of picked) who[w] = "in"; // in the order picked: the first one leads a group
     for (const w of state.members.wolts) if (!(w.wolt in who)) who[w.wolt] = agents[w.wolt] ? "in" : "paused";
-    const group = Object.values(agents).filter(Boolean).length >= 2; // a lodge phone: you + several wolts
+    const group = picked.length >= 2; // a lodge phone: you + several wolts
     const o: Typed = {
       cid: cid || `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       text: t,
@@ -2533,6 +2560,7 @@ export function App() {
         email: state.me,
         text: t,
         pending: true,
+        ...(picked.length ? { to: picked } : {}),
         ...(title ? { title } : {}),
         ...(!group && opts?.session ? { session: opts.session } : {}),
         ...(!group && opts?.origin?.page ? { origin: opts.origin } : {}),
@@ -2652,7 +2680,7 @@ export function App() {
     id: string,
     wolt: string,
   ) {
-    if (!id || !wolt || state.groups?.[id]) return report("Choose a one-wolt chat first.");
+    if (!id || !wolt || isGroupChat(id)) return report("Choose a one-wolt chat first.");
     const stream = state.lodge ? buildSessionStream(id, roots, replies, state, seen) : null;
     if ((action === "new" || action === "sessions") && stream?.mode === "thread" && !stream.isDraft) {
       return report("This thread stays on its bound session.");
@@ -2686,8 +2714,8 @@ export function App() {
   // a lodge phone chat is you and its own wolts: @ offers the group's members, or the one wolt this chat is with. Naming another does nothing there
   const tagWolts = thread
     ? (() => {
-        const g = state.groups?.[thread],
-          names = g ? g.members : [chatNow().w];
+        const g = state.groups?.[thread]?.members || root?.to,
+          names = g?.length ? g : [chatNow().w];
         return state.members.wolts.filter((w) => names.includes(w.wolt));
       })()
     : state.members.wolts;
@@ -2701,12 +2729,12 @@ export function App() {
       host={state.host}
       me={state.me}
       onText={text}
-      onFiles={files}
-      onMic={mic}
-      lodgeCommandsAllowed={!!thread && !!chatNow().w && !state.groups?.[thread]}
+      onFiles={(f, t) => files(f, t)}
+      onMic={() => mic()}
+      lodgeCommandsAllowed={!!thread && !!chatNow().w && !isGroupChat(thread)}
       onLodgeCommand={(action) => runLodgeCommand(action, thread, chatNow().w)}
       terminalAvailable={!!chatNow().term}
-      actions={!!thread && !state.groups?.[thread]}
+      actions={!!thread && !isGroupChat(thread)}
       placeholder={thread ? "$ message this chat" : "$ start a new chat…"}
     />
   );
@@ -2716,22 +2744,24 @@ export function App() {
   // Escape closes whatever pops up on top (a page, a card, the new chat sheet, the menu…), the top one first. Not the chat itself.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || viewing) return; // the picture viewer closes itself
+      if (e.key !== "Escape" || e.defaultPrevented || viewing || listening !== false) return; // the picture viewer and recorder close themselves
       if (termOver) setTermOver(null);
       else if (paging) setPaging("");
       else if (appsOpen) setAppsOpen(false);
       else if (wolves) setWolves(null);
       else if (sessions) setSessions(null);
       else if (who) setWho("");
-      else if (starting) setStarting(false);
-      else if (adding) setAdding(false);
+      else if (starting) {
+        setStarting(false);
+        setOnly("");
+      } else if (adding) setAdding(false);
       else if (menu) setMenu(false);
       else return;
       e.preventDefault();
     };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
-  }, [viewing, paging, appsOpen, wolves, sessions, who, starting, adding, menu]);
+  }, [viewing, listening, termOver, paging, appsOpen, wolves, sessions, who, starting, adding, menu]);
   const deskChats = chatsByWolt(roots, replies, state, seen),
     deskTabs = tabs.map((id) => deskChats.find((c) => c.id === id)).filter((c) => !!c);
   keys.current.ids = deskOrder(deskChats).map((c) => c.id);
@@ -2956,7 +2986,14 @@ export function App() {
             if (dm) open(dm.id);
           }}
           onStart={startChat}
+          onFiles={(f, t, tgt) => {
+            setStarting(false);
+            setOnly("");
+            files(f, t, "", tgt);
+          }}
+          onMic={(tgt) => mic(tgt)}
           onClose={() => {
+            voiceTarget.current = null;
             setStarting(false);
             setOnly("");
           }}
@@ -2973,7 +3010,7 @@ export function App() {
       {error && (
         <div
           onClick={() => setError("")}
-          className="absolute left-1/2 -translate-x-1/2 bottom-[calc(76px+env(safe-area-inset-bottom))] z-overlay font-mono text-xs bg-panel text-acc border border-acc px-3 py-1.5 rounded-lg cursor-pointer shadow-raise"
+          className="absolute left-1/2 -translate-x-1/2 bottom-[calc(76px+env(safe-area-inset-bottom))] z-popover font-mono text-xs bg-panel text-acc border border-acc px-3 py-1.5 rounded-lg cursor-pointer shadow-raise"
         >
           &gt; {error}
         </div>
@@ -3310,7 +3347,7 @@ export function App() {
       {micBlocked && (
         <div
           role="alert"
-          className="absolute inset-x-3 bottom-[calc(76px+env(safe-area-inset-bottom))] z-overlay max-w-[480px] mx-auto rounded-xl border-2 border-acc bg-panel p-3 shadow-[0_4px_14px_#18100a33]"
+          className="absolute inset-x-3 bottom-[calc(76px+env(safe-area-inset-bottom))] z-popover max-w-[480px] mx-auto rounded-xl border-2 border-acc bg-panel p-3 shadow-[0_4px_14px_#18100a33]"
         >
           <div className="font-mono text-ui font-semibold text-acc">The mic isn't allowed right now</div>
           <div className="text-ui text-dim mt-0.5">
@@ -3320,7 +3357,7 @@ export function App() {
           <div className="flex gap-2 mt-2.5">
             <button
               type="button"
-              onClick={mic}
+              onClick={() => mic(voiceTarget.current || undefined)}
               className="flex-1 rounded-lg border-0 bg-acc text-white font-mono font-semibold text-ui py-2 cursor-pointer"
             >
               Ask again
