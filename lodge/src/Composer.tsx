@@ -40,6 +40,16 @@ export function clearDraft(key: string) {
   drafts.delete(key);
 }
 
+export function moveDraft(from: string, to: string) {
+  if (!from || !to || from === to) return;
+  const t = drafts.get(from);
+  if (t && !drafts.has(to)) drafts.set(to, t);
+  drafts.delete(from);
+  const f = attached.get(from);
+  if (f?.length && !attached.has(to)) attached.set(to, f);
+  attached.delete(from);
+}
+
 export function Composer({
   draft,
   wolts,
@@ -77,6 +87,11 @@ export function Composer({
   onNeedTarget?: () => void;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }) {
+  const prevDraft = useRef(draft);
+  if (prevDraft.current !== draft) {
+    moveDraft(prevDraft.current, draft);
+    prevDraft.current = draft;
+  }
   const [text, setTextNow] = useState(() => drafts.get(draft) || "");
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);

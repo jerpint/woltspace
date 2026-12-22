@@ -22,6 +22,7 @@ export function ToSheet({
   onStart,
   onFiles,
   onMic,
+  onTargetChange,
   onClose,
 }: {
   ctx: Ctx;
@@ -34,6 +35,7 @@ export function ToSheet({
   onStart: (text: string, agents: Record<string, boolean>, people: Record<string, boolean>, title: string) => void;
   onFiles: (files: File[], text: string, target: ChatTarget) => void;
   onMic: (target: ChatTarget) => void;
+  onTargetChange?: () => void;
   onClose: () => void;
 }) {
   const [to, setTo] = useState(only || ""),
@@ -68,17 +70,20 @@ export function ToSheet({
         setNeedTarget(`At most ${GROUP_MAX} wolts in a group.`);
         return;
       }
+      onTargetChange?.();
       setMany((m) => (m.includes(w) ? m.filter((x) => x !== w) : [...m, w]));
       setQ("");
       setHi(0);
       return;
     }
+    onTargetChange?.();
     setTo(w);
     setQ("");
     setHi(0);
     setTimeout(() => msg.current?.focus(), 0);
   }; // a wolt you already chat with: a second chat, on a new session
   const unpick = () => {
+    onTargetChange?.();
     setTo("");
     setNeedTarget("");
     setTimeout(() => find.current?.focus(), 0);
@@ -160,6 +165,7 @@ export function ToSheet({
                     size="sm"
                     on={group}
                     onClick={() => {
+                      onTargetChange?.();
                       setNeedTarget("");
                       setGroup((g) => !g);
                       setMany(to ? [to] : []);

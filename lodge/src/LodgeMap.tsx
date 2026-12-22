@@ -8,7 +8,8 @@ import { woltColor } from "./Message";
 import { worn } from "./hats";
 import { woltSprite } from "./sprites";
 import { HARNESS, MODEL } from "./Profile";
-import { iosApp, type State } from "./room";
+import { iosApp } from "./iosApp";
+import type { State } from "./room";
 import type { Chat } from "./Home";
 import type { MapWolt, World } from "./map/world";
 

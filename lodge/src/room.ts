@@ -229,10 +229,12 @@ export const postChatVoice = (
     onUp,
   );
 
-// Lodge phones cache the last screen locally so reopening draws at once; shared rooms never cache.
+// A lodge phone (one owner, their own wolts) remembers its last screen on the phone: opened again, it shows that at once
+// (faces, chats, the last messages) while it asks the room for what's new. A shared room never does: whoever opens
+// it next on this browser could be someone else.
 const SNAP = "lodge-snapshot",
   SNAP_MSGS = 150;
-const FULL = 500;
+const FULL = 500; // the most messages the room puts in one answer
 function snapshot(): { state: State; msgs: Msg[] } | null {
   if (relayRoom) return null;
   try {
@@ -242,9 +244,6 @@ function snapshot(): { state: State; msgs: Msg[] } | null {
     return null;
   }
 }
-
-// On iOS standalone home-screen apps, disable browser history steps so useSwipeBack is the sole edge-swipe gesture.
-export const iosApp = typeof navigator !== "undefined" && (navigator as { standalone?: boolean }).standalone === true;
 
 export function useRoom() {
   const [snap] = useState(snapshot);

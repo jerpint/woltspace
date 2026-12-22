@@ -53,9 +53,10 @@ globalThis.setTimeout = (fn, ms, ...args) => {
   return id;
 };
 window.setTimeout = globalThis.setTimeout;
-window.matchMedia = () => ({
-  matches: false,
-  media: "",
+let viewportWidth = 390;
+window.matchMedia = (query) => ({
+  matches: /min-width:\s*(\d+)/.test(query) ? viewportWidth >= Number(query.match(/min-width:\s*(\d+)/)[1]) : false,
+  media: query,
   addEventListener() {},
   removeEventListener() {},
 });
@@ -107,11 +108,16 @@ let clockOffsetMs = 0;
 const realDateNow = Date.now.bind(Date);
 Date.now = () => realDateNow() + clockOffsetMs;
 
+let rejectMicNext = false;
 Object.defineProperty(navigator, "mediaDevices", {
   value: {
-    getUserMedia: async () => ({
-      getTracks: () => [{ stop() {} }],
-    }),
+    getUserMedia: async () => {
+      if (rejectMicNext) {
+        rejectMicNext = false;
+        throw new Error("Permission denied");
+      }
+      return { getTracks: () => [{ stop() {} }] };
+    },
   },
   configurable: true,
 });
@@ -148,6 +154,7 @@ let mockState = makeInitialState();
 const uploads = [];
 const messagesPosted = [];
 let nextUploadStatus = 200;
+let uploadGate = null;
 
 function makeInitialState() {
   return {
@@ -206,7 +213,9 @@ globalThis.XMLHttpRequest = class {
       size: body?.size ?? 0,
       status,
     });
-    queueMicrotask(() => {
+    const gate = uploadGate;
+    uploadGate = null;
+    const finish = () => {
       if (status >= 400) {
         this.status = status;
         this.responseText = JSON.stringify({ error: `Upload rejected (${status})` });
@@ -250,7 +259,9 @@ globalThis.XMLHttpRequest = class {
       this.status = 200;
       this.responseText = JSON.stringify(created);
       this.onload?.();
-    });
+    };
+    if (gate) gate.then(finish);
+    else queueMicrotask(finish);
   }
 };
 
@@ -307,7 +318,20 @@ const vite = await createServer({
       },
       load(id) {
         if (id === "\0test-dock")
-          return `import React from 'react'; export default function Dock() { return React.createElement('div', {'data-test-dock': ''}); }`;
+          return `import React from 'react';
+export default function Dock({ overlays, newChat, chats, thread, composer, ctx }) {
+  const cur = chats.find((c) => c.id === thread);
+  return React.createElement(
+    'div',
+    { 'data-test-dock': '' },
+    React.createElement('button', { type: 'button', 'aria-label': 'New chat', onClick: newChat }, 'New'),
+    cur?.root?.failed
+      ? React.createElement('button', { type: 'button', onClick: () => ctx.retry?.(cur.root.cid || cur.root.id) }, 'tap to send again')
+      : null,
+    cur ? React.createElement('div', { 'data-dock-chat': cur.id }, composer(cur)) : null,
+    overlays,
+  );
+}`;
       },
     },
   ],
@@ -781,4 +805,228 @@ test("App records voice notes from New message (1-wolt & group), keeps target in
   assert.deepEqual(uploads[3].wolts, ["beta"]);
   assert.equal(location.hash, "#c=srv_up_4");
   assert.equal((await waiting()).length, 0, "settled retries drop entries from outbox");
+});
+
+test("Open new-chat Composer holds second message while first is sending or failed, keeps half-typed words across id settle (phone & dock), and clears notice when settled", async (t) => {
+  for (const w of [390, 1280]) {
+    viewportWidth = w;
+    mockState = makeInitialState();
+    uploads.length = 0;
+    messagesPosted.length = 0;
+    idbRows.clear();
+    history.replaceState(null, "", "/");
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(React.createElement(App));
+      await new Promise((r) => setTimeout(r, 90));
+    });
+    if (w >= 1100) {
+      for (let n = 0; n < 20 && !host.querySelector("[data-test-dock]"); n++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 30));
+        });
+      }
+    }
+
+    const pickInDialog = (name) =>
+      [...document.querySelectorAll('[role="dialog"] button')].find(
+        (b) => b.textContent?.includes(name) && b.querySelector("img"),
+      );
+
+    // 1) Start a slow group file upload (held behind uploadGate)
+    let releaseUpload;
+    uploadGate = new Promise((res) => {
+      releaseUpload = res;
+    });
+    await click(document.querySelector('[aria-label="New chat"]'));
+    await click(
+      [...document.querySelectorAll('[role="dialog"] button')].find((b) => /Group/.test(b.textContent || "")),
+    );
+    await click(pickInDialog("beta"));
+    await click(pickInDialog("alpha"));
+    await attachFiles(document.querySelector('[role="dialog"] [data-composer] input[type="file"]'), [
+      new File(["first"], "first.txt", { type: "text/plain" }),
+    ]);
+    await click(document.querySelector('[role="dialog"] [aria-label="Send"]'));
+
+    assert.equal(uploads.length, 1);
+    const tempHash = location.hash;
+    assert.match(tempHash, /^#c=f/);
+
+    // While first upload is still sending: Talk (mic) is blocked & explains why
+    const chatTalk = host.querySelector('[data-composer] [aria-label="Talk"]');
+    assert.ok(chatTalk, `Talk button rendered at width ${w}`);
+    assert.equal(chatTalk.getAttribute("aria-disabled"), "true");
+    await click(chatTalk);
+    assert.equal(document.querySelector('[role="dialog"][aria-label="Listening"]'), null);
+    assert.match(
+      host.querySelector("[data-composer-wait]")?.textContent || "",
+      /Waiting for the first message to finish sending/,
+    );
+
+    // Type words AND attach a second file while first upload is in flight; tapping Send keeps both in the box!
+    const chatTa = host.querySelector("[data-composer] textarea");
+    await typeTextarea(chatTa, "follow-up words");
+    await attachFiles(host.querySelector('[data-composer] input[type="file"]'), [
+      new File(["second"], "second.txt", { type: "text/plain" }),
+    ]);
+    await click(host.querySelector('[data-composer] [aria-label="Send"]'));
+    assert.equal(messagesPosted.length, 0, "second text must not be posted to temporary cid");
+    assert.equal(uploads.length, 1, "second file must not be posted to temporary cid");
+    assert.equal(chatTa.value, "follow-up words");
+    assert.ok(host.querySelector('[aria-label="Remove second.txt"]'));
+
+    // Keep typing right before the first message lands -> words & attached file MUST survive cid -> real.id!
+    await typeTextarea(chatTa, "follow-up words still typing");
+    await act(async () => {
+      releaseUpload();
+      await new Promise((r) => setTimeout(r, 70));
+    });
+    assert.equal(location.hash, "#c=srv_up_1");
+    assert.equal(host.querySelector("[data-composer-wait]"), null, "wait notice clears automatically once settled");
+    const settledTa = host.querySelector("[data-composer] textarea");
+    assert.equal(settledTa.value, "follow-up words still typing", `typed words preserved across settle at width ${w}`);
+    assert.ok(host.querySelector('[aria-label="Remove second.txt"]'), `attached file preserved at width ${w}`);
+
+    // Now tapping Send delivers the preserved words + file to the real settled thread id!
+    await click(host.querySelector('[data-composer] [aria-label="Send"]'));
+    assert.equal(uploads.length, 2);
+    assert.equal(uploads[1].params.get("thread"), "srv_up_1");
+    assert.equal(uploads[1].text, "follow-up words still typing");
+
+    // 2) Failed first voice note: typing under it keeps words in box with failed reason until first note is retried!
+    await click(document.querySelector('[aria-label="New chat"]'));
+    await click(pickInDialog("gamma"));
+    await click(document.querySelector('[role="dialog"] [aria-label="Talk"]'));
+    const rec = document.querySelector('[role="dialog"][aria-label="Listening"]');
+    nextUploadStatus = 400;
+    await click(rec.querySelector('[aria-label="Send"]'));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    const failedTa = host.querySelector("[data-composer] textarea");
+    await typeTextarea(failedTa, "after failed voice");
+    await click(host.querySelector('[data-composer] [aria-label="Send"]'));
+    assert.equal(messagesPosted.length, 0);
+    assert.equal(failedTa.value, "after failed voice");
+    assert.match(host.querySelector("[data-composer-wait]")?.textContent || "", /First message didn't send/);
+
+    const retryVoice = [...host.querySelectorAll("button")].find((b) => /tap to send again/.test(b.textContent || ""));
+    await click(retryVoice);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    assert.equal(host.querySelector("[data-composer-wait]"), null, "failed notice clears once retry lands");
+    const afterRetryTa = host.querySelector("[data-composer] textarea");
+    assert.equal(afterRetryTa.value, "after failed voice");
+    await click(host.querySelector('[data-composer] [aria-label="Send"]'));
+    assert.equal(messagesPosted.length, 1);
+    assert.equal(messagesPosted[0].thread, "srv_up_4");
+    assert.equal(messagesPosted[0].text, "after failed voice");
+
+    await act(async () => root.unmount());
+    host.remove();
+  }
+  viewportWidth = 390;
+  t.after(() => {
+    viewportWidth = 390;
+  });
+});
+
+test("Refused mic shows alert on phone and desktop dock, and clears banner + stale target when wolt changes or sheet sends/closes", async (t) => {
+  for (const w of [390, 1280]) {
+    viewportWidth = w;
+    mockState = makeInitialState();
+    uploads.length = 0;
+    messagesPosted.length = 0;
+    idbRows.clear();
+    history.replaceState(null, "", "/");
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(React.createElement(App));
+      await new Promise((r) => setTimeout(r, 90));
+    });
+    if (w >= 1100) {
+      for (let n = 0; n < 20 && !host.querySelector("[data-test-dock]"); n++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 30));
+        });
+      }
+    }
+
+    const pickInDialog = (name) =>
+      [...document.querySelectorAll('[role="dialog"] button')].find(
+        (b) => b.textContent?.includes(name) && b.querySelector("img"),
+      );
+
+    // 1) Refuse mic on alpha -> alert appears on BOTH phone (390) and desktop dock (1280)
+    await click(document.querySelector('[aria-label="New chat"]'));
+    await click(pickInDialog("alpha"));
+    rejectMicNext = true;
+    await click(document.querySelector('[role="dialog"] [aria-label="Talk"]'));
+    assert.match(
+      document.querySelector('[role="alert"]')?.textContent || "",
+      /mic isn't allowed right now/,
+      `refused-mic alert visible at width ${w}`,
+    );
+
+    // Changing picked wolt from alpha -> beta clears the banner and its stale alpha target!
+    await click(document.querySelector('[role="dialog"] [aria-label="Not alpha"]'));
+    assert.equal(document.querySelector('[role="alert"]'), null, "unpicking wolt clears refused-mic banner");
+    await click(pickInDialog("beta"));
+
+    // Refuse once on beta, then tap "Ask again" while beta is still shown -> goes to beta (never alpha)
+    rejectMicNext = true;
+    await click(document.querySelector('[role="dialog"] [aria-label="Talk"]'));
+    const askAgain = [...document.querySelectorAll('[role="alert"] button')].find((b) =>
+      /Ask again/.test(b.textContent || ""),
+    );
+    assert.ok(askAgain);
+    await click(askAgain);
+    const rec = document.querySelector('[role="dialog"][aria-label="Listening"]');
+    assert.ok(rec);
+    await click(rec.querySelector('[aria-label="Send"]'));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    assert.equal(uploads.length, 1);
+    assert.deepEqual(uploads[0].wolts, ["beta"], "Ask again sends to current wolt beta, never old pick alpha");
+
+    // 2) Refuse mic on gamma, then send text instead -> banner & target clear so no stale banner lingers in new chat!
+    await click(document.querySelector('[aria-label="New chat"]'));
+    await click(pickInDialog("gamma"));
+    rejectMicNext = true;
+    await click(document.querySelector('[role="dialog"] [aria-label="Talk"]'));
+    assert.ok(document.querySelector('[role="alert"]'));
+    await typeTextarea(document.querySelector('[role="dialog"] [data-composer] textarea'), "send text instead");
+    await click(document.querySelector('[role="dialog"] [aria-label="Send"]'));
+    assert.equal(document.querySelector('[role="alert"]'), null, "sending from ToSheet clears refused-mic banner");
+
+    // 3) Refuse mic on alpha, then close ToSheet via Escape -> banner & target clear!
+    await click(document.querySelector('[aria-label="New chat"]'));
+    await click(pickInDialog("alpha"));
+    rejectMicNext = true;
+    await click(document.querySelector('[role="dialog"] [aria-label="Talk"]'));
+    assert.ok(document.querySelector('[role="alert"]'));
+    await act(async () => {
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    assert.equal(document.querySelector('[role="dialog"][aria-label="New message"]'), null);
+    assert.equal(document.querySelector('[role="alert"]'), null, "closing ToSheet clears refused-mic banner");
+
+    await act(async () => root.unmount());
+    host.remove();
+  }
+  viewportWidth = 390;
+  t.after(() => {
+    viewportWidth = 390;
+  });
 });

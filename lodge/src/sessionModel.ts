@@ -118,9 +118,8 @@ export function readEmbedQuery(search: string) {
 }
 
 export function chatWoltOf(root: Msg, list: Msg[], state: State): string {
-  if (state.groups?.[root.id] || (root.to && root.to.length >= 2)) return "";
+  if (state.groups?.[root.id]) return "";
   if (root.draft) return root.draft;
-  if (root.to?.length === 1) return root.to[0];
   if (root.kind === "wolt" && root.wolt) return root.wolt;
   const inThere = Object.entries(state.who?.[root.id] || {})
     .filter(([, s]) => s === "in")
@@ -225,7 +224,7 @@ export function buildSessionStream(
   if (!root) return { mode: "plain", wolt: "", session: "", isDraft: false, list: [], threads: [], parentChatId: "" };
   const ownReplies = replies.get(chatId) || [];
   const ownList = [hydrateRoot(root, state), ...ownReplies];
-  if (!state.lodge || state.groups?.[chatId] || (root.to && root.to.length >= 2)) {
+  if (!state.lodge || state.groups?.[chatId]) {
     return { mode: "plain", wolt: "", session: "", isDraft: false, list: ownList, threads: [], parentChatId: "" };
   }
   const wolt = chatWoltOf(root, ownList, state);

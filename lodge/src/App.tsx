@@ -2,7 +2,7 @@
 import { becomeGuest, needsName, relayKeyMissing, relayRoom, onRelayState, type PipeState } from "./relay";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { Composer } from "./Composer";
+import { Composer, moveDraft } from "./Composer";
 import { markSentMotion } from "./sentMotion";
 import { phoneMotion } from "./motionStyle";
 import { sendHandoff } from "./sendHandoff";
@@ -11,7 +11,6 @@ import { Message, type Ctx, woltFace, roomWolts } from "./Message";
 import {
   type ChatTarget,
   type FileInfo,
-  iosApp,
   postChatFiles,
   postChatMessage,
   postChatVoice,
@@ -24,6 +23,8 @@ import {
 } from "./room";
 import { buildSessionStream, replyCount, SessionContextBar, shortSession } from "./SessionStream";
 import { drop, keep, waiting, type Outgoing } from "./outbox";
+import { iosApp } from "./iosApp";
+import { withNewChats } from "./newChats";
 import { woltAvatar } from "./sprites";
 import { WorkingLore } from "./WorkingLore";
 import { chatTerminal } from "./chatTerminal";
@@ -1522,7 +1523,8 @@ export function App() {
     watch: (thread: string) => void;
   } | null>(null); // set while the dock is up: what opens in its tabs, sides and faces
   useFit();
-  const { state, msgs, setMsgs, error, setError, person, after, refresh, link: line } = useRoom();
+  const { state: told, msgs, setMsgs, error, setError, person, after, refresh, link: line } = useRoom();
+  const state = useMemo(() => withNewChats(told, msgs), [told, msgs]);
   // the page's own line to the lodge, said the way a terminal says its connection: the pill in a chat's bar shows it
   const lodgeLink: TermLink =
     line === "live"
@@ -1537,8 +1539,8 @@ export function App() {
   ); // every face drawn below wears its hat
   roomWolts.splice(0, roomWolts.length, ...state.members.wolts); // and each wolt's face is in its own colour
   useMemo(() => nameChats(state.names), [JSON.stringify(state.names || {})]); // only when the room's names change, so a rename shows before the room confirms it
-  const firstState = useRef(state),
-    loading = state === firstState.current && !state.cached; // nothing from the room yet
+  const firstState = useRef(told),
+    loading = told === firstState.current && !told.cached; // nothing from the room yet
   const [naming, setNaming] = useState(needsName); // an invite link: who are you, first
   const [link, setLink] = useState<PipeState>("open"); // through the relay: is the room's computer there?
   useEffect(() => (relayRoom ? onRelayState(setLink) : undefined), []);
@@ -1622,8 +1624,6 @@ export function App() {
       }
     });
   };
-  const isGroupChat = (id?: string) =>
-    !!id && Boolean(state.groups?.[id] || (msgs.find((m) => m.id === id)?.to?.length || 0) >= 2);
   const ctx: Ctx = {
     openWho: (w: string) => setWho(w),
     sayIn: (t: string, text: string) => sayIn(t, text),
@@ -1644,9 +1644,9 @@ export function App() {
     openPage: (id: string) => openHere({ kind: "page", id }, "chat"),
     terminals: state.terminals,
     pages: roomPages,
-    freshChat: (place) => !!place && !isGroupChat(place),
+    freshChat: (place) => !!place && !state.groups?.[place],
     chatTerminal: (place, wolt) => {
-      if (!place || isGroupChat(place)) return undefined;
+      if (!place || state.groups?.[place]) return undefined;
       const root = msgs.find((m) => m.id === place);
       if (!root) return undefined;
       const chat = chatsByWolt([root], replies, state, seen)[0];
@@ -1959,11 +1959,19 @@ export function App() {
       />
     </div>
   ) : null;
+  const settledSlot = useRef(new Map<string, string>());
+  const chatKey = (thread && settledSlot.current.get(thread)) || thread;
   // a chat you just started opens under the name your phone gave it, then follows it to the room's own id
   useEffect(() => {
     if (!thread || msgs.some((m) => m.id === thread)) return;
     const real = msgs.find((m) => m.cid === thread);
-    if (real) setThread(real.id);
+    if (real) {
+      if (thread !== real.id) {
+        settledSlot.current.set(real.id, settledSlot.current.get(thread) || thread);
+        moveDraft(thread, real.id);
+      }
+      setThread(real.id);
+    }
   }, [msgs, thread]);
   const freshCount = roots.filter(
     (r) => unread(replies.get(r.id) || [], seen[r.id], state.me) || rootFresh(r, seen, state.me),
@@ -2141,6 +2149,29 @@ export function App() {
     tgt?.group?.length ? tgt.group : tgt?.wolt ? [tgt.wolt] : undefined;
   const outgoing = useRef(new Map<string, Outgoing | Typed | Uploaded>());
   const voiceTarget = useRef<ChatTarget | null>(null);
+  const [waitShown, setWaitShown] = useState<Record<string, boolean>>({});
+  const clearMicPrompt = () => {
+    voiceTarget.current = null;
+    setMicBlocked(false);
+  };
+  const closeStarting = () => {
+    clearMicPrompt();
+    setStarting(false);
+    setOnly("");
+  };
+  useEffect(() => {
+    if (thread === undefined) return;
+    voiceTarget.current = null;
+    setMicBlocked(false);
+  }, [thread]);
+  const waitWhy = (id?: string) => {
+    if (!id) return "";
+    const r = msgs.find((m) => m.id === id);
+    if (!r || r.draft) return "";
+    if (r.failed) return "First message didn't send — tap it above to send again.";
+    if (r.pending) return "Waiting for the first message to finish sending…";
+    return "";
+  };
   // A voice note shows as sent the moment you tap send; the room's copy takes its place under the same id once the
   // words are written down. The recording joins it a moment later, when the phone has handed it over.
   const voiceAt = useRef(new Map<string, ChatTarget & { at: number }>());
@@ -2260,6 +2291,10 @@ export function App() {
       outgoing.current.delete(cid);
       drop(cid);
       if (real?.id) {
+        if (cid !== real.id) {
+          settledSlot.current.set(real.id, settledSlot.current.get(cid) || cid);
+          moveDraft(cid, real.id);
+        }
         for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
         setMsgs((m) => {
           const local = m.find((x) => x.id === cid);
@@ -2269,6 +2304,7 @@ export function App() {
             m.some((x) => x.id === real.id) ? m.filter((x) => x.id !== cid) : m.map((x) => (x.id === cid ? real : x))
           ).sort((a, b) => a.n - b.n);
         });
+        setThread((cur) => (cur === cid ? real.id : cur));
         if (!real.thread) window.dispatchEvent(new Event("room:refresh"));
       }
       return true;
@@ -2530,8 +2566,7 @@ export function App() {
     opts?: { session?: string; origin?: PageOrigin },
   ) {
     // people: not kept by the room yet
-    setStarting(false);
-    setOnly("");
+    closeStarting();
     // every agent's place in it, as chosen, so the chat starts with exactly that audience (the room asks permission
     // only for a real change from where an agent already stands)
     const picked = Object.keys(agents).filter((w) => agents[w]);
@@ -2680,7 +2715,7 @@ export function App() {
     id: string,
     wolt: string,
   ) {
-    if (!id || !wolt || isGroupChat(id)) return report("Choose a one-wolt chat first.");
+    if (!id || !wolt || state.groups?.[id]) return report("Choose a one-wolt chat first.");
     const stream = state.lodge ? buildSessionStream(id, roots, replies, state, seen) : null;
     if ((action === "new" || action === "sessions") && stream?.mode === "thread" && !stream.isDraft) {
       return report("This thread stays on its bound session.");
@@ -2714,29 +2749,43 @@ export function App() {
   // a lodge phone chat is you and its own wolts: @ offers the group's members, or the one wolt this chat is with. Naming another does nothing there
   const tagWolts = thread
     ? (() => {
-        const g = state.groups?.[thread]?.members || root?.to,
-          names = g?.length ? g : [chatNow().w];
+        const g = state.groups?.[thread],
+          names = g ? g.members : [chatNow().w];
         return state.members.wolts.filter((w) => names.includes(w.wolt));
       })()
     : state.members.wolts;
+  const threadWhy = waitWhy(thread);
   const composer = (
-    <Composer
-      key={thread || "main"}
-      draft={thread || "main"}
-      wolts={tagWolts}
-      people={state.members.people}
-      working={state.working || {}}
-      host={state.host}
-      me={state.me}
-      onText={text}
-      onFiles={(f, t) => files(f, t)}
-      onMic={() => mic()}
-      lodgeCommandsAllowed={!!thread && !!chatNow().w && !isGroupChat(thread)}
-      onLodgeCommand={(action) => runLodgeCommand(action, thread, chatNow().w)}
-      terminalAvailable={!!chatNow().term}
-      actions={!!thread && !isGroupChat(thread)}
-      placeholder={thread ? "$ message this chat" : "$ start a new chat…"}
-    />
+    <>
+      {threadWhy && waitShown[chatKey] && (
+        <div
+          role="status"
+          data-composer-wait
+          className="flex-none px-4 py-1.5 bg-acc-soft border-t border-acc font-mono text-xs text-acc"
+        >
+          {threadWhy}
+        </div>
+      )}
+      <Composer
+        key={chatKey || "main"}
+        draft={thread || "main"}
+        wolts={tagWolts}
+        people={state.members.people}
+        working={state.working || {}}
+        host={state.host}
+        me={state.me}
+        canSend={!threadWhy}
+        onNeedTarget={() => setWaitShown((s) => ({ ...s, [chatKey]: true }))}
+        onText={text}
+        onFiles={(f, t) => files(f, t)}
+        onMic={() => mic()}
+        lodgeCommandsAllowed={!!thread && !!chatNow().w && !state.groups?.[thread]}
+        onLodgeCommand={(action) => runLodgeCommand(action, thread, chatNow().w)}
+        terminalAvailable={!!chatNow().term}
+        actions={!!thread && !state.groups?.[thread]}
+        placeholder={thread ? "$ message this chat" : "$ start a new chat…"}
+      />
+    </>
   );
   // one set of pieces for every screen: the chats list, the chat, the side pane. Side by side on a computer, one at a time on a phone
   const twoPane = roomy;
@@ -2744,7 +2793,7 @@ export function App() {
   // Escape closes whatever pops up on top (a page, a card, the new chat sheet, the menu…), the top one first. Not the chat itself.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || viewing || listening !== false) return; // the picture viewer and recorder close themselves
+      if (e.key !== "Escape" || e.defaultPrevented || viewing || listening !== false) return; // the picture viewer closes itself; Escape does nothing while recording
       if (termOver) setTermOver(null);
       else if (paging) setPaging("");
       else if (appsOpen) setAppsOpen(false);
@@ -2752,8 +2801,13 @@ export function App() {
       else if (sessions) setSessions(null);
       else if (who) setWho("");
       else if (starting) {
+        voiceTarget.current = null;
+        setMicBlocked(false);
         setStarting(false);
         setOnly("");
+      } else if (micBlocked) {
+        voiceTarget.current = null;
+        setMicBlocked(false);
       } else if (adding) setAdding(false);
       else if (menu) setMenu(false);
       else return;
@@ -2761,7 +2815,7 @@ export function App() {
     };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
-  }, [viewing, listening, termOver, paging, appsOpen, wolves, sessions, who, starting, adding, menu]);
+  }, [viewing, listening, termOver, paging, appsOpen, wolves, sessions, who, starting, micBlocked, adding, menu]);
   const deskChats = chatsByWolt(roots, replies, state, seen),
     deskTabs = tabs.map((id) => deskChats.find((c) => c.id === id)).filter((c) => !!c);
   keys.current.ids = deskOrder(deskChats).map((c) => c.id);
@@ -2858,7 +2912,7 @@ export function App() {
     const stream = state.lodge && thread ? buildSessionStream(thread, roots, replies, state, seen) : null;
     return (
       <ThreadSheet
-        key={thread}
+        key={chatKey}
         link={state.lodge ? lodgeLink : undefined}
         back={!roomy}
         name={threadTitle(root)}
@@ -2981,22 +3035,17 @@ export function App() {
           hasChat={(w) => chatsByWolt(roots, replies, state, seen).some((c) => c.wolt === w)}
           onOpen={(w) => {
             const dm = chatsByWolt(roots, replies, state, seen).find((c) => c.wolt === w);
-            setStarting(false);
-            setOnly("");
+            closeStarting();
             if (dm) open(dm.id);
           }}
           onStart={startChat}
           onFiles={(f, t, tgt) => {
-            setStarting(false);
-            setOnly("");
+            closeStarting();
             files(f, t, "", tgt);
           }}
           onMic={(tgt) => mic(tgt)}
-          onClose={() => {
-            voiceTarget.current = null;
-            setStarting(false);
-            setOnly("");
-          }}
+          onTargetChange={clearMicPrompt}
+          onClose={closeStarting}
         />
       )}
     </>
@@ -3024,31 +3073,86 @@ export function App() {
           onBlocked={() => setMicBlocked(true)}
         />
       )}
+      {/* An app on the home screen can lose the mic and never ask again until it starts over. A tap asks again;
+          if the phone still says no, reloading starts the page over, which brings its question back without quitting the app. */}
+      {micBlocked && (
+        <div
+          role="alert"
+          className="absolute inset-x-3 bottom-[calc(76px+env(safe-area-inset-bottom))] z-popover max-w-[480px] mx-auto rounded-xl border-2 border-acc bg-panel p-3 shadow-[0_4px_14px_#18100a33]"
+        >
+          <div className="font-mono text-ui font-semibold text-acc">The mic isn't allowed right now</div>
+          <div className="text-ui text-dim mt-0.5">
+            Ask again, or reload the app so your phone asks you. If it still says no, allow the microphone for this site
+            in your phone's settings.
+          </div>
+          <div className="flex gap-2 mt-2.5">
+            <button
+              type="button"
+              onClick={() => mic(voiceTarget.current || undefined)}
+              className="flex-1 rounded-lg border-0 bg-acc text-white font-mono font-semibold text-ui py-2 cursor-pointer"
+            >
+              Ask again
+            </button>
+            <button
+              type="button"
+              onClick={() => location.reload()}
+              className="flex-1 rounded-lg border border-acc bg-transparent text-acc font-mono font-semibold text-ui py-2 cursor-pointer"
+            >
+              Reload app
+            </button>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={clearMicPrompt}
+              className="w-9 rounded-lg border border-line bg-transparent text-dim cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
   // the real message box for one chat, wherever that chat is shown (a dock tab): its words, files, voice and tray go to that chat
-  const composerFor = (c: Chat) => (
-    <Composer
-      key={c.id}
-      draft={c.id}
-      wolts={state.members.wolts.filter((w) => (c.group || [c.wolt]).includes(w.wolt))}
-      people={state.members.people}
-      working={state.working || {}}
-      host={state.host}
-      me={state.me}
-      onText={(t) => sayIn(c.id, t)}
-      onFiles={(f, t) => files(f, t, c.id)}
-      onMic={() => {
-        setThread(c.id);
-        mic();
-      }}
-      lodgeCommandsAllowed={!!c.wolt && !c.group}
-      onLodgeCommand={(action) => runLodgeCommand(action, c.id, c.wolt)}
-      terminalAvailable={!c.group && !!chatTerm(c.id, c.wolt).link}
-      actions={!c.group}
-      placeholder="$ message this chat"
-    />
-  );
+  const composerFor = (c: Chat) => {
+    const why = waitWhy(c.id),
+      slot = settledSlot.current.get(c.id) || c.id;
+    return (
+      <>
+        {why && waitShown[slot] && (
+          <div
+            role="status"
+            data-composer-wait
+            className="flex-none px-4 py-1.5 bg-acc-soft border-t border-acc font-mono text-xs text-acc"
+          >
+            {why}
+          </div>
+        )}
+        <Composer
+          key={slot}
+          draft={c.id}
+          wolts={state.members.wolts.filter((w) => (c.group || [c.wolt]).includes(w.wolt))}
+          people={state.members.people}
+          working={state.working || {}}
+          host={state.host}
+          me={state.me}
+          canSend={!why}
+          onNeedTarget={() => setWaitShown((s) => ({ ...s, [slot]: true }))}
+          onText={(t) => sayIn(c.id, t)}
+          onFiles={(f, t) => files(f, t, c.id)}
+          onMic={() => {
+            setThread(c.id);
+            mic();
+          }}
+          lodgeCommandsAllowed={!!c.wolt && !c.group}
+          onLodgeCommand={(action) => runLodgeCommand(action, c.id, c.wolt)}
+          terminalAvailable={!c.group && !!chatTerm(c.id, c.wolt).link}
+          actions={!c.group}
+          placeholder="$ message this chat"
+        />
+      </>
+    );
+  };
 
   const room = (
     <div className="h-full flex relative bg-paper" {...menuSwipe.screen}>
@@ -3306,8 +3410,6 @@ export function App() {
         <Offline missing={relayKeyMissing} state={link} />
       )}
       {voiceUi}
-      {/* An app on the home screen can lose the mic and never ask again until it starts over. A tap asks again;
-          if the phone still says no, reloading starts the page over, which brings its question back without quitting the app. */}
       {who && (
         <Profile
           who={who}
@@ -3343,42 +3445,6 @@ export function App() {
             setThread(t);
           }}
         />
-      )}
-      {micBlocked && (
-        <div
-          role="alert"
-          className="absolute inset-x-3 bottom-[calc(76px+env(safe-area-inset-bottom))] z-popover max-w-[480px] mx-auto rounded-xl border-2 border-acc bg-panel p-3 shadow-[0_4px_14px_#18100a33]"
-        >
-          <div className="font-mono text-ui font-semibold text-acc">The mic isn't allowed right now</div>
-          <div className="text-ui text-dim mt-0.5">
-            Ask again, or reload the app so your phone asks you. If it still says no, allow the microphone for this site
-            in your phone's settings.
-          </div>
-          <div className="flex gap-2 mt-2.5">
-            <button
-              type="button"
-              onClick={() => mic(voiceTarget.current || undefined)}
-              className="flex-1 rounded-lg border-0 bg-acc text-white font-mono font-semibold text-ui py-2 cursor-pointer"
-            >
-              Ask again
-            </button>
-            <button
-              type="button"
-              onClick={() => location.reload()}
-              className="flex-1 rounded-lg border border-acc bg-transparent text-acc font-mono font-semibold text-ui py-2 cursor-pointer"
-            >
-              Reload app
-            </button>
-            <button
-              type="button"
-              aria-label="Close"
-              onClick={() => setMicBlocked(false)}
-              className="w-9 rounded-lg border border-line bg-transparent text-dim cursor-pointer"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
       )}
       {viewer}
       {!sheet && pageView(false)}
