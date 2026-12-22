@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -237,3 +238,12 @@ class TestLightweight:
             text = client.get(path).text
             assert "https://fonts.googleapis.com" not in text
         assert "fonts_href" in client.get("/static/wolt-shell/shell.js").text
+
+    def test_builtin_pages_skip_raw_html_slots_and_validate_theme_tokens(self):
+        root = Path(__file__).resolve().parent.parent
+        out = subprocess.run(
+            ["node", "--test", str(root / "test" / "site-shell-slots.test.mjs")],
+            capture_output=True,
+            text=True,
+        )
+        assert out.returncode == 0, out.stdout + out.stderr

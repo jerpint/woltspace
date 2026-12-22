@@ -46,9 +46,28 @@
   var m = window.__WOLT_SHELL__, w = m.wolt, site = m.site || {}, t = site.tokens || {};
   var tab = location.pathname.slice(m.builtin.length).split('/')[0] || 'about';
   var EMOJI = { raccoon: '🦝', beaver: '🦫', otter: '🦦', wolf: '🐺', dog: '🐶', rodent: '🐿️' };
+  function cleanToken(v) {
+    if (typeof v !== 'string') return '';
+    var s = v.trim();
+    return (!s || s.length > 200 || /[;{}<>\\\x00-\x1f\x7f@]|\burl\s*\(/i.test(s)) ? '' : s;
+  }
+  function cleanFontsHref(v) {
+    if (typeof v !== 'string') return '';
+    var s = v.trim();
+    if (!s || s.length > 1024 || /[\s\\"'<>`\x00-\x1f\x7f]/.test(s)) return '';
+    if (/^\/(?!\/|%5c)/i.test(s)) return s;
+    try {
+      var u = new URL(s);
+      return u.protocol === 'https:' && !u.username && !u.password ? s : '';
+    } catch (e) { return ''; }
+  }
   var map = { accent: '--s-accent', bg: '--s-bg', ink: '--s-ink', muted: '--s-muted', line: '--s-line', display_font: '--s-display', body_font: '--s-body' };
-  for (var k in map) if (t[k]) document.documentElement.style.setProperty(map[k], t[k]);
-  if (site.fonts_href) { var f = document.createElement('link'); f.rel = 'stylesheet'; f.href = site.fonts_href; document.head.appendChild(f); }
+  for (var k in map) {
+    var tok = cleanToken(t[k]);
+    if (tok) document.documentElement.style.setProperty(map[k], tok);
+  }
+  var fontsHref = cleanFontsHref(site.fonts_href);
+  if (fontsHref) { var f = document.createElement('link'); f.rel = 'stylesheet'; f.href = fontsHref; document.head.appendChild(f); }
   var emoji = t.emoji || EMOJI[w.type] || w.emoji || '🌲';
   var name = site.title || w.display_name || w.name;
 
