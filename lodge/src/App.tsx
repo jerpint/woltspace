@@ -1960,7 +1960,7 @@ export function App() {
     </div>
   ) : null;
   const settledSlot = useRef(new Map<string, string>());
-  const chatKey = (thread && settledSlot.current.get(thread)) || thread;
+  const chatKey = (thread && (settledSlot.current.get(thread) || root?.cid)) || thread;
   // a chat you just started opens under the name your phone gave it, then follows it to the room's own id
   useEffect(() => {
     if (!thread || msgs.some((m) => m.id === thread)) return;
@@ -2159,8 +2159,10 @@ export function App() {
     setStarting(false);
     setOnly("");
   };
+  const keepMicTarget = useRef(false);
+  keepMicTarget.current = starting || listening !== false;
   useEffect(() => {
-    if (thread === undefined) return;
+    if (thread === undefined || keepMicTarget.current) return; // the New message sheet or the recorder is up: its pick stands
     voiceTarget.current = null;
     setMicBlocked(false);
   }, [thread]);
@@ -3116,7 +3118,7 @@ export function App() {
   // the real message box for one chat, wherever that chat is shown (a dock tab): its words, files, voice and tray go to that chat
   const composerFor = (c: Chat) => {
     const why = waitWhy(c.id),
-      slot = settledSlot.current.get(c.id) || c.id;
+      slot = settledSlot.current.get(c.id) || c.root.cid || c.id;
     return (
       <>
         {why && waitShown[slot] && (

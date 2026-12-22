@@ -65,6 +65,11 @@ globalThis.ResizeObserver = class {
   unobserve() {}
   disconnect() {}
 };
+globalThis.IntersectionObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
 URL.createObjectURL ??= () => `blob:mock-${Math.random().toString(36).slice(2, 8)}`;
 URL.revokeObjectURL ??= () => {};
 
@@ -213,6 +218,7 @@ globalThis.XMLHttpRequest = class {
       size: body?.size ?? 0,
       status,
     });
+    const uploadNum = uploads.length;
     const gate = uploadGate;
     uploadGate = null;
     const finish = () => {
@@ -225,14 +231,14 @@ globalThis.XMLHttpRequest = class {
       this.upload.onload?.();
       const cid = parsed.searchParams.get("cid") || "";
       const isVoice = parsed.pathname === "/api/voice";
-      const id = `srv_up_${uploads.length}`;
+      const id = `srv_up_${uploadNum}`;
       const members = parsed.searchParams.getAll("wolt");
       const isGroup = parsed.searchParams.get("group") === "1";
       const created = {
         id,
         cid,
-        n: 20 + uploads.length,
-        at: 300 + uploads.length,
+        n: 20 + uploadNum,
+        at: 300 + uploadNum,
         kind: "human",
         email: me,
         text: isVoice ? "" : parsed.searchParams.get("text") || "",
@@ -320,7 +326,7 @@ const vite = await createServer({
         if (id === "\0test-dock")
           return `import React from 'react';
 export default function Dock({ overlays, newChat, chats, thread, composer, ctx }) {
-  const cur = chats.find((c) => c.id === thread);
+  const cur = chats.find((c) => c.id === thread || c.root.cid === thread);
   return React.createElement(
     'div',
     { 'data-test-dock': '' },
@@ -934,6 +940,127 @@ test("Open new-chat Composer holds second message while first is sending or fail
   viewportWidth = 390;
   t.after(() => {
     viewportWidth = 390;
+  });
+});
+
+test("Desktop: open chat id settling mid-recording in New message keeps the picked wolt target, and poll-before-settle never remounts Composer", async (t) => {
+  viewportWidth = 1280;
+  mockState = makeInitialState();
+  uploads.length = 0;
+  messagesPosted.length = 0;
+  idbRows.clear();
+  history.replaceState(null, "", "/");
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    viewportWidth = 390;
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  await act(async () => {
+    root.render(React.createElement(App));
+    await new Promise((r) => setTimeout(r, 90));
+  });
+  for (let n = 0; n < 20 && !host.querySelector("[data-test-dock]"); n++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+  }
+
+  const pickInDialog = (name) =>
+    [...document.querySelectorAll('[role="dialog"] button')].find(
+      (b) => b.textContent?.includes(name) && b.querySelector("img"),
+    );
+
+  // 1) Start a slow upload to beta (held behind uploadGate)
+  let releaseBetaUpload;
+  uploadGate = new Promise((res) => {
+    releaseBetaUpload = res;
+  });
+  await click(document.querySelector('[aria-label="New chat"]'));
+  await click(pickInDialog("beta"));
+  await attachFiles(document.querySelector('[role="dialog"] [data-composer] input[type="file"]'), [
+    new File(["slow"], "slow.txt", { type: "text/plain" }),
+  ]);
+  await click(document.querySelector('[role="dialog"] [aria-label="Send"]'));
+  assert.equal(uploads.length, 1);
+  assert.deepEqual(uploads[0].wolts, ["beta"]);
+
+  // While beta's upload is still in flight, open New message, pick gamma, and start recording!
+  await click(document.querySelector('[aria-label="New chat"]'));
+  await click(pickInDialog("gamma"));
+  await click(document.querySelector('[role="dialog"] [aria-label="Talk"]'));
+  const listening = document.querySelector('[role="dialog"][aria-label="Listening"]');
+  assert.ok(listening, "Listening opens for gamma while beta's upload is in flight");
+
+  // Beta's upload finishes NOW (changing open chat `thread` from temp cid to srv_up_1 while recording!)
+  await act(async () => {
+    releaseBetaUpload();
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  assert.equal(location.hash, "#c=srv_up_1");
+
+  // Finish & send the voice note -> MUST open a new chat with gamma (no thread), NOT land inside beta's srv_up_1!
+  await click(listening.querySelector('[aria-label="Send"]'));
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  assert.equal(uploads.length, 2);
+  assert.equal(uploads[1].path, "/api/voice");
+  assert.equal(uploads[1].params.get("thread"), null, "voice note must start a new chat, not reply to beta's chat");
+  assert.deepEqual(uploads[1].wolts, ["gamma"], "voice note must go to gamma, the wolt picked in New message");
+  assert.equal(location.hash, "#c=srv_up_2");
+
+  // 2) Poll-before-settle order: /api/state delivers settled root BEFORE upload HTTP response resolves -> textarea DOM node & focus stay intact!
+  let releaseSlowResp;
+  uploadGate = new Promise((res) => {
+    releaseSlowResp = res;
+  });
+  await click(document.querySelector('[aria-label="New chat"]'));
+  await click(pickInDialog("alpha"));
+  await attachFiles(document.querySelector('[role="dialog"] [data-composer] input[type="file"]'), [
+    new File(["poll"], "poll.txt", { type: "text/plain" }),
+  ]);
+  await click(document.querySelector('[role="dialog"] [aria-label="Send"]'));
+  assert.equal(uploads.length, 3);
+  const pollCid = uploads[2].cid;
+
+  const taBeforePoll = host.querySelector("[data-composer] textarea");
+  taBeforePoll.focus();
+  await typeTextarea(taBeforePoll, "typing during poll");
+  assert.equal(document.activeElement, taBeforePoll);
+
+  // Server commits the message and /api/state poll brings it BEFORE XHR finishes!
+  mockState.who.srv_poll_early = { alpha: "in" };
+  mockState.messages = [
+    ...mockState.messages,
+    {
+      id: "srv_poll_early",
+      cid: pollCid,
+      n: 99,
+      at: 999,
+      kind: "human",
+      email: me,
+      text: "",
+      files: [{ name: "poll.txt", type: "txt", size: 4, url: "files/poll.txt" }],
+    },
+  ];
+  await act(async () => {
+    window.dispatchEvent(new Event("room:refresh"));
+    await new Promise((r) => setTimeout(r, 70));
+  });
+
+  const taAfterPoll = host.querySelector("[data-composer] textarea");
+  assert.equal(taAfterPoll, taBeforePoll, "poll arriving before upload response never remounts Composer textarea");
+  assert.equal(document.activeElement, taBeforePoll, "focus stays inside textarea when poll settles chat id first");
+  assert.equal(taAfterPoll.value, "typing during poll");
+
+  await act(async () => {
+    releaseSlowResp();
+    await new Promise((r) => setTimeout(r, 50));
   });
 });
 

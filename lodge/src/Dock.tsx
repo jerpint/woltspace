@@ -1184,17 +1184,17 @@ export default function Dock({
     a.getPanel(`chat:${id}`) || a.panels.find((x) => panelThread(x) === id);
   const shownFor = useRef("");
   useEffect(() => {
-    if (!thread || thread === shownFor.current || !api.current || !data.chats.some((c) => c.id === thread)) return;
+    if (!api.current) return;
+    for (const p of api.current.panels) {
+      const t = (p.params as { thread?: string } | undefined)?.thread;
+      const settled = t ? data.chats.find((c) => c.id !== t && c.root.cid === t) : undefined;
+      if (settled) p.api.updateParameters({ thread: settled.id });
+    }
+    if (!thread || thread === shownFor.current || !data.chats.some((c) => c.id === thread)) return;
     shownFor.current = thread;
-    const temp = !findChatPanel(api.current, thread)
-      ? api.current.panels.find((p) => {
-          const t = (p.params as { thread?: string } | undefined)?.thread;
-          return !!t && !/^[0-9a-f]{32}$/.test(t) && !data.chats.some((c) => c.id === t);
-        })
-      : undefined;
-    if (temp) {
-      temp.api.updateParameters({ thread });
-      if (!temp.api.isActive) temp.api.setActive();
+    const existing = findChatPanel(api.current, thread);
+    if (existing) {
+      if (!existing.api.isActive) existing.api.setActive();
       setCurrent(thread);
       setChatNow(thread);
       return;
