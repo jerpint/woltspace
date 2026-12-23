@@ -203,6 +203,7 @@ export default function Dock(d) {
 });
 globalThis.__recordDockOpen = (entry) => dockOpened.push(entry);
 const { App } = await vite.ssrLoadModule("/src/App.tsx");
+await vite.ssrLoadModule("/src/Dock.tsx");
 
 test.after(async () => {
   await vite.close();
