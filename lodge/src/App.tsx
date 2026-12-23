@@ -2651,12 +2651,14 @@ export function App() {
   const termHere = state.terminal_here && framesOwn ? location.origin : "";
   const lodgeBase = wrapper.on && !termHere ? elsewhere(state.lodge_url) : "";
   // (termHere, above: the lodge's own page, its terminal page at this address, and a lock that lets it frame that)
-  const chatTerm = (id: string, wolt: string) => {
-    const list = msgs.filter((m) => m.id === id || m.thread === id),
-      ses = state.sessions?.[id];
-    if (ses && list[0] && !list[0].session?.startsWith(`${wolt}-`)) list[0] = { ...list[0], session: ses };
-    return terminalFor(list, wolt, lodgeBase, termHere);
-  };
+  const chatTerm = (id: string, wolt: string) =>
+    terminalFor(
+      msgs.filter((m) => m.id === id || m.thread === id),
+      wolt,
+      lodgeBase,
+      termHere,
+      state.sessions?.[id],
+    );
   // the whole site of a one-wolt chat's wolt, at the https address its terminal is at (else the lodge's own)
   const siteUrl = (id: string, wolt: string) => {
     const terminal = msgs

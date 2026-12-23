@@ -133,12 +133,11 @@ const store = (k: string, v: string) => {
 // A chat's terminal (opener.ts terminalFor: the session it talks to now). Framed, you can type in it, only when the
 // lodge named its address as one this page may frame; else a link to it in the browser. One frame, one switch, for
 // the chat tab and the map's popup alike.
-const chatList = (d: { state: State; replies: Map<string, Msg[]> }, chat: Chat) => [
-  chat.root.session?.startsWith(`${chat.wolt}-`) || !d.state.sessions?.[chat.id]
-    ? chat.root
-    : { ...chat.root, session: d.state.sessions[chat.id] },
-  ...(d.replies.get(chat.id) || []),
-];
+const chatList = (d: { replies: Map<string, Msg[]> }, chat: Chat) => [chat.root, ...(d.replies.get(chat.id) || [])];
+export const dockTerm = (
+  d: { state: State; replies: Map<string, Msg[]>; lodgeBase: string; termHere?: string },
+  chat: Chat,
+) => terminalFor(chatList(d, chat), chat.wolt, d.lodgeBase, d.termHere, d.state.sessions?.[chat.id]);
 function FaceSwitch({
   view,
   set,
@@ -220,7 +219,7 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   const pages = chat ? [chat.root, ...(d.replies.get(chat.id) || [])].flatMap((m) => (m.page ? [m.page] : [])) : [];
   // pages you closed in this chat's side: remembered on this computer. A page the wolt sends afterwards is a new one and shows.
   // the terminal of the session this chat talks to: the chat's other face, framed when the lodge allows it
-  const term = chat && wolt ? terminalFor(chatList(d, chat), wolt, d.lodgeBase, d.termHere) : { link: "", frame: "" };
+  const term = chat && wolt ? dockTerm(d, chat) : { link: "", frame: "" };
   // what this chat's side is on and the pages you closed in it: the one memory the tray shares (side.ts), kept on this
   // device. A page the wolt sends afterwards is a new one and shows.
   const mem = useSide(params.thread),
@@ -559,7 +558,7 @@ function MapTab() {
     addEventListener("pointerup", up);
   };
   const list = chat ? chatList(d, chat) : [];
-  const term = chat ? terminalFor(list, chat.wolt, d.lodgeBase, d.termHere) : { link: "", frame: "" },
+  const term = chat ? dockTerm(d, chat) : { link: "", frame: "" },
     showTerm = view === "term" && !!term.frame;
   return (
     <div
@@ -994,7 +993,7 @@ function Palette({
               <span className="text-dim">site</span>
             </Command.Item>,
             ...((dm) => {
-              const t = dm ? terminalFor(chatList(d, dm), w.wolt, d.lodgeBase, d.termHere) : null; // the terminal of your chat with it
+              const t = dm ? dockTerm(d, dm) : null; // the terminal of your chat with it
               return dm && t?.link
                 ? [
                     <Command.Item
@@ -1280,7 +1279,7 @@ export default function Dock({
     if (!c || c.group) return;
     const p = placeOf(
       { kind: "terminal", wolt: c.wolt, thread },
-      { layout: "dock", from, terminal: terminalFor(chatList(data, c), c.wolt, data.lodgeBase, data.termHere) },
+      { layout: "dock", from, terminal: dockTerm(data, c) },
     );
     if (p.at === "face") {
       openChat(thread);

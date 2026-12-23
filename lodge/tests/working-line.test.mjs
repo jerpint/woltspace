@@ -154,22 +154,21 @@ const vite = await createServer({
       name: "test-dock",
       enforce: "pre",
       resolveId(source, importer) {
+        if (source.endsWith(".css")) return "\0empty-css";
         if (source === "./Dock" && importer?.endsWith("/App.tsx")) return "\0test-dock";
       },
       load(id) {
+        if (id === "\0empty-css") return "export default '';";
         if (id === "\0test-dock")
           return `import React, { useEffect } from 'react';
 import { ChatView } from '/src/App.tsx';
-import { terminalFor } from '/src/opener.ts';
+import { dockTerm } from '/src/Dock.tsx';
 export default function Dock(d) {
   useEffect(() => {
     d.bridge.current = {
       open(s, from) {
         const c = d.chats.find((x) => x.id === s.thread);
-        const root = c && (c.root.session?.startsWith(c.wolt + '-') || !d.state.sessions?.[c.id]
-          ? c.root
-          : { ...c.root, session: d.state.sessions[c.id] });
-        const term = c ? terminalFor([root, ...(d.replies.get(c.id) || [])], c.wolt, d.lodgeBase, d.termHere) : { link: '', frame: '' };
+        const term = c ? dockTerm(d, c) : { link: '', frame: '' };
         globalThis.__recordDockOpen?.({ s, from, term });
       },
       watch() {},
@@ -343,6 +342,51 @@ test("state 2 (session switched, no reply yet): working line opens the new sessi
     "https://lodge.example/tui?session=alpha-fresh-pine-222222&view=terminal",
     "frames the newly switched session, never the previous session",
   );
+});
+
+test("messages name an old dead session while state.sessions names the new one (no switch line): new session opens on phone and through real Dock.tsx dockTerm", async (t) => {
+  const silentMoveState = {
+    sessions: { c1: "alpha-reborn-oak-777777" },
+    messages: [
+      { id: "c1", n: 1, at: 100, kind: "human", email: me, text: "check the build", session: "alpha-dead-elm-000000" },
+      {
+        id: "m1",
+        n: 2,
+        at: 110,
+        kind: "wolt",
+        wolt: "alpha",
+        creature: "raccoon",
+        owner: me,
+        thread: "c1",
+        text: "Earlier reply before session died.",
+        meta: { session: "alpha-dead-elm-000000" },
+        terminal: "https://public.lodge.example/tui?session=alpha-dead-elm-000000",
+      },
+    ],
+  };
+
+  // Phone (390px): state.sessions wins over m1's meta.session and root.session
+  const phone = await mountAt(t, 390, silentMoveState);
+  const phoneRow = phone.querySelector(".gnaw-row");
+  assert.ok(phoneRow);
+  assert.equal(phoneRow.tagName, "BUTTON");
+  await click(phoneRow);
+  assert.equal(windowOpened.length, 0);
+  const frame = phone.querySelector('iframe[title="alpha\'s terminal"]');
+  assert.ok(frame);
+  assert.equal(frame.getAttribute("src"), "https://lodge.example/tui?session=alpha-reborn-oak-777777&view=terminal");
+
+  // Dock (1280px): real dockTerm() from Dock.tsx -> terminalFor() opens alpha-reborn-oak-777777
+  const dock = await mountAt(t, 1280, silentMoveState);
+  const dockRow = dock.querySelector(".gnaw-row");
+  assert.ok(dockRow);
+  assert.equal(dockRow.tagName, "BUTTON");
+  await click(dockRow);
+  assert.equal(windowOpened.length, 0);
+  assert.equal(dockOpened.length, 1);
+  assert.deepEqual(dockOpened[0].s, { kind: "terminal", wolt: "alpha", thread: "c1" });
+  assert.equal(dockOpened[0].from, "chat");
+  assert.equal(dockOpened[0].term.frame, "https://lodge.example/tui?session=alpha-reborn-oak-777777&view=terminal");
 });
 
 test("state 3 (already replied): working line opens in-app via openTerminal instead of a new browser tab", async (t) => {
