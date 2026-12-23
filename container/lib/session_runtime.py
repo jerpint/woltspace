@@ -552,6 +552,13 @@ class TmuxSessionRuntime:
         pane_id = stdout.strip() if stdout.strip().startswith("%") else ""
         return handle.at_pane(pane_id)
 
+    def send_key(self, handle: RuntimeHandle, key: str) -> None:
+        """Press one key (a tmux key name or a single character) in the session's pane."""
+        target = self.resolve_delivery_pane(handle, None).pane_id
+        self._run([self.tmux, "send-keys", "-t", target, "-X", "cancel"], check=False, capture_output=True,
+                  timeout=_TMUX_TIMEOUT)  # out of copy mode; "not in a mode" otherwise, which is fine
+        self._run([self.tmux, "send-keys", "-t", target, key], check=True, timeout=_TMUX_TIMEOUT)
+
     def paste(
         self,
         handle: RuntimeHandle,

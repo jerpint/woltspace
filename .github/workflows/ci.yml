@@ -156,6 +156,8 @@ jobs:
           test/test_telegram_idle.py
           test/test_telegram_holds.py
           test/test_channel_connectors.py
+          test/test_chat_mirror.py
+          test/test_chat_mirror_buttons.py
           test/test_lodge_page.py
           test/test_lodge_connector.py
           test/test_lodge_theme.py

@@ -32,6 +32,7 @@ import threading
 import time
 from pathlib import Path
 
+import chat_mirror
 from env_compat import get_env
 from settings_files import edit_json, settings_section
 from session_runtime import RuntimeHandle, get_runtime
@@ -1536,9 +1537,32 @@ def build_command(harness: str | None, mode: str, native: dict | None = None, **
     """
     entry = get_harness(harness)
     command = entry["command"](entry, mode, **kwargs)
-    if not native or mode == "login":
+    if mode == "login":
         return command
-    return _with_native(resolve_harness(harness), command, native)
+    if native:
+        command = _with_native(resolve_harness(harness), command, native)
+    if resolve_harness(harness) == "claude":
+        command = _with_chat_mirror(command, native)
+    return command
+
+
+def _with_chat_mirror(command: str, native: dict | None) -> str:
+    """Add the hooks that show the terminal in the Lodge chat (chat_mirror.py), when the lodge has them on.
+
+    Claude takes one --settings file, so they join the native attempt's own where there is one.
+    """
+    wolts_dir = get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
+    if not chat_mirror.enabled(wolts_dir):
+        return command
+    parts = shlex.split(command)
+    if native:
+        chat_mirror.settings_file(wolts_dir, Path(native["addr"]) / "settings.json")
+        return command
+    start = next((i for i, part in enumerate(parts) if Path(part).name in ("claude", "wclaude")), None)
+    if start is None:
+        return command
+    parts[start + 1:start + 1] = ["--settings", str(chat_mirror.settings_file(wolts_dir))]
+    return " ".join(shlex.quote(p) for p in parts)
 
 
 def _with_native(harness: str, command: str, native: dict) -> str:
