@@ -550,11 +550,20 @@ class TestE2EAppLifecycle:
 class TestUnitShareApp:
     """Unit tests for share_app() and unshare_app()."""
 
+    @staticmethod
+    def _app(tmp_path, monkeypatch, name="my-proj"):
+        import apps as apps_mod
+        monkeypatch.setattr(apps_mod, "WOLTS_DIR", tmp_path)
+        monkeypatch.setattr(apps_mod, "APPS_DIR", tmp_path / "apps")
+        (tmp_path / "apps" / name).mkdir(parents=True)
+        (tmp_path / "apps" / name / "woltspace.json").write_text(
+            json.dumps({"name": name, "keeper": "wolt-a", "port": 4500}))
+
     def test_share_raises_if_not_running(self, tmp_path, monkeypatch):
         """share_app raises ValueError when app has no running state."""
         import apps as apps_mod
         monkeypatch.setattr(apps_mod, "_RUNNING_STATE_DIR", tmp_path)
-        monkeypatch.setattr(apps_mod, "WOLTS_DIR", tmp_path)
+        self._app(tmp_path, monkeypatch, "phantom-app")
         with pytest.raises(ValueError, match="not running"):
             apps_mod.share_app("phantom-app")
 
@@ -600,7 +609,7 @@ class TestUnitShareApp:
         """share_app returns existing quick tunnel info if tunnel process is alive."""
         import apps as apps_mod
         monkeypatch.setattr(apps_mod, "_RUNNING_STATE_DIR", tmp_path)
-        monkeypatch.setattr(apps_mod, "WOLTS_DIR", tmp_path)
+        self._app(tmp_path, monkeypatch)
         monkeypatch.setattr(apps_mod, "_is_pid_alive", lambda pid: True)
         monkeypatch.delenv("CLOUDFLARE_TUNNEL_URL", raising=False)
 
@@ -620,7 +629,7 @@ class TestUnitShareApp:
         """share_app returns subdomain URL when CLOUDFLARE_TUNNEL_URL is set."""
         import apps as apps_mod
         monkeypatch.setattr(apps_mod, "_RUNNING_STATE_DIR", tmp_path)
-        monkeypatch.setattr(apps_mod, "WOLTS_DIR", tmp_path)
+        self._app(tmp_path, monkeypatch)
         monkeypatch.setenv("CLOUDFLARE_TUNNEL_URL", "https://jerpint.woltspace.com")
 
         apps_mod._write_state("my-proj", {
@@ -637,7 +646,7 @@ class TestUnitShareApp:
         """share_app uses quick tunnel when CLOUDFLARE_TUNNEL_URL is not set."""
         import apps as apps_mod
         monkeypatch.setattr(apps_mod, "_RUNNING_STATE_DIR", tmp_path)
-        monkeypatch.setattr(apps_mod, "WOLTS_DIR", tmp_path)
+        self._app(tmp_path, monkeypatch)
         monkeypatch.delenv("CLOUDFLARE_TUNNEL_URL", raising=False)
         monkeypatch.setattr(apps_mod, "_is_pid_alive", lambda pid: False)
         monkeypatch.setattr(apps_mod, "start_cloudflared", lambda port, host_header: {
@@ -659,7 +668,7 @@ class TestUnitShareApp:
         """share_app raises RuntimeError when SHARING_ENABLED is False."""
         import apps as apps_mod
         monkeypatch.setattr(apps_mod, "_RUNNING_STATE_DIR", tmp_path)
-        monkeypatch.setattr(apps_mod, "WOLTS_DIR", tmp_path)
+        self._app(tmp_path, monkeypatch)
         monkeypatch.setattr(apps_mod, "SHARING_ENABLED", False)
 
         apps_mod._write_state("my-proj", {"name": "my-proj", "port": 4500, "pid": 99})

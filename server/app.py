@@ -16,9 +16,11 @@ import hmac
 import secrets
 import unicodedata
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal, NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
@@ -111,18 +113,24 @@ from harnesses import (
     refresh_model_catalogs,
 )
 from apps import (
+    CLOUDFLARE_OFF,
+    AppPolicyError,
     WoltspaceApp,
+    app_cloudflare_enabled,
     apps_restore,
     discover_apps,
     get_app,
     app_dir,
+    has_live_quick_tunnel,
     is_state_sharing,
+    keep_app_on_cloudflare,
     app_log_file,
     running_apps,
     share_app,
     start_app,
     stop_app,
     restart_app,
+    set_app_cloudflare,
     set_app_keeper,
     set_app_tailnet,
     tailnet_apps,
@@ -599,6 +607,16 @@ def _local_request(host: str, headers) -> bool:
             and "cf-ray" not in headers and "cf-connecting-ip" not in headers)
 
 
+def _request_channel(host_header: str, headers) -> Literal["local", "tailnet", "cloudflare"]:
+    """How a request reached the lodge: this machine, an opted-in name, or Cloudflare. Anything
+    Cloudflare stamped is Cloudflare whatever its Host says, and so is any Host not known here."""
+    host = _split_host(host_header)[0]
+    if not _local_request(host, headers):
+        return "cloudflare"
+    loopback = host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
+    return "local" if loopback else "tailnet"
+
+
 async def _lodge_caller_allowed(host: str, headers: dict) -> bool:
     """Local (`_local_request`) passes; anyone else needs the owner's token once `access` is set
     (unreadable refuses)."""
@@ -738,38 +756,64 @@ def _proxy_request_headers(request: Request) -> httpx.Headers:
     return httpx.Headers(forwarded)
 
 
-# Which port an app's requests go to, and whether the app is publicly shared. A page behind
-# the proxy asks many times a minute, and finding out reads the app's process, so a found
-# target is kept for a few seconds and the look runs off the event loop: no request to one
-# app holds up the rest of the lodge. Only a running app is remembered, so an app that has
-# just started is reachable at once; a port that refuses the connection is forgotten at once,
-# and the lodge's own start, stop, share and unshare forget it too.
+# Where an app's requests go and who may make them. A page behind the proxy asks many times a
+# minute, and finding out reads the app's process, so a found target is kept for a few seconds
+# and the look runs off the event loop: no request to one app holds up the rest of the lodge.
+# Only a running app is remembered, so an app that has just started is reachable at once; a port
+# that refuses the connection is forgotten at once, and so is an app the lodge itself changes
+# (start, stop, share, its Cloudflare switch). A woltspace.json edited by hand counts within
+# _APP_PORT_TTL.
 _APP_PORT_TTL = 3.0
-_app_ports: dict[str, tuple[float, int, bool, list[str]]] = {}
 
 
-async def _proxied_app_target(name: str) -> tuple[int, bool, list[str]] | None:
-    """(port, publicly shared, guest list) of a running app."""
+class _AppProxyTarget(NamedTuple):
+    port: int | None  # None: not running
+    cloudflare_on: bool
+    public_shared: bool
+    guests: tuple[str, ...]
+
+
+_app_ports: dict[str, tuple[float, _AppProxyTarget]] = {}
+_app_ports_gen = 0
+
+
+def _evict_app_port(name: str | None = None) -> None:
+    """Forget one app's target, or all of them, and any look still under way."""
+    global _app_ports_gen
+    _app_ports_gen += 1
+    if name is None:
+        _app_ports.clear()
+    else:
+        _app_ports.pop(name, None)
+
+
+async def _proxied_app_target(name: str) -> _AppProxyTarget:
     kept = _app_ports.get(name)
     if kept and time.monotonic() - kept[0] < _APP_PORT_TTL:
-        return kept[1], kept[2], kept[3]
+        return kept[1]
     import apps
 
-    def look() -> tuple[int, bool, list[str]] | None:
+    def look() -> _AppProxyTarget:
+        app_obj = get_app(name)
         state = apps.running_app(name)
-        if not state:
-            return None
-        return state["port"], apps.is_state_sharing(state), app_sharing.shares(WOLTS_DIR, name)
+        guests = tuple(app_sharing.shares(WOLTS_DIR, name))
+        port = state["port"] if state else None
+        if app_obj is None or not app_cloudflare_enabled(app_obj, guests):
+            return _AppProxyTarget(port, cloudflare_on=False, public_shared=False, guests=())
+        return _AppProxyTarget(port, cloudflare_on=True,
+                               public_shared=apps.is_state_sharing(state, app_obj), guests=guests)
 
+    gen = _app_ports_gen
     target = await asyncio.to_thread(look)
-    if target is None:
-        _app_ports.pop(name, None)
-        return None
-    _app_ports[name] = (time.monotonic(), *target)
+    if gen == _app_ports_gen:  # else the app changed meanwhile, and this answer may predate it
+        if target.port is None:
+            _app_ports.pop(name, None)
+        else:
+            _app_ports[name] = (time.monotonic(), target)
     return target
 
 
-async def _verified_app_caller(conn: Request | WebSocket, guests: list[str]) -> str | None:
+async def _verified_app_caller(conn: Request | WebSocket, guests: Sequence[str]) -> str | None:
     """Verified `apps_aud` token email of the owner or a guest, else None."""
     token = conn.headers.get("cf-access-jwt-assertion", "")
     try:
@@ -785,6 +829,11 @@ async def _verified_app_caller(conn: Request | WebSocket, guests: list[str]) -> 
     return None
 
 
+def _app_refused(message: str) -> HTMLResponse:
+    """This app does not answer on the address it was asked on. Never a redirect to another one."""
+    return HTMLResponse(f"<h1>{message}</h1>", status_code=403, headers={"Cache-Control": "no-store"})
+
+
 @app.middleware("http")
 async def subdomain_proxy(request: Request, call_next):
     """Proxy subdomain requests to app ports.
@@ -798,12 +847,17 @@ async def subdomain_proxy(request: Request, call_next):
     if app_name:
         try:
             target = await _proxied_app_target(app_name)
-            if target is None:
+            port = target.port
+            through_cloudflare = _request_channel(host, request.headers) == "cloudflare"
+            if through_cloudflare and not target.cloudflare_on:
+                # Before anything else, "not running" included: a stranger learns nothing about the app.
+                return _app_refused(f"{app_name} is off on Cloudflare. "
+                                    f"Turn on Cloudflare for {app_name} in Lodge → Apps.")
+            if port is None:
                 return HTMLResponse(
                     f"<h1>App '{app_name}' is not running</h1>",
                     status_code=503,
                 )
-            port, public_shared, guests = target
             verified = None
             if _is_tailnet_app_host(host):
                 # Same name, other ports: the lodge and every other app are
@@ -814,7 +868,7 @@ async def subdomain_proxy(request: Request, call_next):
                 if (request.method.upper() not in _READ_ONLY_HTTP_METHODS
                         and request.headers.get("sec-fetch-site", "").lower() in {"same-site", "cross-site"}):
                     return JSONResponse({"error": "cross-origin request rejected"}, status_code=403)
-            if not _local_request(_split_host(host)[0], request.headers):
+            if through_cloudflare:
                 # On the tunnel domain an unshared app is the owner's only.
                 ticket = request.query_params.get(_APP_OPEN_PARAM)
                 if (ticket and request.method == "GET"
@@ -830,11 +884,11 @@ async def subdomain_proxy(request: Request, call_next):
                         max_age=_APP_COOKIE_TTL, path="/", httponly=True, samesite="strict", secure=is_https,
                     )
                     return resp
-                if not public_shared and not _has_valid_app_open_cookie(request, app_name):
-                    verified = await _verified_app_caller(request, guests)
+                if not target.public_shared and not _has_valid_app_open_cookie(request, app_name):
+                    verified = await _verified_app_caller(request, target.guests)
                     if verified is None:
                         return HTMLResponse(f"<h1>App '{app_name}' is not publicly shared</h1>", status_code=403)
-                if (not public_shared
+                if (not target.public_shared
                         and request.method.upper() not in _READ_ONLY_HTTP_METHODS
                         and request.headers.get("sec-fetch-site", "").lower() == "same-site"):
                     return JSONResponse({"error": "same-site cross-origin request rejected"}, status_code=403)
@@ -880,7 +934,7 @@ async def subdomain_proxy(request: Request, call_next):
                 headers=resp_headers,
             )
         except httpx.ConnectError:
-            _app_ports.pop(app_name, None)
+            _evict_app_port(app_name)
             return HTMLResponse(
                 f"<h1>Cannot reach app '{app_name}' on port {port}</h1>",
                 status_code=502,
@@ -2976,21 +3030,28 @@ async def tunnel_status():
 @app.get("/apps")
 async def list_apps_api():
     """List all apps that have woltspace.json."""
-    apps = discover_apps()
     running = {r["name"]: r for r in running_apps()}
-    result = []
-    for a in apps:
-        entry = a.model_dump()
-        entry["configured_port"] = a.port
-        run_state = running.get(a.name)
-        entry["running"] = run_state is not None
-        entry["port"] = run_state["port"] if run_state else None
-        entry["url"] = f"/app/{a.name}/"
-        sharing = is_state_sharing(run_state)
-        entry["tunnel_url"] = run_state.get("tunnel_url") if sharing else None
-        entry["sharing"] = sharing
-        result.append(entry)
-    return result
+    return [_app_entry(a, running.get(a.name)) for a in discover_apps()]
+
+
+def _app_entry(app_obj: WoltspaceApp, run_state: dict | None) -> dict:
+    """An app's manifest, its running state, and where it answers. `cloudflare` and `tailnet` are
+    the switches as written; `cloudflare_on` and `tailnet_on` are what holds now. A quick tunnel
+    still running is listed as shared even when the switch is off: its link is open."""
+    guests = app_sharing.shares(WOLTS_DIR, app_obj.name)
+    sharing = is_state_sharing(run_state, app_obj) or has_live_quick_tunnel(run_state)
+    return {
+        **app_obj.model_dump(),
+        "configured_port": app_obj.port,
+        "running": run_state is not None,
+        "port": run_state["port"] if run_state else None,
+        "url": f"/app/{app_obj.name}/",
+        "tunnel_url": run_state.get("tunnel_url") if sharing else None,
+        "sharing": sharing,
+        "cloudflare_on": app_cloudflare_enabled(app_obj, guests),
+        "tailnet_on": _tailnet_app_port(app_obj.name) is not None,
+        "guests": len(guests),
+    }
 
 
 @app.get("/apps/{name}")
@@ -3002,16 +3063,7 @@ async def app_detail(name: str):
     if not app_obj:
         return JSONResponse({"error": f"app {name} not found"}, status_code=404)
     running = {r["name"]: r for r in running_apps()}
-    entry = app_obj.model_dump()
-    entry["configured_port"] = app_obj.port
-    run_state = running.get(name)
-    entry["running"] = run_state is not None
-    entry["port"] = run_state["port"] if run_state else None
-    entry["url"] = f"/app/{name}/"
-    sharing = is_state_sharing(run_state)
-    entry["tunnel_url"] = run_state.get("tunnel_url") if sharing else None
-    entry["sharing"] = sharing
-    return entry
+    return _app_entry(app_obj, running.get(name))
 
 
 @app.post("/apps/{name}/start")
@@ -3028,7 +3080,7 @@ async def app_start(name: str):
     except RuntimeError as e:
         return JSONResponse({"error": str(e)}, status_code=409)
     finally:
-        _app_ports.pop(name, None)
+        _evict_app_port(name)
 
 
 @app.post("/apps/{name}/stop")
@@ -3041,7 +3093,7 @@ async def app_stop(name: str):
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     finally:
-        _app_ports.pop(name, None)
+        _evict_app_port(name)
     if was_running:
         print(f"[apps] stopped {name}")
         return {"ok": True, "name": name}
@@ -3059,7 +3111,7 @@ async def app_restart(name: str):
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     finally:
-        _app_ports.pop(name, None)
+        _evict_app_port(name)
 
 
 @app.get("/apps/{name}/logs")
@@ -3159,6 +3211,33 @@ async def app_tailnet(name: str, request: Request):
     return {"ok": True, "name": name, "tailnet": updated.tailnet, "port": updated.port}
 
 
+@app.post("/apps/{name}/cloudflare")
+async def app_cloudflare(name: str, request: Request):
+    """Turn an app on or off for the lodge's Cloudflare address. Body: {"on": true|false}."""
+    if invalid := _invalid_app_name(name):
+        return invalid
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+        return JSONResponse({"error": 'JSON body {"on": true|false} required'}, status_code=400)
+    try:
+        updated = await asyncio.to_thread(set_app_cloudflare, name, body["on"])
+    except SettingsCorruptError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    except RuntimeError as exc:  # refused, or its quick tunnel would not stop
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    finally:
+        _evict_app_port(name)
+    print(f"[apps] {name} {'on' if updated.cloudflare else 'off'} for Cloudflare")
+    return {"ok": True, "name": name, "cloudflare": updated.cloudflare,
+            "cloudflare_on": app_cloudflare_enabled(updated, app_sharing.shares(WOLTS_DIR, name)),
+            "public": updated.public}
+
+
 @app.post("/apps/{name}/share")
 async def app_share(name: str):
     """Start a cloudflared tunnel to the app port and return the public URL."""
@@ -3172,10 +3251,12 @@ async def app_share(name: str):
         return result
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
+    except AppPolicyError as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
     except RuntimeError as e:
         return JSONResponse({"error": str(e)}, status_code=503)
     finally:
-        _app_ports.pop(name, None)
+        _evict_app_port(name)
 
 
 @app.get("/apps/{name}/shares")
@@ -3192,15 +3273,31 @@ async def app_set_shares(name: str, payload: dict = Body(...)):
     entries = payload.get("shares")
     if not isinstance(entries, list):
         return JSONResponse({"error": "shares must be a list"}, status_code=422)
-    if entries and not await asyncio.to_thread(get_app, name):
+    app_obj = await asyncio.to_thread(get_app, name)
+    if entries and not app_obj:
         # Clearing stays allowed, so a removed app's leftover list can still be emptied.
         return JSONResponse({"error": f"App {name} not found"}, status_code=404)
+
+    def store() -> list[str]:
+        if app_obj and app_obj.cloudflare is False:  # taking a guest off stays allowed
+            if {app_sharing.normalize(entry) for entry in entries} - set(app_sharing.shares(WOLTS_DIR, name)):
+                raise AppPolicyError(CLOUDFLARE_OFF)
+        before = app_sharing.shares(WOLTS_DIR, name)
+        stored = app_sharing.set_shares(WOLTS_DIR, name, entries)
+        # Written after the list, so a refused list turns nothing on. Taking the last guest off
+        # counts too: the app stays on Cloudflare for its owner, as when a public share ends.
+        if app_obj and app_obj.cloudflare is None and (before or stored):
+            keep_app_on_cloudflare(name)
+        return stored
+
     try:
-        stored = await asyncio.to_thread(app_sharing.set_shares, WOLTS_DIR, name, entries)
+        stored = await asyncio.to_thread(store)
+    except AppPolicyError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     except (ValueError, OSError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=422)
     finally:
-        _app_ports.pop(name, None)
+        _evict_app_port(name)
     return {"app": name, "shares": stored}
 
 
@@ -3209,8 +3306,10 @@ async def app_unshare(name: str):
     """Stop the cloudflared tunnel for an app."""
     if invalid := _invalid_app_name(name):
         return invalid
-    was_sharing = unshare_app(name)
-    _app_ports.pop(name, None)
+    try:
+        was_sharing = unshare_app(name)
+    finally:
+        _evict_app_port(name)
     if was_sharing:
         print(f"[apps] unshared {name}")
         return {"ok": True, "name": name}
@@ -3220,8 +3319,10 @@ async def app_unshare(name: str):
 @app.post("/apps/unshare-all")
 async def app_unshare_all():
     """Panic button — stop ALL app tunnels."""
-    unshared = unshare_all_apps()
-    _app_ports.clear()
+    try:
+        unshared = unshare_all_apps()
+    finally:
+        _evict_app_port()
     print(f"[apps] unshare-all: stopped {len(unshared)} tunnels: {unshared}")
     return {"ok": True, "unshared": unshared}
 
@@ -3500,6 +3601,20 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
     if not adir.exists():
         return HTMLResponse(_app_not_found(app_name), status_code=404)
 
+    # Checked before anything of the app is served, its files while it is stopped included.
+    # An app opens where the Lodge was opened, or not at all: never a redirect to another network.
+    channel = _request_channel(request.headers.get("host") or "", request.headers)
+    app_obj = get_app(app_name)
+    tailnet_port = None if channel == "local" else _tailnet_app_port(app_name)
+    if channel == "tailnet" and tailnet_port is None:
+        return _app_refused(f"{app_name} is off on Tailscale. Turn on Tailscale for {app_name} in Lodge → Apps.")
+    if channel == "cloudflare" and not (
+            app_obj and app_cloudflare_enabled(app_obj, app_sharing.shares(WOLTS_DIR, app_name))):
+        if tailnet_port is not None:
+            return _app_refused(f"{app_name} is off on Cloudflare. It is enabled on Tailscale — open the Lodge from "
+                                f"your Tailscale address, or turn on Cloudflare for {app_name} in Lodge → Apps.")
+        return _app_refused(f"{app_name} is local-only. Turn on Cloudflare for {app_name} in Lodge → Apps.")
+
     sub_path = "/" + path if path else "/"
 
     # When running, redirect to the app's own origin at root. The
@@ -3513,23 +3628,23 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
     run_state = running.get(app_name)
     if run_state:
         qs = f"?{request.url.query}" if request.url.query else ""
-        td = tunnel_mgr.get_tunnel_domain()
-        hostname = request.url.hostname or ""
-        is_local = hostname in ("localhost", "127.0.0.1") or hostname.endswith(".localhost")
         headers = None
-        tailnet_port = _tailnet_app_port(app_name) if hostname in _extra_hostnames() else None
-        if tailnet_port is not None:
+        scheme = "https" if _request_is_https(request) else request.url.scheme
+        if channel == "tailnet":
             # Opened from an opted-in name: the app answers on that name at its own port.
-            scheme = "https" if _request_is_https(request) else request.url.scheme
+            hostname = _split_host(request.headers.get("host") or "")[0]
             target = f"{scheme}://{hostname}:{tailnet_port}{sub_path}{qs}"
-        elif td and not is_local:
-            # Public/tunnel access → app subdomain on the tunnel domain. An app
-            # that isn't shared there is the owner's only: the Lodge hands the
-            # owner a short ticket the app's host trades for its cookie.
-            scheme = "https" if _request_is_https(request) else request.url.scheme
+        elif channel == "cloudflare":
+            # Tunnel access → app subdomain on the tunnel domain. An app that isn't
+            # shared there is the owner's only: the Lodge hands the owner a short
+            # ticket the app's host trades for its cookie.
+            td = tunnel_mgr.get_tunnel_domain()
+            if not td:
+                return _app_refused(f"This Lodge has no address of its own for {app_name} on Cloudflare. "
+                                    f"Share {app_name} in Lodge → Apps to get a link.")
             params = [(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True)
                       if k != _APP_OPEN_PARAM]
-            if (not is_state_sharing(run_state)
+            if (not is_state_sharing(run_state, app_obj)
                     and request.headers.get("sec-fetch-site", "").lower() != "cross-site"):
                 params.append((_APP_OPEN_PARAM, _mint_app_token("open", app_name, _APP_OPEN_TTL)))
             query = urlencode(params)
@@ -3568,7 +3683,6 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
             return Response(resolved.read_bytes(), media_type=mime, headers={"Cache-Control": "no-cache"})
 
     # Off-state placeholder — app exists but has no servable content
-    app_obj = get_app(app_name)
     return HTMLResponse(_app_placeholder(app_name, app_obj))
 
 
@@ -3673,22 +3787,23 @@ async def subdomain_ws_proxy(ws: WebSocket, path: str):
         await ws.close(code=1008)
         return
     target = await _proxied_app_target(app_name)
-    if target is None:
+    port = target.port
+    through_cloudflare = _request_channel(host, ws.headers) == "cloudflare"
+    if port is None or (through_cloudflare and not target.cloudflare_on):
         await ws.close(code=1008)
         return
-    port, public_shared, guests = target
     verified = None
     if _is_tailnet_app_host(host) and (
         _came_through_cloudflare(ws) or (ws.headers.get("origin") and not _same_app_origin(ws, host))
     ):
         await ws.close(code=1008)
         return
-    if not _local_request(_split_host(host)[0], ws.headers) and not public_shared:
+    if through_cloudflare and not target.public_shared:
         if not _same_app_origin(ws, host):
             await ws.close(code=1008)
             return
         if not _has_valid_app_open_cookie(ws, app_name):
-            verified = await _verified_app_caller(ws, guests)
+            verified = await _verified_app_caller(ws, target.guests)
             if verified is None:
                 await ws.close(code=1008)
                 return

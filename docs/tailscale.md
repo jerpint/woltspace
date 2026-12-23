@@ -76,8 +76,9 @@ own there. It gets a port instead: the app's own port from its
 `https://my-mac.tail1234.ts.net:4006`.
 
 Apps are off there by default. Each app is turned on by itself, and this
-is separate from sharing through Cloudflare (`public`): an app can be on one,
-both or neither.
+is separate from its Cloudflare switch (`cloudflare`, set with
+`POST /apps/<name>/cloudflare`): an app can be on one, both or neither. With
+both off it is local only and opens on this machine alone.
 
 The easy way: tell a wolt "put the corework app on Tailscale". By hand, for
 an app on port 4006 and a lodge on port 7777:
@@ -93,6 +94,9 @@ The Serve rule points at the lodge, not at the app: the lodge reads the port
 from the address and passes the request to the app. With Docker it points at
 the one port the container already publishes, so no extra `-p` is needed.
 Opening the app from the Lodge on your tailnet name now goes to this address.
+An app that is off on the address you opened the Lodge from answers 403 there
+and names the switch: the Lodge on Tailscale never sends you to Cloudflare, nor
+the other way round.
 
 To stop: `tailscale serve --https=4006 off`, then the same `curl` with
 `{"on": false}`.

@@ -209,7 +209,7 @@ export function mockLodge(root, at = Date.now()) {
     active: ["rocky", "birch", "pip", "nell", "shadow"],
   };
   // one made-up app, running and shared (birch's own woodshop app, already named in its role above), so the
-  // tray's AppDetail sheet (Tray.tsx) has something to show: Open, Restart, Stop, Stop sharing and Logs all render
+  // tray's AppDetail sheet (Tray.tsx) has something to show: Open, Restart, Stop, Logs and Reach (with Stop sharing) all render
   const apps = [
     {
       name: "woodshop",
@@ -218,6 +218,9 @@ export function mockLodge(root, at = Date.now()) {
       keeper: "birch",
       running: true,
       url: "https://woodshop.example.test/",
+      port: 4006,
+      cloudflare: true,
+      tailnet: false,
       shared: "https://woodshop.example.test/s/abc123",
     },
   ];
@@ -388,8 +391,23 @@ export function mockLodge(root, at = Date.now()) {
         if (!a) return json({ error: "no such app" });
         if (body.change === "start") a.running = true;
         if (body.change === "stop") a.running = false;
-        if (body.change === "share") a.shared = "https://woodshop.example.test/s/abc123";
+        if (body.change === "share") {
+          a.cloudflare = true;
+          a.shared = "https://woodshop.example.test/s/abc123";
+        }
         if (body.change === "unshare") a.shared = undefined;
+        if (body.change === "cloudflare_on") a.cloudflare = true;
+        if (body.change === "cloudflare_off") {
+          a.cloudflare = false;
+          a.shared = undefined;
+        }
+        if (body.change === "tailnet_on") a.tailnet = true;
+        if (body.change === "tailnet_off") a.tailnet = false;
+        if (body.change === "local") {
+          a.cloudflare = false;
+          a.tailnet = false;
+          a.shared = undefined;
+        }
         // "restart" changes nothing an app list cares about
         return json({ app: a });
       }

@@ -40,7 +40,7 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/sessions/stop` | POST | Stop a live session |
 | `/api/sessions/resume` | POST | Wake an earlier session |
 | `/api/apps` | GET | The lodge's apps |
-| `/api/apps/change` | POST | Start, stop, restart, share or unshare an app |
+| `/api/apps/change` | POST | Start, stop, restart, share or unshare an app, or change where it answers |
 | `/api/apps/logs` | GET | An app's last lines |
 | `/api/wolves` | GET | Every scheduled wolf wake-up |
 | `/api/wolves/fires` | GET | Recent wolf runs |

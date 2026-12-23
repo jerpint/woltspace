@@ -16,6 +16,7 @@ import os
 import signal
 import subprocess
 import time
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 
@@ -27,7 +28,7 @@ import proc_identity
 from env_compat import get_env
 from paths import space_apps_dir
 from settings_files import SettingsCorruptError, edit_json
-from tunnel import start_cloudflared, stop_cloudflared
+from tunnel import process_executable, start_cloudflared, stop_cloudflared
 
 WOLTS_DIR = Path(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"))
 APPS_DIR = WOLTS_DIR / "apps"
@@ -94,12 +95,27 @@ class WoltspaceApp(BaseModel):
     emoji: str = Field(default_factory=random_emoji, description="App emoji for display")
     public: bool = Field(default=False, description="Whether this app should be publicly shared via tunnel")
     tailnet: bool = Field(default=False, description="Whether this app answers on the lodge's opted-in names, at its own port")
+    cloudflare: bool | None = Field(default=None, description="Whether this app answers on the lodge's Cloudflare tunnel domain (null/absent = legacy rule)")
 
     @field_validator("public", "tailnet", mode="before")
     @classmethod
     def _public_flag(cls, value):
         """The lodge's one on/off rule; anything else is the default, off."""
         return flag_parse.enabled(value, False)
+
+    @field_validator("cloudflare", mode="before")
+    @classmethod
+    def _cloudflare_flag(cls, value):
+        """Null stays null (the legacy rule); a mistyped value is off, never null."""
+        return None if value is None else flag_parse.enabled(value, False)
+
+    def manifest(self) -> dict:
+        """The fields to write back. `cloudflare` is left out until someone sets it; the
+        other nulls are kept, they are explicit todos."""
+        data = self.model_dump()
+        if self.cloudflare is None:
+            del data["cloudflare"]
+        return data
 
     def can_start(self) -> bool:
         """App can only start if it has a start command."""
@@ -414,8 +430,8 @@ def start_app(name: str) -> dict:
         state["started"] = identity[1]
     _write_state(name, state)
 
-    # Auto-share if public=true and sharing is enabled
-    if app.public and SHARING_ENABLED:
+    # Auto-share if public=true, unless sharing or Cloudflare is off for it
+    if app.public and SHARING_ENABLED and app.cloudflare is not False and not is_restored_copy():
         try:
             share_result = share_app(name)
             state["tunnel_url"] = share_result.get("tunnel_url")
@@ -441,7 +457,8 @@ def apps_restore() -> list[dict]:
         name = state["name"]
 
         # Manifest gone — app was removed while container was down
-        if get_app(name) is None:
+        app = get_app(name)
+        if app is None:
             _clear_state(name)
             actions.append({"name": name, "action": "orphan-cleaned"})
             print(f"[apps] orphan {name} cleaned (no manifest)")
@@ -450,13 +467,13 @@ def apps_restore() -> list[dict]:
         pid = state.get("pid")
         own = _is_own_app(name, state)
         if own:
-            if not SHARING_ENABLED and (state.get("tunnel_pid") or state.get("tunnel_url")):
+            if ((not SHARING_ENABLED or app.cloudflare is False or is_restored_copy())
+                    and (state.get("tunnel_pid") or state.get("tunnel_url"))):
                 # Sharing was turned off while the app kept running: its share goes too.
-                if state.get("tunnel_pid"):
-                    stop_cloudflared(state["tunnel_pid"])
-                state["tunnel_pid"] = None
-                state["tunnel_url"] = None
-                _write_state(name, state)
+                try:
+                    _end_share(name, state)
+                except RuntimeError as e:  # the record stays, so the next boot tries again
+                    print(f"[apps] {e}")
             actions.append({"name": name, "action": "survived", "pid": pid})
             print(f"[apps] {name} survived (pid {pid})")
             continue
@@ -535,7 +552,7 @@ def set_app_keeper(name: str, keeper: str) -> WoltspaceApp:
             data["keeper"] = keeper
             updated = WoltspaceApp(**data)
             data.clear()
-            data.update(updated.model_dump())
+            data.update(updated.manifest())
     except FileNotFoundError:
         raise ValueError(f"App {name} not found") from None
     state = _read_state(name)
@@ -588,10 +605,64 @@ def set_app_tailnet(name: str, on: bool, reserved: frozenset[int] = frozenset())
             data["tailnet"] = bool(on)
             updated = WoltspaceApp(**data)
             data.clear()
-            data.update(updated.model_dump())
+            data.update(updated.manifest())
     except FileNotFoundError:
         raise ValueError(f"App {name} not found") from None
     return updated
+
+
+# --- Cloudflare reach ---
+
+
+class AppPolicyError(RuntimeError):
+    """Refused by the app's own switch or by a restored copy, not by a failure."""
+
+
+def app_cloudflare_enabled(app: WoltspaceApp, guests: Sequence[str] = ()) -> bool:
+    """Whether an app answers on the tunnel domain at all, for its owner included.
+
+    The one place the rule lives. An app nobody has set (`cloudflare` null or
+    absent) is on only if it was already shared, publicly or with `guests`.
+    """
+    if is_restored_copy() or app.cloudflare is False:
+        return False
+    if app.cloudflare is True:
+        return True
+    return bool((app.public and SHARING_ENABLED) or guests)
+
+
+def set_app_cloudflare(name: str, on: bool) -> WoltspaceApp:
+    """Turn an app on or off for the lodge's Cloudflare address. Atomic.
+
+    Off also ends its public share, running or stopped; the guest list is kept.
+    Raises ValueError for an unknown app, AppPolicyError for "on" in a restored
+    copy, RuntimeError when the app's quick tunnel would not stop.
+    """
+    if get_app(name) is None:
+        raise ValueError(f"App {name} not found")
+    if on and is_restored_copy():
+        raise AppPolicyError("this lodge is a restored copy and serves no app on Cloudflare until it becomes the machine's lodge")
+    try:
+        with edit_json(app_dir(name) / MANIFEST, allow_missing=False) as data:
+            data["cloudflare"] = bool(on)
+            if not on:
+                data["public"] = False
+            updated = WoltspaceApp(**data)
+    except FileNotFoundError:
+        raise ValueError(f"App {name} not found") from None
+    if not on:
+        # A quick tunnel goes straight to the app's port, past every check of the lodge.
+        state = _read_state(name)
+        if state and (state.get("tunnel_pid") or state.get("tunnel_url")):
+            _end_share(name, state)
+    return updated
+
+
+def keep_app_on_cloudflare(name: str) -> None:
+    """Write the switch down for an app still on the legacy rule. A set switch stays as it is."""
+    with edit_json(app_dir(name) / MANIFEST, allow_missing=False) as data:
+        if data.get("cloudflare") is None:
+            data["cloudflare"] = True
 
 
 # --- Sharing (cloudflared tunnels) ---
@@ -601,13 +672,39 @@ def set_app_tailnet(name: str, on: bool, reserved: frozenset[int] = frozenset())
 SHARING_ENABLED = flag_parse.enabled(os.environ.get("WOLTSPACE_SHARING_ENABLED"), True)
 
 
-def is_state_sharing(state: dict | None) -> bool:
+# cloudflared lets open requests finish after SIGTERM, up to 30 s
+_TUNNEL_STOP_WAIT = 8.0
+
+
+def _end_share(name: str, state: dict) -> None:
+    """Stop an app's quick tunnel, if it has one, and forget the share.
+
+    Raises RuntimeError, keeping the record, when the tunnel is still there.
+    """
+    tunnel_pid = state.get("tunnel_pid")
+    if tunnel_pid:
+        stop_cloudflared(tunnel_pid)
+        deadline = time.monotonic() + _TUNNEL_STOP_WAIT
+        # Gone, or shown to be another program (a reused pid); unreadable ("") counts as still there.
+        while _is_pid_alive(tunnel_pid) and process_executable(tunnel_pid) in ("", "cloudflared"):
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"{name}'s public link is still closing (cloudflared pid {tunnel_pid}); try again")
+            time.sleep(0.1)
+    state["tunnel_pid"] = None
+    state["tunnel_url"] = None
+    _write_state(name, state)
+
+
+def is_state_sharing(state: dict | None, app: WoltspaceApp | None = None) -> bool:
     """Whether an app's running state is publicly shared right now.
 
     A named-tunnel share has a subdomain URL and no tunnel process of its own;
-    a quick-tunnel share counts only while its cloudflared is alive.
+    a quick-tunnel share counts only while its cloudflared is alive. An app
+    whose Cloudflare switch is off, or a restored copy, shares nothing.
     """
-    if not state or not SHARING_ENABLED:
+    if not state or not SHARING_ENABLED or is_restored_copy():
+        return False
+    if app is not None and app.cloudflare is False:
         return False
     if not state.get("tunnel_url"):
         return False
@@ -615,6 +712,16 @@ def is_state_sharing(state: dict | None) -> bool:
     if tunnel_pid is not None:
         return bool(_is_pid_alive(tunnel_pid))
     return True
+
+
+def has_live_quick_tunnel(state: dict | None) -> bool:
+    """Whether the app's own quick tunnel is running, whatever its switches say: it goes straight
+    to the app's port, so its link works until that process stops."""
+    return bool(state and state.get("tunnel_url") and state.get("tunnel_pid")
+                and _is_pid_alive(state["tunnel_pid"]))
+
+
+CLOUDFLARE_OFF = "Cloudflare is off for this app; turn Cloudflare on first"
 
 
 def _check_sharing_enabled():
@@ -649,9 +756,17 @@ def share_app(name: str) -> dict:
     Stores tunnel_pid and tunnel_url in the app's apps_running row.
     Also sets public=true in woltspace.json.
     Returns dict with tunnel_url and pid.
-    Raises ValueError if app is not running.
+    Raises ValueError if app is unknown or not running.
+    Raises AppPolicyError in a restored copy or when Cloudflare is off for the app.
     Raises RuntimeError if sharing is disabled or tunnel fails.
     """
+    if is_restored_copy():
+        raise AppPolicyError("this lodge is a restored copy and shares no app until it becomes the machine's lodge")
+    app = get_app(name)
+    if app is None:
+        raise ValueError(f"App {name} not found")
+    if app.cloudflare is False:
+        raise AppPolicyError(CLOUDFLARE_OFF)
     _check_sharing_enabled()
 
     state = _read_state(name)
@@ -664,7 +779,7 @@ def share_app(name: str) -> dict:
         state["tunnel_url"] = subdomain_url
         state["tunnel_pid"] = None
         _write_state(name, state)
-        _set_public(name, True)
+        _publish(name, state)
         return {"tunnel_url": subdomain_url, "pid": None}
 
     # Fallback: per-app quick tunnel
@@ -684,10 +799,19 @@ def share_app(name: str) -> dict:
     state["tunnel_url"] = result["url"]
     _write_state(name, state)
 
-    # Persist public=true in woltspace.json
-    _set_public(name, True)
+    _publish(name, state)
 
     return {"tunnel_url": result["url"], "pid": result["pid"]}
+
+
+def _publish(name: str, state: dict) -> None:
+    """Persist public=true for a share just recorded, or take the share back when
+    Cloudflare was turned off for the app while its tunnel was starting."""
+    try:
+        _set_public(name, True)
+    except AppPolicyError:
+        _end_share(name, state)
+        raise
 
 
 def unshare_app(name: str) -> bool:
@@ -740,9 +864,20 @@ def unshare_all_apps() -> list[str]:
 
 
 def _set_public(name: str, public: bool) -> None:
-    """Update the public field in an app's woltspace.json."""
+    """Update the public field in an app's woltspace.json.
+
+    An app still on the legacy rule was on Cloudflare because it was public, so
+    its switch is written down as on: ending the share leaves it to its owner
+    there. A switch that is off stays off, and refuses `public`.
+    """
     try:
         with edit_json(app_dir(name) / MANIFEST, allow_missing=False) as data:
+            switch = data.get("cloudflare")
+            if public and switch is not None and not flag_parse.enabled(switch, False):
+                raise AppPolicyError(CLOUDFLARE_OFF)
+            was_public = flag_parse.enabled(data.get("public"), False) and SHARING_ENABLED
+            if switch is None and (public or was_public):
+                data["cloudflare"] = True
             data["public"] = public
     except (FileNotFoundError, SettingsCorruptError, OSError):
         pass
