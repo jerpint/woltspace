@@ -337,6 +337,9 @@
   </div>
 </div>
 
+<div id="copy-note" role="status" hidden></div>
+<div id="copy-line" aria-hidden="true" hidden></div>
+
 <script src="/static/sprites.js"></script>
 <script type="module">
   import { Terminal }      from '/static/vendor/xterm/xterm.js';
@@ -446,6 +449,100 @@
     };
     ws.onerror = () => ws.close();
   }
+
+  // ── Copy ──
+  // Text selected in the terminal is copied by the program there (Claude Code, tmux), which sends it along as OSC 52.
+  // Only writes: a program that asks what is on the clipboard gets no answer.
+  const copyNote = document.getElementById('copy-note');
+  let noteTimer = 0, pressed = null, claimed = null;
+  function note(text, ms) {
+    copyNote.textContent = text;
+    copyNote.hidden = false;
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => { copyNote.hidden = true; }, ms);
+  }
+  // Some browsers let a page copy only during a click, and the text comes a moment after the mouse button goes up.
+  // So the copy starts when it goes up, and waits for the text. With none in 2 seconds, the clipboard stays as it was.
+  document.getElementById('terminal').addEventListener('mousedown', e => { pressed = e.button === 0 ? e : null; }, true);
+  window.addEventListener('mouseup', e => {
+    const from = pressed;
+    pressed = null;
+    const selected = from && (e.detail > 1 || Math.hypot(e.clientX - from.clientX, e.clientY - from.clientY) > 4);
+    if (!selected || !window.ClipboardItem || !navigator.clipboard?.write) return;
+    const mine = {};
+    const blob = new Promise((give, none) => { mine.give = give; setTimeout(none, 2000); })
+      .then(text => new Blob([text], { type: 'text/plain' }));
+    blob.catch(() => {});
+    claimed = mine;
+    mine.done = navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]).then(() => true, () => {
+      if (claimed === mine) claimed = null;
+      return false;
+    });
+  }, true);
+  async function copyText(text) {
+    const claim = claimed;
+    claimed = null;
+    claim?.give(text);
+    const done = (claim && await claim.done)
+      || await navigator.clipboard?.writeText(text).then(() => true, () => false)
+      || copyByHand(text);
+    copiedAt = done ? Date.now() : 0;
+    const count = [...text].length;
+    note(done ? `copied ${count} char${count === 1 ? '' : 's'}` : 'this browser did not allow copying', done ? 1200 : 3000);
+    coverTmuxWords();
+  }
+  // Claude Code sees tmux and says "copied 14 chars to tmux buffer · paste with prefix + ]". The text is on the clipboard,
+  // to paste as anywhere else, so its line says only the first part.
+  const copyLine = document.getElementById('copy-line');
+  let copiedAt = 0;
+  function coverTmuxWords() {
+    copyLine.hidden = true;
+    if (Date.now() - copiedAt > 10000) return;
+    for (let y = 0; y < term.rows; y++) {
+      const found = term.buffer.active.getLine(term.buffer.active.viewportY + y)?.translateToString(true).match(/(copied [\d,]+ chars?) to tmux buffer[^│]*/);
+      if (!found) continue;
+      const box = document.querySelector('#terminal .xterm-screen').getBoundingClientRect();
+      const wide = box.width / term.cols, high = box.height / term.rows;
+      copyLine.textContent = found[1];
+      Object.assign(copyLine.style, {
+        left: `${box.left + found.index * wide}px`, top: `${box.top + y * high}px`,
+        width: `${found[0].trimEnd().length * wide}px`, height: `${high}px`, lineHeight: `${high}px`,
+        fontFamily: term.options.fontFamily, fontSize: `${term.options.fontSize}px`,
+      });
+      copyLine.style.setProperty('--copy-line-bg', term.options.theme?.background || '#000');
+      copyLine.style.setProperty('--copy-line-ink', term.options.theme?.foreground || '#fff');
+      copyLine.hidden = false;
+      copyNote.hidden = true;  // said once is enough
+      return;
+    }
+  }
+  term.onRender(coverTmuxWords);
+
+  // ── Paste ──
+  // Ctrl+V pastes, as everywhere else: left to the browser, whose paste xterm.js passes on. On a Mac that is Cmd+V already,
+  // and Ctrl+V stays a key for the program in the terminal.
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  term.attachCustomKeyEventHandler(e => mac || !e.ctrlKey || e.altKey || e.metaKey || e.key.toLowerCase() !== 'v');
+
+  function copyByHand(text) {  // without the clipboard API (a page that is not https)
+    const box = document.createElement('textarea'), focused = document.activeElement;
+    box.value = text;
+    box.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(box);
+    box.select();
+    const done = document.execCommand('copy');
+    box.remove();
+    focused?.focus();
+    return done;
+  }
+  term.parser.registerOscHandler(52, data => {
+    const encoded = data.slice(data.indexOf(';') + 1);
+    if (!encoded || encoded === '?' || encoded.length > 1500000) return true;
+    try {
+      copyText(new TextDecoder().decode(Uint8Array.from(atob(encoded), c => c.charCodeAt(0))));
+    } catch { /* not base64 */ }
+    return true;
+  });
 
   term.onData(d => ws?.readyState === WebSocket.OPEN && ws.send(d));
   term.onResize(({ cols, rows }) => {
