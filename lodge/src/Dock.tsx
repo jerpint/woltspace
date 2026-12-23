@@ -209,7 +209,7 @@ function FaceSwitch({
 function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   const d = useContext(Live)!,
     to = useContext(Open)!,
-    chat = d.chats.find((c) => c.id === params.thread);
+    chat = d.chats.find((c) => c.id === params.thread || c.root.cid === params.thread);
   const stick = useRef<(on?: boolean) => void>(() => {});
   const wolt = chat && !chat.group ? chat.wolt : ""; // a group has no one wolt to own the side: it gets none, for now
   const pages = chat ? [chat.root, ...(d.replies.get(chat.id) || [])].flatMap((m) => (m.page ? [m.page] : [])) : [];
@@ -736,7 +736,7 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
   const [card, setCard] = useState(false),
     timer = useRef(0); // the hover card: what this chat is, after a short rest of the pointer
   const pg = params.page ? pagesOf(d.ctx.all).find((x) => x.id === params.page) : undefined;
-  const c = params.thread ? d.chats.find((x) => x.id === params.thread) : undefined,
+  const c = params.thread ? d.chats.find((x) => x.id === params.thread || x.root.cid === params.thread) : undefined,
     wolt = c ? (c.group ? c.group[0] : c.wolt) : params.wolt || pg?.wolt || "";
   const busy = !!c && !c.group && !!d.state.working?.[c.wolt],
     wait = !!c && waits(c);
@@ -1178,15 +1178,28 @@ export default function Dock({
   }, [list]); // folded: the tabs take the whole width
   // the page's open chat changed from outside the tabs (a new chat started, a notification followed): it gets a tab.
   // A chat still being sent has a passing name; once the room names it, the tab under the passing name goes.
+  const panelThread = (p?: { id: string; params?: unknown } | null) =>
+    (p?.params as { thread?: string } | undefined)?.thread || (p?.id.startsWith("chat:") ? p.id.slice(5) : "");
+  const findChatPanel = (a: DockviewApi, id: string) =>
+    a.getPanel(`chat:${id}`) || a.panels.find((x) => panelThread(x) === id);
   const shownFor = useRef("");
   useEffect(() => {
-    if (!thread || thread === shownFor.current || !api.current || !data.chats.some((c) => c.id === thread)) return;
-    shownFor.current = thread;
-    openChat(thread);
-    for (const p of [...api.current.panels]) {
+    if (!api.current) return;
+    for (const p of api.current.panels) {
       const t = (p.params as { thread?: string } | undefined)?.thread;
-      if (t && !/^[0-9a-f]{32}$/.test(t) && !data.chats.some((c) => c.id === t)) p.api.close();
+      const settled = t ? data.chats.find((c) => c.id !== t && c.root.cid === t) : undefined;
+      if (settled) p.api.updateParameters({ thread: settled.id });
     }
+    if (!thread || thread === shownFor.current || !data.chats.some((c) => c.id === thread)) return;
+    shownFor.current = thread;
+    const existing = findChatPanel(api.current, thread);
+    if (existing) {
+      if (!existing.api.isActive) existing.api.setActive();
+      setCurrent(thread);
+      setChatNow(thread);
+      return;
+    }
+    openChat(thread);
   });
   // ⌘K (Ctrl+K): the menu. Taken before the usual desk's own ⌘K, which only reached the list's search
   useEffect(() => {
@@ -1228,21 +1241,24 @@ export default function Dock({
     const c = data.chats.find((x) => x.id === id),
       a = api.current;
     if (!c || !a) return;
-    if (!a.getPanel("chat:" + id)) {
-      const open = a.panels.filter((x) => x.id.startsWith("chat:"));
-      if (open.length >= CHAT_TABS) {
-        const order = (x: string) => {
-          const at = recent.current.indexOf(x);
-          return at < 0 ? -1 : at;
-        };
-        const oldest = open
-          .filter((x) => x.id !== a.activePanel?.id && x.id.slice(5) !== chatNow)
-          .sort((x, y) => order(x.id.slice(5)) - order(y.id.slice(5)))[0];
-        oldest?.api.close();
-      }
+    const existing = findChatPanel(a, id);
+    if (existing) {
+      existing.api.setActive();
+      return;
     }
-    const home = (a.getPanel("chat:" + chatNow) || a.panels.find((x) => x.id.startsWith("chat:")))?.group;
-    show("chat:" + id, "chat", chatTitle(c), { thread: id }, home);
+    const open = a.panels.filter((x) => x.id.startsWith("chat:"));
+    if (open.length >= CHAT_TABS) {
+      const order = (x: string) => {
+        const at = recent.current.indexOf(x);
+        return at < 0 ? -1 : at;
+      };
+      const oldest = open
+        .filter((x) => x.id !== a.activePanel?.id && panelThread(x) !== chatNow)
+        .sort((x, y) => order(panelThread(x)) - order(panelThread(y)))[0];
+      oldest?.api.close();
+    }
+    const home = (findChatPanel(a, chatNow) || a.panels.find((x) => x.id.startsWith("chat:")))?.group;
+    show(`chat:${id}`, "chat", chatTitle(c), { thread: id }, home);
   };
   // a chat joined to a session you watch wake (App's watch): it opens on its terminal face, its site beside it, in
   // front of Home or the map; its chat face is one tap away, as on every chat
@@ -1330,7 +1346,7 @@ export default function Dock({
               ? "map"
               : "messages",
       );
-      const id = ev.panel?.id.startsWith("chat:") ? ev.panel.id.slice(5) : "";
+      const id = panelThread(ev.panel);
       setCurrent(id);
       if (id) {
         recent.current = [...recent.current.filter((x) => x !== id), id].slice(-40);
@@ -1338,10 +1354,10 @@ export default function Dock({
         live.current.onActive(id);
       }
     });
-    const now = e.api.activePanel?.id || e.api.panels.find((x) => x.id.startsWith("chat:"))?.id || ""; // the chat already open when the page loads
-    if (now.startsWith("chat:")) {
-      setCurrent(now.slice(5));
-      setChatNow(now.slice(5));
+    const now = panelThread(e.api.activePanel || e.api.panels.find((x) => x.id.startsWith("chat:"))); // the chat already open when the page loads
+    if (now) {
+      setCurrent(now);
+      setChatNow(now);
     }
     for (const old of e.api.panels.filter((x) => x.id.startsWith("view:"))) old.api.close(); // tabs of the viewport pane that was tried and dropped
   };

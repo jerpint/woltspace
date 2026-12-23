@@ -1,11 +1,15 @@
-// Starting a chat: pick the wolt it is with (or go to the chat you already have with it), then say the first words.
+// Starting a chat: pick the wolt (or 2 to 8 wolts for a group), then talk, attach or write in the one shared Composer.
+import { useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { Composer, clearDraft } from "./Composer";
+import { woltColor, type Ctx, woltFace } from "./Message";
+import type { ChatTarget, Wolt } from "./room";
 import { IconButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
 import { Sheet } from "./ui/Sheet";
-import { useRef, useState } from "react";
-import { SendHorizontal, X } from "lucide-react";
-import { mix, woltColor, type Ctx, woltFace } from "./Message";
-import type { Wolt } from "./room";
+
+const NEW_CHAT_DRAFT = "__new_chat__";
+const GROUP_MAX = 8;
 
 export function ToSheet({
   ctx,
@@ -16,6 +20,9 @@ export function ToSheet({
   hasChat,
   onOpen,
   onStart,
+  onFiles,
+  onMic,
+  onTargetChange,
   onClose,
 }: {
   ctx: Ctx;
@@ -26,17 +33,26 @@ export function ToSheet({
   hasChat?: (wolt: string) => boolean;
   onOpen?: (wolt: string) => void;
   onStart: (text: string, agents: Record<string, boolean>, people: Record<string, boolean>, title: string) => void;
+  onFiles: (files: File[], text: string, target: ChatTarget) => void;
+  onMic: (target: ChatTarget) => void;
+  onTargetChange?: () => void;
   onClose: () => void;
 }) {
   const [to, setTo] = useState(only || ""),
     [q, setQ] = useState(""),
-    [text, setText] = useState(""),
-    [hi, setHi] = useState(0);
+    [hi, setHi] = useState(0),
+    [needTarget, setNeedTarget] = useState("");
   // a group: you + several wolts in one chat (the first one picked leads: it answers whatever names nobody)
   const [group, setGroup] = useState(false),
     [many, setMany] = useState<string[]>([]);
   const msg = useRef<HTMLTextAreaElement>(null),
     find = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (only) msg.current?.focus();
+  }, [only]);
+  useEffect(() => () => clearDraft(NEW_CHAT_DRAFT), []);
+
   const v = q.trim().toLowerCase();
   const busy = (w: string) => !!working[w];
   const list = wolts
@@ -48,31 +64,42 @@ export function ToSheet({
         a.wolt.localeCompare(b.wolt),
     );
   const pick = (w: string) => {
+    setNeedTarget("");
     if (group) {
+      if (!many.includes(w) && many.length >= GROUP_MAX) {
+        setNeedTarget(`At most ${GROUP_MAX} wolts in a group.`);
+        return;
+      }
+      onTargetChange?.();
       setMany((m) => (m.includes(w) ? m.filter((x) => x !== w) : [...m, w]));
       setQ("");
       setHi(0);
       return;
     }
+    onTargetChange?.();
     setTo(w);
     setQ("");
     setHi(0);
     setTimeout(() => msg.current?.focus(), 0);
   }; // a wolt you already chat with: a second chat, on a new session
   const unpick = () => {
+    onTargetChange?.();
     setTo("");
+    setNeedTarget("");
     setTimeout(() => find.current?.focus(), 0);
   };
-  const start = () => {
-    const t = text.trim();
-    if (!t) return;
-    if (group) {
-      if (many.length >= 2) onStart(t, Object.fromEntries(many.map((w) => [w, true])), {}, "");
-      return;
-    }
-    if (to) onStart(t, { [to]: true }, {}, "");
+  const ready = group ? many.length >= 2 && many.length <= GROUP_MAX : !!to;
+  const target = (): ChatTarget => (group ? { group: many } : { wolt: to });
+  const askForTarget = () => {
+    setNeedTarget(
+      group
+        ? many.length === 1
+          ? "Pick at least one more wolt above."
+          : "Pick 2 or more wolts above first."
+        : "Pick a wolt above first.",
+    );
+    find.current?.focus();
   };
-  const ready = group ? many.length >= 2 : !!to;
   const mark = (n: string) => {
     const i = v ? n.toLowerCase().indexOf(v) : -1;
     return i < 0 ? (
@@ -104,7 +131,7 @@ export function ToSheet({
             {mark(w.display_name || w.wolt)}
           </span>
           <small className="block truncate text-xs text-dim">
-            {busy(w.wolt) ? "working" + (now ? " · " + now : "") : now || "resting"}
+            {busy(w.wolt) ? `working${now ? ` · ${now}` : ""}` : now || "resting"}
             {group ? "" : hasChat?.(w.wolt) ? " · another chat, new session" : " · new chat"}
           </small>
         </span>
@@ -123,6 +150,7 @@ export function ToSheet({
     rest = list.filter((w) => !busy(w.wolt));
   const sec = "px-4 pt-3 pb-1 font-mono font-semibold text-label tracking-[.08em] uppercase text-dim";
   const toWolt = wolts.find((w) => w.wolt === to);
+  const tagWolts = group ? wolts.filter((w) => many.includes(w.wolt)) : toWolt ? [toWolt] : [];
   return (
     <Sheet label="New message" onClose={onClose} z="var(--z-index-sheet)" size="tall" bare still>
       {() => (
@@ -137,19 +165,23 @@ export function ToSheet({
                     size="sm"
                     on={group}
                     onClick={() => {
+                      onTargetChange?.();
+                      setNeedTarget("");
                       setGroup((g) => !g);
                       setMany(to ? [to] : []);
                       setTo("");
                     }}
                   >
-                    {group ? "Group ✓" : "＋ Group"}
+                    {group ? "Group ✓" : "+ Group"}
                   </Pill>
                 </span>
               )}
               <IconButton press="none" label="Cancel" size="md" icon={<X size={18} />} onClick={onClose} />
             </div>
           </div>
-          <label className="flex-none flex items-center gap-2 mx-4 mt-1 px-3 py-1.5 min-h-[44px] rounded-xl border border-line bg-white">
+          <label
+            className={`flex-none flex flex-wrap items-center gap-1.5 mx-4 mt-1 px-3 py-1.5 min-h-[44px] rounded-xl border bg-white ${needTarget ? "border-acc" : "border-line"}`}
+          >
             <span className="text-dim text-sm">To:</span>
             {group &&
               many.map((w, i) => {
@@ -202,6 +234,7 @@ export function ToSheet({
                 onChange={(e) => {
                   setQ(e.target.value);
                   setHi(0);
+                  if (needTarget) setNeedTarget("");
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -213,7 +246,7 @@ export function ToSheet({
                     pick(list[hi].wolt);
                   }
                 }}
-                className="flex-1 min-w-0 border-0 outline-none bg-transparent font-mono text-sm py-1"
+                className="flex-1 min-w-24 border-0 outline-none bg-transparent font-mono text-sm py-1"
               />
             )}
           </label>
@@ -250,47 +283,41 @@ export function ToSheet({
               {!list.length && <p className="px-4 py-6 text-center text-sm text-dim">No wolt called “{q.trim()}”</p>}
             </div>
           )}
-          <div className="flex-none flex items-end gap-2 px-4 pt-2 pb-[max(14px,env(safe-area-inset-bottom))] border-t border-line">
-            <textarea
-              ref={msg}
-              autoFocus={!!only}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              rows={2}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !("ontouchstart" in window)) {
-                  e.preventDefault();
-                  start();
-                }
-              }}
-              placeholder={
-                group
-                  ? many.length >= 2
-                    ? `Message ${many.join(", ")}…`
-                    : "Pick 2 or more wolts, then write…"
-                  : to
-                    ? `Message ${to}…`
-                    : "Pick a wolt above, then write…"
-              }
-              className="flex-1 min-w-0 rounded-2xl border-2 px-3 py-2 text-reading leading-snug resize-none outline-none"
-              style={{
-                background: mix(ctx.person(ctx.me).color, "#ffffff", 0.82),
-                borderColor: mix(ctx.person(ctx.me).color, "#ffffff", 0.5),
-              }}
-            />
-            <IconButton
-              size="xl"
-              tone="accent"
-              round
-              press="none"
-              label="Send: starts the chat"
-              icon={<SendHorizontal size={22} />}
-              onClick={start}
-              disabled={!text.trim() || !ready}
-              onPointerDown={(e) => e.preventDefault()}
-              onMouseDown={(e) => e.preventDefault()}
-            />
-          </div>
+          {needTarget && (
+            <div
+              role="status"
+              className="flex-none px-4 py-1.5 bg-acc-soft border-t border-acc font-mono text-xs text-acc"
+            >
+              {needTarget}
+            </div>
+          )}
+          <Composer
+            draft={NEW_CHAT_DRAFT}
+            inputRef={msg}
+            wolts={tagWolts}
+            people={ctx.people}
+            working={working}
+            me={ctx.me}
+            canSend={ready}
+            onNeedTarget={askForTarget}
+            onText={(t) => {
+              if (group) onStart(t, Object.fromEntries(many.map((w) => [w, true])), {}, "");
+              else if (to) onStart(t, { [to]: true }, {}, "");
+            }}
+            onFiles={(f, t) => onFiles(f, t, target())}
+            onMic={() => onMic(target())}
+            placeholder={
+              group
+                ? many.length >= 2
+                  ? `Message ${many.join(", ")}…`
+                  : many.length === 1
+                    ? "Pick one more wolt above…"
+                    : "Pick 2 or more wolts above…"
+                : to
+                  ? `Message ${to}…`
+                  : "Pick a wolt above…"
+            }
+          />
         </>
       )}
     </Sheet>

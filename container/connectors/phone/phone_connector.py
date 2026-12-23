@@ -302,6 +302,14 @@ def prepare_new_chat(wolt: str, session_spec: object = None, origin_raw: object 
     return 200, {"wolt": wolt, "details": details, "origin": origin, "session": target}
 
 
+def prepare_new_group(members: list[str]) -> tuple[int, dict]:
+    """A new group is 2 to 8 different known wolts, in the order picked: the first leads."""
+    if not 2 <= len(members) <= 8 or len(set(members)) != len(members) or not all(known_wolt(w) for w in members):
+        return 400, {"error": "a new group is with 2 to 8 of your wolts"}
+    details = {"members": members, "lead": members[0], "closed": False}
+    return 200, {"wolt": members[0], "details": details, "origin": None, "session": ""}
+
+
 def chat(thread: str) -> dict | None:
     with LOCK, db() as c:
         row = c.execute("select wolt, data from chats where thread=?", (thread,)).fetchone()
@@ -3160,6 +3168,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             wolt_q = q.get("wolt", [""])[0].strip() if not thread else ""
             if not thread and not wolt_q:
                 return self.answer(400, {"error": "open a chat before sending files"})
+            members = [w.strip() for w in q.get("wolt", [])] if q.get("group") == ["1"] else None
+            if members is not None and any(k in q for k in ("thread", "session", "page", "quote")):
+                return self.answer(400, {"error": "a new group takes no thread, session, page or quote"})
             names = q.get("name", [])
             try:
                 sizes = [int(n) for n in q.get("size", [])]
@@ -3185,18 +3196,27 @@ class Page(http.server.BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             if len(body) != length:
                 return self.answer(400, {"error": "incomplete upload"})
+
+            def replay(prev):
+                """The answer to a cid that already has its message: that message, or 409 when it is not this request's."""
+                existing = chat(prev.get("thread") or prev["id"]) if not thread else None
+                if ((thread and prev.get("thread") != thread) or not prev.get("audio" if voice else "files")
+                        or (members is not None and (prev.get("thread") or (existing or {}).get("members") != members))):
+                    return self.answer(409, {"error": "upload id already used"})
+                sess = (existing.get("session") or existing.get("next")) if existing else ""
+                return self.answer(200, {**prev, **({"session": sess} if sess else {})})
+
             if cid:
                 with LOCK, db() as conn:
                     old = conn.execute("select n, data from messages where cid=?", (cid,)).fetchone()
                 if old:
-                    prev = {"n": old[0], **json.loads(old[1])}
-                    if (thread and prev.get("thread") != thread) or not prev.get("audio" if voice else "files"):
-                        return self.answer(409, {"error": "upload id already used"})
-                    existing = chat(prev.get("thread") or prev["id"]) if not thread else None
-                    sess = (existing.get("session") or existing.get("next")) if existing else ""
-                    return self.answer(200, {**prev, **({"session": sess} if sess else {})})
+                    return replay({"n": old[0], **json.loads(old[1])})
             prep = None
-            if not thread:
+            if members is not None:
+                code, prep = prepare_new_group(members)
+                if code != 200:
+                    return self.answer(code, prep)
+            elif not thread:
                 page_q = q.get("page", [""])[0]
                 origin_raw = {"page": page_q, "quote": q.get("quote", [""])[0]} if page_q else None
                 code, prep = prepare_new_chat(wolt_q, q.get("session", [""])[0] or None, origin_raw)
@@ -3220,11 +3240,7 @@ class Page(http.server.BaseHTTPRequestHandler):
                     for f in files:
                         (DATA / "uploads" / Path(f["url"]).name).unlink(missing_ok=True)
             if any(m.get(k) != v for k, v in fields.items()):
-                if (thread and m.get("thread") != thread) or not m.get("audio" if voice else "files"):
-                    return self.answer(409, {"error": "upload id already used"})
-                existing = chat(m.get("thread") or m["id"]) if not thread else None
-                sess = (existing.get("session") or existing.get("next")) if existing else ""
-                return self.answer(200, {**m, **({"session": sess} if sess else {})})
+                return replay(m)
             target_thread = m.get("thread") or m["id"]
             if LOOP:
                 asyncio.run_coroutine_threadsafe(drain_thread(target_thread), LOOP)
@@ -3324,12 +3340,13 @@ class Page(http.server.BaseHTTPRequestHandler):
         resolved_session = ""
         if not c:  # a new chat: it says which one wolt is in it
             ins = [w for w, st in (data.get("who") or {}).items() if st == "in"] if isinstance(data.get("who"), dict) else []
-            group = data.get("group") is True
-            if not (2 <= len(ins) <= 8 if group else len(ins) == 1) or not all(known_wolt(w) for w in ins):
+            if data.get("group") is True:
+                code, prep = prepare_new_group(ins)
+                if code != 200:
+                    return self.answer(code, prep)
+                details, origin = prep["details"], None
+            elif len(ins) != 1 or not known_wolt(ins[0]):
                 return self.answer(400, {"error": "a new chat is with one of your wolts"})
-            if group:
-                details = {"members": ins, "lead": ins[0], "closed": False}
-                origin = None
             else:
                 existing_cid = None
                 if cid:

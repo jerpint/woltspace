@@ -6,7 +6,7 @@ import { Download, Loader2, Share, X } from "lucide-react";
 import { canShareFiles, load, save, share } from "./sharefile.js";
 import type { FileInfo } from "./room";
 import { parseCsv } from "./csv.js";
-import { iosApp } from "./room";
+import { iosApp } from "./iosApp";
 import { Dialog } from "./ui/Dialog";
 import { IconButton } from "./ui/Button";
 

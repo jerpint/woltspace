@@ -34,6 +34,22 @@ const drafts = new Map<string, string>();
 const attached = new Map<string, { f: File; url?: string }[]>(); // and the files waiting with it
 const MOST = 10; // files in one message (the room takes no more)
 
+export function clearDraft(key: string) {
+  for (const x of attached.get(key) || []) if (x.url) URL.revokeObjectURL(x.url);
+  attached.delete(key);
+  drafts.delete(key);
+}
+
+export function moveDraft(from: string, to: string) {
+  if (!from || !to || from === to) return;
+  const t = drafts.get(from);
+  if (t && !drafts.has(to)) drafts.set(to, t);
+  drafts.delete(from);
+  const f = attached.get(from);
+  if (f?.length && !attached.has(to)) attached.set(to, f);
+  attached.delete(from);
+}
+
 export function Composer({
   draft,
   wolts,
@@ -49,6 +65,9 @@ export function Composer({
   onLodgeCommand,
   actions,
   terminalAvailable,
+  canSend = true,
+  onNeedTarget,
+  inputRef,
 }: {
   draft: string;
   wolts: Wolt[];
@@ -64,7 +83,15 @@ export function Composer({
   onLodgeCommand?: (action: Exclude<LodgeCommandAction, "help">) => void;
   terminalAvailable?: boolean;
   actions?: boolean; // a lodge phone: the ⚡ button, everything you can do with this chat's wolt
+  canSend?: boolean;
+  onNeedTarget?: () => void;
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }) {
+  const prevDraft = useRef(draft);
+  if (prevDraft.current !== draft) {
+    moveDraft(prevDraft.current, draft);
+    prevDraft.current = draft;
+  }
   const [text, setTextNow] = useState(() => drafts.get(draft) || "");
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
@@ -166,6 +193,10 @@ export function Composer({
     });
   };
   const send = () => {
+    if (!canSend) {
+      onNeedTarget?.();
+      return;
+    }
     const t = text.trim();
     if (files.length) {
       onFiles(
@@ -503,7 +534,10 @@ export function Composer({
             {"\u200b"}
           </div>
           <textarea
-            ref={box}
+            ref={(el) => {
+              box.current = el;
+              if (inputRef) inputRef.current = el;
+            }}
             rows={1}
             value={text}
             aria-label={placeholder || "Message"}
@@ -543,7 +577,7 @@ export function Composer({
                   return;
                 }
               }
-              if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !("ontouchstart" in window)) {
                 e.preventDefault();
                 send();
               }
@@ -588,7 +622,8 @@ export function Composer({
           <GentleButton
             type="button"
             aria-label="Send"
-            className={round}
+            aria-disabled={!canSend || undefined}
+            className={`${round} ${canSend ? "" : "opacity-40"}`}
             onPointerDown={(e) => e.preventDefault()}
             onMouseDown={(e) => e.preventDefault()}
             onClick={send}
@@ -602,9 +637,15 @@ export function Composer({
             size="xl"
             tone="accent"
             round
+            aria-disabled={!canSend || undefined}
+            className={canSend ? undefined : "opacity-40"}
             onPointerDown={(e) => e.preventDefault()}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
+              if (!canSend) {
+                onNeedTarget?.();
+                return;
+              }
               box.current?.blur();
               onMic();
             }}

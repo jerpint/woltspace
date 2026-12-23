@@ -2,14 +2,15 @@
 import { becomeGuest, needsName, relayKeyMissing, relayRoom, onRelayState, type PipeState } from "./relay";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { Composer } from "./Composer";
+import { Composer, moveDraft } from "./Composer";
 import { markSentMotion } from "./sentMotion";
 import { phoneMotion } from "./motionStyle";
 import { sendHandoff } from "./sendHandoff";
 import { Listening, type Recording } from "./Listening";
 import { Message, type Ctx, woltFace, roomWolts } from "./Message";
 import {
-  iosApp,
+  type ChatTarget,
+  type FileInfo,
   postChatFiles,
   postChatMessage,
   postChatVoice,
@@ -22,6 +23,8 @@ import {
 } from "./room";
 import { buildSessionStream, replyCount, SessionContextBar, shortSession } from "./SessionStream";
 import { drop, keep, waiting, type Outgoing } from "./outbox";
+import { iosApp } from "./iosApp";
+import { withNewChats } from "./newChats";
 import { woltAvatar } from "./sprites";
 import { WorkingLore } from "./WorkingLore";
 import { chatTerminal } from "./chatTerminal";
@@ -1521,7 +1524,8 @@ export function App() {
     watch: (thread: string) => void;
   } | null>(null); // set while the dock is up: what opens in its tabs, sides and faces
   useFit();
-  const { state, msgs, setMsgs, error, setError, person, after, refresh, link: line } = useRoom();
+  const { state: told, msgs, setMsgs, error, setError, person, after, refresh, link: line } = useRoom();
+  const state = useMemo(() => withNewChats(told, msgs), [told, msgs]);
   // the page's own line to the lodge, said the way a terminal says its connection: the pill in a chat's bar shows it
   const lodgeLink: TermLink =
     line === "live"
@@ -1536,8 +1540,8 @@ export function App() {
   ); // every face drawn below wears its hat
   roomWolts.splice(0, roomWolts.length, ...state.members.wolts); // and each wolt's face is in its own colour
   useMemo(() => nameChats(state.names), [JSON.stringify(state.names || {})]); // only when the room's names change, so a rename shows before the room confirms it
-  const firstState = useRef(state),
-    loading = state === firstState.current && !state.cached; // nothing from the room yet
+  const firstState = useRef(told),
+    loading = told === firstState.current && !told.cached; // nothing from the room yet
   const [naming, setNaming] = useState(needsName); // an invite link: who are you, first
   const [link, setLink] = useState<PipeState>("open"); // through the relay: is the room's computer there?
   useEffect(() => (relayRoom ? onRelayState(setLink) : undefined), []);
@@ -1956,11 +1960,19 @@ export function App() {
       />
     </div>
   ) : null;
+  const settledSlot = useRef(new Map<string, string>());
+  const chatKey = (thread && (settledSlot.current.get(thread) || root?.cid)) || thread;
   // a chat you just started opens under the name your phone gave it, then follows it to the room's own id
   useEffect(() => {
     if (!thread || msgs.some((m) => m.id === thread)) return;
     const real = msgs.find((m) => m.cid === thread);
-    if (real) setThread(real.id);
+    if (real) {
+      if (thread !== real.id) {
+        settledSlot.current.set(real.id, settledSlot.current.get(thread) || thread);
+        moveDraft(thread, real.id);
+      }
+      setThread(real.id);
+    }
   }, [msgs, thread]);
   const freshCount = roots.filter(
     (r) => unread(replies.get(r.id) || [], seen[r.id], state.me) || rootFresh(r, seen, state.me),
@@ -2128,24 +2140,64 @@ export function App() {
     session?: string;
     origin?: PageOrigin;
   };
-  const outgoing = useRef(new Map<string, Outgoing | Typed>());
+  type Uploaded = ChatTarget & {
+    cid: string;
+    files: File[];
+    local: FileInfo[];
+    text: string;
+  };
+  const targetTo = (tgt?: ChatTarget): string[] | undefined =>
+    tgt?.group?.length ? tgt.group : tgt?.wolt ? [tgt.wolt] : undefined;
+  const outgoing = useRef(new Map<string, Outgoing | Typed | Uploaded>());
+  const voiceTarget = useRef<ChatTarget | null>(null);
+  const [waitShown, setWaitShown] = useState<Record<string, boolean>>({});
+  const clearMicPrompt = () => {
+    voiceTarget.current = null;
+    setMicBlocked(false);
+  };
+  const closeStarting = () => {
+    clearMicPrompt();
+    setStarting(false);
+    setOnly("");
+  };
+  const keepMicTarget = useRef(false);
+  keepMicTarget.current = starting || listening !== false;
+  useEffect(() => {
+    if (thread === undefined || keepMicTarget.current) return; // the New message sheet or the recorder is up: its pick stands
+    voiceTarget.current = null;
+    setMicBlocked(false);
+  }, [thread]);
+  const waitWhy = (id?: string) => {
+    if (!id) return "";
+    const r = msgs.find((m) => m.id === id);
+    if (!r || r.draft) return "";
+    if (r.failed) return "First message didn't send — tap it above to send again.";
+    if (r.pending) return "Waiting for the first message to finish sending…";
+    return "";
+  };
   // A voice note shows as sent the moment you tap send; the room's copy takes its place under the same id once the
   // words are written down. The recording joins it a moment later, when the phone has handed it over.
-  const voiceAt = useRef(
-    new Map<string, { thread?: string; wolt?: string; session?: string; origin?: PageOrigin; at: number }>(),
-  );
+  const voiceAt = useRef(new Map<string, ChatTarget & { at: number }>());
   function voiceStart(seconds: number) {
-    const d = draftEntry(thread);
+    const picked = voiceTarget.current;
+    voiceTarget.current = null;
+    const d = picked ? undefined : draftEntry(thread);
     const cid = d ? d.id : `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-      t = d ? undefined : thread || undefined,
+      t = picked || d ? undefined : thread || undefined,
       at = Date.now() / 1000;
+    const tgt: ChatTarget = picked
+      ? picked
+      : d?.draft
+        ? { wolt: d.draft, session: d.session, origin: d.origin }
+        : { thread: t };
     markSentMotion(cid);
-    voiceAt.current.set(cid, {
-      thread: t,
-      ...(d?.draft ? { wolt: d.draft, session: d.session, origin: d.origin } : {}),
-      at,
-    });
+    voiceAt.current.set(cid, { ...tgt, at });
     setListening(false);
+    if (picked) {
+      setStarting(false);
+      setOnly("");
+    }
+    const to = targetTo(tgt);
     setMsgs((m) => [
       ...m.filter((x) => x.id !== cid),
       {
@@ -2160,10 +2212,12 @@ export function App() {
         seconds,
         pending: true,
         thread: t,
-        ...(d?.session ? { session: d.session } : {}),
-        ...(d?.origin ? { origin: d.origin } : {}),
+        ...(to ? { to } : {}),
+        ...(tgt.session ? { session: tgt.session } : {}),
+        ...(tgt.origin ? { origin: tgt.origin } : {}),
       },
     ]);
+    if (picked) setThread(cid);
     stick();
     return cid;
   }
@@ -2184,6 +2238,7 @@ export function App() {
       ...(r.peaks ? { peaks: r.peaks } : {}),
       thread: started.thread,
       ...(started.wolt ? { wolt: started.wolt } : {}),
+      ...(started.group?.length ? { group: started.group } : {}),
       ...(started.session ? { session: started.session } : {}),
       ...(started.origin ? { origin: started.origin } : {}),
       at: started.at,
@@ -2217,6 +2272,7 @@ export function App() {
           cid: o.cid,
           thread: o.thread,
           wolt: o.wolt,
+          group: o.group,
           session: o.session,
           origin: o.origin,
         },
@@ -2232,27 +2288,37 @@ export function App() {
   msgsNow.current = msgs;
   // The room's answer to a send: its copy takes the place of the one shown while sending (keeping a recording already
   // loaded). If it failed but a poll already brought the room's copy, it did get there: nothing to retry.
-  async function settle(cid: string, r: Response | null) {
+  async function settle(cid: string, r: Response | null): Promise<boolean> {
     const real = r?.ok ? ((await r.json().catch(() => null)) as Msg | null) : null;
     if (real?.id || msgsNow.current.some((x) => x.cid === cid && x.id !== cid)) {
       outgoing.current.delete(cid);
       drop(cid);
-      if (real?.id)
+      if (real?.id) {
+        if (cid !== real.id) {
+          settledSlot.current.set(real.id, settledSlot.current.get(cid) || cid);
+          moveDraft(cid, real.id);
+        }
+        for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
         setMsgs((m) => {
           const local = m.find((x) => x.id === cid);
           if (local?.localUrl) real.localUrl = local.localUrl;
+          if (local?.to) real.to = local.to;
           return (
             m.some((x) => x.id === real.id) ? m.filter((x) => x.id !== cid) : m.map((x) => (x.id === cid ? real : x))
           ).sort((a, b) => a.n - b.n);
         });
-      return;
+        setThread((cur) => (cur === cid ? real.id : cur));
+        if (!real.thread) window.dispatchEvent(new Event("room:refresh"));
+      }
+      return true;
     }
-    shown(cid, { pending: false, failed: true });
+    shown(cid, { pending: false, failed: true, progress: undefined });
     report(
       r
         ? ((await r.json().catch(() => ({}))) as { error?: string }).error || `That didn't send (${r.status}).`
         : "Can't reach the room.",
     );
+    return false;
   }
   // after a reload or a closed app: notes the room never got come back, ready to send again
   useEffect(() => {
@@ -2272,8 +2338,9 @@ export function App() {
       if (lost.length)
         setMsgs((m) => [
           ...m,
-          ...lost.map(
-            (o): Msg => ({
+          ...lost.map((o): Msg => {
+            const to = targetTo(o);
+            return {
               id: o.cid,
               cid: o.cid,
               n: after.current + 0.9,
@@ -2284,10 +2351,14 @@ export function App() {
               audio: "local",
               localUrl: URL.createObjectURL(o.blob),
               seconds: o.seconds,
+              ...(o.peaks ? { peaks: o.peaks } : {}),
               failed: true,
               thread: o.thread,
-            }),
-          ),
+              ...(to ? { to } : {}),
+              ...(o.session ? { session: o.session } : {}),
+              ...(o.origin ? { origin: o.origin } : {}),
+            };
+          }),
         ]);
     });
   }, [state.me]);
@@ -2297,13 +2368,19 @@ export function App() {
     if (!o || !msgsNow.current.some((x) => x.id === cid)) return;
     if ("blob" in o) {
       if (o.owner === state.me) sendVoice(o);
-    } else sendTyped(o);
+    } else if ("files" in o) sendFiles(o);
+    else sendTyped(o);
   }
   // shown at once, from the phone's own copies, with how far the upload has got; the room's copy takes its place when it lands
-  async function files(list: File[], text: string, at: string = thread) {
-    const d = draftEntry(at);
-    const t = d ? undefined : at || undefined,
+  async function files(list: File[], text: string, at: string = thread, newTarget?: ChatTarget) {
+    const d = newTarget ? undefined : draftEntry(at);
+    const t = newTarget || d ? undefined : at || undefined,
       cid = d ? d.id : `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const tgt: ChatTarget = newTarget
+      ? newTarget
+      : d?.draft
+        ? { wolt: d.draft, session: d.session, origin: d.origin }
+        : { thread: t };
     markSentMotion(cid);
     const local = list.map((f) => ({
       name: f.name,
@@ -2311,6 +2388,7 @@ export function App() {
       size: f.size,
       url: URL.createObjectURL(f),
     })); // its type as the room says it: the extension
+    const to = targetTo(tgt);
     stick();
     setMsgs((m) => [
       ...m.filter((x) => x.id !== cid),
@@ -2326,42 +2404,28 @@ export function App() {
         pending: true,
         progress: "sending",
         thread: t,
-        ...(d?.session ? { session: d.session } : {}),
-        ...(d?.origin ? { origin: d.origin } : {}),
+        ...(to ? { to } : {}),
+        ...(tgt.session ? { session: tgt.session } : {}),
+        ...(tgt.origin ? { origin: tgt.origin } : {}),
       },
     ]);
-    // all of them in one message, one after another in the body; their sizes tell the room where each ends
-    const r = await postChatFiles(
-      {
-        files: list,
-        text,
-        cid,
-        thread: t,
-        ...(d?.draft ? { wolt: d.draft, session: d.session, origin: d.origin } : {}),
-      },
-      (part) => shown(cid, { progress: part < 1 ? `sending ${Math.round(part * 100)}%` : "almost there" }),
-    );
-    const real = r?.ok ? ((await r.json().catch(() => null)) as Msg | null) : null;
-    if (real?.id) {
-      for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
-      setMsgs((m) =>
-        (m.some((x) => x.id === real.id)
-          ? m.filter((x) => x.id !== cid)
-          : m.map((x) => (x.id === cid ? real : x))
-        ).sort((a, b) => a.n - b.n),
-      );
-    } else {
-      setMsgs((m) => (d ? m.map((x) => (x.id === cid ? d : x)) : m.filter((x) => x.id !== cid)));
-      report(
-        r
-          ? ((await r.json().catch(() => ({}))) as { error?: string }).error || `That didn't send (${r.status}).`
-          : "Can't reach the room.",
-      );
-    }
-    setTimeout(() => local.forEach((f) => URL.revokeObjectURL(f.url)), 60000); // the room's copy has loaded by then
+    if (newTarget) setThread(cid);
+    await sendFiles({ ...tgt, cid, files: list, local, text });
   }
-  function mic() {
+  async function sendFiles(u: Uploaded) {
+    outgoing.current.set(u.cid, u);
+    shown(u.cid, { pending: true, failed: false, progress: "sending" });
+    // all of them in one message, one after another in the body; their sizes tell the room where each ends
+    const r = await postChatFiles(u, (part) =>
+      shown(u.cid, { progress: part < 1 ? `sending ${Math.round(part * 100)}%` : "almost there" }),
+    );
+    if (await settle(u.cid, r)) {
+      setTimeout(() => u.local.forEach((f) => URL.revokeObjectURL(f.url)), 60000); // the room's copy has loaded by then
+    }
+  }
+  function mic(newTarget?: ChatTarget) {
     if (!navigator.mediaDevices || !window.MediaRecorder) return setError("This browser can't record here.");
+    voiceTarget.current = newTarget || null;
     setMicBlocked(false);
     setListening(null);
   }
@@ -2505,14 +2569,14 @@ export function App() {
     opts?: { session?: string; origin?: PageOrigin },
   ) {
     // people: not kept by the room yet
-    setStarting(false);
-    setOnly("");
+    closeStarting();
     // every agent's place in it, as chosen, so the chat starts with exactly that audience (the room asks permission
     // only for a real change from where an agent already stands)
+    const picked = Object.keys(agents).filter((w) => agents[w]);
     const who: Record<string, "in" | "paused"> = {};
-    for (const w of Object.keys(agents)) if (agents[w]) who[w] = "in"; // in the order picked: the first one leads a group
+    for (const w of picked) who[w] = "in"; // in the order picked: the first one leads a group
     for (const w of state.members.wolts) if (!(w.wolt in who)) who[w.wolt] = agents[w.wolt] ? "in" : "paused";
-    const group = Object.values(agents).filter(Boolean).length >= 2; // a lodge phone: you + several wolts
+    const group = picked.length >= 2; // a lodge phone: you + several wolts
     const o: Typed = {
       cid: cid || `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       text: t,
@@ -2534,6 +2598,7 @@ export function App() {
         email: state.me,
         text: t,
         pending: true,
+        ...(picked.length ? { to: picked } : {}),
         ...(title ? { title } : {}),
         ...(!group && opts?.session ? { session: opts.session } : {}),
         ...(!group && opts?.origin?.page ? { origin: opts.origin } : {}),
@@ -2692,24 +2757,38 @@ export function App() {
         return state.members.wolts.filter((w) => names.includes(w.wolt));
       })()
     : state.members.wolts;
+  const threadWhy = waitWhy(thread);
   const composer = (
-    <Composer
-      key={thread || "main"}
-      draft={thread || "main"}
-      wolts={tagWolts}
-      people={state.members.people}
-      working={state.working || {}}
-      host={state.host}
-      me={state.me}
-      onText={text}
-      onFiles={files}
-      onMic={mic}
-      lodgeCommandsAllowed={!!thread && !!chatNow().w && !state.groups?.[thread]}
-      onLodgeCommand={(action) => runLodgeCommand(action, thread, chatNow().w)}
-      terminalAvailable={!!chatNow().term}
-      actions={!!thread && !state.groups?.[thread]}
-      placeholder={thread ? "$ message this chat" : "$ start a new chat…"}
-    />
+    <>
+      {threadWhy && waitShown[chatKey] && (
+        <div
+          role="status"
+          data-composer-wait
+          className="flex-none px-4 py-1.5 bg-acc-soft border-t border-acc font-mono text-xs text-acc"
+        >
+          {threadWhy}
+        </div>
+      )}
+      <Composer
+        key={chatKey || "main"}
+        draft={thread || "main"}
+        wolts={tagWolts}
+        people={state.members.people}
+        working={state.working || {}}
+        host={state.host}
+        me={state.me}
+        canSend={!threadWhy}
+        onNeedTarget={() => setWaitShown((s) => ({ ...s, [chatKey]: true }))}
+        onText={text}
+        onFiles={(f, t) => files(f, t)}
+        onMic={() => mic()}
+        lodgeCommandsAllowed={!!thread && !!chatNow().w && !state.groups?.[thread]}
+        onLodgeCommand={(action) => runLodgeCommand(action, thread, chatNow().w)}
+        terminalAvailable={!!chatNow().term}
+        actions={!!thread && !state.groups?.[thread]}
+        placeholder={thread ? "$ message this chat" : "$ start a new chat…"}
+      />
+    </>
   );
   // one set of pieces for every screen: the chats list, the chat, the side pane. Side by side on a computer, one at a time on a phone
   const twoPane = roomy;
@@ -2717,22 +2796,29 @@ export function App() {
   // Escape closes whatever pops up on top (a page, a card, the new chat sheet, the menu…), the top one first. Not the chat itself.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || viewing) return; // the picture viewer closes itself
+      if (e.key !== "Escape" || e.defaultPrevented || viewing || listening !== false) return; // the picture viewer closes itself; Escape does nothing while recording
       if (termOver) setTermOver(null);
       else if (paging) setPaging("");
       else if (appsOpen) setAppsOpen(false);
       else if (wolves) setWolves(null);
       else if (sessions) setSessions(null);
       else if (who) setWho("");
-      else if (starting) setStarting(false);
-      else if (adding) setAdding(false);
+      else if (starting) {
+        voiceTarget.current = null;
+        setMicBlocked(false);
+        setStarting(false);
+        setOnly("");
+      } else if (micBlocked) {
+        voiceTarget.current = null;
+        setMicBlocked(false);
+      } else if (adding) setAdding(false);
       else if (menu) setMenu(false);
       else return;
       e.preventDefault();
     };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
-  }, [viewing, paging, appsOpen, wolves, sessions, who, starting, adding, menu]);
+  }, [viewing, listening, termOver, paging, appsOpen, wolves, sessions, who, starting, micBlocked, adding, menu]);
   const deskChats = chatsByWolt(roots, replies, state, seen),
     deskTabs = tabs.map((id) => deskChats.find((c) => c.id === id)).filter((c) => !!c);
   keys.current.ids = deskOrder(deskChats).map((c) => c.id);
@@ -2829,7 +2915,7 @@ export function App() {
     const stream = state.lodge && thread ? buildSessionStream(thread, roots, replies, state, seen) : null;
     return (
       <ThreadSheet
-        key={thread}
+        key={chatKey}
         link={state.lodge ? lodgeLink : undefined}
         back={!roomy}
         name={threadTitle(root)}
@@ -2952,15 +3038,17 @@ export function App() {
           hasChat={(w) => chatsByWolt(roots, replies, state, seen).some((c) => c.wolt === w)}
           onOpen={(w) => {
             const dm = chatsByWolt(roots, replies, state, seen).find((c) => c.wolt === w);
-            setStarting(false);
-            setOnly("");
+            closeStarting();
             if (dm) open(dm.id);
           }}
           onStart={startChat}
-          onClose={() => {
-            setStarting(false);
-            setOnly("");
+          onFiles={(f, t, tgt) => {
+            closeStarting();
+            files(f, t, "", tgt);
           }}
+          onMic={(tgt) => mic(tgt)}
+          onTargetChange={clearMicPrompt}
+          onClose={closeStarting}
         />
       )}
     </>
@@ -2974,7 +3062,7 @@ export function App() {
       {error && (
         <div
           onClick={() => setError("")}
-          className="absolute left-1/2 -translate-x-1/2 bottom-[calc(76px+env(safe-area-inset-bottom))] z-overlay font-mono text-xs bg-panel text-acc border border-acc px-3 py-1.5 rounded-lg cursor-pointer shadow-raise"
+          className="absolute left-1/2 -translate-x-1/2 bottom-[calc(76px+env(safe-area-inset-bottom))] z-popover font-mono text-xs bg-panel text-acc border border-acc px-3 py-1.5 rounded-lg cursor-pointer shadow-raise"
         >
           &gt; {error}
         </div>
@@ -2988,31 +3076,86 @@ export function App() {
           onBlocked={() => setMicBlocked(true)}
         />
       )}
+      {/* An app on the home screen can lose the mic and never ask again until it starts over. A tap asks again;
+          if the phone still says no, reloading starts the page over, which brings its question back without quitting the app. */}
+      {micBlocked && (
+        <div
+          role="alert"
+          className="absolute inset-x-3 bottom-[calc(76px+env(safe-area-inset-bottom))] z-popover max-w-[480px] mx-auto rounded-xl border-2 border-acc bg-panel p-3 shadow-[0_4px_14px_#18100a33]"
+        >
+          <div className="font-mono text-ui font-semibold text-acc">The mic isn't allowed right now</div>
+          <div className="text-ui text-dim mt-0.5">
+            Ask again, or reload the app so your phone asks you. If it still says no, allow the microphone for this site
+            in your phone's settings.
+          </div>
+          <div className="flex gap-2 mt-2.5">
+            <button
+              type="button"
+              onClick={() => mic(voiceTarget.current || undefined)}
+              className="flex-1 rounded-lg border-0 bg-acc text-white font-mono font-semibold text-ui py-2 cursor-pointer"
+            >
+              Ask again
+            </button>
+            <button
+              type="button"
+              onClick={() => location.reload()}
+              className="flex-1 rounded-lg border border-acc bg-transparent text-acc font-mono font-semibold text-ui py-2 cursor-pointer"
+            >
+              Reload app
+            </button>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={clearMicPrompt}
+              className="w-9 rounded-lg border border-line bg-transparent text-dim cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
   // the real message box for one chat, wherever that chat is shown (a dock tab): its words, files, voice and tray go to that chat
-  const composerFor = (c: Chat) => (
-    <Composer
-      key={c.id}
-      draft={c.id}
-      wolts={state.members.wolts.filter((w) => (c.group || [c.wolt]).includes(w.wolt))}
-      people={state.members.people}
-      working={state.working || {}}
-      host={state.host}
-      me={state.me}
-      onText={(t) => sayIn(c.id, t)}
-      onFiles={(f, t) => files(f, t, c.id)}
-      onMic={() => {
-        setThread(c.id);
-        mic();
-      }}
-      lodgeCommandsAllowed={!!c.wolt && !c.group}
-      onLodgeCommand={(action) => runLodgeCommand(action, c.id, c.wolt)}
-      terminalAvailable={!c.group && !!chatTerm(c.id, c.wolt).link}
-      actions={!c.group}
-      placeholder="$ message this chat"
-    />
-  );
+  const composerFor = (c: Chat) => {
+    const why = waitWhy(c.id),
+      slot = settledSlot.current.get(c.id) || c.root.cid || c.id;
+    return (
+      <>
+        {why && waitShown[slot] && (
+          <div
+            role="status"
+            data-composer-wait
+            className="flex-none px-4 py-1.5 bg-acc-soft border-t border-acc font-mono text-xs text-acc"
+          >
+            {why}
+          </div>
+        )}
+        <Composer
+          key={slot}
+          draft={c.id}
+          wolts={state.members.wolts.filter((w) => (c.group || [c.wolt]).includes(w.wolt))}
+          people={state.members.people}
+          working={state.working || {}}
+          host={state.host}
+          me={state.me}
+          canSend={!why}
+          onNeedTarget={() => setWaitShown((s) => ({ ...s, [slot]: true }))}
+          onText={(t) => sayIn(c.id, t)}
+          onFiles={(f, t) => files(f, t, c.id)}
+          onMic={() => {
+            setThread(c.id);
+            mic();
+          }}
+          lodgeCommandsAllowed={!!c.wolt && !c.group}
+          onLodgeCommand={(action) => runLodgeCommand(action, c.id, c.wolt)}
+          terminalAvailable={!c.group && !!chatTerm(c.id, c.wolt).link}
+          actions={!c.group}
+          placeholder="$ message this chat"
+        />
+      </>
+    );
+  };
 
   const room = (
     <div className="h-full flex relative bg-paper" {...menuSwipe.screen}>
@@ -3270,8 +3413,6 @@ export function App() {
         <Offline missing={relayKeyMissing} state={link} />
       )}
       {voiceUi}
-      {/* An app on the home screen can lose the mic and never ask again until it starts over. A tap asks again;
-          if the phone still says no, reloading starts the page over, which brings its question back without quitting the app. */}
       {who && (
         <Profile
           who={who}
@@ -3307,42 +3448,6 @@ export function App() {
             setThread(t);
           }}
         />
-      )}
-      {micBlocked && (
-        <div
-          role="alert"
-          className="absolute inset-x-3 bottom-[calc(76px+env(safe-area-inset-bottom))] z-overlay max-w-[480px] mx-auto rounded-xl border-2 border-acc bg-panel p-3 shadow-[0_4px_14px_#18100a33]"
-        >
-          <div className="font-mono text-ui font-semibold text-acc">The mic isn't allowed right now</div>
-          <div className="text-ui text-dim mt-0.5">
-            Ask again, or reload the app so your phone asks you. If it still says no, allow the microphone for this site
-            in your phone's settings.
-          </div>
-          <div className="flex gap-2 mt-2.5">
-            <button
-              type="button"
-              onClick={mic}
-              className="flex-1 rounded-lg border-0 bg-acc text-white font-mono font-semibold text-ui py-2 cursor-pointer"
-            >
-              Ask again
-            </button>
-            <button
-              type="button"
-              onClick={() => location.reload()}
-              className="flex-1 rounded-lg border border-acc bg-transparent text-acc font-mono font-semibold text-ui py-2 cursor-pointer"
-            >
-              Reload app
-            </button>
-            <button
-              type="button"
-              aria-label="Close"
-              onClick={() => setMicBlocked(false)}
-              className="w-9 rounded-lg border border-line bg-transparent text-dim cursor-pointer"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
       )}
       {viewer}
       {!sheet && pageView(false)}
