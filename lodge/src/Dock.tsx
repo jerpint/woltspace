@@ -133,7 +133,12 @@ const store = (k: string, v: string) => {
 // A chat's terminal (opener.ts terminalFor: the session it talks to now). Framed, you can type in it, only when the
 // lodge named its address as one this page may frame; else a link to it in the browser. One frame, one switch, for
 // the chat tab and the map's popup alike.
-const chatList = (d: { replies: Map<string, Msg[]> }, chat: Chat) => [chat.root, ...(d.replies.get(chat.id) || [])];
+const chatList = (d: { state: State; replies: Map<string, Msg[]> }, chat: Chat) => [
+  chat.root.session?.startsWith(`${chat.wolt}-`) || !d.state.sessions?.[chat.id]
+    ? chat.root
+    : { ...chat.root, session: d.state.sessions[chat.id] },
+  ...(d.replies.get(chat.id) || []),
+];
 function FaceSwitch({
   view,
   set,
