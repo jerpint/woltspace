@@ -52,7 +52,6 @@ if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
 import page_origin
-import resume_ids
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 log = logging.getLogger("phone_connector")
@@ -138,6 +137,7 @@ def schema(c: sqlite3.Connection) -> None:
     c.execute("create unique index if not exists messages_cid on messages(cid) where cid is not null")
     c.execute("create table if not exists chats(thread text primary key, wolt text, data text)")
     c.execute("create table if not exists chats_backup_1to1(thread text primary key, wolt text, data text, backed_up_at real)")
+    c.execute("create table if not exists migrations(name text primary key, at real, summary text)")
     c.execute("create table if not exists kv(k text primary key, v text)")
     c.execute("create table if not exists status_log(n integer primary key, wolt text, at real, kind text, text text)")
     c.execute("create table if not exists subscriptions(endpoint text primary key, sub text not null)")
@@ -190,7 +190,8 @@ def upgrade_chats_1to1(c: sqlite3.Connection) -> dict:
     pre-upgrade chat rows. Groups, group member slots (`parent`), and embed page
     threads (`origin.page`) are preserved untouched. Zero messages are deleted.
     """
-    existing = c.execute("select v from kv where k=?", (_UPGRADE_1TO1_KEY,)).fetchone()
+    c.execute("create table if not exists migrations(name text primary key, at real, summary text)")
+    existing = c.execute("select summary from migrations where name=?", (_UPGRADE_1TO1_KEY,)).fetchone()
     if existing:
         try:
             return json.loads(existing[0])
@@ -212,7 +213,8 @@ def upgrade_chats_1to1(c: sqlite3.Connection) -> dict:
         "untouched_embeds": 0,
     }
     if not rows:
-        c.execute("insert or replace into kv(k, v) values(?, ?)", (_UPGRADE_1TO1_KEY, json.dumps(summary)))
+        c.execute("insert or replace into migrations(name, at, summary) values(?, ?, ?)",
+                  (_UPGRADE_1TO1_KEY, now, json.dumps(summary)))
         return summary
 
     # Save every existing row BEFORE rewriting anything. INSERT OR IGNORE preserves
@@ -301,16 +303,19 @@ def upgrade_chats_1to1(c: sqlite3.Connection) -> dict:
 
     for raw_data, thread in updates:
         c.execute("update chats set data=? where thread=?", (raw_data, thread))
-    c.execute("insert or replace into kv(k, v) values(?, ?)", (_UPGRADE_1TO1_KEY, json.dumps(summary)))
+    c.execute("insert or replace into migrations(name, at, summary) values(?, ?, ?)",
+              (_UPGRADE_1TO1_KEY, now, json.dumps(summary)))
     return summary
 
 
 def restore_chats_1to1_backup(c: sqlite3.Connection, *, exact: bool = False) -> dict:
     """Restore the pre-1:1-upgrade `chats` rows from `chats_backup_1to1`.
 
-    By default uses INSERT OR REPLACE so chats created after the upgrade stay intact.
-    With `exact=True`, replaces the entire `chats` table with the backed-up rows.
-    Also clears the `migration_1to1_v1` marker in `kv`.
+    Emergency rollback: without `exact=True`, uses INSERT OR REPLACE so every pre-upgrade
+    row is reverted to its snapshot (overwriting any post-upgrade edits on those rows such
+    as new bindings or `continued_in` links), while brand-new chats created after the
+    upgrade are kept. With `exact=True`, deletes all rows in `chats` first and restores
+    the exact pre-upgrade table verbatim. Also clears the `migration_1to1_v1` marker.
     """
     has_table = c.execute(
         "select 1 from sqlite_master where type='table' and name='chats_backup_1to1'"
@@ -328,6 +333,8 @@ def restore_chats_1to1_backup(c: sqlite3.Connection, *, exact: bool = False) -> 
             "insert or replace into chats(thread, wolt, data) "
             "select thread, wolt, data from chats_backup_1to1"
         )
+        if c.execute("select 1 from sqlite_master where type='table' and name='migrations'").fetchone():
+            c.execute("delete from migrations where name=?", (_UPGRADE_1TO1_KEY,))
         c.execute("delete from kv where k=?", (_UPGRADE_1TO1_KEY,))
         c.commit()
     except BaseException:
@@ -397,13 +404,24 @@ def after(n: int) -> list[dict]:
         return [{"n": row[0], **json.loads(row[1])} for row in c.execute("select n, data from messages where n>? order by n limit 500", (n,))]
 
 
-def chat_for_session(session: str) -> dict | None:
-    """Exact 1:1 lookup: the single non-frozen plain DM bound to `session`, or None."""
+def chat_for_session(session: str, *, include_embeds: bool = False) -> dict | None:
+    """Exact 1:1 lookup: the single non-frozen plain DM bound to `session`, or None.
+
+    When `include_embeds=True` (unrouted bare `notify`), falls back to an embed page thread
+    (`origin.page`) bound to `session` if no plain DM holds it, so replies from a page-thread
+    session land back in its page thread instead of spawning an orphan DM. Never returns a
+    group member slot (`parent`).
+    """
     if not session:
         return None
-    for c in chats():
+    all_chats = chats()
+    for c in all_chats:
         if is_plain_dm(c) and not c.get("frozen") and c.get("session") == session:
             return c
+    if include_embeds:
+        embeds = [c for c in all_chats if is_embed_thread(c) and not c.get("frozen") and c.get("session") == session]
+        if embeds:
+            return embeds[-1]
     return None
 
 
@@ -433,41 +451,25 @@ def validate_continued_from(wolt: str, continued_from: object) -> tuple[int, dic
     return 200, {"thread": old["thread"], "session": old_session}
 
 
-def session_gone_reason(wolt: str, session: str) -> str | None:
-    """Ask the lodge whether `session` is permanently dead/unresumable.
-
-    Returns a reason string ("session_gone" or "session_unresumable") only when the lodge
-    explicitly confirms the session cannot run or be resumed; returns None if running,
-    resumable, stopping, or if the lodge is unreachable (transient errors never freeze a chat).
-    """
-    if not (wolt and session):
-        return None
-    try:
-        with urllib.request.urlopen(f"{LODGE_API}/sessions/{urllib.parse.quote(session, safe='')}", timeout=2) as r:
-            rec = json.load(r)
-    except urllib.error.HTTPError as e:
-        return "session_gone" if e.code == 404 else None
-    except Exception:
-        return None
-    if not isinstance(rec, dict):
-        return None
-    if rec.get("wolt") and rec["wolt"] != wolt:
-        return "session_gone"
-    st = rec.get("status")
-    if st in ("running", "stopping"):
-        return None
+def _session_is_ended(info: dict | None) -> bool:
+    """Whether a session record from `/sessions?view=lodge` is permanently ended/unresumable."""
+    if not info:
+        return False
+    st = info.get("status")
     if st in ("completed", "failed", "archived"):
-        return "session_gone"
-    if st in ("resting", "stopped", "orphaned"):
-        resumable = not rec.get("resume_failed") and bool(
-            resume_ids.stored_resume_id(rec) or rec.get("openable")
-        )
-        return None if resumable else "session_unresumable"
-    return None
+        return True
+    if st in ("resting", "stopped", "orphaned") and info.get("openable") is False:
+        return True
+    return False
 
 
 def check_dm_writable(c: dict | None) -> tuple[int, dict] | None:
-    """Return a 409 response tuple if `c` is a frozen DM or its bound session is gone for good."""
+    """Return a 409 response tuple if `c` is upgrade-frozen or its bound session is known ended.
+
+    Derived from the live in-memory session snapshot (no blocking HTTP call, never writes
+    `frozen=True` at runtime). Authoritative admission-time enforcement lives in `chat_lodge`
+    and `inbox.Store.admit(..., allow_replace=False)` via the `no_replace` protocol feature.
+    """
     if not c or not is_dm(c):
         return None
     if c.get("frozen"):
@@ -479,14 +481,13 @@ def check_dm_writable(c: dict | None) -> tuple[int, dict] | None:
         }
     if (is_plain_dm(c) and c.get("session")
             and not c.get("opener_pending") and not c.get("opener_waiting_wake")):
-        gone = session_gone_reason(c["wolt"], c["session"])
-        if gone:
-            keep(c["thread"], c["wolt"], frozen=True, frozen_reason=gone)
+        info = known_sessions().get(c["session"])
+        if _session_is_ended(info):
             return 409, {
                 "error": "That session has ended and cannot be resumed. Start a new chat to continue.",
                 "code": "session_gone",
-                "frozen": True,
-                "reason": gone,
+                "ended": True,
+                "status": info["status"],
                 "session": c["session"],
             }
     return None
@@ -2040,25 +2041,35 @@ def page_version() -> str:
 
 
 _engines_cache = (0.0, {})
+_sessions_cache = (0.0, {})
 _engines_refreshing = threading.Lock()
 
 
 def _refresh_engines():
-    """Each running session's engine state, from the lodge's session list, kept 2 s. One at a time, in its own thread."""
-    global _engines_cache
+    """Each session's live engine & status snapshot from `/sessions?view=lodge`, kept 2 s. One at a time."""
+    global _engines_cache, _sessions_cache
     found = {}
+    sess_map = {}
     try:
         with urllib.request.urlopen(LODGE_API + "/sessions?view=lodge", timeout=3) as r:
             d = json.load(r)
         for x in (d if isinstance(d, list) else d.get("sessions", [])):
-            if (isinstance(x, dict) and isinstance(x.get("name"), str) and x.get("status") == "running"
-                    and x.get("engine") in ("busy", "idle", "unknown")):
+            if not isinstance(x, dict) or not isinstance(x.get("name"), str):
+                continue
+            info = {"status": str(x.get("status") or ""), "wolt": str(x.get("wolt") or "")}
+            if "openable" in x:
+                info["openable"] = bool(x["openable"])
+            sess_map[x["name"]] = info
+            if x.get("status") == "running" and x.get("engine") in ("busy", "idle", "unknown"):
                 since = x.get("engine_since")
                 found[x["name"]] = (x["engine"], float(since) if isinstance(since, (int, float)) else 0.0)
     except Exception:
         found = {}  # the lodge isn't answering: every chat falls back to its timer
+        sess_map = {}
     finally:
-        _engines_cache = (time.monotonic() + 2, found)
+        until = time.monotonic() + 2
+        _engines_cache = (until, found)
+        _sessions_cache = (until, sess_map)
         _engines_refreshing.release()
 
 
@@ -2068,6 +2079,13 @@ def engines() -> dict:
     if time.monotonic() >= _engines_cache[0] and _engines_refreshing.acquire(blocking=False):
         threading.Thread(target=_refresh_engines, daemon=True).start()
     return _engines_cache[1]
+
+
+def known_sessions() -> dict:
+    """{session: {status, wolt, openable?}} from the background `/sessions?view=lodge` snapshot. Never waits."""
+    if time.monotonic() >= _sessions_cache[0] and _engines_refreshing.acquire(blocking=False):
+        threading.Thread(target=_refresh_engines, daemon=True).start()
+    return _sessions_cache[1]
 
 
 def is_working(c: dict, known: dict, now: float) -> bool:
@@ -2110,6 +2128,12 @@ def state(n: int, rx: int = 0) -> dict:
         for c in all_chats
         if not c.get("parent") and c.get("session") and not c.get("frozen")
     }
+    sess_info = known_sessions()
+    ended_by_thread = {}
+    for tid, sname in session_by_thread.items():
+        info = sess_info.get(sname)
+        if _session_is_ended(info):
+            ended_by_thread[tid] = info["status"]
     former_by_thread = {
         c["thread"]: str(c.get("session") or c.get("former_session") or "")
         for c in all_chats
@@ -2148,6 +2172,7 @@ def state(n: int, rx: int = 0) -> dict:
         "who": {c["thread"]: dict.fromkeys(c.get("members", [c["wolt"]]), "in") for c in all_chats if not c.get("parent")},
         "sessions": session_by_thread,
         "frozen": {c["thread"]: c.get("frozen_reason") or "history" for c in all_chats if not c.get("parent") and c.get("frozen")},
+        "ended": ended_by_thread,
         "continued_from": continued_from,
         "continued_in": continued_in,
         "origins": {c["thread"]: page_origin.origin_preview(c["origin"]) for c in all_chats
@@ -2363,10 +2388,10 @@ async def delivery_worker():
                             current = chat(c["thread"])
                             if current and current.get("opener_waiting_wake") and not current.get("opener_wake_warned") and current.get("opener_expected") == c.get("opener_expected"):
                                 updated = keep(c["thread"], c["wolt"], opener_waiting_wake=None, opener_wake_started=None,
-                                               opener_wake_warned=True, frozen=True, frozen_reason="opener_failed", working_until=None)
+                                               opener_wake_warned=True, opener_unconfirmed=True, working_until=None)
                         if updated:
                             await _warm_wolts()
-                            said(updated, "The session has not confirmed it started. Start a new chat to continue.", {"via": "lodge phone"})
+                            said(updated, "The session has not confirmed it started. Start a new chat or wait for it to wake.", {"via": "lodge phone"})
                 next_sweep = time.time() + 5
             with db() as conn:
                 threads = conn.execute("select distinct thread from delivery where due<=? and n not in (select n from delivery_held)", (time.time(),)).fetchall()
@@ -2423,8 +2448,8 @@ def expire_opener(thread: str, event: str) -> None:
         if not current or current.get("opener_event") != event or not current.get("opener_pending"):
             return
         updated = keep(thread, current["wolt"], opener_pending=None, opener_started=None,
-                       frozen=True, frozen_reason="opener_failed", working_until=None)
-    said(updated, "Could not confirm the first message or its session. Start a new chat to retry.", {"via": "lodge phone"})
+                       opener_unconfirmed=True, working_until=None)
+    said(updated, "Could not confirm the first message or its session. Start a new chat or retry once it wakes.", {"via": "lodge phone"})
 
 
 async def watch_opener(thread: str, event: str) -> None:
@@ -2468,6 +2493,8 @@ async def _hand_in(c: dict, m: dict) -> None:
         return
     if not c.get("parent") and c.get("frozen"):
         raise RefusedDelivery("This chat is read-only history. Start a new chat to continue.")
+    if not c.get("parent") and c.get("opener_unconfirmed"):
+        raise RefusedDelivery("The first message could not be confirmed; start a new chat or wait for it to wake.")
     fresh_opener = (not c.get("parent") and text and not text.startswith("/") and not m.get("audio") and not m.get("files")
                     and ((not c.get("chosen") and not c.get("session")) or c.get("opener_event") == eid))
     if fresh_opener:
@@ -2498,9 +2525,9 @@ async def _hand_in(c: dict, m: dict) -> None:
         # A restart can interrupt the timer; expire an old pending opener on the next delivery too.
         if time.time() - (c.get("opener_started") or 0) >= 30:
             updated = keep(c["thread"], c["wolt"], opener_pending=None, opener_started=None,
-                           frozen=True, frozen_reason="opener_failed", working_until=None)
+                           opener_unconfirmed=True, working_until=None)
             await _warm_wolts()
-            said(updated, "Could not confirm the first message or its session. Start a new chat to retry.", {"via": "lodge phone"})
+            said(updated, "Could not confirm the first message or its session. Start a new chat or retry once it wakes.", {"via": "lodge phone"})
             raise RefusedDelivery("The first message could not be confirmed")
         # A fresh opener is already in custody; later messages wait for its session, never fall into another chat.
         for _ in range(120):
@@ -2513,9 +2540,9 @@ async def _hand_in(c: dict, m: dict) -> None:
             await asyncio.sleep(0.25)
         else:
             updated = keep(c["thread"], c["wolt"], opener_pending=None, opener_started=None,
-                           frozen=True, frozen_reason="opener_failed", working_until=None)
+                           opener_unconfirmed=True, working_until=None)
             await _warm_wolts()
-            said(updated, "Could not confirm the first message or its session. Start a new chat to retry.", {"via": "lodge phone"})
+            said(updated, "Could not confirm the first message or its session. Start a new chat or retry once it wakes.", {"via": "lodge phone"})
             raise RefusedDelivery("The first message could not be confirmed")
     if c.get("opener_waiting_wake"):
         # A reserved name is not ready until the session is started.
@@ -2563,13 +2590,15 @@ async def _hand_in(c: dict, m: dict) -> None:
                 keep(c["thread"], c["wolt"], next=None)
     picked = plan["choices"] or []
     reply = {"reply_to": {"from_bot": True, "text": FOOTER + "\nsession=" + to}} if to and n is not None else {}
+    welcome_features = ((getattr(CLIENT, "welcome", None) or {}).get("features") or [])
+    no_replace = {"no_replace": True} if (not c.get("parent") and "no_replace" in welcome_features) else {}
     prefix = _origin_prefix_for(c, to or "")
     if m.get("audio"):
         path = DATA / "uploads" / m["audio"]
         if prefix:
-            await send_event("message", route, sender, {"text": prefix.rstrip(), **reply}, eid + ":origin")
+            await send_event("message", route, sender, {"text": prefix.rstrip(), **no_replace, **reply}, eid + ":origin")
         body = {"media": "voice", "path": str(path.resolve()), "name": path.name, "size": path.stat().st_size,
-                "mime": VOICE_TYPES[path.suffix[1:]], "caption": "", **reply}
+                "mime": VOICE_TYPES[path.suffix[1:]], "caption": "", **no_replace, **reply}
         await send_event("attachment", route, sender, body, eid)
         if prefix:
             keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
@@ -2578,7 +2607,7 @@ async def _hand_in(c: dict, m: dict) -> None:
             path = DATA / "uploads" / Path(f["url"]).name
             body = {"media": "image" if f["type"] in PICTURES else "file", "path": str(path.resolve()),
                     "size": f["size"], "name": f["name"], "mime": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
-                    "caption": (prefix + text) if index == 0 else "", **reply}
+                    "caption": (prefix + text) if index == 0 else "", **no_replace, **reply}
             await send_event("attachment", route, sender, body, f"{eid}:file:{index}")
         if prefix:
             keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
@@ -2623,7 +2652,8 @@ async def _hand_in(c: dict, m: dict) -> None:
                 raise AwaitReceipt("waiting for the lodge connection")
             guard = "session_follow_guard" in (welcome.get("features") or [])
         hint = guide_hint(to)
-        await send_event("message", route, sender, {"text": (prefix + text)[:8000 - len(hint)] + hint, **({"guard_session": True} if guard else {}), **reply}, eid)
+        await send_event("message", route, sender, {"text": (prefix + text)[:8000 - len(hint)] + hint,
+                         **({"guard_session": True} if guard else {}), **no_replace, **reply}, eid)
         if prefix:
             keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
 
@@ -2666,13 +2696,8 @@ def lodge_line(
             keep(c["thread"], c["wolt"], opener_pending=None, opener_started=None, opener_waiting_wake=None,
                  opener_wake_started=None, opener_waiting_notice=None, opener_wake_warned=None,
                  chosen=True if ended else None,
-                 frozen=True if (not ended and not c.get("parent")) else None,
-                 frozen_reason="opener_failed" if (not ended and not c.get("parent")) else None,
+                 opener_unconfirmed=True if (not ended and not c.get("parent")) else None,
                  opener_failed=c.get("opener_event"))
-        elif is_dm(c) and c.get("session") and any(
-            phrase in t for phrase in ("can't take messages any more", "can't be resumed", "has ended", "is gone")
-        ):
-            keep(c["thread"], c["wolt"], frozen=True, frozen_reason="session_gone")
         keep(c["thread"], c["wolt"], working_until=None)
     if found := NEW_SESSION.fullmatch(t):
         got = SESSION.search(found.group(2))
@@ -2685,7 +2710,7 @@ def lodge_line(
             return "", ""
         origin_update = {"origin_sent_session": name} if c.get("origin_sent_session") == "__fresh__" else {}
         keep(c["thread"], c["wolt"], session=name, terminal=found.group(2) if found.group(2).startswith("https://") else "",
-             next=None if c.get("parent") else None, **origin_update)
+             next=None if c.get("parent") else None, opener_unconfirmed=None, **origin_update)
         finish_opener_guide(c, name)
         if not before:
             return (f"New session: {name}" if name else ""), "new"
@@ -2695,7 +2720,7 @@ def lodge_line(
         with LOCK:
             current = chat(c["thread"]) or c
             before = current.get("session") or (current.get("next") if current.get("parent") else "") or ""
-            waiting_wake = bool(current.get("opener_waiting_wake"))
+            waiting_wake = bool(current.get("opener_waiting_wake") or current.get("opener_unconfirmed"))
             if is_dm(current) and before and before != name:
                 if current.get("opener_pending"):
                     keep(c["thread"], c["wolt"], opener_pending=None, opener_guide_mark=None)
@@ -2705,11 +2730,12 @@ def lodge_line(
             changes: dict = {"session": name, "terminal": link if link.startswith("https://") else "", "next": None}
             if current.get("origin_sent_session") == "__fresh__":
                 changes["origin_sent_session"] = name
-            if name in (current.get("opener_expected"), current.get("session"), current.get("next")):
+            if name in (current.get("opener_expected"), current.get("session"), current.get("next")) or current.get("opener_unconfirmed"):
                 changes["opener_waiting_wake"] = None
                 changes["opener_wake_started"] = None
                 changes["opener_wake_warned"] = None
                 changes["opener_waiting_notice"] = None
+                changes["opener_unconfirmed"] = None
             keep(c["thread"], c["wolt"], **changes)
             finish_opener_guide(current, name)
         if " is busy;" in t:
@@ -2810,9 +2836,9 @@ async def on_say(frame: dict) -> None:
                 changes = {"opener_notice": event, "opener_expected": name}
                 if current.get("origin_sent_session") == "__fresh__":
                     changes["origin_sent_session"] = name
-                if current.get("opener_pending") and not current.get("session"):
+                if (current.get("opener_pending") or current.get("opener_unconfirmed")) and not current.get("session"):
                     changes.update(session=name, opener_pending=None, opener_started=None,
-                                   opener_waiting_wake=True, opener_wake_started=time.time())
+                                   opener_unconfirmed=None, opener_waiting_wake=True, opener_wake_started=time.time())
                 keep(c["thread"], c["wolt"], **changes)
             said(c, f"Queued for {name}", {"via": "lodge phone", "note": "queued", "queued_session": name})
         return
@@ -3043,7 +3069,7 @@ async def on_send(frame: dict) -> dict:
                 return {"status": "refused", "error": "no identified sender or chat"}
             return {"status": "delivered" if frame.get("method") == "message" else "refused", "message_id": sent["id"]}
     if not c and session:
-        c = chat_for_session(session)
+        c = chat_for_session(session, include_embeds=True)
     if c and not session and not wolt and frame.get("method") not in ("document", "voice", "audio"):  # the lodge's own line about this chat (which session took the mail), not a wolt's words
         line, note = lodge_line(c, body)
         if line and line == body and not note and body.strip().startswith("\U0001fab5") and not delivery_failed(body.strip()):
@@ -3174,8 +3200,14 @@ async def on_send(frame: dict) -> dict:
     else:
         # 1:1 DM: bound once, never re-pointed. Another session writing here is show-only
         # under its session name and binds nothing.
-        if session and not own and not c.get("session") and not c.get("frozen") and not chat_for_session(session):
-            c = keep(c["thread"], c["wolt"], session=session)
+        if own and (c.get("opener_unconfirmed") or c.get("opener_waiting_wake")):
+            c = keep(c["thread"], c["wolt"], opener_unconfirmed=None, opener_waiting_wake=None,
+                     opener_wake_started=None, opener_waiting_notice=None, opener_wake_warned=None)
+        elif (session and not own and not c.get("session") and not c.get("frozen")
+              and not c.get("opener_pending")
+              and (not c.get("opener_expected") or c.get("opener_expected") == session)
+              and not chat_for_session(session)):
+            c = keep(c["thread"], c["wolt"], session=session, opener_unconfirmed=None, opener_waiting_wake=None)
             own = True
     wake_group = bool(c.get("parent") and session and frame.get("method") == "message")
     sent = said(c, text, {"via": f"notify ({frame.get('method')})", **({} if own or not session else {"from": session})}, link if own else "", files, audio, deliver=wake_group, page_source=page_source)
@@ -3776,7 +3808,9 @@ def _cli_maintenance(argv: list[str]) -> int:
             print(json.dumps(summary, indent=2, sort_keys=True))
             return 0
         if cmd == "--upgrade-report":
-            row = conn.execute("select v from kv where k=?", (_UPGRADE_1TO1_KEY,)).fetchone()
+            row = None
+            if conn.execute("select 1 from sqlite_master where type='table' and name='migrations'").fetchone():
+                row = conn.execute("select summary from migrations where name=?", (_UPGRADE_1TO1_KEY,)).fetchone()
             backup_rows = 0
             if conn.execute("select 1 from sqlite_master where type='table' and name='chats_backup_1to1'").fetchone():
                 backup_rows = conn.execute("select count(*) from chats_backup_1to1").fetchone()[0]
@@ -3788,6 +3822,11 @@ def _cli_maintenance(argv: list[str]) -> int:
             return 0
         if cmd == "--restore-chats-backup":
             result = restore_chats_1to1_backup(conn, exact=exact)
+            result["note"] = (
+                "Replaced chats table verbatim from chats_backup_1to1."
+                if exact else
+                "Reverted pre-upgrade chat rows to their backup snapshot (overwriting post-upgrade edits on those rows; new chats created after upgrade were kept)."
+            )
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0
     finally:

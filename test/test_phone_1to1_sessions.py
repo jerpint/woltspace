@@ -226,16 +226,20 @@ def test_upgrade_chats_1to1_backup_idempotency_and_restore(tmp_path):
     assert row_data(ids["embed_thread"])["session"] == "alpha-shared-cedar-4444"
     assert row_data(ids["embed_thread"])["origin"]["page"] == "/wolt/alpha/site/doc.html"
 
+    # Migration state lives in `migrations` table, never polluting `kv`.
+    assert conn.execute("select k from kv").fetchall() == []
+    assert conn.execute("select name from migrations").fetchall() == [(mod._UPGRADE_1TO1_KEY,)]
+
     # Idempotent: second call returns same summary and leaves backup untouched
     second = mod.upgrade_chats_1to1(conn)
     assert second == summary
 
-    # Restore puts every pre-upgrade chat row back verbatim and clears kv marker
+    # Restore puts every pre-upgrade chat row back verbatim and clears migration marker
     res = mod.restore_chats_1to1_backup(conn)
     assert res == {"restored": 9, "exact": False}
     restored_chats = dict(conn.execute("select thread, wolt || '|' || data from chats").fetchall())
     assert restored_chats == before_chats
-    assert conn.execute("select 1 from kv where k=?", (mod._UPGRADE_1TO1_KEY,)).fetchone() is None
+    assert conn.execute("select 1 from migrations where name=?", (mod._UPGRADE_1TO1_KEY,)).fetchone() is None
     conn.close()
 
 
@@ -264,10 +268,16 @@ def test_cli_maintenance_upgrade_report_and_restore(tmp_path):
     assert json.loads(rst.stdout)["restored"] == 9
 
 
-def test_rule1_frozen_and_gone_dm_refuses_without_spawning_new_session(phone_env, monkeypatch):
+def test_rule1_frozen_and_derived_ended_dm_never_persists_runtime_freeze(phone_env, monkeypatch):
     mod, req, _ = phone_env
 
-    # 1. Already frozen DM refuses POST /api/messages with 409 chat_frozen
+    # Never make a synchronous HTTP call in POST /api/messages.
+    def fail_urlopen(*args, **kwargs):
+        raise AssertionError("POST /api/messages must not make blocking HTTP calls")
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fail_urlopen)
+
+    # 1. Upgrade-frozen DM (no session) refuses POST /api/messages with 409 chat_frozen
     m_frozen = mod.append(
         "human", email="owner@example.test", text="old",
         new_chat=("alpha", {"frozen": True, "frozen_reason": "duplicate_session"}),
@@ -277,37 +287,140 @@ def test_rule1_frozen_and_gone_dm_refuses_without_spawning_new_session(phone_env
     assert code == 409 and body["code"] == "chat_frozen" and body["frozen"] is True
     assert len(mod.after(0)) == before_msgs
 
-    # 2. Active DM whose session is permanently ended -> 409 session_gone and freezes DM
+    # 2. Active DM whose session is ended in live snapshot -> 409 session_gone, derived (NOT persisted as frozen!)
     m_dead = mod.append(
         "human", email="owner@example.test", text="hi",
         new_chat=("alpha", {"session": "alpha-dead-oak-1111", "chosen": True}),
     )
-    monkeypatch.setattr(
-        mod.urllib.request, "urlopen",
-        lambda req_obj, timeout=2: _FakeResponse({"name": "alpha-dead-oak-1111", "wolt": "alpha", "status": "completed"}),
-    )
+    live_map = {"alpha-dead-oak-1111": {"status": "completed", "wolt": "alpha", "openable": False}}
+    monkeypatch.setattr(mod, "known_sessions", lambda: live_map)
     before_msgs = len(mod.after(0))
     code, body = req("POST", "/api/messages", {"thread": m_dead["id"], "text": "carry me over"})
-    assert code == 409 and body["code"] == "session_gone" and body["frozen"] is True
-    assert mod.chat(m_dead["id"])["frozen"] is True
+    assert code == 409 and body["code"] == "session_gone" and body["ended"] is True
+    assert not mod.chat(m_dead["id"]).get("frozen")  # NEVER permanently frozen in DB!
     assert len(mod.after(0)) == before_msgs
-    assert mod.state(0)["frozen"][m_dead["id"]] == "session_gone"
-    assert m_dead["id"] not in mod.state(0)["sessions"]
+    st = mod.state(0)
+    assert st["ended"][m_dead["id"]] == "completed"
+    assert m_dead["id"] not in st["frozen"]
+    assert st["sessions"][m_dead["id"]] == "alpha-dead-oak-1111"
 
-    # 3. Active DM whose session is stopped/resting and openable -> 200 (resumes same session)
+    # If the session is later unarchived/recovered, the same DM is writable again automatically!
+    live_map["alpha-dead-oak-1111"] = {"status": "running", "wolt": "alpha", "openable": True}
+    assert m_dead["id"] not in mod.state(0)["ended"]
+    code, body = req("POST", "/api/messages", {"thread": m_dead["id"], "text": "back online"})
+    assert code == 200 and body["thread"] == m_dead["id"]
+
+    # 3. Active DM whose session is resting and openable -> 200 (resumes same session)
     m_rest = mod.append(
         "human", email="owner@example.test", text="hi",
         new_chat=("alpha", {"session": "alpha-rest-oak-2222", "chosen": True}),
     )
-    monkeypatch.setattr(
-        mod.urllib.request, "urlopen",
-        lambda req_obj, timeout=2: _FakeResponse({
-            "name": "alpha-rest-oak-2222", "wolt": "alpha", "status": "resting", "openable": True,
-        }),
-    )
+    live_map["alpha-rest-oak-2222"] = {"status": "resting", "wolt": "alpha", "openable": True}
     code, body = req("POST", "/api/messages", {"thread": m_rest["id"], "text": "wake up"})
     assert code == 200 and body["thread"] == m_rest["id"]
-    assert not mod.chat(m_rest["id"]).get("frozen")
+    assert m_rest["id"] not in mod.state(0)["ended"]
+
+
+def test_no_replace_protocol_feature_applies_to_dms_only_not_group_slots(phone_env, monkeypatch):
+    import connector_protocol
+
+    mod, _, _ = phone_env
+    assert "no_replace" in connector_protocol.FEATURES
+
+    # Protocol validation: allowed on direct message & attachment; rejected on group or from_wolt
+    good_msg = {"type": "event", "id": "e1", "kind": "message", "route": {"chat_id": "c"},
+                "sender": "owner", "body": {"text": "hi", "no_replace": True}}
+    assert connector_protocol.needs(good_msg) == "no_replace"
+    connector_protocol.decode(connector_protocol.encode(good_msg), connector_protocol.FROM_CONNECTOR)
+
+    good_att = {"type": "event", "id": "e2", "kind": "attachment", "route": {"chat_id": "c"},
+                "sender": "owner", "body": {"media": "file", "path": "/tmp/a", "name": "a",
+                                            "size": 1, "mime": "text/plain", "caption": "", "no_replace": True}}
+    assert connector_protocol.needs(good_att) == "no_replace"
+    connector_protocol.decode(connector_protocol.encode(good_att), connector_protocol.FROM_CONNECTOR)
+
+    bad_group = {"type": "event", "id": "e3", "kind": "message", "route": {"chat_id": "c"},
+                 "sender": "owner", "body": {"text": "hi", "group": True, "no_replace": True}}
+    with pytest.raises(connector_protocol.FrameError):
+        connector_protocol.decode(connector_protocol.encode(bad_group), connector_protocol.FROM_CONNECTOR)
+
+    # Connector _hand_in sets no_replace=True on 1:1 DMs, NOT on group member slots!
+    events = []
+
+    class FakeClient:
+        welcome = {"features": ["fresh_chat", "session_follow_guard", "no_replace"]}
+
+        async def event(self, kind, route, sender, body, eid):
+            events.append((kind, route["chat_id"], body))
+            return "accepted"
+
+    monkeypatch.setattr(mod, "CLIENT", FakeClient())
+
+    dm = mod.append("human", email="owner@example.test", text="dm msg",
+                    new_chat=("alpha", {"session": "alpha-one-oak-1111", "chosen": True}))
+    asyncio.run(mod.hand_in(mod.chat(dm["id"]), dm))
+    assert events[-1][0] == "message" and events[-1][2].get("no_replace") is True
+
+    grp = mod.append("human", email="owner@example.test", text="group msg",
+                     new_chat=("alpha", {"members": ["alpha", "beta"], "lead": "alpha", "closed": False}))
+    slot_id = uuid.uuid5(uuid.NAMESPACE_URL, grp["id"] + "/alpha").hex
+    mod.keep(slot_id, "alpha", parent=grp["id"], session="alpha-two-pine-2222", chosen=True)
+    events.clear()
+    asyncio.run(mod.hand_in(mod.chat(slot_id), {**grp, "n": grp["n"]}))
+    assert events[-1][0] == "message" and "no_replace" not in events[-1][2]
+
+
+def test_late_waking_opener_recovers_same_chat_and_blocks_outside_hijack(phone_env):
+    mod, _, _ = phone_env
+    session = "alpha-late-oak-7777"
+    other = "alpha-other-elm-8888"
+
+    m = mod.append("human", email="owner@example.test", text="hello",
+                   new_chat=("alpha", {"chosen": True, "opener_event": "ev1", "opener_pending": True,
+                                       "opener_expected": session}))
+    tid = m["id"]
+
+    # While opener is pending, an unrelated session writing on this route is show-only and binds nothing.
+    res = asyncio.run(mod.on_send({
+        "method": "message", "text": "stray note", "sender_session": other,
+        "route": {"chat_id": mod.route_of(mod.chat(tid))},
+    }))
+    assert res["status"] == "delivered"
+    assert not mod.chat(tid).get("session")
+
+    # Opener times out after 30 s -> opener_unconfirmed (NOT frozen).
+    mod.expire_opener(tid, "ev1")
+    assert mod.chat(tid).get("opener_unconfirmed") is True
+    assert not mod.chat(tid).get("frozen")
+
+    # When the reserved session wakes late, it recovers this SAME chat (no duplicate chat created).
+    before_chats = len(mod.chats())
+    res2 = asyncio.run(mod.on_send({
+        "method": "message", "text": "sorry I took a minute", "sender_session": session,
+        "route": {"chat_id": mod.route_of(mod.chat(tid))},
+    }))
+    assert res2["status"] == "delivered"
+    assert len(mod.chats()) == before_chats
+    recovered = mod.chat(tid)
+    assert recovered["session"] == session and not recovered.get("opener_unconfirmed")
+
+
+def test_rule2_bare_notify_from_embed_page_thread_lands_in_page_thread(phone_env):
+    mod, _, _ = phone_env
+    session = "alpha-page-oak-5555"
+    embed = mod.append(
+        "human", email="owner@example.test", text="question about page",
+        new_chat=("alpha", {"session": session, "origin": {"page": "/wolt/alpha/site/notes.html", "quote": "hi"}}),
+    )
+    before_chats = len(mod.chats())
+    res = asyncio.run(mod.on_send({
+        "method": "message", "text": "🦫 alpha: answer on page thread",
+        "sender_session": session, "route": {"chat_id": "alpha"},
+    }))
+    assert res["status"] == "delivered"
+    assert len(mod.chats()) == before_chats  # no orphan DM spawned!
+    msg = next(m for m in mod.after(0) if m["id"] == res["message_id"])
+    assert msg["thread"] == embed["id"]
 
 
 def test_inbox_allow_replace_false_resumes_stopped_but_refuses_unresumable(tmp_path):

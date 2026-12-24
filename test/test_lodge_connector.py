@@ -2293,7 +2293,7 @@ def test_normal_direct_text_requests_session_follow_guard(phone):
     assert observed[0]["guard_session"] is True
 
 
-def test_accepted_opener_with_no_handler_response_times_out_and_freezes_dm(phone, monkeypatch):
+def test_accepted_opener_with_no_handler_response_times_out_and_holds_followup(phone, monkeypatch):
     c, _ = new_chat(phone)
     event = f"phone:{c['thread']}:{c['thread']}"
     phone.keep(c["thread"], c["wolt"], chosen=True, opener_pending=True, opener_event=event)
@@ -2302,8 +2302,8 @@ def test_accepted_opener_with_no_handler_response_times_out_and_freezes_dm(phone
     monkeypatch.setattr(phone.asyncio, "sleep", no_wait)
     asyncio.run(phone.watch_opener(c["thread"], event))
     updated = phone.chat(c["thread"])
-    assert not updated.get("opener_pending") and updated.get("frozen") is True
-    assert updated.get("frozen_reason") == "opener_failed"
+    assert not updated.get("opener_pending") and updated.get("opener_unconfirmed") is True
+    assert not updated.get("frozen")
     message = phone.append("human", None, email=ME, text="follow up", thread=c["thread"])
     with pytest.raises(phone.RefusedDelivery):
         asyncio.run(phone.hand_in(updated, message))
@@ -2311,13 +2311,14 @@ def test_accepted_opener_with_no_handler_response_times_out_and_freezes_dm(phone
     assert any("Start a new chat" in t for t in texts(phone, c["thread"]))
 
 
-def test_untagged_wake_failure_freezes_pending_opener(phone):
+def test_untagged_wake_failure_marks_pending_opener_unconfirmed(phone):
     c, _ = new_chat(phone)
     phone.keep(c["thread"], c["wolt"], chosen=True, opener_pending=True, opener_event="opener")
     phone.lodge_line(phone.chat(c["thread"]),
                      "🪵 your mail for softie is waiting, but softie can't wake now: earlier start unconfirmed")
     updated = phone.chat(c["thread"])
-    assert not updated.get("opener_pending") and updated.get("frozen") is True
+    assert not updated.get("opener_pending") and updated.get("opener_unconfirmed") is True
+    assert not updated.get("frozen")
 
 
 def test_queued_opener_survives_slow_wake_and_routes_followup(phone, monkeypatch):
@@ -2419,7 +2420,7 @@ def test_ended_reserved_opener_releases_followup_to_core(phone):
     assert phone.CLIENT.events[0][3]["reply_to"]["text"].endswith("session=" + name)
 
 
-def test_unconfirmed_reserved_session_backstop_freezes_dm(phone):
+def test_unconfirmed_reserved_session_backstop_marks_dm_unconfirmed(phone):
     c, _ = new_chat(phone, "commie")
     name = "commie-dusty-elm-960cdc"
     phone.keep(c["thread"], c["wolt"], chosen=True, session=name, opener_expected=name,
@@ -2435,8 +2436,8 @@ def test_unconfirmed_reserved_session_backstop_freezes_dm(phone):
             pass
     asyncio.run(run())
     updated = phone.chat(c["thread"])
-    assert not updated.get("opener_waiting_wake") and updated.get("frozen") is True
-    assert updated.get("frozen_reason") == "opener_failed"
+    assert not updated.get("opener_waiting_wake") and updated.get("opener_unconfirmed") is True
+    assert not updated.get("frozen")
     assert any("Start a new chat" in t for t in texts(phone, c["thread"]))
     with phone.db() as conn:
         assert conn.execute("select 1 from delivery_held where n=?", (message["n"],)).fetchone()
