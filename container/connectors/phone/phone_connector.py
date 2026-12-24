@@ -2618,8 +2618,10 @@ async def on_transcribed(frame: dict) -> None:
 
 def plain(text: str, wolt: str) -> str:
     """A wolt's words as it wrote them: the lodge puts the wolt's face and name in front for chats that can't show who
-    is writing. This one shows it."""
-    return re.sub(rf"^\S+ {re.escape(wolt)}: ", "", text.strip(), count=1)
+    is writing. This one shows it. The name there is the one people read (its display name) when the wolt has one."""
+    shown = wolt_card(wolt).get("display_name") or ""
+    names = "|".join(re.escape(n) for n in ([shown] if shown and shown != wolt else []) + [wolt])
+    return re.sub(rf"^\S+ (?:{names}): ", "", text.strip(), count=1)
 
 
 def heard(text: str) -> dict:
@@ -2719,10 +2721,10 @@ async def on_send(frame: dict) -> dict:
         return {"status": "refused", "error": "wrong group member"}
     if not c and named.startswith("c_"):
         return {"status": "refused", "error": "unknown chat route"}
+    await _warm_wolts()  # before the first look at its words: the name in front of them is read from the wolt's card
     action = plain(body, wolt or (c or {}).get("wolt", "")).split(maxsplit=1)[:1] if frame.get("method") == "message" else []
     if action in (["/group-open"], ["/rename"], ["/group-add"], ["/group-leave"], ["/hat"]) and (not session or not wolt):
         return {"status": "refused", "error": f"{action[0]} works only from a wolt's named session"}
-    await _warm_wolts()
     if action == ["/group-open"]:
         open_text = plain(body, wolt)
         found = GROUP_OPEN.fullmatch(open_text)

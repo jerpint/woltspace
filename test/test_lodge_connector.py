@@ -276,6 +276,21 @@ def test_the_chats_own_session_answers_in_it_with_no_switch(phone):
     assert "next" not in phone.chat(c["thread"])
 
 
+def test_a_wolt_with_a_display_name_is_shown_without_its_name_in_front(phone):
+    """The lodge writes the name people read in front of a wolt's words; the chat shows who writes, so it comes off,
+    whichever of the wolt's two names it is. Its action lines are read the same way."""
+    phone.wolts = lambda: [{"wolt": "softie", "owner": ME, "creature": "raccoon", "display_name": "Softie the Second"}]
+    c, m = new_chat(phone)
+    S = "softie-sly-cedar-313b37"
+    phone.keep(c["thread"], "softie", session=S)
+    asyncio.run(phone.on_send(notification(phone.route_of(c), "🦝 Softie the Second: hi there", S)))
+    asyncio.run(phone.on_send(notification(phone.route_of(c), "🦝 softie: plain name still works", S)))
+    asyncio.run(phone.on_send(notification(phone.route_of(c), "🦝 Someone Else: kept as written", S)))
+    assert texts(phone, c["thread"]) == ["hi there", "plain name still works", "🦝 Someone Else: kept as written"]
+    assert asyncio.run(phone.on_send(notification(phone.route_of(c), "🦝 Softie the Second: /react last 👍", S)))["status"] == "delivered"
+    assert len(texts(phone, c["thread"])) == 3, "a reaction, not a message"
+
+
 def test_another_session_writing_in_a_chat_does_not_take_it(phone):
     c, _ = new_chat(phone)
     phone.keep(c["thread"], "softie", session="softie-sly-cedar-313b37", chosen=True)
