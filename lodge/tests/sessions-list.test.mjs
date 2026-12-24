@@ -385,8 +385,11 @@ test("SessionsList renders single-scroll Active + Recent, Live only switch, clea
   // Turning "Live only" back off restores Recent and Earlier fold; only openable earlier session gets Resume.
   await click(liveOnlyBtn);
   assert.ok(host.querySelector('section[aria-label="Recent"]'), "Recent restored");
-  await click([...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Earlier"));
-  assert.match(host.textContent, /Landing page PR #47/);
+  assert.equal(
+    [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Earlier"),
+    undefined,
+    "no Earlier fold: what is over is in Recent",
+  );
   assert.match(host.textContent, /Nightly wolf digest/);
   const resumeButtons = [...host.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Resume");
   assert.equal(resumeButtons.length, 1, "only openable earlier session renders Resume");
@@ -465,8 +468,7 @@ test("group-seat sessions stay hidden as ghost rows while open group with live s
   assert.doesNotMatch(activeSec.textContent, /seat-two/);
   assert.doesNotMatch(recentSec?.textContent || "", /Lodge Frontend/);
 
-  // Earlier fold also filters out pure group-seat sessions.
-  await click([...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Earlier"));
+  // A group's seat that is over is not a row either.
   assert.doesNotMatch(host.textContent, /Old group seat/);
 });
 

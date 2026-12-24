@@ -1,5 +1,5 @@
 // Unified single-scroll Lodge list: Active (all running sessions & active groups) then Recent (stopped chats & groups),
-// with one "Live only" toggle, Search, New chat, and an Earlier fold. Zero tabs, zero counts, zero Background split.
+// with one "Live only" toggle, Search and New chat. What is over is in Recent, once. Zero tabs, zero counts, zero Background split.
 import { Activity, ChevronDown, ChevronRight, PanelLeftClose, Search, SquarePen, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import type { Chat } from "./Home";
@@ -33,6 +33,8 @@ function readLiveOnly(fallback: boolean): boolean {
     return fallback;
   }
 }
+
+const LOOSE_SHOWN = 3;
 
 export function SessionsList({
   state,
@@ -80,8 +82,7 @@ export function SessionsList({
   const [liveOnly, setLiveOnlyState] = useState<boolean>(() => defaultLiveOnly ?? readLiveOnly(false));
   const [live, setLive] = useState<LodgeSession[] | null>(controlledLive ?? null);
   const [earlier, setEarlier] = useState<LodgeSession[] | null>(controlledEarlier ?? null);
-  const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const [showEarlier, setShowEarlier] = useState(false);
+  const [allLoose, setAllLoose] = useState(false); // sessions that never had a chat: a few, and the rest on a tap
   const [showRecent, setShowRecent] = useState(!embedded); // on a phone the list opens on what is running; Recent unfolds on a tap
   const [query, setQuery] = useState("");
   const [resuming, setResuming] = useState("");
@@ -121,16 +122,18 @@ export function SessionsList({
     return () => window.clearInterval(timer);
   }, [controlledLive, loadLive]);
 
-  const toggleEarlier = async () => {
-    const next = !showEarlier;
-    setShowEarlier(next);
-    if (next && earlier === null && controlledEarlier === undefined) {
-      setLoadingEarlier(true);
-      const rows = await fetchSessions({ earlier: true });
-      setEarlier(rows || []);
-      setLoadingEarlier(false);
-    }
-  };
+  // Sessions that are over and never had a chat (started in a terminal, by a schedule) sit at the foot of Recent.
+  // They are asked for once, when Recent can be seen.
+  useEffect(() => {
+    if (liveOnly || earlier !== null || controlledEarlier !== undefined) return;
+    let gone = false;
+    void fetchSessions({ earlier: true }).then((rows) => {
+      if (!gone) setEarlier(rows || []);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [liveOnly, earlier, controlledEarlier]);
 
   const titleOf = useCallback((chat: Chat) => threadTitle(chat.root), []);
   const explicitNameOf = useCallback((chat: Chat) => state.names?.[chat.id] || chat.root.title || "", [state.names]);
@@ -176,7 +179,7 @@ export function SessionsList({
   const visibleEarlier = useMemo(
     () =>
       filterAndSortSessions(
-        enrichedEarlier.filter((x) => x.groupIds.length === 0 || Boolean(x.chat)),
+        enrichedEarlier.filter((x) => !x.chat && x.groupIds.length === 0), // one with a chat is already a row: its chat
         { query, wolt: "all", sort: "recent" },
       ),
     [enrichedEarlier, query],
@@ -356,45 +359,8 @@ export function SessionsList({
 
   const controls = noSearch ? slim : fullControls;
   const greet = !query.trim() && !chats.length && !active.length && onHello ? starterWolt(state) : undefined;
-  const nothingShown = active.length === 0 && (liveOnly || recent.length === 0);
-
-  const earlierFold = !liveOnly && (
-    <div className="mt-1">
-      <Press
-        press="none"
-        onClick={toggleEarlier}
-        aria-expanded={showEarlier}
-        className={`w-full flex items-center gap-1.5 ${embedded ? "px-4 py-3" : "px-3 py-2.5"} border-0 border-b border-line bg-transparent text-dim hover:bg-wash hover:text-ink font-mono text-ui font-semibold cursor-pointer text-left`}
-      >
-        {showEarlier ? <ChevronDown size={16} aria-hidden /> : <ChevronRight size={16} aria-hidden />}
-        <span>Earlier</span>
-      </Press>
-
-      {showEarlier && (
-        <div>
-          {actionErr && <p className="px-4 py-2 m-0 text-small text-acc">{actionErr}</p>}
-          {loadingEarlier ? (
-            <p className="px-4 py-3 m-0 text-body text-dim">Loading…</p>
-          ) : visibleEarlier.length === 0 ? (
-            <p className="px-4 py-3 m-0 text-body text-dim">No earlier sessions.</p>
-          ) : (
-            visibleEarlier.map((item) => (
-              <EarlierSessionRow
-                key={item.session.name}
-                item={item}
-                ctx={ctx}
-                resuming={resuming === item.session.name}
-                compact={compact}
-                creatureOf={creatureOf}
-                onOpen={() => openSession(item)}
-                onResume={() => void handleResume(item)}
-              />
-            ))
-          )}
-        </div>
-      )}
-    </div>
-  );
+  const older = recent.length + visibleEarlier.length;
+  const nothingShown = active.length === 0 && (liveOnly || older === 0);
 
   const body = (
     <div className={embedded ? "pb-6" : "flex-1 min-h-0 overflow-y-auto overscroll-contain pb-4"}>
@@ -431,7 +397,7 @@ export function SessionsList({
             </section>
           )}
 
-          {!liveOnly && recent.length > 0 && (
+          {!liveOnly && older > 0 && (
             <section aria-label="Recent">
               {embedded ? (
                 <Press
@@ -446,7 +412,7 @@ export function SessionsList({
                     <ChevronRight size={16} aria-hidden />
                   )}
                   <span>Recent</span>
-                  <span className="font-normal">{recent.length}</span>
+                  <span className="font-normal">{older}</span>
                   {recent.some((c) => c.fresh) && (
                     <>
                       <span className="ml-auto flex-none w-2.5 h-2.5 rounded-full bg-acc" aria-hidden />
@@ -457,7 +423,33 @@ export function SessionsList({
               ) : (
                 secHead("Recent")
               )}
-              {(showRecent || !!query.trim()) && recent.map((c) => renderChat(c, liveByChatId.get(c.id)))}
+              {(showRecent || !!query.trim()) && (
+                <>
+                  {recent.map((c) => renderChat(c, liveByChatId.get(c.id)))}
+                  {actionErr && <p className="px-4 py-2 m-0 text-small text-acc">{actionErr}</p>}
+                  {(allLoose || query.trim() ? visibleEarlier : visibleEarlier.slice(0, LOOSE_SHOWN)).map((item) => (
+                    <EarlierSessionRow
+                      key={item.session.name}
+                      item={item}
+                      ctx={ctx}
+                      resuming={resuming === item.session.name}
+                      compact={compact}
+                      creatureOf={creatureOf}
+                      onOpen={() => openSession(item)}
+                      onResume={() => void handleResume(item)}
+                    />
+                  ))}
+                  {!allLoose && !query.trim() && visibleEarlier.length > LOOSE_SHOWN && (
+                    <Press
+                      press="none"
+                      onClick={() => setAllLoose(true)}
+                      className="w-full px-4 py-2.5 border-0 border-b border-line bg-transparent text-dim hover:bg-wash hover:text-ink font-mono text-ui cursor-pointer text-left"
+                    >
+                      {visibleEarlier.length - LOOSE_SHOWN} more without a chat
+                    </Press>
+                  )}
+                </>
+              )}
             </section>
           )}
         </>
@@ -489,7 +481,6 @@ export function SessionsList({
         </section>
       )}
 
-      {earlierFold}
       {footer}
     </div>
   );
