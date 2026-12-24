@@ -331,6 +331,7 @@ def test_each_sending_only_rule_has_its_own_name(rel, rule):
     (".hermes/auth.json", "auth-file"), (".config/gh/hosts.yml", "github-cli"),
     (".ssh/id_work", "ssh-folder"), ("id_ed25519", "ssh-key"), ("tls.key", "key-file"),
     (".netrc", "password-file"), (".aws/credentials", "aws-credentials"), ("me.kdbx", "password-vault"),
+    ("me.opvault/default/band_0.js", "password-vault"),
     ("app/.credentials.json", "auth-file"), ("credentials.json", "auth-file"),
     ("secrets.json", "auth-file"), ("Token.json", "auth-file"), (".ENV", "dotenv"),
 ])

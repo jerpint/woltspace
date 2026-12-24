@@ -224,6 +224,33 @@ def secret_rule(rel: str) -> str | None:
     """Which secret rule a path trips, if any. Names and paths only."""
     return _shared_secret_rule(PurePosixPath(rel))
 
+
+#: Larger than any key: a CA bundle (certifi's cacert.pem) or a Keynote file.
+KEY_FILE_MAX_BYTES = 64 * 1024
+
+
+def withheld_rule(rel: str, path: Path, *, encrypted: bool) -> str | None:
+    """Which secret rule keeps this path out of the archive, if any.
+
+    A send or a seed can refuse a harmless file by its name; a backup that does
+    loses it. So the rules that only guard a plaintext archive skip installed
+    packages, git's refs (a branch may be called `fix.key`) and big "keys".
+    """
+    rule = secret_rule(rel)
+    if rule is None or rule in ENCRYPTED_RULES + NEVER_RULES:
+        return rule
+    folders = PurePosixPath(rel).parts[:-1]
+    in_git = folders[folders.index(".git") + 1:] if ".git" in folders else ()
+    if encrypted or "site-packages" in folders or "refs" in in_git or "logs" in in_git:
+        return None
+    if rule == "key-file" and rel.lower().endswith((".pem", ".key")):
+        try:
+            if os.lstat(path).st_size > KEY_FILE_MAX_BYTES:
+                return None
+        except OSError:
+            pass
+    return rule
+
 #: `.git` is deliberately absent from all of the above: a wolt's history is
 #: data, and a snapshot that loses it is not a snapshot.
 
@@ -517,6 +544,10 @@ def scan_tree(wolts_dir: Path, *, full: bool = True, encrypted: bool = False) ->
                 dirnames.remove(name)
                 scan.entries.append(Entry(child, f"{ARCHIVE_ROOT}/{rel}", "symlink"))
                 continue
+            if withheld_rule(rel, child, encrypted=encrypted) == "password-vault":
+                dirnames.remove(name)  # some vaults are folders: one line for the whole
+                scan.withheld.append({"path": rel, "rule": "password-vault"})
+                continue
             junk = _dir_excluded(name, rel, child)
             probe = _probe_excluded(child) if junk else None
             # A wolt lives down there: the rescue below keeps the whole subtree.
@@ -552,8 +583,8 @@ def scan_tree(wolts_dir: Path, *, full: bool = True, encrypted: bool = False) ->
         for name in sorted(filenames):
             child = here / name
             rel = _rel(wolts_dir, child)
-            rule = secret_rule(rel)
-            if rule and not (encrypted and rule not in ENCRYPTED_RULES + NEVER_RULES):
+            rule = withheld_rule(rel, child, encrypted=encrypted)
+            if rule:
                 # Withheld, not excluded: the human is told to put it back.
                 scan.withheld.append({"path": rel, "rule": rule})
                 continue

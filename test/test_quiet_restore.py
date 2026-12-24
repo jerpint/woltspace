@@ -170,3 +170,40 @@ def test_a_plaintext_backup_withholds_a_key_and_an_encrypted_one_keeps_it(lodge)
 
     assert withheld() == {"pal/.ssh/id_work", "pal/.local/share/opencode/auth.json", "pal/.codex/auth.json", ".env"}
     assert withheld(encrypted=True) == {"pal/.codex/auth.json", ".env"}
+
+
+def test_a_plaintext_backup_keeps_files_that_only_look_like_secrets(lodge):
+    big, small = "x" * (backup.KEY_FILE_MAX_BYTES + 1), "dummy"
+    kept = {
+        "pal/.local/share/uv/tools/t/lib/python3.11/site-packages/certifi/cacert.pem": small,
+        "pal/.git/refs/heads/fix.key": small,
+        "pal/.git/logs/refs/heads/fix.key": small,
+        "pal/ca-bundle.pem": big,
+        "pal/talk.key": big,
+    }
+    withheld = {
+        "pal/server.key": small,
+        "pal/.git/deploy.key": small,       # not a ref: somebody put it there
+        "pal/refs/tls.pem": small,
+        "pal/store.p12": big,
+        "pal/site-packages/.env": small,    # the older rules hold everywhere
+    }
+    for rel, text in {**kept, **withheld}.items():
+        (lodge / rel).parent.mkdir(parents=True, exist_ok=True)
+        (lodge / rel).write_text(text)
+
+    scan = backup.scan_tree(lodge)
+    assert {item["path"] for item in scan.withheld} == set(withheld)
+    assert {f"{backup.ARCHIVE_ROOT}/{rel}" for rel in kept} <= {entry.arcname for entry in scan.entries}
+
+
+@pytest.mark.parametrize("vault", ["me.opvault", "Me.agilekeychain"])
+def test_a_vault_that_is_a_folder_is_withheld_whole(lodge, vault):
+    band = lodge / "pal" / vault / "default" / "band_0.js"
+    band.parent.mkdir(parents=True)
+    band.write_text("dummy")
+
+    scan = backup.scan_tree(lodge)
+    assert scan.withheld == [{"path": f"pal/{vault}", "rule": "password-vault"}]
+    assert not [entry for entry in scan.entries if vault in entry.arcname]
+    assert backup.scan_tree(lodge, encrypted=True).withheld == []

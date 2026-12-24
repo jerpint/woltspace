@@ -24,7 +24,7 @@ RULES = (
     ("key-file", "*.pem, *.key, *.p12, *.pfx"),
     ("password-file", ".netrc, .git-credentials, .pgpass"),
     ("aws-credentials", "credentials or config directly inside a .aws directory"),
-    ("password-vault", "*.kdbx, *.kdb, *.1pif, *.agilekeychain, *.opvault"),
+    ("password-vault", "*.kdbx, *.kdb, *.1pif, and *.agilekeychain or *.opvault with everything in them"),
 )
 
 _DOTENV_TEMPLATE_SUFFIXES = (".example", ".sample")
@@ -37,7 +37,8 @@ _SSH_KEY_NAMES = frozenset({
 })
 _KEY_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 _PASSWORD_FILE_NAMES = frozenset({".netrc", ".git-credentials", ".pgpass"})
-_VAULT_SUFFIXES = (".kdbx", ".kdb", ".1pif", ".agilekeychain", ".opvault")
+_VAULT_SUFFIXES = (".kdbx", ".kdb", ".1pif")
+_VAULT_FOLDER_SUFFIXES = (".agilekeychain", ".opvault")
 
 #: Token shapes, for a reader that may open the file (a seed). Backups and sends
 #: judge names only.
@@ -87,6 +88,6 @@ def secret_rule(path: PurePath) -> str | None:
         return "password-file"
     if parent == ".aws" and name in ("credentials", "config"):
         return "aws-credentials"
-    if name.endswith(_VAULT_SUFFIXES):
+    if name.endswith(_VAULT_SUFFIXES) or any(part.endswith(_VAULT_FOLDER_SUFFIXES) for part in parts):
         return "password-vault"
     return None

@@ -175,7 +175,11 @@ handed back to you as a checklist.
 
 It is one list (`container/lib/secret_files.py`): a colony seed and
 `notify --file` refuse the same files. The last four rows are withheld from a
-plaintext backup only; an encrypted one holds those files like any other.
+plaintext backup only; an encrypted one holds those files like any other. In a
+backup those four rows also skip `site-packages` and git's `refs` and `logs`, and
+a `*.pem` or `*.key` over 64 KB is kept: that is a CA bundle or a Keynote file,
+not a key. A vault that is a folder (`*.opvault`, `*.agilekeychain`) is withheld
+whole, on one line.
 
 **Why, and it is not just tidiness.** A rotating OAuth chain has exactly one
 live owner. Restoring a *stale* credentials file replays a refresh token that
