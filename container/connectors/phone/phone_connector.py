@@ -1987,7 +1987,13 @@ def change_members(member, wolt, session, add=None, *, add_known=None):
                 raise MembersRefused(f"no such wolt here: {add}")
             members.append(add)
             line = f"{wolt} added {add}"
-        conn.execute("update chats set data=? where thread=?", (json.dumps({**group, "members": members}), thread))
+        updated = {**group, "members": members}
+        paused = [w for w in (group.get("paused") or []) if w in members and w != add]
+        if paused:
+            updated["paused"] = paused
+        else:
+            updated.pop("paused", None)
+        conn.execute("update chats set data=? where thread=?", (json.dumps(updated), thread))
         note = delivery_notice(conn, thread, line, {"via": f"{wolt} ({session})", **noted(line, "lodge")})
         if add is not None:
             slot = uuid.uuid5(uuid.NAMESPACE_URL, thread + "/" + add).hex
@@ -1996,6 +2002,102 @@ def change_members(member, wolt, session, add=None, *, add_known=None):
             conn.execute("insert into chats(thread,wolt,data) values(?,?,?) on conflict(thread) do update set data=excluded.data",
                          (slot, add, json.dumps(data)))
     return note
+
+
+def group_who(group: dict) -> dict[str, str]:
+    paused = set(group.get("paused") or ())
+    return {w: ("paused" if w in paused else "in") for w in group.get("members") or ()}
+
+
+def pause_group_member(thread, wolt, paused):
+    """Owner-only: pause or resume one wolt in an open group. Paused members are skipped by
+    plain owner messages and by other wolts' @mentions; owner @mentions still reach them."""
+    if not isinstance(thread, str) or not thread.strip() or not isinstance(wolt, str) or not wolt.strip() or not isinstance(paused, bool):
+        return 400, {"error": "pause needs a group thread, a member wolt, and a boolean paused flag"}
+    thread, wolt = thread.strip(), wolt.strip()
+    with LOCK, db() as conn:
+        conn.execute("begin immediate")
+        row = conn.execute("select wolt, data from chats where thread=?", (thread,)).fetchone()
+        group = json.loads(row[1] or "{}") if row else {}
+        members = list(group.get("members") or [])
+        if not row or group.get("parent") or not members:
+            return 404, {"error": "no such group"}
+        if group.get("closed"):
+            return 409, {"error": "this group is closed"}
+        if wolt not in members:
+            return 404, {"error": f"{wolt} is not in this group"}
+        cur_paused = [w for w in (group.get("paused") or []) if w in members]
+        if (wolt in cur_paused) != paused:
+            if paused:
+                cur_paused.append(wolt)
+                line = f"{wolt} paused"
+            else:
+                cur_paused = [w for w in cur_paused if w != wolt]
+                slot_id = uuid.uuid5(uuid.NAMESPACE_URL, thread + "/" + wolt).hex
+                slot_row = conn.execute("select data from chats where thread=?", (slot_id,)).fetchone()
+                seen_n = json.loads(slot_row[0] or "{}").get("seen_n", 0) if slot_row else 0
+                missed = conn.execute(
+                    "select count(*) from messages where n > ? and (id = ? or json_extract(data, '$.thread') = ?)",
+                    (seen_n, thread, thread),
+                ).fetchone()[0]
+                if missed > 20:
+                    line = f"{wolt} is back (missed {missed} lines; catch-up keeps the last 20)"
+                else:
+                    line = f"{wolt} is back"
+            updated = {**group}
+            if cur_paused:
+                updated["paused"] = cur_paused
+            else:
+                updated.pop("paused", None)
+            conn.execute("update chats set data=? where thread=?", (json.dumps(updated), thread))
+            delivery_notice(conn, thread, line, {"via": "lodge phone", **noted(line, "lodge")})
+            group = updated
+    return 200, {"ok": True, "thread": thread, "wolt": wolt, "paused": paused, "who": group_who(group)}
+
+
+def add_group_member(thread, wolt):
+    """Owner-only: add a known wolt to an existing open group. The wolt gets its seat on its
+    first delivered message and starts reading from its join notice onward."""
+    if not isinstance(thread, str) or not thread.strip() or not isinstance(wolt, str) or not wolt.strip():
+        return 400, {"error": "adding a member needs a group thread and a wolt"}
+    thread, wolt = thread.strip(), wolt.strip()
+    existing = chat(thread)
+    if not existing or existing.get("parent") or not existing.get("members"):
+        return 404, {"error": "no such group"}
+    if existing.get("closed"):
+        return 409, {"error": "this group is closed"}
+    if not known_wolt(wolt):
+        return 404, {"error": f"no such wolt: {wolt}"}
+    with LOCK, db() as conn:
+        conn.execute("begin immediate")
+        row = conn.execute("select wolt, data from chats where thread=?", (thread,)).fetchone()
+        group = json.loads(row[1] or "{}") if row else {}
+        members = list(group.get("members") or [])
+        if not row or group.get("parent") or not members:
+            return 404, {"error": "no such group"}
+        if group.get("closed"):
+            return 409, {"error": "this group is closed"}
+        if wolt in members:
+            return 409, {"error": f"{wolt} is already in this group"}
+        if len(members) >= 8:
+            return 400, {"error": "a group has at most 8 wolts"}
+        members.append(wolt)
+        paused = [w for w in (group.get("paused") or []) if w != wolt and w in members]
+        updated = {**group, "members": members}
+        if paused:
+            updated["paused"] = paused
+        else:
+            updated.pop("paused", None)
+        conn.execute("update chats set data=? where thread=?", (json.dumps(updated), thread))
+        line = f"{wolt} joined"
+        note = delivery_notice(conn, thread, line, {"via": "lodge phone", **noted(line, "lodge")})
+        slot = uuid.uuid5(uuid.NAMESPACE_URL, thread + "/" + wolt).hex
+        old = conn.execute("select data from chats where thread=?", (slot,)).fetchone()
+        slot_data = {**(json.loads(old[0] or "{}") if old else {}), "parent": thread, "seen_n": note["n"] - 1}
+        conn.execute("insert into chats(thread,wolt,data) values(?,?,?) on conflict(thread) do update set data=excluded.data",
+                     (slot, wolt, json.dumps(slot_data)))
+        group = updated
+    return 200, {"ok": True, "thread": thread, "wolt": wolt, "members": group["members"], "who": group_who(group)}
 
 
 def rename_chat(thread, name):
@@ -2222,7 +2324,8 @@ def state(n: int, rx: int = 0) -> dict:
                    for c in all_chats if c.get("members")}, "reactions": reactions, "rx": latest, "terminals": {}, "status": wolt_statuses(),
         "layout": [{"type": "strip"}, {"type": "search"}, {"type": "waiting", "title": "Waiting on you"},
                    {"type": "chats", "title": "Recent", "limit": 30}],
-        "who": {c["thread"]: dict.fromkeys(c.get("members", [c["wolt"]]), "in") for c in all_chats if not c.get("parent")},
+        "who": {c["thread"]: (group_who(c) if c.get("members") else {c["wolt"]: "in"})
+                for c in all_chats if not c.get("parent")},
         "sessions": session_by_thread,
         "session_info": session_info_by_thread,
         "frozen": {c["thread"]: c.get("frozen_reason") or "history" for c in all_chats if not c.get("parent") and c.get("frozen")},
@@ -2269,16 +2372,25 @@ def said(c: dict, text: str, meta: dict | None = None, terminal: str = "", files
 CHAT_LOCKS = {}
 
 
+def _group_mentions(text: str) -> list[str]:
+    stripped = re.sub(r"`[^`\n]*`", " ", re.sub(r"```.*?(```|$)", " ", text or "", flags=re.S))
+    stripped = "\n".join(line for line in stripped.split("\n") if not line.lstrip().startswith(">"))
+    return [n.rstrip(".").lower() for n in re.findall(r"(?<![A-Za-z0-9_.@-])@([A-Za-z0-9][A-Za-z0-9_.-]*)", stripped)]
+
+
 def group_targets(text, g, lead=True):
-    """Who a group message is for: the members it @names, else every member (lead=False, a wolt's message: else
-    nobody); nobody when it @names someone who isn't in the group. Quoted lines and code do not address a member."""
+    """Who a group message is for: the members it @names, else every unpaused member (lead=False, a wolt's message:
+    else nobody); nobody when it @names someone who isn't in the group. Owner @mentions still reach a paused member;
+    a wolt's @mention does not. Quoted lines and code do not address a member."""
     members = {w.lower(): w for w in g["members"]}
-    text = re.sub(r"`[^`\n]*`", " ", re.sub(r"```.*?(```|$)", " ", text or "", flags=re.S))
-    text = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith(">"))
-    named = [n.rstrip(".").lower() for n in re.findall(r"(?<![A-Za-z0-9_.@-])@([A-Za-z0-9][A-Za-z0-9_.-]*)", text)]
+    paused = set(g.get("paused") or ())
+    named = _group_mentions(text)
     if any(n not in members for n in named):
         return []
-    return list(dict.fromkeys(members[n] for n in named)) or (list(g["members"]) if lead else [])
+    if named:
+        picked = list(dict.fromkeys(members[n] for n in named))
+        return picked if lead else [w for w in picked if w not in paused]
+    return [w for w in g["members"] if w not in paused] if lead else []
 
 
 GROUP_TASKS = set()
@@ -2319,8 +2431,15 @@ async def group_delivery(group, message, author=""):
     targets = list(frozen) if frozen is not None else group_targets(message.get("text", ""), group, lead=not author)
     if not author and not targets:
         await _warm_wolts()
-        said(group, "That mention names someone outside this group. Nobody was sent this message."
-             if re.search(r"@[A-Za-z0-9]", message.get("text", "")) else "This group has no members. Nobody was sent this message.")
+        members_lc = {w.lower() for w in group.get("members") or ()}
+        outside = any(n not in members_lc for n in _group_mentions(message.get("text", "")))
+        if outside:
+            notice = "That mention names someone outside this group. Nobody was sent this message."
+        elif group.get("members"):
+            notice = "Everyone in this group is paused. Nobody was sent this message."
+        else:
+            notice = "This group has no members. Nobody was sent this message."
+        said(group, notice)
     targets = [w for w in targets if w != author]
     if author and targets and "from_wolt" not in ((CLIENT.welcome or {}).get("features") or []):
         await _warm_wolts()
@@ -3713,6 +3832,12 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, response)
         if url.path == "/api/rename" and isinstance(data, dict):
             code, response = rename_chat(data.get("thread"), data.get("name"))
+            return self.answer(code, response)
+        if url.path == "/api/groups/pause" and isinstance(data, dict):
+            code, response = pause_group_member(data.get("thread"), data.get("wolt"), data.get("paused"))
+            return self.answer(code, response)
+        if url.path == "/api/groups/add" and isinstance(data, dict):
+            code, response = add_group_member(data.get("thread"), data.get("wolt"))
             return self.answer(code, response)
         if url.path != "/api/messages" or not isinstance(data, dict):
             return self.answer(404, {"error": "not in this proof of concept"})
