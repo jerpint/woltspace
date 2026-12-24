@@ -3,10 +3,10 @@
 // A group is one chat with several seats, and each seat is one wolt's session.
 
 import * as Popover from "@radix-ui/react-popover";
-import { Pencil, SquareTerminal } from "lucide-react";
+import { Pause, Pencil, Play, Plus, SquareTerminal } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import type { State } from "./room";
-import { fetchSessions, type LodgeSession } from "./sessionsApi";
+import { addGroupWolt, fetchSessions, type LodgeSession, pauseGroupWolt } from "./sessionsApi";
 import { LIVE_STATUSES, shortSessionTag } from "./sessionsListModel";
 import { IconButton } from "./ui/Button";
 import { Dot, MenuRow } from "./ui/parts";
@@ -20,6 +20,7 @@ export function GroupSeatsBar({
   sessions: given,
   onTerminal,
   onRename,
+  controls,
   extra,
   link,
 }: {
@@ -28,11 +29,15 @@ export function GroupSeatsBar({
   sessions?: LodgeSession[]; // for tests and callers that already have them; otherwise asked for here
   onTerminal?: (wolt: string, session: LodgeSession) => void; // the seat's own session: a group's messages do not say whose terminal is whose
   onRename?: () => void;
+  controls?: boolean; // the owner's: pause a wolt in this chat, bring it back, add another
   extra?: ReactNode;
   link?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [asked, setAsked] = useState<LodgeSession[] | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState("");
   useEffect(() => {
     if (given) return;
     let gone = false;
@@ -54,17 +59,37 @@ export function GroupSeatsBar({
   const seats = group.members.map((wolt) => {
     const session = rows.find((s) => s.wolt === wolt && (s.group === thread || s.groups?.includes(thread)));
     const live = Boolean(session && LIVE_STATUSES.has((session.status || "").toLowerCase()));
+    const paused = state.who?.[thread]?.[wolt] === "paused";
     const working = live && (state.working_in?.[wolt] || []).includes(thread);
     return {
       wolt,
       session,
       live,
+      paused,
       dot: (working ? "working" : live ? "awake" : "off") as "working" | "awake" | "off",
-      word: working ? "working" : live ? "live" : session ? (session.status || "stopped").toLowerCase() : "not running",
+      word: paused
+        ? "paused here"
+        : working
+          ? "working"
+          : live
+            ? "live"
+            : session
+              ? (session.status || "stopped").toLowerCase()
+              : "not running",
       model: session?.model || session?.harness || "",
     };
   });
-  const liveCount = seats.filter((s) => s.live).length;
+  const liveCount = seats.filter((s) => s.live && !s.paused).length;
+  const pausedCount = seats.filter((s) => s.paused).length;
+  const outside = state.members.wolts.filter((w) => !w.paused && !group.members.includes(w.wolt));
+  const act = async (wolt: string, call: () => Promise<string | undefined | null>) => {
+    setBusy(wolt);
+    setErr("");
+    const fail = await call();
+    setBusy("");
+    if (fail) setErr(fail);
+    else window.dispatchEvent(new Event("room:refresh"));
+  };
 
   return (
     <div data-group-seats-bar className="contents">
@@ -79,12 +104,17 @@ export function GroupSeatsBar({
               {seats.slice(0, SHOWN).map((s) => (
                 <span key={s.wolt} className="flex-none flex items-center gap-1">
                   <Dot state={s.dot} className="flex-none" />
-                  <span className="font-mono text-caption font-semibold text-ink">{s.wolt}</span>
+                  <span
+                    className={`font-mono text-caption font-semibold ${s.paused ? "text-dim line-through" : "text-ink"}`}
+                  >
+                    {s.wolt}
+                  </span>
                 </span>
               ))}
               <span className="min-w-0 truncate font-mono text-label text-dim">
                 {seats.length > SHOWN ? `+${seats.length - SHOWN} ` : ""}
                 {`· ${liveCount} live`}
+                {pausedCount ? ` · ${pausedCount} paused` : ""}
               </span>
             </Press>
           </Popover.Trigger>
@@ -115,6 +145,17 @@ export function GroupSeatsBar({
                     {s.model ? ` · ${s.model}` : ""}
                   </div>
                 </div>
+                {controls && (
+                  <IconButton
+                    press="none"
+                    label={s.paused ? `Bring ${s.wolt} back` : `Pause ${s.wolt} in this chat`}
+                    size="sm"
+                    tone="plain"
+                    disabled={busy === s.wolt}
+                    icon={s.paused ? <Play size={15} aria-hidden /> : <Pause size={15} aria-hidden />}
+                    onClick={() => void act(s.wolt, () => pauseGroupWolt(thread, s.wolt, !s.paused))}
+                  />
+                )}
                 {s.live && s.session && onTerminal && (
                   <IconButton
                     press="none"
@@ -130,6 +171,28 @@ export function GroupSeatsBar({
                 )}
               </div>
             ))}
+            {err && <p className="px-3 py-1 m-0 font-mono text-label text-acc">{err}</p>}
+            {controls && outside.length > 0 && (
+              <div className="mt-1.5 pt-1.5 border-t border-line">
+                <MenuRow
+                  lead={<Plus size={16} className="flex-none text-dim" aria-hidden />}
+                  onClick={() => setAdding(!adding)}
+                >
+                  Add a wolt
+                </MenuRow>
+                {adding &&
+                  outside.map((w) => (
+                    <MenuRow
+                      key={w.wolt}
+                      lead={<span className="flex-none w-4" aria-hidden />}
+                      disabled={busy === w.wolt}
+                      onClick={() => void act(w.wolt, () => addGroupWolt(thread, w.wolt)).then(() => setAdding(false))}
+                    >
+                      {w.wolt}
+                    </MenuRow>
+                  ))}
+              </div>
+            )}
             {onRename && (
               <div className="mt-1.5 pt-1.5 border-t border-line">
                 <MenuRow

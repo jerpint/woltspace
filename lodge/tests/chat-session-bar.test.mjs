@@ -435,3 +435,68 @@ test("GroupSeatsBar shows a group's seats on one line, and its card gives each l
   );
   assert.equal(renames, 1);
 });
+
+test("GroupSeatsBar, for the owner: a paused wolt is told apart, and pausing, bringing back and adding call the lodge", async (t) => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push([String(url), JSON.parse(init.body)]);
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  const state = {
+    ...BASE_STATE,
+    members: {
+      ...BASE_STATE.members,
+      wolts: [
+        ...BASE_STATE.members.wolts,
+        { wolt: "softie", creature: "raccoon" },
+        { wolt: "astre", creature: "otter" },
+      ],
+    },
+    groups: { g1: { gid: "g1", lead: "gravy", members: ["gravy", "softie"], closed: false } },
+    who: { g1: { gravy: "paused", softie: "in" } },
+  };
+  const sessions = [
+    {
+      name: "gravy-silty-brook-5ba864",
+      wolt: "gravy",
+      title: "",
+      summary: "",
+      at: 1,
+      terminal: "",
+      status: "running",
+      groups: ["g1"],
+    },
+    {
+      name: "softie-rugged-bank-57ae20",
+      wolt: "softie",
+      title: "",
+      summary: "",
+      at: 1,
+      terminal: "",
+      status: "running",
+      groups: ["g1"],
+    },
+  ];
+  const host = await mount(t, React.createElement(GroupSeatsBar, { thread: "g1", state, sessions, controls: true }));
+  const line = host.querySelector("[data-group-seats-bar] button");
+  assert.match(line.textContent, /1 live/, "a paused wolt does not count as live here");
+  assert.match(line.textContent, /1 paused/);
+  await click(line);
+  const card = () => document.querySelector("[data-group-seats-card]");
+  assert.match(card().querySelector('[data-seat="gravy"]').textContent, /paused here/);
+  await click(card().querySelector('button[aria-label="Bring gravy back"]'));
+  await click(card().querySelector('button[aria-label="Pause softie in this chat"]'));
+  await click([...card().querySelectorAll("button")].find((b) => /Add a wolt/.test(b.textContent)));
+  const names = [...card().querySelectorAll("button")].map((b) => b.textContent.trim());
+  assert.ok(names.includes("astre"), "a wolt outside the group is offered");
+  await click([...card().querySelectorAll("button")].find((b) => b.textContent.trim() === "astre"));
+  assert.deepEqual(calls, [
+    ["/api/groups/pause", { thread: "g1", wolt: "gravy", paused: false }],
+    ["/api/groups/pause", { thread: "g1", wolt: "softie", paused: true }],
+    ["/api/groups/add", { thread: "g1", wolt: "astre" }],
+  ]);
+});

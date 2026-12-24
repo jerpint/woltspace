@@ -108,6 +108,21 @@ export const stopLodgeSession = (wolt: string, name: string) =>
     body: JSON.stringify({ wolt, name }),
   });
 
+// A group chat's wolts: pause one there (it is skipped unless you name it), bring it back, add another.
+export const pauseGroupWolt = (thread: string, wolt: string, paused: boolean) =>
+  say("/api/groups/pause", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ thread, wolt, paused }),
+  });
+
+export const addGroupWolt = (thread: string, wolt: string) =>
+  say("/api/groups/add", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ thread, wolt }),
+  });
+
 export const resumeLodgeSession = (wolt: string, name: string) =>
   say("/api/sessions/resume", {
     method: "POST",

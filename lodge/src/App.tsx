@@ -3110,6 +3110,7 @@ export function App() {
                       } else if (ses.terminal) window.open(ses.terminal, "_blank", "noopener");
                     }}
                     onRename={guestMe ? undefined : rename}
+                    controls={!guestMe}
                     extra={trayButton}
                     link={lodgeLink && lodgeLink.state !== "connected" ? <LinkPill link={lodgeLink} bare /> : undefined}
                   />
