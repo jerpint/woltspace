@@ -1,4 +1,5 @@
 // shellphone, our own page. Same room, same look as the classic page, but every piece is ours to change.
+import { IconButton } from "./ui/Button";
 import { becomeGuest, needsName, relayKeyMissing, relayRoom, onRelayState, type PipeState } from "./relay";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
@@ -1177,8 +1178,10 @@ function ThreadSheet({
   count,
   close,
   link,
+  under,
   children,
 }: {
+  under?: React.ReactNode; // on a phone, a one-wolt chat's session line and its buttons: cells of this head, so there is one bar
   link?: TermLink;
   back?: boolean;
   side?: { on: boolean; flip: () => void; label?: string };
@@ -1194,20 +1197,24 @@ function ThreadSheet({
     <div role="region" aria-label="Chat" className="column h-full flex flex-col overflow-hidden bg-paper">
       {/* one slim line, like Slack: the chat's colour dot and name, the side pane switch */}
       <div
-        className={`group relative flex-none min-h-12 pt-[env(safe-area-inset-top)] flex items-center gap-2 ${back ? "pl-1" : "pl-5"} pr-2 border-b border-line bg-paper`}
+        className={
+          under
+            ? "group relative flex-none pt-[env(safe-area-inset-top)] pb-1 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 pl-1 pr-2 border-b border-line bg-paper"
+            : `group relative flex-none min-h-12 pt-[env(safe-area-inset-top)] flex items-center gap-2 ${back ? "pl-1" : "pl-5"} pr-2 border-b border-line bg-paper`
+        }
       >
         {back && (
           <button
             type="button"
             aria-label="Back to the chats"
             onClick={close}
-            className="flex-none w-9 h-10 grid place-items-center border-0 bg-transparent text-acc cursor-pointer"
+            className={`flex-none w-9 h-10 grid place-items-center border-0 bg-transparent text-acc cursor-pointer ${under ? "row-span-2" : ""}`}
           >
             <ChevronLeft size={24} />
           </button>
         )}
         {/* in the lodge the dot says how the page's line to the lodge stands; elsewhere it is the chat's own colour */}
-        {link ? (
+        {under ? null : link ? (
           <i
             role="status"
             aria-label={link.text}
@@ -1255,9 +1262,10 @@ function ThreadSheet({
             </>
           )}
         </div>
-        {link && link.state !== "connected" && <LinkPill link={link} bare />}{" "}
+        {under}
+        {!under && link && link.state !== "connected" && <LinkPill link={link} bare />}{" "}
         {/* trouble also says its word, not colour alone */}
-        {side && (
+        {side && !under && (
           <button
             type="button"
             aria-label={side.label || (side.on ? "Hide the side pane" : "Show the side pane")}
@@ -3023,6 +3031,39 @@ export function App() {
   }, [sheet, thread, paging, siteOn, trayPages[0]?.id]);
   const chatSheet = () => {
     const stream = state.lodge && thread ? buildSessionStream(thread, roots, replies, state, seen) : null;
+    const solo = Boolean(state.lodge && thread && activeNow.w && !state.groups?.[thread]);
+    const oneBar = solo && !roomy; // on a phone the chat's head and its session line are one bar
+    const tray = !broad && trayWolt ? { on: sheet, flip: openTray, label: `What ${trayWolt} shows you` } : undefined;
+    const sessionBar = (bare: boolean) => (
+      <ChatSessionBar
+        thread={thread}
+        wolt={activeNow.w}
+        session={activeNow.ses}
+        state={state}
+        terminal={activeNow.term}
+        onTerminal={
+          activeNow.term && chatTerm(thread, activeNow.w).frame
+            ? () => openTerminal(thread, activeNow.w, "list")
+            : undefined
+        }
+        onNewSession={() => setNewSessionModal({ wolt: activeNow.w, fromThread: thread, fromSession: activeNow.ses })}
+        onOpenThread={open}
+        bare={bare}
+        link={bare && lodgeLink && lodgeLink.state !== "connected" ? <LinkPill link={lodgeLink} bare /> : undefined}
+        extra={
+          bare && tray ? (
+            <IconButton
+              press="none"
+              label={tray.label}
+              size="sm"
+              tone="plain"
+              icon={<PanelRight size={15} aria-hidden />}
+              onClick={tray.flip}
+            />
+          ) : undefined
+        }
+      />
+    );
     return (
       <ThreadSheet
         key={chatKey}
@@ -3036,26 +3077,10 @@ export function App() {
           const was = thread;
           setThread((t) => (t === was ? "" : t));
         }}
-        side={!broad && trayWolt ? { on: sheet, flip: openTray, label: `What ${trayWolt} shows you` } : undefined}
+        side={tray}
+        under={oneBar ? sessionBar(true) : undefined}
       >
-        {state.lodge && thread && activeNow.w && !state.groups?.[thread] && (
-          <ChatSessionBar
-            thread={thread}
-            wolt={activeNow.w}
-            session={activeNow.ses}
-            state={state}
-            terminal={activeNow.term}
-            onTerminal={
-              activeNow.term && chatTerm(thread, activeNow.w).frame
-                ? () => openTerminal(thread, activeNow.w, "list")
-                : undefined
-            }
-            onNewSession={() =>
-              setNewSessionModal({ wolt: activeNow.w, fromThread: thread, fromSession: activeNow.ses })
-            }
-            onOpenThread={open}
-          />
-        )}
+        {solo && !oneBar && sessionBar(false)}
         <ChatView
           list={stream ? stream.list : root ? [root, ...(replies.get(thread) || [])] : []}
           replies={stream?.branchReplies}

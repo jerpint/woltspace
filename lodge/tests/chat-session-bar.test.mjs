@@ -329,3 +329,26 @@ test("NewSessionModelSheet loads /api/harnesses and posts engine/model to /api/s
   assert.deepEqual(created, [{ thread: "t99", wolt: "gravy", session: "gravy-brand-new-999999" }]);
   assert.equal(closed, true);
 });
+
+test("ChatSessionBar, bare, is cells of the chat's own head: no band, one more button beside the menu", async (t) => {
+  const host = await mount(
+    t,
+    React.createElement(ChatSessionBar, {
+      thread: "t2",
+      wolt: "gravy",
+      session: "gravy-silty-brook-5ba864",
+      state: BASE_STATE,
+      bare: true,
+      extra: React.createElement("span", { "data-extra": "" }, "pane"),
+      onTerminal: () => {},
+      onNewSession: () => {},
+      onOpenThread: () => {},
+    }),
+  );
+  const bar = host.querySelector("[data-chat-session-bar]");
+  assert.ok(bar, "the line is there");
+  assert.equal(bar.parentElement.className, "contents", "no band of its own");
+  assert.match(bar.textContent, /silty-brook/);
+  assert.ok(host.querySelector("[data-extra]"), "the extra button is drawn");
+  assert.ok(host.querySelector('button[aria-label="More for this chat"]'), "the menu stays");
+});

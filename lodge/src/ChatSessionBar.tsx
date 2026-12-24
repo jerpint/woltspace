@@ -40,6 +40,8 @@ export function ChatSessionBar({
   onStopped,
   right,
   link,
+  extra,
+  bare,
 }: {
   thread: string;
   wolt: string;
@@ -52,6 +54,8 @@ export function ChatSessionBar({
   onStopped?: () => void;
   right?: ReactNode; // the chat / terminal switch, where the pane has one: it takes the place of the terminal button
   link?: ReactNode; // shown only when the line to the lodge or the terminal is not up
+  extra?: ReactNode; // one more button beside the menu: on a phone, the side pane's
+  bare?: boolean; // on a phone the chat's own head holds this: no band of its own, and its two halves are cells of that head's grid
 }) {
   const [menu, setMenu] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -119,115 +123,126 @@ export function ChatSessionBar({
   };
 
   return (
-    <div className="flex-none border-b border-line bg-pane-head">
-      <div data-chat-session-bar className="flex items-center gap-1.5 px-3 py-1.5 min-w-0 overflow-hidden">
-        <Dot state={dot} className="flex-none" />
-        <span className="min-w-0 truncate font-mono text-caption font-semibold text-ink" title={session || tag}>
-          {tag}
-        </span>
-        <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
-
-        {engineLabel && (
-          <span
-            className="min-w-0 max-w-36 truncate font-mono text-label text-dim"
-            title="The model this session runs on"
-          >
-            {`· ${engineLabel}`}
-          </span>
-        )}
-        {link}
-        <span className="flex-1" />
-
-        {right}
-        {!right &&
-          isLive &&
-          (onTerminal || terminal) &&
-          (onTerminal ? (
-            <IconButton
-              press="none"
-              label="Open terminal"
-              size="sm"
-              tone="plain"
-              icon={<SquareTerminal size={15} aria-hidden />}
-              onClick={onTerminal}
-            />
-          ) : (
-            <a
-              href={terminal}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Open terminal"
-              title="Open terminal"
-              className="flex-none w-8 h-8 grid place-items-center rounded-field text-dim hover:bg-wash hover:text-ink no-underline"
-            >
-              <SquareTerminal size={15} aria-hidden />
-            </a>
-          ))}
-
-        {/* what is rarer than reading and switching face: a new chat, another model, stopping */}
-        <Popover.Root
-          open={menu}
-          onOpenChange={(on) => {
-            setMenu(on);
-            if (!on) setConfirmStop(false);
-          }}
+    <div className={bare ? "contents" : "flex-none border-b border-line bg-pane-head"}>
+      <div
+        data-chat-session-bar
+        className={bare ? "contents" : "flex items-center gap-1.5 px-3 py-1.5 min-w-0 overflow-hidden"}
+      >
+        <div
+          className={bare ? "col-start-2 row-start-2 flex items-center gap-1.5 min-w-0 overflow-hidden" : "contents"}
         >
-          <Popover.Trigger asChild>
-            <IconButton
-              press="none"
-              label="More for this chat"
-              size="sm"
-              tone="plain"
-              icon={<Ellipsis size={16} aria-hidden />}
-            />
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Content
-              align="end"
-              sideOffset={4}
-              data-chat-session-menu
-              className="z-popover w-72 py-1.5 rounded-field border border-line bg-panel shadow-raise"
+          <Dot state={dot} className="flex-none" />
+          <span className="min-w-0 truncate font-mono text-caption font-semibold text-ink" title={session || tag}>
+            {tag}
+          </span>
+          <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
+
+          {engineLabel && (
+            <span
+              className="min-w-0 max-w-36 truncate font-mono text-label text-dim"
+              title="The model this session runs on"
             >
-              <MenuRow
-                lead={<Plus size={16} className="flex-none text-dim" aria-hidden />}
-                onClick={() => {
-                  setMenu(false);
-                  onNewSession();
-                }}
+              {`· ${engineLabel}`}
+            </span>
+          )}
+          {link}
+        </div>
+        {!bare && <span className="flex-1" />}
+        <div className={bare ? "col-start-3 row-start-1 row-span-2 flex items-center" : "contents"}>
+          {right}
+          {!right &&
+            isLive &&
+            (onTerminal || terminal) &&
+            (onTerminal ? (
+              <IconButton
+                press="none"
+                label="Open terminal"
+                size="sm"
+                tone="plain"
+                icon={<SquareTerminal size={15} aria-hidden />}
+                onClick={onTerminal}
+              />
+            ) : (
+              <a
+                href={terminal}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open terminal"
+                title="Open terminal"
+                className="flex-none w-8 h-8 grid place-items-center rounded-field text-dim hover:bg-wash hover:text-ink no-underline"
               >
-                {`New chat with ${wolt}`}
-                <span className="block text-small text-dim">A new session; pick its model there</span>
-              </MenuRow>
-              {isLive &&
-                session &&
-                (confirmStop ? (
-                  <MenuRow
-                    lead={<Square size={14} className="flex-none text-acc" aria-hidden />}
-                    disabled={stopping}
-                    onClick={() => void handleStop().then(() => setMenu(false))}
-                  >
-                    <span className="text-acc font-semibold">{stopping ? "Stopping…" : `Yes, stop ${tag}`}</span>
-                    <span className="block text-small text-dim">This chat becomes read-only</span>
-                  </MenuRow>
-                ) : (
-                  <MenuRow
-                    lead={<Square size={14} className="flex-none text-dim" aria-hidden />}
-                    onClick={() => setConfirmStop(true)}
-                  >
-                    Stop this session
-                  </MenuRow>
-                ))}
-            </Popover.Content>
-          </Popover.Portal>
-        </Popover.Root>
+                <SquareTerminal size={15} aria-hidden />
+              </a>
+            ))}
+
+          {extra}
+          {/* what is rarer than reading and switching face: a new chat, another model, stopping */}
+          <Popover.Root
+            open={menu}
+            onOpenChange={(on) => {
+              setMenu(on);
+              if (!on) setConfirmStop(false);
+            }}
+          >
+            <Popover.Trigger asChild>
+              <IconButton
+                press="none"
+                label="More for this chat"
+                size="sm"
+                tone="plain"
+                icon={<Ellipsis size={16} aria-hidden />}
+              />
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="end"
+                sideOffset={4}
+                data-chat-session-menu
+                className="z-popover w-72 py-1.5 rounded-field border border-line bg-panel shadow-raise"
+              >
+                <MenuRow
+                  lead={<Plus size={16} className="flex-none text-dim" aria-hidden />}
+                  onClick={() => {
+                    setMenu(false);
+                    onNewSession();
+                  }}
+                >
+                  {`New chat with ${wolt}`}
+                  <span className="block text-small text-dim">A new session; pick its model there</span>
+                </MenuRow>
+                {isLive &&
+                  session &&
+                  (confirmStop ? (
+                    <MenuRow
+                      lead={<Square size={14} className="flex-none text-acc" aria-hidden />}
+                      disabled={stopping}
+                      onClick={() => void handleStop().then(() => setMenu(false))}
+                    >
+                      <span className="text-acc font-semibold">{stopping ? "Stopping…" : `Yes, stop ${tag}`}</span>
+                      <span className="block text-small text-dim">This chat becomes read-only</span>
+                    </MenuRow>
+                  ) : (
+                    <MenuRow
+                      lead={<Square size={14} className="flex-none text-dim" aria-hidden />}
+                      onClick={() => setConfirmStop(true)}
+                    >
+                      Stop this session
+                    </MenuRow>
+                  ))}
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+        </div>
       </div>
 
-      {stopErr && <div className="px-3 pb-1.5 font-mono text-label text-acc">{stopErr}</div>}
+      {stopErr && (
+        <div className={`${bare ? "col-span-full" : "px-3"} pb-1.5 font-mono text-label text-acc`}>{stopErr}</div>
+      )}
 
       {fromRef && (
         <div
           data-continued-from
-          className="flex items-center gap-1.5 px-3 py-1 border-t border-line bg-wash font-mono text-label text-dim min-w-0"
+          className={`${bare ? "col-span-full " : ""}flex items-center gap-1.5 px-3 py-1 border-t border-line bg-wash font-mono text-label text-dim min-w-0`}
         >
           <ArrowUpLeft size={13} className="flex-none text-acc" aria-hidden />
           <span className="flex-none">Continued from</span>
