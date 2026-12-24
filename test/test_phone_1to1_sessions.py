@@ -463,6 +463,61 @@ def test_inbox_allow_replace_false_resumes_stopped_but_refuses_unresumable(tmp_p
     assert exc.value.code == "session_ended"
 
 
+def test_session_is_ended_matches_inbox_allow_replace_false(tmp_path):
+    """Pin phone_connector._session_is_ended to inbox.Store.admit(..., allow_replace=False) so they never drift."""
+    import inbox
+    import lodge_db
+
+    mod = _load_connector()
+    root = tmp_path / "wolts"
+    (root / "alpha" / "wolt").mkdir(parents=True)
+    (root / "alpha" / "wolt" / "wolt.json").write_text(json.dumps({"name": "alpha", "type": "beaver"}))
+    store = inbox.Store(root, inbox.LIMITS)
+    now = time.time()
+
+    cases = [
+        ("running", True, False),
+        ("running", False, False),
+        ("stopping", True, False),  # transient: refused as session_stopping (retry), NOT ended
+        ("resting", True, False),
+        ("resting", False, True),
+        ("stopped", True, False),
+        ("stopped", False, True),
+        ("orphaned", True, False),
+        ("orphaned", False, True),
+        ("completed", True, True),
+        ("completed", False, True),
+        ("failed", True, True),
+        ("failed", False, True),
+        ("archived", True, True),
+        ("archived", False, True),
+        ("reaped", True, True),
+        ("reaped", False, True),
+    ]
+    for idx, (status, openable, expected_ended) in enumerate(cases):
+        sname = f"alpha-case-oak-{idx:04d}"
+        rec = {"name": sname, "wolt": "alpha", "status": status}
+        if openable:
+            rec["harness_session_id"] = f"conv-{idx}"
+        with lodge_db.write(root) as conn:
+            conn.execute(
+                "INSERT INTO sessions(name, wolt, status, created_at, finished_at, updated_at, record) VALUES (?,?,?,?,?,?,?)",
+                (sname, "alpha", status, now - 60, now - 10, now - 10, json.dumps(rec)),
+            )
+        assert mod._session_is_ended({"status": status, "openable": openable}) is expected_ended, (status, openable)
+        try:
+            store.admit(
+                "connector:phone", f"k-{idx}", "alpha", "ping",
+                human=True, route={"session": sname},
+                revive=f"alpha-fresh-oak-{idx:04d}", allow_replace=False,
+            )
+            inbox_ended = False
+        except inbox.Refused as err:
+            # session_stopping is transient ("send again in a moment"), not ended.
+            inbox_ended = err.code != "session_stopping"
+        assert inbox_ended is expected_ended, f"drift on ({status!r}, openable={openable})"
+
+
 def test_rule2_bare_notify_from_session_in_group_and_dm_lands_in_dm_not_group(phone_env, tmp_path, monkeypatch):
     """Seat a session in a group + give it a DM -> message the group -> bare notify -> lands in DM, not group."""
     import connector_registry

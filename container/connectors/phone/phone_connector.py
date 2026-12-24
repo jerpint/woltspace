@@ -452,15 +452,23 @@ def validate_continued_from(wolt: str, continued_from: object) -> tuple[int, dic
 
 
 def _session_is_ended(info: dict | None) -> bool:
-    """Whether a session record from `/sessions?view=lodge` is permanently ended/unresumable."""
+    """Whether a session record from `/sessions?view=lodge` is permanently ended/unresumable.
+
+    Allow-lists only the writable/resumable states accepted by `inbox._destination` and
+    `inbox._revival(..., allow_replace=False)` (`running`, `stopping`, or `resting`/`stopped`/
+    `orphaned` with `openable != False`). Every other non-empty status (including `completed`,
+    `failed`, `archived`, `reaped`) is ended.
+    """
     if not info:
         return False
     st = info.get("status")
-    if st in ("completed", "failed", "archived"):
-        return True
-    if st in ("resting", "stopped", "orphaned") and info.get("openable") is False:
-        return True
-    return False
+    if not st:
+        return False
+    if st in ("running", "stopping"):
+        return False
+    if st in ("resting", "stopped", "orphaned"):
+        return info.get("openable") is False
+    return True
 
 
 def check_dm_writable(c: dict | None) -> tuple[int, dict] | None:
