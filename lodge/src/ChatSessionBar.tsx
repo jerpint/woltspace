@@ -131,15 +131,45 @@ export function ChatSessionBar({
         data-chat-session-bar
         className={bare ? "contents" : "flex items-center gap-1.5 px-3 py-1.5 min-w-0 overflow-hidden"}
       >
-        {bare ? (
-          <div className="col-start-2 row-start-2 flex items-center gap-1.5 min-w-0">
-            {/* the session's line is a way in: a tap opens what there is to know and do about it */}
-            <Press
-              press="none"
-              onClick={() => setMenu(true)}
-              aria-label={`Session ${tag}, ${statusWord}: details`}
-              className="min-w-0 flex items-center gap-1.5 border-0 bg-transparent p-0 py-1 text-left cursor-pointer overflow-hidden"
-            >
+        <Popover.Root
+          open={menu}
+          onOpenChange={(on) => {
+            setMenu(on);
+            if (!on) setConfirmStop(false);
+          }}
+        >
+          {bare ? (
+            <div className="col-start-2 row-start-2 flex items-center gap-1.5 min-w-0">
+              {/* the session's line is a way in: a tap opens what there is to know and do about it */}
+              <Popover.Trigger asChild>
+                <Press
+                  press="none"
+                  aria-label={`Session ${tag}, ${statusWord}: details`}
+                  className="min-w-0 flex items-center gap-1.5 border-0 bg-transparent p-0 py-1 text-left cursor-pointer overflow-hidden"
+                >
+                  <Dot state={dot} className="flex-none" />
+                  <span
+                    className={`${bare ? "flex-none" : "min-w-0 truncate"} font-mono text-caption font-semibold text-ink`}
+                    title={session || tag}
+                  >
+                    {tag}
+                  </span>
+                  <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
+
+                  {engineLabel && (
+                    <span
+                      className={`min-w-0 ${bare ? "" : "max-w-36 "}truncate font-mono text-label text-dim`}
+                      title="The model this session runs on"
+                    >
+                      {`· ${engineLabel}`}
+                    </span>
+                  )}
+                </Press>
+              </Popover.Trigger>
+              {link}
+            </div>
+          ) : (
+            <div className="contents">
               <Dot state={dot} className="flex-none" />
               <span
                 className={`${bare ? "flex-none" : "min-w-0 truncate"} font-mono text-caption font-semibold text-ink`}
@@ -157,80 +187,53 @@ export function ChatSessionBar({
                   {`· ${engineLabel}`}
                 </span>
               )}
-            </Press>
-            {link}
-          </div>
-        ) : (
-          <div className="contents">
-            <Dot state={dot} className="flex-none" />
-            <span
-              className={`${bare ? "flex-none" : "min-w-0 truncate"} font-mono text-caption font-semibold text-ink`}
-              title={session || tag}
-            >
-              {tag}
-            </span>
-            <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
+              {link}
+            </div>
+          )}
+          {!bare && <span className="flex-1" />}
+          <div className={bare ? "col-start-3 row-start-1 row-span-2 flex items-center" : "contents"}>
+            {right}
+            {!right &&
+              isLive &&
+              (onTerminal || terminal) &&
+              (onTerminal ? (
+                <IconButton
+                  press="none"
+                  label="Open terminal"
+                  size="sm"
+                  tone="plain"
+                  icon={<SquareTerminal size={15} aria-hidden />}
+                  onClick={onTerminal}
+                />
+              ) : (
+                <a
+                  href={terminal}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Open terminal"
+                  title="Open terminal"
+                  className="flex-none w-8 h-8 grid place-items-center rounded-field text-dim hover:bg-wash hover:text-ink no-underline"
+                >
+                  <SquareTerminal size={15} aria-hidden />
+                </a>
+              ))}
 
-            {engineLabel && (
-              <span
-                className={`min-w-0 ${bare ? "" : "max-w-36 "}truncate font-mono text-label text-dim`}
-                title="The model this session runs on"
-              >
-                {`· ${engineLabel}`}
-              </span>
+            {extra}
+            {/* what is rarer than reading and switching face: a new chat, another model, stopping */}
+            {!bare && (
+              <Popover.Trigger asChild>
+                <IconButton
+                  press="none"
+                  label="More for this chat"
+                  size="sm"
+                  tone="plain"
+                  icon={<Ellipsis size={16} aria-hidden />}
+                />
+              </Popover.Trigger>
             )}
-            {link}
-          </div>
-        )}
-        {!bare && <span className="flex-1" />}
-        <div className={bare ? "col-start-3 row-start-1 row-span-2 flex items-center" : "contents"}>
-          {right}
-          {!right &&
-            isLive &&
-            (onTerminal || terminal) &&
-            (onTerminal ? (
-              <IconButton
-                press="none"
-                label="Open terminal"
-                size="sm"
-                tone="plain"
-                icon={<SquareTerminal size={15} aria-hidden />}
-                onClick={onTerminal}
-              />
-            ) : (
-              <a
-                href={terminal}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="Open terminal"
-                title="Open terminal"
-                className="flex-none w-8 h-8 grid place-items-center rounded-field text-dim hover:bg-wash hover:text-ink no-underline"
-              >
-                <SquareTerminal size={15} aria-hidden />
-              </a>
-            ))}
-
-          {extra}
-          {/* what is rarer than reading and switching face: a new chat, another model, stopping */}
-          <Popover.Root
-            open={menu}
-            onOpenChange={(on) => {
-              setMenu(on);
-              if (!on) setConfirmStop(false);
-            }}
-          >
-            <Popover.Trigger asChild>
-              <IconButton
-                press="none"
-                label="More for this chat"
-                size="sm"
-                tone="plain"
-                icon={<Ellipsis size={16} aria-hidden />}
-              />
-            </Popover.Trigger>
             <Popover.Portal>
               <Popover.Content
-                align="end"
+                align={bare ? "start" : "end"}
                 sideOffset={4}
                 data-chat-session-menu
                 className="z-popover w-72 py-1.5 rounded-field border border-line bg-panel shadow-raise"
@@ -289,8 +292,8 @@ export function ChatSessionBar({
                   ))}
               </Popover.Content>
             </Popover.Portal>
-          </Popover.Root>
-        </div>
+          </div>
+        </Popover.Root>
       </div>
 
       {stopErr && (

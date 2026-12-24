@@ -330,7 +330,7 @@ test("NewSessionModelSheet loads /api/harnesses and posts engine/model to /api/s
   assert.equal(closed, true);
 });
 
-test("ChatSessionBar, bare, is cells of the chat's own head: no band, one more button beside the menu", async (t) => {
+test("ChatSessionBar, bare, is cells of the chat's own head: no band, and its line opens the menu", async (t) => {
   const host = await mount(
     t,
     React.createElement(ChatSessionBar, {
@@ -350,5 +350,12 @@ test("ChatSessionBar, bare, is cells of the chat's own head: no band, one more b
   assert.equal(bar.parentElement.className, "contents", "no band of its own");
   assert.match(bar.textContent, /silty-brook/);
   assert.ok(host.querySelector("[data-extra]"), "the extra button is drawn");
-  assert.ok(host.querySelector('button[aria-label="More for this chat"]'), "the menu stays");
+  assert.equal(
+    host.querySelector('button[aria-label="More for this chat"]'),
+    null,
+    "no second way in: the line is the menu",
+  );
+  const line = host.querySelector('button[aria-label^="Session "]');
+  assert.ok(line, "the session's line is a button");
+  assert.equal(line.getAttribute("aria-haspopup"), "dialog", "and it opens the menu");
 });
