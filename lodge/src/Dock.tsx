@@ -1198,6 +1198,7 @@ export default function Dock({
       } else if (
         t &&
         !data.state.cached &&
+        !data.state.more &&
         !data.restoring &&
         !ROOM_ID.test(t) &&
         !data.chats.some((c) => c.id === t || c.root.cid === t)

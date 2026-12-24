@@ -72,6 +72,7 @@ export type Msg = {
 export type Tab = { slug: string; title: string; v: number };
 export type State = {
   cached?: boolean; // a lodge phone: what this phone remembered from last time, shown until the room answers
+  more?: boolean;
   version?: string;
   title: string;
   me: string;
@@ -264,7 +265,7 @@ export function useRoom() {
       for (const m of real) if (m.thread) latest.set(m.thread, m);
       const ends = new Set<Msg>([...real.filter((m) => !m.thread), ...latest.values(), ...real.slice(-SNAP_MSGS)]);
       const keep = real.filter((m) => ends.has(m)).map(({ localUrl: _, to: _t, ...m }) => m);
-      const { reactions: _r, cached: _c, ...rest } = state;
+      const { reactions: _r, cached: _c, more: _m, ...rest } = state;
       try {
         localStorage.setItem(SNAP, JSON.stringify({ state: rest, msgs: keep }));
       } catch {
@@ -356,7 +357,7 @@ export function useRoom() {
           for (const [id, l] of Object.entries(s.reactions)) if (!l.length) delete reacted.current[id];
         }
         if (typeof nextRx === "number") rx.current = nextRx;
-        setState({ ...rest, reactions: reacted.current });
+        setState({ ...rest, reactions: reacted.current, more: messages.length >= FULL });
         const patches = messages.filter((m) => m.kind === "patch");
         const added = messages.filter(
           (m) => m.kind === "human" || m.kind === "wolt" || (m.kind === "activity" && !!m.activity),

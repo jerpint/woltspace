@@ -164,7 +164,9 @@ let mockState;
 let uploads = [];
 let nextUploadStatus = 200;
 let uploadGate = null;
-let skipServerCommitOnNextUpload = false;
+let stateGate = null;
+let page2Gate = null;
+let skipServerCommitCount = 0;
 let seq = 10;
 
 function resetMockState(chatCount = 2) {
@@ -172,7 +174,9 @@ function resetMockState(chatCount = 2) {
   uploads = [];
   nextUploadStatus = 200;
   uploadGate = null;
-  skipServerCommitOnNextUpload = false;
+  stateGate = null;
+  page2Gate = null;
+  skipServerCommitCount = 0;
   idbRows.clear();
   localStorage.clear();
   const who = {};
@@ -241,8 +245,8 @@ globalThis.XMLHttpRequest = class {
     };
     uploads.push(entry);
     const finish = () => {
-      if (skipServerCommitOnNextUpload) {
-        skipServerCommitOnNextUpload = false;
+      if (skipServerCommitCount > 0) {
+        skipServerCommitCount--;
         return;
       }
       if (status >= 400) {
@@ -315,10 +319,22 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (url.startsWith("/api/state")) {
     const after = Number(new URL(url, "https://lodge.example").searchParams.get("after") || "0");
-    return new Response(JSON.stringify({ ...mockState, messages: mockState.messages.filter((m) => m.n > after) }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    if (after === 0 && stateGate) {
+      const g = stateGate;
+      stateGate = null;
+      await g;
+    } else if (after > 0 && page2Gate) {
+      const g = page2Gate;
+      page2Gate = null;
+      await g;
+    }
+    return new Response(
+      JSON.stringify({ ...mockState, messages: mockState.messages.filter((m) => m.n > after).slice(0, 500) }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      },
+    );
   }
   if (url.startsWith("/api/wolves")) {
     return new Response(JSON.stringify({ tz: "UTC", crons: [], fires: [] }), {
@@ -489,7 +505,7 @@ test("1. Real Dock closes reloaded temporary-id tabs (unsent draft or unarrived 
 
   // Simulate reload: drop roomId(3) from server state to prove missing 32-hex room ids do NOT auto-close,
   // outbox voice notes keep their tab, while dead temporary-id tabs (inFlightCid and draftCid) close automatically.
-  skipServerCommitOnNextUpload = true;
+  skipServerCommitCount = 1;
   releaseNever();
   await app.unmount();
   delete mockState.who[roomId(3)];
@@ -668,4 +684,117 @@ test("3. App settle() moves half-typed draft words and files when upload answer 
     app.host.querySelector('[aria-label="Remove second.txt"]'),
     "attached file moved to settled id on failed upload answer",
   );
+});
+
+test("4. Real Dock holds temporary-tab close while showing cached snapshot or paging >500 messages, never snapshots `more`, and settles/prunes once the last page arrives", async (t) => {
+  viewportWidth = 1400;
+  resetMockState(2);
+  history.replaceState(null, "", "/");
+
+  let app = await mountApp();
+  t.after(async () => {
+    await app.unmount();
+  });
+  // Let room.ts write `lodge-snapshot` (800ms debounce) BEFORE starting the new chats.
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 900));
+  });
+  assert.ok(localStorage.getItem("lodge-snapshot"), "initial lodge-snapshot saved");
+
+  // Start two in-flight new-chat sends (delta lands on server past message #500; epsilon never lands).
+  let releaseDelta;
+  uploadGate = new Promise((res) => {
+    releaseDelta = res;
+  });
+  const pickInDialog = (name) =>
+    [...document.querySelectorAll('[role="dialog"] button')].find(
+      (b) => b.textContent?.includes(name) && b.querySelector("img"),
+    );
+  await click(app.host.querySelector('[aria-label="New chat"]'));
+  await click(pickInDialog("delta"));
+  await attachFiles(document.querySelector('[role="dialog"] [data-composer] input[type="file"]'), [
+    new File(["landed"], "landed.txt", { type: "text/plain" }),
+  ]);
+  await click(document.querySelector('[role="dialog"] [aria-label="Send"]'));
+  const landedCid = uploads.at(-1).cid;
+
+  let releaseEpsilon;
+  uploadGate = new Promise((res) => {
+    releaseEpsilon = res;
+  });
+  await click(app.host.querySelector('[aria-label="New chat"]'));
+  await click(pickInDialog("epsilon"));
+  await attachFiles(document.querySelector('[role="dialog"] [data-composer] input[type="file"]'), [
+    new File(["lost"], "lost.txt", { type: "text/plain" }),
+  ]);
+  await click(document.querySelector('[role="dialog"] [aria-label="Send"]'));
+  const deadCid = uploads.at(-1).cid;
+  assert.ok(savedThreads().includes(landedCid) && savedThreads().includes(deadCid));
+
+  // Unmount before answers return (simulating reload); server has 600 older messages + delta's chat on page 2.
+  skipServerCommitCount = 2;
+  releaseDelta();
+  releaseEpsilon();
+  await app.unmount();
+
+  for (let i = 0; i < 600; i++) {
+    mockState.messages.push({
+      id: roomId(1000 + i),
+      n: 20 + i,
+      at: 200 + i,
+      kind: "wolt",
+      wolt: "alpha",
+      thread: roomId(1),
+      text: `older ${i}`,
+    });
+  }
+  const landedRoomId = roomId(9001);
+  mockState.who[landedRoomId] = { delta: "in" };
+  mockState.messages.push({
+    id: landedRoomId,
+    cid: landedCid,
+    n: 700,
+    at: 9001,
+    kind: "human",
+    email: me,
+    text: "landed on page 2",
+  });
+
+  // Gate both page 1 (to test `!data.state.cached`) and page 2 (to test `!data.state.more`).
+  let releasePage1;
+  stateGate = new Promise((res) => {
+    releasePage1 = res;
+  });
+  let releasePage2;
+  page2Gate = new Promise((res) => {
+    releasePage2 = res;
+  });
+
+  app = await mountApp();
+  assert.ok(app.host.querySelector(".lodge-dock"), "Dock mounted immediately from cached snapshot");
+  assert.ok(savedThreads().includes(landedCid), "cached guard keeps temporary tab before first /api/state answers");
+
+  // Release page 1 (500 older messages -> full page, page 2 still gated). Wait >800ms so snapshot timer runs too.
+  await act(async () => {
+    releasePage1();
+    await new Promise((r) => setTimeout(r, 900));
+  });
+  assert.ok(
+    savedThreads().includes(landedCid),
+    `two-page guard keeps temporary tab after page 1 (got ${JSON.stringify(savedThreads())})`,
+  );
+  const snapMidPaging = JSON.parse(localStorage.getItem("lodge-snapshot") || "{}");
+  assert.equal(snapMidPaging.state?.more, undefined, "`more` is never persisted into lodge-snapshot");
+
+  // Release page 2 (<500 messages -> last page): landedCid settles to landedRoomId, while deadCid closes!
+  await act(async () => {
+    releasePage2();
+    await new Promise((r) => setTimeout(r, 120));
+  });
+  const finalThreads = savedThreads();
+  assert.ok(
+    finalThreads.includes(landedRoomId),
+    `landed chat tab settled to room id after page 2 (got ${JSON.stringify(finalThreads)})`,
+  );
+  assert.equal(finalThreads.includes(deadCid), false, "unarrived temporary tab closed once last page arrived");
 });
