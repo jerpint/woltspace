@@ -1,16 +1,20 @@
-// Presentational row pieces for SessionsList: clean 1:1 chats, groups, live background sessions, and earlier sessions.
-import { Play, SquareTerminal } from "lucide-react";
+import type { ReactNode } from "react";
+// Presentational row pieces for SessionsList: clean 1:1 chats, groups, active sessions, and earlier sessions.
+import { Play } from "lucide-react";
 import { preview, type Chat } from "./Home";
 import { woltColor, woltFace, type Ctx } from "./Message";
-import { cleanPreview, sessionAgo, type ChatLifecycle, type EnrichedSession } from "./sessionsListModel";
+import { cleanChatPreview, sessionAgo, type ChatLifecycle, type EnrichedSession } from "./sessionsListModel";
 import { Button } from "./ui/Button";
 import { Dot, type DOT } from "./ui/parts";
 import { Press } from "./ui/Press";
 
+// Three dot states only: working, idle (awake), off.
+// the message a row shows: the last one, or how the chat began when the last is only the lodge's own line
+const shownMsg = (chat: Chat) => (cleanChatPreview(preview(chat.last)) ? chat.last : chat.root);
+
 export function dotState(s: EnrichedSession["state"] | ChatLifecycle): keyof typeof DOT {
-  if (s === "waiting") return "waiting";
   if (s === "working") return "working";
-  if (s === "resting") return "resting";
+  if (s === "resting" || s === "waiting") return "awake";
   return "off";
 }
 
@@ -37,10 +41,12 @@ function Avatar({
 function GroupFaces({
   members,
   creatureOf,
+  state,
   compact,
 }: {
   members: string[];
   creatureOf: (wolt: string) => string | undefined;
+  state?: keyof typeof DOT;
   compact?: boolean;
 }) {
   if (compact) {
@@ -54,6 +60,12 @@ function GroupFaces({
             className={`pixel absolute top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-paper ring-2 ring-paper ${i ? "left-4" : "left-0 z-10"}`}
           />
         ))}
+        {members.length > 2 && (
+          <span className="absolute -top-1 -right-1 z-20 min-w-4 h-4 px-1 rounded-full bg-panel border border-line font-mono font-semibold text-tag leading-4 text-center text-dim">
+            +{members.length - 2}
+          </span>
+        )}
+        {state && state !== "off" && <Dot state={state} className="absolute right-0 bottom-0 z-20 ring-2 ring-paper" />}
       </span>
     );
   }
@@ -67,30 +79,71 @@ function GroupFaces({
           className={`pixel absolute w-8 h-8 rounded-full bg-paper ring-2 ring-paper ${["left-0 top-0", "right-0 top-2", "left-2 bottom-0"][i]}`}
         />
       ))}
+      {state && state !== "off" && <Dot state={state} className="absolute right-0 bottom-0 z-20 ring-2 ring-paper" />}
     </span>
+  );
+}
+
+// A chat as one tile: its face alone, for a bar too narrow for words. Same face, dot and place as its row.
+function Tile({
+  label,
+  selected,
+  fresh,
+  onClick,
+  children,
+}: {
+  label: string;
+  selected: boolean;
+  fresh?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Press
+      press="none"
+      onClick={onClick}
+      aria-label={fresh ? `${label}: waiting on you` : label}
+      title={fresh ? `${label}: waiting on you` : label}
+      aria-current={selected ? "true" : undefined}
+      className={`relative flex-none w-12 h-12 grid place-items-center rounded-field border-0 cursor-pointer transition-colors ${selected ? "bg-acc-tab" : "bg-transparent hover:bg-wash active:bg-wash"}`}
+    >
+      {children}
+      {fresh && <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-1 h-5 rounded-full bg-acc" aria-hidden />}
+    </Press>
   );
 }
 
 export function GroupChatRow({
   chat,
   title,
+  liveState,
   selected,
   compact,
+  tile,
   creatureOf,
   onClick,
 }: {
   chat: Chat;
   title: string;
+  liveState?: keyof typeof DOT;
   selected: boolean;
   compact?: boolean;
+  tile?: boolean;
   creatureOf: (wolt: string) => string | undefined;
   onClick: () => void;
 }) {
   const members = chat.group || [];
-  const line = cleanPreview(preview(chat.last));
+  const shown = shownMsg(chat);
+  const line = cleanChatPreview(preview(shown));
   const pad = compact ? "px-3 py-2.5 gap-2.5" : "px-4 py-3 gap-3";
   const nameSize = compact ? "text-body" : "text-reading";
   const bodySize = compact ? "text-ui" : "text-body";
+  if (tile)
+    return (
+      <Tile label={title || members.join(", ")} selected={selected} fresh={chat.fresh} onClick={onClick}>
+        <GroupFaces members={members} creatureOf={creatureOf} state={liveState} compact />
+      </Tile>
+    );
   return (
     <Press
       press="none"
@@ -98,16 +151,23 @@ export function GroupChatRow({
       aria-current={selected ? "true" : undefined}
       className={`w-full flex items-center ${pad} border-0 border-b border-line text-left cursor-pointer transition-colors ${selected ? "bg-acc-tab" : "bg-transparent hover:bg-wash active:bg-wash"}`}
     >
-      <GroupFaces members={members} creatureOf={creatureOf} compact={compact} />
+      <GroupFaces members={members} creatureOf={creatureOf} state={liveState} compact={compact} />
       <span className="flex-1 min-w-0">
         <span className="flex items-baseline gap-2 min-w-0">
-          <b className={`min-w-0 truncate font-mono font-bold ${nameSize} text-ink`}>{title || members.join(", ")}</b>
-          <span className="flex-none font-mono text-small text-dim">{`group · ${members.length}`}</span>
-          <small className="ml-auto flex-none text-small text-dim">{sessionAgo(chat.last.at)}</small>
+          <b className={`flex-1 min-w-0 truncate font-mono font-bold ${nameSize} text-ink`}>
+            {title || members.join(", ")}
+          </b>
+          <small className="flex-none text-small text-dim">{sessionAgo(chat.last.at)}</small>
         </span>
-        <span className={`block truncate ${bodySize} ${chat.fresh ? "text-ink font-medium" : "text-dim"}`}>
-          {chat.last.kind === "human" ? "You: " : chat.last.wolt ? `${chat.last.wolt}: ` : ""}
-          {line}
+        <span className={`block truncate ${bodySize} ${chat.fresh && line ? "text-ink font-medium" : "text-dim"}`}>
+          {line ? (
+            <>
+              {shown.kind === "human" ? "You: " : shown.wolt ? `${shown.wolt}: ` : ""}
+              {line}
+            </>
+          ) : (
+            "No messages yet"
+          )}
         </span>
       </span>
       {chat.fresh && <span className="flex-none w-2.5 h-2.5 rounded-full bg-acc" aria-hidden />}
@@ -130,6 +190,7 @@ export function DirectChatRow({
   ctx,
   selected,
   compact,
+  tile,
   creatureOf,
   onClick,
 }: {
@@ -140,21 +201,33 @@ export function DirectChatRow({
   ctx: Ctx;
   selected: boolean;
   compact?: boolean;
+  tile?: boolean;
   creatureOf: (wolt: string) => string | undefined;
   onClick: () => void;
 }) {
-  const effective: ChatLifecycle =
-    lifecycle ?? (chat.fresh && chat.last.kind === "wolt" ? "waiting" : (live?.state ?? "stopped"));
+  const effective: ChatLifecycle = lifecycle ?? live?.state ?? "stopped";
+  const isLive = Boolean(live) || effective === "working" || effective === "resting";
   const working = effective === "working";
-  const dot =
-    effective === "waiting" || effective === "working" || effective === "resting" ? dotState(effective) : undefined;
+  const dot: keyof typeof DOT | undefined = working ? "working" : isLive ? "awake" : undefined;
   const badge = lifecycleLabel(effective);
   const dimmed = effective === "frozen" || effective === "ended";
-  const line = cleanPreview(preview(chat.last));
+  const shown = shownMsg(chat);
+  const line = cleanChatPreview(preview(shown));
   const showTitle = Boolean(title && title !== line);
   const pad = compact ? "px-3 py-2.5 gap-2.5" : "px-4 py-3 gap-3";
   const nameSize = compact ? "text-body" : "text-reading";
   const bodySize = compact ? "text-ui" : "text-body";
+  if (tile)
+    return (
+      <Tile
+        label={[chat.wolt, chat.tag, showTitle ? title : ""].filter(Boolean).join(" · ")}
+        selected={selected}
+        fresh={chat.fresh}
+        onClick={onClick}
+      >
+        <Avatar src={woltFace(chat.wolt, creatureOf(chat.wolt))} state={dot} busy={working} compact />
+      </Tile>
+    );
   return (
     <Press
       press="none"
@@ -178,12 +251,16 @@ export function DirectChatRow({
           <small className="ml-auto flex-none text-small text-dim">{sessionAgo(chat.last.at)}</small>
         </span>
         {showTitle && <span className={`block truncate ${bodySize} font-medium text-ink`}>{title}</span>}
-        <span
-          className={`block truncate ${bodySize} ${chat.fresh ? (showTitle ? "text-ink" : "text-ink font-medium") : "text-dim"}`}
-        >
-          {chat.last.kind === "human" ? "You: " : ""}
-          {line}
-        </span>
+        {line ? (
+          <span
+            className={`block truncate ${bodySize} ${chat.fresh ? (showTitle ? "text-ink" : "text-ink font-medium") : "text-dim"}`}
+          >
+            {shown.kind === "human" ? "You: " : ""}
+            {line}
+          </span>
+        ) : !showTitle ? (
+          <span className={`block truncate ${bodySize} text-dim`}>No messages yet</span>
+        ) : null}
       </span>
       {chat.fresh && <span className="flex-none w-2.5 h-2.5 rounded-full bg-acc" aria-hidden />}
     </Press>
@@ -195,6 +272,7 @@ export function LiveSessionRow({
   ctx,
   selected,
   compact,
+  tile,
   creatureOf,
   onClick,
 }: {
@@ -202,19 +280,34 @@ export function LiveSessionRow({
   ctx: Ctx;
   selected: boolean;
   compact?: boolean;
+  tile?: boolean;
   creatureOf: (wolt: string) => string | undefined;
   onClick: () => void;
 }) {
   const color = woltColor(item.session.wolt, ctx.wolts);
-  const rawPreview = item.chat ? cleanPreview(preview(item.chat.last)) : "";
+  const rawPreview = item.chat ? cleanChatPreview(preview(shownMsg(item.chat))) : "";
   const titleLine = item.headline;
   const showDistinctPreview = Boolean(rawPreview && rawPreview !== titleLine);
   const pad = compact ? "px-3 py-2.5 gap-2.5" : "px-4 py-3 gap-3";
   const nameSize = compact ? "text-body" : "text-reading";
   const bodySize = compact ? "text-ui" : "text-body";
-  const dot = dotState(item.state);
-  const adapter = item.shadow && item.session.adapter && item.session.adapter !== "phone" ? item.session.adapter : "";
+  const dot: keyof typeof DOT = item.state === "working" ? "working" : "awake";
 
+  if (tile)
+    return (
+      <Tile
+        label={[item.session.wolt, item.tag, titleLine].filter(Boolean).join(" · ")}
+        selected={selected}
+        onClick={onClick}
+      >
+        <Avatar
+          src={woltFace(item.session.wolt, creatureOf(item.session.wolt))}
+          state={dot}
+          busy={item.state === "working"}
+          compact
+        />
+      </Tile>
+    );
   return (
     <Press
       press="none"
@@ -234,9 +327,6 @@ export function LiveSessionRow({
             {item.session.wolt}
           </b>
           <span className="min-w-0 truncate font-mono text-small text-dim">{item.tag}</span>
-          {adapter && (
-            <span className="flex-none px-1.5 py-0.5 rounded bg-wash font-mono text-label text-dim">{adapter}</span>
-          )}
           <small className="ml-auto flex-none text-small text-dim">{sessionAgo(item.lastAt)}</small>
         </span>
 
@@ -244,10 +334,7 @@ export function LiveSessionRow({
           titleLine ? (
             <span className={`block truncate ${bodySize} font-medium text-ink`}>{titleLine}</span>
           ) : (
-            <span className={`flex items-center gap-1.5 ${bodySize} text-dim`}>
-              <SquareTerminal size={14} className="flex-none" aria-hidden />
-              <span className="truncate">Live session</span>
-            </span>
+            <span className={`block truncate ${bodySize} text-dim`}>No messages yet</span>
           )
         ) : showDistinctPreview ? (
           <>
@@ -255,8 +342,10 @@ export function LiveSessionRow({
             <span className={`block truncate ${bodySize} ${item.unread ? "text-ink" : "text-dim"}`}>{rawPreview}</span>
           </>
         ) : (
-          <span className={`block truncate ${bodySize} ${item.unread ? "text-ink font-medium" : "text-dim"}`}>
-            {rawPreview || titleLine}
+          <span
+            className={`block truncate ${bodySize} ${item.unread && rawPreview ? "text-ink font-medium" : "text-dim"}`}
+          >
+            {rawPreview || titleLine || "No messages yet"}
           </span>
         )}
       </span>
@@ -305,7 +394,7 @@ export function EarlierSessionRow({
             <span className="font-mono text-small text-dim truncate">{item.tag}</span>
             <small className="ml-auto flex-none text-small text-dim">{sessionAgo(item.lastAt)}</small>
           </span>
-          <span className={`block truncate ${bodySize} text-dim`}>{item.headline || "Stopped session"}</span>
+          <span className={`block truncate ${bodySize} text-dim`}>{item.headline || "No messages yet"}</span>
         </span>
       </Press>
       {canResume && (

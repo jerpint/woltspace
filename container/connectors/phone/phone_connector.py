@@ -1058,10 +1058,16 @@ def wolt_sessions(wolt="", earlier=False, *, auto_resumable_only=False):
     except Exception:
         return None
     chat_by_session = {}
+    groups_by_session = {}
     try:
         for c in chats():
-            if is_plain_dm(c) and not c.get("frozen") and isinstance(c.get("session"), str) and c["session"]:
-                chat_by_session.setdefault(c["session"], c["thread"])
+            sess = c.get("session")
+            if not isinstance(sess, str) or not sess:
+                continue
+            if is_plain_dm(c) and not c.get("frozen"):
+                chat_by_session.setdefault(sess, c["thread"])
+            elif isinstance(c.get("parent"), str) and c["parent"]:
+                groups_by_session.setdefault(sess, []).append(c["parent"])
     except Exception:
         pass
     out = []
@@ -1092,6 +1098,10 @@ def wolt_sessions(wolt="", earlier=False, *, auto_resumable_only=False):
                 item["model"] = str(x["model"])[:80]
             if x["name"] in chat_by_session:
                 item["chat"] = chat_by_session[x["name"]]
+            if x["name"] in groups_by_session:
+                gids = list(dict.fromkeys(groups_by_session[x["name"]]))
+                item["group"] = gids[0]
+                item["groups"] = gids
             out.append(item)
     return sorted(out, key=lambda s: -s["at"])
 

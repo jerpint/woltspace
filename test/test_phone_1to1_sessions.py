@@ -745,3 +745,51 @@ def test_lodge_view_include_names_and_state_session_info_and_unconfirmed(phone_e
     assert t_old not in st["ended"]
     assert st["ended"][t_gone] == "unknown"
     assert st["unconfirmed"] == {t_unconf: True}
+
+
+def test_wolt_sessions_tags_group_slot_sessions_with_parent_group(phone_env, monkeypatch):
+    """GET /api/sessions tags group-slot sessions with `group`/`groups` so the UI keeps the group
+    in Active and never displays its internal member seats as unlinked 1:1 rows."""
+    mod, req, _data_dir = phone_env
+    m_grp = mod.append(
+        "human",
+        "cid-grp",
+        email="owner@example.test",
+        text="What to build next?",
+        new_chat=("alpha", {"gid": "g1", "lead": "alpha", "members": ["alpha", "beta"], "closed": False}),
+    )
+    grp_tid = m_grp["id"]
+    mod.keep(f"{grp_tid}_alpha", "alpha", parent=grp_tid, session="alpha-seat-one-111111")
+    mod.keep(f"{grp_tid}_beta", "beta", parent=grp_tid, session="beta-seat-two-222222")
+    m_dm = mod.append(
+        "human",
+        "cid-dm",
+        email="owner@example.test",
+        text="Direct hi",
+        new_chat=("alpha", {"session": "alpha-dm-one-333333"}),
+    )
+
+    lodge_sessions = [
+        {"name": "alpha-seat-one-111111", "wolt": "alpha", "status": "running", "alive": True, "last_activity": 100},
+        {"name": "beta-seat-two-222222", "wolt": "beta", "status": "running", "alive": True, "last_activity": 99},
+        {"name": "alpha-dm-one-333333", "wolt": "alpha", "status": "running", "alive": True, "last_activity": 98},
+    ]
+
+    def fake_urlopen(req_or_url, timeout=None):
+        url = req_or_url.full_url if hasattr(req_or_url, "full_url") else str(req_or_url)
+        if "/sessions?view=lodge" in url:
+            return _FakeResponse({"sessions": lodge_sessions})
+        if url.endswith("/tunnel"):
+            return _FakeResponse({"url": "https://lodge.example"})
+        raise urllib.error.HTTPError(url, 404, "not found", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+    code, res = req("GET", "/api/sessions")
+    assert code == 200
+    by_name = {s["name"]: s for s in res["sessions"]}
+    assert by_name["alpha-seat-one-111111"]["group"] == grp_tid
+    assert by_name["alpha-seat-one-111111"]["groups"] == [grp_tid]
+    assert "chat" not in by_name["alpha-seat-one-111111"]
+    assert by_name["beta-seat-two-222222"]["group"] == grp_tid
+    assert by_name["alpha-dm-one-333333"]["chat"] == m_dm["id"]
+    assert "group" not in by_name["alpha-dm-one-333333"]

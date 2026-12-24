@@ -24,6 +24,8 @@ export type LodgeSession = {
   harness?: string;
   model?: string;
   chat?: string; // linked 1:1 phone chat thread id; omitted for unlinked sessions
+  group?: string; // parent group thread id when this session holds a group seat
+  groups?: string[]; // all parent group thread ids this session holds a seat in
   status?: string;
   openable?: boolean;
   adapter?: string;

@@ -284,23 +284,50 @@ test("sessionsListModel classifies linked vs background sessions, lifecycles, an
     allChats.map((c) => c.id),
     ["c-gravy", "g-front", "c-softie", "c-gravy-old"],
   );
-  const onlyGroups = model.filterChats(CHATS, { query: "", groupsOnly: true });
-  assert.deepEqual(
-    onlyGroups.map((c) => c.id),
-    ["g-front"],
+  assert.equal(model.cleanChatPreview("New session: moss-sturdy-dam-c649f1"), "");
+  assert.equal(
+    model.cleanChatPreview("pebble is working in its terminal. What you write here reaches the same session."),
+    "",
   );
+  assert.equal(model.cleanChatPreview("Hello world"), "Hello world");
 });
 
-test("SessionsList unified All / Live / Groups opens background & earlier sessions directly without modal", async (t) => {
+test("SessionsList renders single-scroll Active + Recent, Live only switch, clean previews, and direct open", async (t) => {
   const openedChats = [];
   const openedSessions = [];
+  const chatsWithSystemPreview = [
+    ...CHATS,
+    {
+      id: "c-new-notice",
+      root: {
+        id: "c-new-notice",
+        n: 9,
+        at: NOW - 50,
+        kind: "wolt",
+        wolt: "gravy",
+        text: "New session: gravy-quiet-pond-123456",
+      },
+      last: {
+        id: "c-new-notice",
+        n: 9,
+        at: NOW - 50,
+        kind: "wolt",
+        wolt: "gravy",
+        text: "New session: gravy-quiet-pond-123456",
+      },
+      wolt: "gravy",
+      tag: "quiet-pond",
+      fresh: false,
+      unread: 0,
+    },
+  ];
   const host = await mount(
     t,
     React.createElement(SessionsList, {
       state: STATE,
       ctx: CTX,
-      chats: CHATS,
-      defaultFilter: "all",
+      chats: chatsWithSystemPreview,
+      defaultLiveOnly: false,
       sessions: LIVE,
       earlierSessions: EARLIER,
       onOpenChat: (id) => openedChats.push(id),
@@ -308,14 +335,24 @@ test("SessionsList unified All / Live / Groups opens background & earlier sessio
     }),
   );
 
-  // All view: 1:1 chats + groups + history badge + Background section with adapter pill (no modal!)
-  assert.match(host.textContent, /group · 3/);
-  assert.match(host.textContent, /Lodge sessions list/);
-  assert.match(host.textContent, /Ready to merge\?/);
-  assert.match(host.textContent, /history/);
-  assert.match(host.textContent, /Background · 1/);
-  assert.match(host.textContent, /Reviewing Dialog focus trap/);
-  assert.match(host.textContent, /cli/);
+  // Zero tabs, zero refresh button, zero Background section, zero adapter pill clutter.
+  assert.equal(host.querySelector('[role="tab"]'), null, "no tab switcher");
+  assert.equal(host.querySelector('button[aria-label="Refresh sessions"]'), null, "no manual refresh button");
+  assert.doesNotMatch(host.textContent, /Background/i);
+  assert.doesNotMatch(host.textContent, /New session: gravy-quiet-pond-123456/);
+  assert.match(host.textContent, /No messages yet/);
+
+  // Two clean sections: Active (3 live sessions incl. unlinked astre) and Recent (stopped group + frozen + stopped).
+  const activeSec = host.querySelector('section[aria-label="Active"]');
+  const recentSec = host.querySelector('section[aria-label="Recent"]');
+  assert.ok(activeSec, "Active section rendered");
+  assert.ok(recentSec, "Recent section rendered");
+  assert.match(activeSec.textContent, /Lodge sessions list/);
+  assert.match(activeSec.textContent, /Ready to merge\?/);
+  assert.match(activeSec.textContent, /Reviewing Dialog focus trap/);
+  assert.match(recentSec.textContent, /Lodge Frontend/);
+  assert.doesNotMatch(recentSec.textContent, /group · 3/);
+  assert.match(recentSec.textContent, /history/);
 
   // Explicit renamed chat title works even without a live session title.
   const softieChat = CHATS.find((c) => c.id === "c-softie");
@@ -325,83 +362,110 @@ test("SessionsList unified All / Live / Groups opens background & earlier sessio
   );
   assert.equal(model.explicitChatTitle(softieChat, undefined, {}), "");
 
-  // Clicking a 1:1 chat opens it immediately.
+  // Clicking a linked active chat opens it directly.
   const buttons = [...host.querySelectorAll("button")];
   await click(buttons.find((b) => /Start building it now/.test(b.textContent)));
   assert.deepEqual(openedChats, ["c-gravy"]);
 
-  // Clicking an unlinked background session calls onOpenSession directly (no SessionInspectSheet dialog!).
+  // Clicking an unlinked active session calls onOpenSession directly (no modal!).
   await click(buttons.find((b) => /Reviewing Dialog focus trap/.test(b.textContent)));
   assert.deepEqual(openedSessions, [["astre", "astre-quiet-creek-4b20f1"]]);
   assert.equal(document.querySelector('[role="dialog"]'), null, "no modal dialog opened");
 
-  // Groups tab shows only groups.
-  await click(host.querySelector('[role="tab"][data-key="groups"]'));
-  assert.match(host.textContent, /group · 3/);
-  assert.doesNotMatch(host.textContent, /Start building it now/);
-  assert.doesNotMatch(host.textContent, /Background/);
-
-  // Live tab shows all live sessions, linked & background, without duplicate rows.
-  await click(host.querySelector('[role="tab"][data-key="live"]'));
-  assert.match(host.textContent, /Live · 3/);
-  assert.match(host.textContent, /Reviewing Dialog focus trap/);
-  assert.match(host.textContent, /Lodge sessions list/);
-});
-
-test("Live view supports desktop wolt pills, sort switching, Earlier fold openable check, and hides wolt pills on mobile", async (t) => {
-  const openedSessions = [];
-  const desktop = await mount(
-    t,
-    React.createElement(SessionsList, {
-      state: STATE,
-      ctx: CTX,
-      chats: CHATS,
-      defaultFilter: "live",
-      sessions: LIVE,
-      earlierSessions: EARLIER,
-      onOpenChat: () => {},
-      onOpenSession: (w, s) => openedSessions.push([w, s]),
-    }),
+  // Toggling "Live only" hides Recent and Earlier, keeping Active visible.
+  const liveOnlyBtn = [...host.querySelectorAll("button")].find((b) =>
+    (b.getAttribute("aria-label") || "").startsWith("Live only"),
   );
+  assert.ok(liveOnlyBtn, "Live only switch present");
+  await click(liveOnlyBtn);
+  assert.ok(host.querySelector('section[aria-label="Active"]'), "Active stays visible");
+  assert.equal(host.querySelector('section[aria-label="Recent"]'), null, "Recent hidden when Live only is on");
+  assert.doesNotMatch(host.textContent, /Earlier/);
 
-  // Desktop Live view: filter by wolt pill -> astre only.
-  const astrePill = [...desktop.querySelectorAll("button")].find((b) => /astre · 1/.test(b.textContent));
-  assert.ok(astrePill, "desktop Live tab renders wolt pills");
-  await click(astrePill);
-  assert.match(desktop.textContent, /Live · 1/);
-  assert.doesNotMatch(desktop.textContent, /Lodge sessions list/);
-
-  // Back to All wolts, switch sort to Wolt.
-  await click([...desktop.querySelectorAll("button")].find((b) => b.textContent.trim() === "All"));
-  await click(desktop.querySelector('[role="radio"][data-value="wolt"]'));
-  assert.match(desktop.textContent, /Live · 3/);
-
-  // Earlier sessions starts collapsed and expands on click; only openable sessions show Resume.
-  assert.doesNotMatch(desktop.textContent, /Landing page PR #47/);
-  await click([...desktop.querySelectorAll("button")].find((b) => /Earlier sessions · 2/.test(b.textContent)));
-  assert.match(desktop.textContent, /Landing page PR #47/);
-  assert.match(desktop.textContent, /Nightly wolf digest/);
-  const resumeButtons = [...desktop.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Resume");
+  // Turning "Live only" back off restores Recent and Earlier fold; only openable earlier session gets Resume.
+  await click(liveOnlyBtn);
+  assert.ok(host.querySelector('section[aria-label="Recent"]'), "Recent restored");
+  await click([...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Earlier"));
+  assert.match(host.textContent, /Landing page PR #47/);
+  assert.match(host.textContent, /Nightly wolf digest/);
+  const resumeButtons = [...host.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Resume");
   assert.equal(resumeButtons.length, 1, "only openable earlier session renders Resume");
 
   // Tapping an earlier session row opens its 1:1 chat directly.
-  await click([...desktop.querySelectorAll("button")].find((b) => /Nightly wolf digest/.test(b.textContent)));
-  assert.deepEqual(openedSessions, [["astre", "astre-wolf-run-9911aa"]]);
+  await click([...host.querySelectorAll("button")].find((b) => /Nightly wolf digest/.test(b.textContent)));
+  assert.deepEqual(openedSessions[1], ["astre", "astre-wolf-run-9911aa"]);
+});
 
-  // Mobile (embedded) Live tab hides the wolt pills row.
-  const mobile = await mount(
+test("group-seat sessions stay hidden as ghost rows while open group with live seats appears in Active", async (t) => {
+  const liveWithGroupSeats = [
+    ...LIVE,
+    {
+      name: "softie-seat-one-111111",
+      wolt: "softie",
+      title: "",
+      summary: "",
+      at: NOW - 10,
+      terminal: "",
+      status: "running",
+      openable: true,
+      group: "g-front",
+      groups: ["g-front"],
+    },
+    {
+      name: "gravy-seat-two-222222",
+      wolt: "gravy",
+      title: "",
+      summary: "",
+      at: NOW - 15,
+      terminal: "",
+      status: "running",
+      openable: true,
+      group: "g-front",
+      groups: ["g-front"],
+    },
+  ];
+  const earlierWithGroupSeat = [
+    ...EARLIER,
+    {
+      name: "softie-old-seat-333333",
+      wolt: "softie",
+      title: "Old group seat",
+      summary: "",
+      at: NOW - 100_000,
+      terminal: "",
+      status: "stopped",
+      openable: true,
+      group: "g-front",
+      groups: ["g-front"],
+    },
+  ];
+  const host = await mount(
     t,
     React.createElement(SessionsList, {
-      state: STATE,
+      state: {
+        ...STATE,
+        groups: { "g-front": { gid: "g1", lead: "softie", members: ["softie", "gravy", "astre"], closed: false } },
+      },
       ctx: CTX,
       chats: CHATS,
-      defaultFilter: "live",
-      embedded: true,
-      sessions: LIVE,
-      earlierSessions: EARLIER,
+      defaultLiveOnly: false,
+      sessions: liveWithGroupSeats,
+      earlierSessions: earlierWithGroupSeat,
       onOpenChat: () => {},
+      onOpenSession: () => {},
     }),
   );
-  assert.equal(mobile.querySelector('section[aria-label="Filter by wolt"]'), null, "mobile hides wolt pills");
-  assert.match(mobile.textContent, /Live · 3/);
+
+  const activeSec = host.querySelector('section[aria-label="Active"]');
+  const recentSec = host.querySelector('section[aria-label="Recent"]');
+  assert.ok(activeSec, "Active section rendered");
+  // Group appears in Active, NOT Recent, and its member seat sessions do NOT leak as ghost rows.
+  assert.match(activeSec.textContent, /Lodge Frontend/);
+  assert.doesNotMatch(activeSec.textContent, /seat-one/);
+  assert.doesNotMatch(activeSec.textContent, /seat-two/);
+  assert.doesNotMatch(recentSec?.textContent || "", /Lodge Frontend/);
+
+  // Earlier fold also filters out pure group-seat sessions.
+  await click([...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Earlier"));
+  assert.doesNotMatch(host.textContent, /Old group seat/);
 });
