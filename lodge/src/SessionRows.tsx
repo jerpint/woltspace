@@ -1,14 +1,13 @@
-// Presentational row pieces for SessionsList: Telegram-style readability with big crisp avatars, full-width dividers,
-// 15px/14px hierarchy on phone (matching Home.tsx), and clean session rows without jargon.
+// Presentational row pieces for SessionsList: clean 1:1 chats, groups, live background sessions, and earlier sessions.
 import { Play, SquareTerminal } from "lucide-react";
 import { preview, type Chat } from "./Home";
 import { woltColor, woltFace, type Ctx } from "./Message";
-import { cleanPreview, sessionAgo, type EnrichedSession } from "./sessionsListModel";
+import { cleanPreview, sessionAgo, type ChatLifecycle, type EnrichedSession } from "./sessionsListModel";
 import { Button } from "./ui/Button";
 import { Dot, type DOT } from "./ui/parts";
 import { Press } from "./ui/Press";
 
-export function dotState(s: EnrichedSession["state"]): keyof typeof DOT {
+export function dotState(s: EnrichedSession["state"] | ChatLifecycle): keyof typeof DOT {
   if (s === "waiting") return "waiting";
   if (s === "working") return "working";
   if (s === "resting") return "resting";
@@ -116,9 +115,17 @@ export function GroupChatRow({
   );
 }
 
+function lifecycleLabel(lifecycle?: ChatLifecycle): string {
+  if (lifecycle === "frozen") return "history";
+  if (lifecycle === "ended") return "ended";
+  if (lifecycle === "unconfirmed") return "unconfirmed";
+  return "";
+}
+
 export function DirectChatRow({
   chat,
   live,
+  lifecycle,
   title,
   ctx,
   selected,
@@ -128,6 +135,7 @@ export function DirectChatRow({
 }: {
   chat: Chat;
   live?: EnrichedSession;
+  lifecycle?: ChatLifecycle;
   title?: string;
   ctx: Ctx;
   selected: boolean;
@@ -135,9 +143,13 @@ export function DirectChatRow({
   creatureOf: (wolt: string) => string | undefined;
   onClick: () => void;
 }) {
-  const waiting = chat.fresh && chat.last.kind === "wolt";
-  const working = live?.state === "working";
-  const dot = waiting ? "waiting" : working ? "working" : undefined;
+  const effective: ChatLifecycle =
+    lifecycle ?? (chat.fresh && chat.last.kind === "wolt" ? "waiting" : (live?.state ?? "stopped"));
+  const working = effective === "working";
+  const dot =
+    effective === "waiting" || effective === "working" || effective === "resting" ? dotState(effective) : undefined;
+  const badge = lifecycleLabel(effective);
+  const dimmed = effective === "frozen" || effective === "ended";
   const line = cleanPreview(preview(chat.last));
   const showTitle = Boolean(title && title !== line);
   const pad = compact ? "px-3 py-2.5 gap-2.5" : "px-4 py-3 gap-3";
@@ -148,7 +160,7 @@ export function DirectChatRow({
       press="none"
       onClick={onClick}
       aria-current={selected ? "true" : undefined}
-      className={`w-full flex items-center ${pad} border-0 border-b border-line text-left cursor-pointer transition-colors ${selected ? "bg-acc-tab" : "bg-transparent hover:bg-wash active:bg-wash"}`}
+      className={`w-full flex items-center ${pad} border-0 border-b border-line text-left cursor-pointer transition-colors ${selected ? "bg-acc-tab" : "bg-transparent hover:bg-wash active:bg-wash"} ${dimmed ? "opacity-75" : ""}`}
     >
       <Avatar src={woltFace(chat.wolt, creatureOf(chat.wolt))} state={dot} busy={working} compact={compact} />
       <span className="flex-1 min-w-0">
@@ -160,6 +172,9 @@ export function DirectChatRow({
             {chat.wolt}
           </b>
           {chat.tag && <span className="min-w-0 truncate font-mono text-small text-dim">{chat.tag}</span>}
+          {badge && (
+            <span className="flex-none px-1.5 py-0.5 rounded bg-wash font-mono text-label text-dim">{badge}</span>
+          )}
           <small className="ml-auto flex-none text-small text-dim">{sessionAgo(chat.last.at)}</small>
         </span>
         {showTitle && <span className={`block truncate ${bodySize} font-medium text-ink`}>{title}</span>}
@@ -197,7 +212,8 @@ export function LiveSessionRow({
   const pad = compact ? "px-3 py-2.5 gap-2.5" : "px-4 py-3 gap-3";
   const nameSize = compact ? "text-body" : "text-reading";
   const bodySize = compact ? "text-ui" : "text-body";
-  const dot = item.state === "working" || item.state === "waiting" ? dotState(item.state) : undefined;
+  const dot = dotState(item.state);
+  const adapter = item.shadow && item.session.adapter && item.session.adapter !== "phone" ? item.session.adapter : "";
 
   return (
     <Press
@@ -218,6 +234,9 @@ export function LiveSessionRow({
             {item.session.wolt}
           </b>
           <span className="min-w-0 truncate font-mono text-small text-dim">{item.tag}</span>
+          {adapter && (
+            <span className="flex-none px-1.5 py-0.5 rounded bg-wash font-mono text-label text-dim">{adapter}</span>
+          )}
           <small className="ml-auto flex-none text-small text-dim">{sessionAgo(item.lastAt)}</small>
         </span>
 
@@ -226,7 +245,7 @@ export function LiveSessionRow({
             <span className={`block truncate ${bodySize} font-medium text-ink`}>{titleLine}</span>
           ) : (
             <span className={`flex items-center gap-1.5 ${bodySize} text-dim`}>
-              <SquareTerminal size={14} className="flex-none" />
+              <SquareTerminal size={14} className="flex-none" aria-hidden />
               <span className="truncate">Live session</span>
             </span>
           )
@@ -252,6 +271,7 @@ export function EarlierSessionRow({
   resuming,
   compact,
   creatureOf,
+  onOpen,
   onResume,
 }: {
   item: EnrichedSession;
@@ -259,30 +279,40 @@ export function EarlierSessionRow({
   resuming: boolean;
   compact?: boolean;
   creatureOf: (wolt: string) => string | undefined;
+  onOpen?: () => void;
   onResume: () => void;
 }) {
   const pad = compact ? "px-3 py-2.5 gap-2.5" : "px-4 py-3 gap-3";
   const nameSize = compact ? "text-body" : "text-reading";
   const bodySize = compact ? "text-ui" : "text-body";
+  const canResume = item.session.openable !== false;
   return (
-    <div className={`flex items-center ${pad} border-b border-line opacity-80 hover:opacity-100`}>
-      <Avatar src={woltFace(item.session.wolt, creatureOf(item.session.wolt))} compact={compact} />
-      <div className="flex-1 min-w-0">
-        <div className="flex items-baseline gap-2">
-          <b
-            className={`font-mono font-bold ${nameSize} truncate`}
-            style={{ color: woltColor(item.session.wolt, ctx.wolts) }}
-          >
-            {item.session.wolt}
-          </b>
-          <span className="font-mono text-small text-dim truncate">{item.tag}</span>
-          <small className="ml-auto flex-none text-small text-dim">{sessionAgo(item.lastAt)}</small>
-        </div>
-        <span className={`block truncate ${bodySize} text-dim`}>{item.headline || "Stopped session"}</span>
-      </div>
-      <Button size="sm" tone="plain" icon={<Play size={13} />} disabled={resuming} onClick={onResume}>
-        Resume
-      </Button>
+    <div className={`flex items-center ${pad} border-b border-line opacity-80 hover:opacity-100 hover:bg-wash`}>
+      <Press
+        press="none"
+        onClick={onOpen}
+        className="flex-1 min-w-0 flex items-center gap-2.5 border-0 bg-transparent p-0 text-left cursor-pointer"
+      >
+        <Avatar src={woltFace(item.session.wolt, creatureOf(item.session.wolt))} compact={compact} />
+        <span className="flex-1 min-w-0">
+          <span className="flex items-baseline gap-2">
+            <b
+              className={`font-mono font-bold ${nameSize} truncate`}
+              style={{ color: woltColor(item.session.wolt, ctx.wolts) }}
+            >
+              {item.session.wolt}
+            </b>
+            <span className="font-mono text-small text-dim truncate">{item.tag}</span>
+            <small className="ml-auto flex-none text-small text-dim">{sessionAgo(item.lastAt)}</small>
+          </span>
+          <span className={`block truncate ${bodySize} text-dim`}>{item.headline || "Stopped session"}</span>
+        </span>
+      </Press>
+      {canResume && (
+        <Button size="sm" tone="plain" icon={<Play size={13} aria-hidden />} disabled={resuming} onClick={onResume}>
+          Resume
+        </Button>
+      )}
     </div>
   );
 }

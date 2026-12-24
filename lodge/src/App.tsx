@@ -43,6 +43,16 @@ import { AddAgentSheet } from "./AddAgent";
 import { ToSheet } from "./NewChat";
 import { chatsByWolt, type Chat } from "./Home";
 import { SessionsList } from "./SessionsList";
+import {
+  ChatContinuationFooter,
+  ChatSessionBar,
+  ChatStatusFooter,
+  isReadOnlyChat,
+  type ConflictDraft,
+} from "./ChatSessionBar";
+import { NewSessionModelSheet } from "./NewSessionModelSheet";
+import { openSessionChat } from "./sessionsApi";
+import { pickPreferredWoltChat } from "./sessionsListModel";
 import { closeLodgeMap, LodgeMap, openLodgeMap } from "./LodgeMap";
 import {
   ChatTabs,
@@ -1628,11 +1638,11 @@ export function App() {
   const ctx: Ctx = {
     openWho: (w: string) => setWho(w),
     sayIn: (t: string, text: string) => sayIn(t, text),
-    talkTo: (t: string, name: string) => sessionAct("talk", t, name),
+    openSession: (w: string, name: string) => void openSession(w, name),
     openSessions: () => {
       if (!thread) return;
-      const { w, ses, term } = chatNow();
-      setSessions({ wolt: w, current: ses, terminal: term });
+      const { w } = chatNow();
+      if (w) setWho("w:" + w);
     },
     me: state.me,
     person,
@@ -1833,13 +1843,19 @@ export function App() {
   // person or a wolt: it starts one, and the answers go under it.
   const [starting, setStarting] = useState(false);
   const [termOver, setTermOver] = useState<{ url: string; wolt: string } | null>(null); // a terminal over the whole page (phone, narrow window)
-  const [sessions, setSessions] = useState<{ wolt: string; current: string; terminal?: string } | null>(null); // a lodge phone: the session sheet
+  const [sessions, setSessions] = useState<{ wolt: string; current: string; terminal?: string } | null>(null); // draft page-quote session picker
+  const [newSessionModal, setNewSessionModal] = useState<{
+    wolt: string;
+    fromThread?: string;
+    fromSession?: string;
+  } | null>(null);
+  const [conflicts, setConflicts] = useState<Record<string, ConflictDraft>>({});
   const [appsOpen, setAppsOpen] = useState(false); // a lodge phone: the ⚡ tray's apps (an app opens in its own tab)
   const [wolves, setWolves] = useState<{ wolt?: string } | null>(null); // a lodge phone: the wolves sheet, optionally one wolt's own
   const roots = main.filter((m) => replies.has(m.id) || m.kind === "human" || m.kind === "wolt");
   const [only, setOnly] = useState(""); // a lodge phone: the new chat is a DM with this wolt
   const toWolt = (w: string) => {
-    const dm = chatsByWolt(roots, replies, state, seen).find((c) => c.wolt === w);
+    const dm = pickPreferredWoltChat(w, chatsByWolt(roots, replies, state, seen), state);
     if (dm) return open(dm.id);
     // a session of it already runs (another wolt made it, a terminal): the lodge keeps it a chat joined to that session
     joinRunning(w).then(({ thread }) => {
@@ -1890,7 +1906,7 @@ export function App() {
   // a wolt tapped on the lodge map: its chat slides up over the map, which stays; a wolt you have no chat with yet opens its card
   // a wolt tapped on the lodge map: its chat where opener.ts says (a popup over the map on a phone), else its card
   const chatOnMap = (w: string) => {
-    const dm = chatsByWolt(roots, replies, state, seen).find((c) => c.wolt === w);
+    const dm = pickPreferredWoltChat(w, chatsByWolt(roots, replies, state, seen), state);
     if (!dm) return setWho("w:" + w);
     setMapChat(
       placeOf({ kind: "chat", thread: dm.id }, { layout: roomy ? "medium" : "phone", from: "map" }).at === "popup",
@@ -1951,9 +1967,9 @@ export function App() {
         chats={chatsByWolt(roots, replies, state, seen)}
         current={thread}
         onOpenChat={open}
-        onAttachSession={(wolt, name) => {
+        onOpenSession={(wolt, name) => {
           setMob("chats");
-          talkTo(wolt, name);
+          void openSession(wolt, name);
         }}
         onStartWolt={toWolt}
         onHello={hello}
@@ -2139,6 +2155,7 @@ export function App() {
     group?: boolean;
     session?: string;
     origin?: PageOrigin;
+    continued_from?: string;
   };
   type Uploaded = ChatTarget & {
     cid: string;
@@ -2188,7 +2205,7 @@ export function App() {
     const tgt: ChatTarget = picked
       ? picked
       : d?.draft
-        ? { wolt: d.draft, session: d.session, origin: d.origin }
+        ? { wolt: d.draft, session: d.session, origin: d.origin, continued_from: d.continued_from }
         : { thread: t };
     markSentMotion(cid);
     voiceAt.current.set(cid, { ...tgt, at });
@@ -2241,6 +2258,7 @@ export function App() {
       ...(started.group?.length ? { group: started.group } : {}),
       ...(started.session ? { session: started.session } : {}),
       ...(started.origin ? { origin: started.origin } : {}),
+      ...(started.continued_from ? { continued_from: started.continued_from } : {}),
       at: started.at,
     };
     shown(cid, { localUrl: URL.createObjectURL(r.blob), seconds: r.seconds, peaks: r.peaks });
@@ -2275,6 +2293,7 @@ export function App() {
           group: o.group,
           session: o.session,
           origin: o.origin,
+          continued_from: o.continued_from,
         },
         (part) => shown(o.cid, { progress: part < 1 ? `sending ${Math.round(part * 100)}%` : "transcribing" }),
       );
@@ -2311,6 +2330,38 @@ export function App() {
         if (!real.thread) window.dispatchEvent(new Event("room:refresh"));
       }
       return true;
+    }
+    if (r?.status === 409) {
+      const payload = (await r.json().catch(() => ({}))) as { code?: string; error?: string };
+      if (payload.code === "chat_frozen" || payload.code === "session_gone") {
+        const sent = outgoing.current.get(cid);
+        const pendingMsg = msgsNow.current.find((x) => x.id === cid);
+        outgoing.current.delete(cid);
+        drop(cid);
+        setMsgs((m) => m.filter((x) => x.id !== cid));
+        const targetThread = sent?.thread || pendingMsg?.thread || "";
+        if (targetThread) {
+          const targetRoot = msgsNow.current.find((x) => x.id === targetThread);
+          const targetWolt = chatsByWolt(targetRoot ? [targetRoot] : [], replies, state, seen)[0]?.wolt || "";
+          const unsentText = (sent && "text" in sent ? sent.text : pendingMsg?.text) || "";
+          if (targetWolt) {
+            setConflicts((prev) => ({
+              ...prev,
+              [targetThread]: {
+                thread: targetThread,
+                wolt: targetWolt,
+                text: unsentText,
+                reason: payload.error || "This session ended before your message landed.",
+              },
+            }));
+          }
+        }
+        window.dispatchEvent(new Event("room:refresh"));
+        return false;
+      }
+      shown(cid, { pending: false, failed: true, progress: undefined });
+      report(payload.error || "That didn't send (409).");
+      return false;
     }
     shown(cid, { pending: false, failed: true, progress: undefined });
     report(
@@ -2379,7 +2430,7 @@ export function App() {
     const tgt: ChatTarget = newTarget
       ? newTarget
       : d?.draft
-        ? { wolt: d.draft, session: d.session, origin: d.origin }
+        ? { wolt: d.draft, session: d.session, origin: d.origin, continued_from: d.continued_from }
         : { thread: t };
     markSentMotion(cid);
     const local = list.map((f) => ({
@@ -2434,7 +2485,11 @@ export function App() {
     stick();
     const d = draftEntry(thread);
     if (d?.draft)
-      return startChat(t, { [d.draft]: true }, {}, "", thread, false, { session: d.session, origin: d.origin });
+      return startChat(t, { [d.draft]: true }, {}, "", thread, false, {
+        session: d.session,
+        origin: d.origin,
+        continuedFrom: d.continued_from,
+      });
     const o: Typed = {
       cid: `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       text: t,
@@ -2473,41 +2528,49 @@ export function App() {
         ...(o.group ? { group: true } : {}),
         ...(o.session ? { session: o.session } : {}),
         ...(o.origin ? { origin: o.origin } : {}),
+        ...(o.continued_from ? { continued_from: o.continued_from } : {}),
       }),
     );
   }
 
-  // a lodge phone: a session picked on a wolt's card. The connector asks the lodge to move the wolt's chat there
-  // (its /sessions 💬 choice; nothing is pinned here), in the wolt's DM, or a new DM when there's none
-  function talkTo(wolt: string, name: string) {
-    const dm = chatsByWolt(roots, replies, state, seen).find((c) => c.wolt === wolt),
-      text = `/talk ${name}`;
-    if (!dm) {
-      startChat(text, { [wolt]: true }, {}, "");
+  // Idempotently open (or create) the 1:1 chat for a session without re-pointing any other chat.
+  async function openSession(wolt: string, name: string) {
+    setWho("");
+    const res = await openSessionChat(name, wolt);
+    if ("error" in res) {
+      report(res.error);
       return;
     }
-    setWho("");
-    setThread(dm.id);
-    sessionAct("talk", dm.id, name);
+    await refresh();
+    open(res.thread);
   }
-  // a lodge phone: a tap in the sessions sheet is an action for the lodge, not words in the chat. Its answer comes
-  // back as a notice
-  function sessionAct(what: "talk" | "new", t: string, name?: string) {
-    fetch(`/api/sessions/${what}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ thread: t, ...(name ? { name } : {}) }),
-    })
-      .then((r) => {
-        if (!r.ok) report("The lodge couldn't take that action. Check the chat for details.");
-      })
-      .catch(() => report("Couldn't confirm the action. Check the chat before retrying."));
+
+  // Start a new chat continued from an ended, frozen, unconfirmed, or conflicted chat.
+  function openContinuedNewChat(opts: { wolt: string; continuedFrom: string; text?: string }) {
+    setConflicts((prev) => {
+      if (!(opts.continuedFrom in prev)) return prev;
+      const next = { ...prev };
+      delete next[opts.continuedFrom];
+      return next;
+    });
+    if (opts.text?.trim()) {
+      void startChat(opts.text.trim(), { [opts.wolt]: true }, {}, "", "", false, {
+        continuedFrom: opts.continuedFrom,
+      });
+      return;
+    }
+    const nextCid = draftChat(opts.wolt, true, false, { continuedFrom: opts.continuedFrom });
+    moveDraft(opts.continuedFrom, nextCid);
   }
   // your words, sent in a chat (a tapped answer, a /talk)
   function sayIn(t: string, text: string) {
     const d = draftEntry(t);
     if (d?.draft) {
-      startChat(text, { [d.draft]: true }, {}, "", t, true, { session: d.session, origin: d.origin });
+      startChat(text, { [d.draft]: true }, {}, "", t, true, {
+        session: d.session,
+        origin: d.origin,
+        continuedFrom: d.continued_from,
+      });
       return;
     } // where it is shown (a tab, the map's popup) it stays
     const o: Typed = { cid: `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, text, thread: t };
@@ -2531,9 +2594,15 @@ export function App() {
   // A chat with one wolt, opened at once with nothing said: no sheet to fill in first. It is a placeholder on this page
   // only, with the name the chat will have, so the tab or screen it opens in stays the same; your first words start it
   // for real (startChat, with that name). An open placeholder for the wolt is reused unless a second chat was asked for.
-  function draftChat(w: string, another = false, stay = false, opts?: { session?: string; origin?: PageOrigin }) {
+  function draftChat(
+    w: string,
+    another = false,
+    stay = false,
+    opts?: { session?: string; origin?: PageOrigin; continuedFrom?: string },
+  ) {
     // stay: made where it is shown (the map's popup), no tab of its own
-    const old = !another && !opts?.origin?.page && msgs.find((m) => m.draft === w && !m.origin?.page);
+    const old =
+      !another && !opts?.origin?.page && !opts?.continuedFrom && msgs.find((m) => m.draft === w && !m.origin?.page);
     if (old) {
       if (!stay) open(old.id);
       return old.id;
@@ -2553,6 +2622,7 @@ export function App() {
         draft: w,
         ...(opts?.session ? { session: opts.session } : {}),
         ...(opts?.origin?.page ? { origin: opts.origin } : {}),
+        ...(opts?.continuedFrom ? { continued_from: opts.continuedFrom } : {}),
       },
     ]);
     if (!stay) open(cid);
@@ -2566,7 +2636,7 @@ export function App() {
     title = "",
     cid = "",
     stay = false,
-    opts?: { session?: string; origin?: PageOrigin },
+    opts?: { session?: string; origin?: PageOrigin; continuedFrom?: string },
   ) {
     // people: not kept by the room yet
     closeStarting();
@@ -2585,6 +2655,7 @@ export function App() {
       ...(group ? { group: true } : {}),
       ...(!group && opts?.session ? { session: opts.session } : {}),
       ...(!group && opts?.origin?.page ? { origin: opts.origin } : {}),
+      ...(!group && opts?.continuedFrom ? { continued_from: opts.continuedFrom } : {}),
     };
     markSentMotion(o.cid);
     setMsgs((m) => [
@@ -2728,26 +2799,26 @@ export function App() {
         setMsgs((m) => m.map((x) => (x.id === id ? { ...x, session: "new" } : x)));
         return;
       }
-      return sessionAct("new", id);
+      const listNow = msgs.filter((m) => m.id === id || m.thread === id);
+      const boundNow =
+        state.sessions?.[id] ||
+        listNow[0]?.session ||
+        listNow.filter((m) => m.meta?.session).at(-1)?.meta?.session ||
+        "";
+      setNewSessionModal({ wolt, fromThread: id, fromSession: boundNow });
+      return;
     }
     setThread(id);
     if (action === "apps") {
       setAppsOpen(true);
       return;
     }
-    const list = msgs.filter((m) => m.id === id || m.thread === id);
-    const current =
-      state.sessions?.[id] || list[0]?.session || list.filter((m) => m.meta?.session).at(-1)?.meta?.session || "";
     if (action === "site") return openHere({ kind: "site", wolt, thread: id }, "command"); // the whole site, in a browser tab
     if (action === "terminal") {
       openTerminal(id, wolt, "command");
       return;
     }
-    setSessions({
-      wolt,
-      current: current === "recent" || current === "new" ? "" : current,
-      terminal: chatTerm(id, wolt).link || undefined,
-    });
+    setWho("w:" + wolt);
   }
   // a lodge phone chat is you and its own wolts: @ offers the group's members, or the one wolt this chat is with. Naming another does nothing there
   const tagWolts = thread
@@ -2758,36 +2829,60 @@ export function App() {
       })()
     : state.members.wolts;
   const threadWhy = waitWhy(thread);
+  const activeNow = chatNow();
+  const threadConflict = thread ? conflicts[thread] : undefined;
+  const threadReadOnly = Boolean(state.lodge && thread && !state.groups?.[thread] && isReadOnlyChat(thread, state));
   const composer = (
     <>
-      {threadWhy && waitShown[chatKey] && (
-        <div
-          role="status"
-          data-composer-wait
-          className="flex-none px-4 py-1.5 bg-acc-soft border-t border-acc font-mono text-xs text-acc"
-        >
-          {threadWhy}
-        </div>
+      {state.lodge && thread && activeNow.w && !state.groups?.[thread] && (
+        <ChatStatusFooter
+          thread={thread}
+          wolt={activeNow.w}
+          session={activeNow.ses}
+          state={state}
+          conflict={threadConflict}
+          onNewChat={openContinuedNewChat}
+          onDismissConflict={() =>
+            setConflicts((prev) => {
+              const next = { ...prev };
+              delete next[thread];
+              return next;
+            })
+          }
+        />
       )}
-      <Composer
-        key={chatKey || "main"}
-        draft={thread || "main"}
-        wolts={tagWolts}
-        people={state.members.people}
-        working={state.working || {}}
-        host={state.host}
-        me={state.me}
-        canSend={!threadWhy}
-        onNeedTarget={() => setWaitShown((s) => ({ ...s, [chatKey]: true }))}
-        onText={text}
-        onFiles={(f, t) => files(f, t)}
-        onMic={() => mic()}
-        lodgeCommandsAllowed={!!thread && !!chatNow().w && !state.groups?.[thread]}
-        onLodgeCommand={(action) => runLodgeCommand(action, thread, chatNow().w)}
-        terminalAvailable={!!chatNow().term}
-        actions={!!thread && !state.groups?.[thread]}
-        placeholder={thread ? "$ message this chat" : "$ start a new chat…"}
-      />
+      {!threadReadOnly && !threadConflict && (
+        <>
+          {threadWhy && waitShown[chatKey] && (
+            <div
+              role="status"
+              data-composer-wait
+              className="flex-none px-4 py-1.5 bg-acc-soft border-t border-acc font-mono text-xs text-acc"
+            >
+              {threadWhy}
+            </div>
+          )}
+          <Composer
+            key={chatKey || "main"}
+            draft={thread || "main"}
+            wolts={tagWolts}
+            people={state.members.people}
+            working={state.working || {}}
+            host={state.host}
+            me={state.me}
+            canSend={!threadWhy}
+            onNeedTarget={() => setWaitShown((s) => ({ ...s, [chatKey]: true }))}
+            onText={text}
+            onFiles={(f, t) => files(f, t)}
+            onMic={() => mic()}
+            lodgeCommandsAllowed={!!thread && !!activeNow.w && !state.groups?.[thread]}
+            onLodgeCommand={(action) => runLodgeCommand(action, thread, activeNow.w)}
+            terminalAvailable={!!activeNow.term}
+            actions={!!thread && !state.groups?.[thread]}
+            placeholder={thread ? "$ message this chat" : "$ start a new chat…"}
+          />
+        </>
+      )}
     </>
   );
   // one set of pieces for every screen: the chats list, the chat, the side pane. Side by side on a computer, one at a time on a phone
@@ -2801,6 +2896,7 @@ export function App() {
       else if (paging) setPaging("");
       else if (appsOpen) setAppsOpen(false);
       else if (wolves) setWolves(null);
+      else if (newSessionModal) setNewSessionModal(null);
       else if (sessions) setSessions(null);
       else if (who) setWho("");
       else if (starting) {
@@ -2818,7 +2914,21 @@ export function App() {
     };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
-  }, [viewing, listening, termOver, paging, appsOpen, wolves, sessions, who, starting, micBlocked, adding, menu]);
+  }, [
+    viewing,
+    listening,
+    termOver,
+    paging,
+    appsOpen,
+    wolves,
+    newSessionModal,
+    sessions,
+    who,
+    starting,
+    micBlocked,
+    adding,
+    menu,
+  ]);
   const deskChats = chatsByWolt(roots, replies, state, seen),
     deskTabs = tabs.map((id) => deskChats.find((c) => c.id === id)).filter((c) => !!c);
   keys.current.ids = deskOrder(deskChats).map((c) => c.id);
@@ -2928,6 +3038,24 @@ export function App() {
         }}
         side={!broad && trayWolt ? { on: sheet, flip: openTray, label: `What ${trayWolt} shows you` } : undefined}
       >
+        {state.lodge && thread && activeNow.w && !state.groups?.[thread] && (
+          <ChatSessionBar
+            thread={thread}
+            wolt={activeNow.w}
+            session={activeNow.ses}
+            state={state}
+            terminal={activeNow.term}
+            onTerminal={
+              activeNow.term && chatTerm(thread, activeNow.w).frame
+                ? () => openTerminal(thread, activeNow.w, "list")
+                : undefined
+            }
+            onNewSession={() =>
+              setNewSessionModal({ wolt: activeNow.w, fromThread: thread, fromSession: activeNow.ses })
+            }
+            onOpenThread={open}
+          />
+        )}
         <ChatView
           list={stream ? stream.list : root ? [root, ...(replies.get(thread) || [])] : []}
           replies={stream?.branchReplies}
@@ -2967,6 +3095,9 @@ export function App() {
           place={thread}
           need={target.current?.t ? target.current.m : undefined}
         />
+        {state.lodge && thread && activeNow.w && !state.groups?.[thread] && (
+          <ChatContinuationFooter thread={thread} wolt={activeNow.w} state={state} onOpenThread={open} />
+        )}
         {composer}
       </ThreadSheet>
     );
@@ -2986,6 +3117,18 @@ export function App() {
   const sheets = (
     <>
       {termOver && <TerminalOver url={termOver.url} wolt={termOver.wolt} onClose={() => setTermOver(null)} />}
+      {newSessionModal && (
+        <NewSessionModelSheet
+          wolt={newSessionModal.wolt}
+          woltObj={state.members.wolts.find((w) => w.wolt === newSessionModal.wolt)}
+          fromThread={newSessionModal.fromThread}
+          fromSession={newSessionModal.fromSession}
+          onClose={() => setNewSessionModal(null)}
+          onCreated={(res) => {
+            void refresh().then(() => open(res.thread));
+          }}
+        />
+      )}
       {sessions && (
         <SessionSheet
           wolt={sessions.wolt}
@@ -3007,14 +3150,14 @@ export function App() {
             setSessions(null);
             if (!t) return;
             if (draftEntry(t)) setMsgs((m) => m.map((x) => (x.id === t ? { ...x, session: "new" } : x)));
-            else sessionAct("new", t);
+            else setNewSessionModal({ wolt: sessions.wolt, fromThread: t, fromSession: sessions.current });
           }}
           onPick={(name) => {
             const t = thread;
             setSessions(null);
             if (!t) return;
             if (draftEntry(t)) setMsgs((m) => m.map((x) => (x.id === t ? { ...x, session: name } : x)));
-            else if (name !== sessions.current) sessionAct("talk", t, name);
+            else if (name !== sessions.current) void openSession(sessions.wolt, name);
           }}
         />
       )}
@@ -3035,9 +3178,9 @@ export function App() {
           working={state.working || {}}
           status={state.status}
           only={only || undefined}
-          hasChat={(w) => chatsByWolt(roots, replies, state, seen).some((c) => c.wolt === w)}
+          hasChat={(w) => Boolean(pickPreferredWoltChat(w, chatsByWolt(roots, replies, state, seen), state))}
           onOpen={(w) => {
-            const dm = chatsByWolt(roots, replies, state, seen).find((c) => c.wolt === w);
+            const dm = pickPreferredWoltChat(w, chatsByWolt(roots, replies, state, seen), state);
             closeStarting();
             if (dm) open(dm.id);
           }}
@@ -3120,39 +3263,67 @@ export function App() {
   const composerFor = (c: Chat) => {
     const why = waitWhy(c.id),
       slot = settledSlot.current.get(c.id) || c.root.cid || c.id;
+    const chatSes =
+      state.sessions?.[c.id] ||
+      c.root.session ||
+      [c.root, ...(replies.get(c.id) || [])].filter((m) => m.meta?.session).at(-1)?.meta?.session ||
+      "";
+    const conflict = conflicts[c.id];
+    const readOnly = Boolean(state.lodge && !c.group && isReadOnlyChat(c.id, state));
     return (
       <>
-        {why && waitShown[slot] && (
-          <div
-            role="status"
-            data-composer-wait
-            className="flex-none px-4 py-1.5 bg-acc-soft border-t border-acc font-mono text-xs text-acc"
-          >
-            {why}
-          </div>
+        {state.lodge && c.wolt && !c.group && (
+          <ChatStatusFooter
+            thread={c.id}
+            wolt={c.wolt}
+            session={chatSes}
+            state={state}
+            conflict={conflict}
+            onNewChat={openContinuedNewChat}
+            onDismissConflict={() =>
+              setConflicts((prev) => {
+                const next = { ...prev };
+                delete next[c.id];
+                return next;
+              })
+            }
+          />
         )}
-        <Composer
-          key={slot}
-          draft={c.id}
-          wolts={state.members.wolts.filter((w) => (c.group || [c.wolt]).includes(w.wolt))}
-          people={state.members.people}
-          working={state.working || {}}
-          host={state.host}
-          me={state.me}
-          canSend={!why}
-          onNeedTarget={() => setWaitShown((s) => ({ ...s, [slot]: true }))}
-          onText={(t) => sayIn(c.id, t)}
-          onFiles={(f, t) => files(f, t, c.id)}
-          onMic={() => {
-            setThread(c.id);
-            mic();
-          }}
-          lodgeCommandsAllowed={!!c.wolt && !c.group}
-          onLodgeCommand={(action) => runLodgeCommand(action, c.id, c.wolt)}
-          terminalAvailable={!c.group && !!chatTerm(c.id, c.wolt).link}
-          actions={!c.group}
-          placeholder="$ message this chat"
-        />
+        {!readOnly && !conflict && (
+          <>
+            {why && waitShown[slot] && (
+              <div
+                role="status"
+                data-composer-wait
+                className="flex-none px-4 py-1.5 bg-acc-soft border-t border-acc font-mono text-xs text-acc"
+              >
+                {why}
+              </div>
+            )}
+            <Composer
+              key={slot}
+              draft={c.id}
+              wolts={state.members.wolts.filter((w) => (c.group || [c.wolt]).includes(w.wolt))}
+              people={state.members.people}
+              working={state.working || {}}
+              host={state.host}
+              me={state.me}
+              canSend={!why}
+              onNeedTarget={() => setWaitShown((s) => ({ ...s, [slot]: true }))}
+              onText={(t) => sayIn(c.id, t)}
+              onFiles={(f, t) => files(f, t, c.id)}
+              onMic={() => {
+                setThread(c.id);
+                mic();
+              }}
+              lodgeCommandsAllowed={!!c.wolt && !c.group}
+              onLodgeCommand={(action) => runLodgeCommand(action, c.id, c.wolt)}
+              terminalAvailable={!c.group && !!chatTerm(c.id, c.wolt).link}
+              actions={!c.group}
+              placeholder="$ message this chat"
+            />
+          </>
+        )}
       </>
     );
   };
@@ -3222,7 +3393,7 @@ export function App() {
                 current={thread}
                 onCollapse={thread ? () => shutList(true) : undefined}
                 onOpen={open}
-                onAttachSession={talkTo}
+                onOpenSession={(wolt, name) => void openSession(wolt, name)}
                 onNew={() => setStarting(true)}
                 onWolt={toWolt}
                 onHello={hello}
@@ -3424,7 +3595,7 @@ export function App() {
           onSession={(wolt, name) => {
             setWho("");
             closeLodgeMap();
-            talkTo(wolt, name);
+            void openSession(wolt, name);
           }}
           onMessage={(wolt) => {
             setWho("");
@@ -3484,6 +3655,8 @@ export function App() {
               wolves={state.lodge ? () => setWolves({}) : undefined}
               push={push}
               toWolt={toWolt}
+              openSession={(w, name) => void openSession(w, name)}
+              newSession={(opts) => setNewSessionModal(opts)}
               hello={hello}
               newWith={(w) => draftChat(w, true)}
               draftHere={(w) => draftChat(w, false, true)}

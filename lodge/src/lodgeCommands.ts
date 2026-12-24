@@ -3,8 +3,8 @@ export type LodgeCommand = { tag: LodgeCommandAction; text: string; label: strin
 
 // Native shortcuts; stopping a session opens a chooser with its own confirmation.
 export const lodgeCommands: LodgeCommand[] = [
-  { tag: "new", text: "/new", label: "New session", description: "Start a fresh session with this wolt" },
-  { tag: "sessions", text: "/sessions", label: "Sessions", description: "See sessions and choose one to talk to" },
+  { tag: "new", text: "/new", label: "New session", description: "Start a fresh session in a new chat" },
+  { tag: "sessions", text: "/sessions", label: "Sessions", description: "Browse and open this wolt’s sessions" },
   { tag: "site", text: "", label: "Site", description: "Open this wolt’s site" },
   { tag: "apps", text: "/apps", label: "Apps", description: "See the lodge’s apps and their links" },
   { tag: "terminal", text: "", label: "Terminal", description: "Open the session terminal" },

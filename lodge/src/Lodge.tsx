@@ -186,7 +186,7 @@ type DeskListProps = {
   current: string;
   onCollapse?: () => void;
   onOpen: (id: string) => void;
-  onAttachSession?: (wolt: string, sessionName: string) => void;
+  onOpenSession?: (wolt: string, sessionName: string) => void;
   onNew: () => void;
   onWolt: (wolt: string) => void;
   onHello?: (wolt: string) => Promise<unknown>; // a new lodge: the empty list greets you with the starter wolt
@@ -204,7 +204,7 @@ export function DeskList(props: DeskListProps) {
         chats={props.chats}
         current={props.current}
         onOpenChat={props.onOpen}
-        onAttachSession={props.onAttachSession}
+        onOpenSession={props.onOpenSession}
         onStartWolt={props.onWolt}
         onHello={props.onHello}
         helloCompact={props.helloCompact}

@@ -667,3 +667,81 @@ def test_rule3_open_new_session_chats_and_continued_links_and_sessions_api(phone
     st2 = mod.state(0)
     assert st2["continued_from"][m_cont["id"]] == {"thread": t1, "session": "alpha-live-one-1111"}
     assert [item["thread"] for item in st2["continued_in"][t1]] == [created["thread"], m_cont["id"]]
+
+
+def test_lodge_view_include_names_and_state_session_info_and_unconfirmed(phone_env, monkeypatch, tmp_path):
+    """list_lodge_view(include_names=...) returns older bound sessions past top-8, and phone state exposes
+    session_info, deleted-session ended detection when included=True, and unconfirmed opener threads."""
+    from sessions import SessionRegistry
+
+    wolts_dir = tmp_path / "wolts"
+    reg = SessionRegistry(wolts_dir)
+    now = int(time.time())
+    # Create 10 older stopped sessions for alpha (beyond the top-8 per-wolt trim)
+    for idx in range(10):
+        name = f"alpha-old-{idx:02d}-aaaaaa"
+        reg.create(name, wolt="alpha")
+        old_ts = now - 200_000 - idx * 1000
+        with reg.edit(name, wolt="alpha") as data:
+            data["status"] = "stopped"
+            data["created_at"] = old_ts
+            data["last_activity"] = old_ts
+    # Without include_names: trimmed to 8, oldest (#09) dropped
+    trimmed = reg.list_lodge_view()
+    trimmed_names = {s["name"] for s in trimmed["sessions"]}
+    assert len(trimmed_names) == 8
+    assert "alpha-old-09-aaaaaa" not in trimmed_names
+    assert "included" not in trimmed
+
+    # With include_names: oldest bound session is included and included=True is set
+    with_inc = reg.list_lodge_view(include_names={"alpha-old-09-aaaaaa", "alpha-missing-dead-000000"})
+    inc_names = {s["name"] for s in with_inc["sessions"]}
+    assert "alpha-old-09-aaaaaa" in inc_names
+    assert with_inc["included"] is True
+
+    # Verify phone_connector._refresh_engines passes include=, populates session_info, marks missing as ended,
+    # and state() exposes unconfirmed chats.
+    mod, _req, _data_dir = phone_env
+    m_old = mod.append("human", "cid-old", email="owner@example.test", text="old", new_chat=("alpha", {"session": "alpha-old-09-aaaaaa"}))
+    m_gone = mod.append("human", "cid-gone", email="owner@example.test", text="gone", new_chat=("alpha", {"session": "alpha-missing-dead-000000"}))
+    m_unconf = mod.append("human", "cid-unconf", email="owner@example.test", text="unconf", new_chat=("alpha", {"opener_unconfirmed": True}))
+    t_old, t_gone, t_unconf = m_old["id"], m_gone["id"], m_unconf["id"]
+
+    seen_urls: list[str] = []
+
+    def fake_urlopen(req_or_url, timeout=None):
+        url = req_or_url.full_url if hasattr(req_or_url, "full_url") else str(req_or_url)
+        seen_urls.append(url)
+        if "/sessions?view=lodge" in url:
+            return _FakeResponse({
+                "included": True,
+                "sessions": [
+                    {
+                        "name": "alpha-old-09-aaaaaa",
+                        "wolt": "alpha",
+                        "status": "stopped",
+                        "openable": True,
+                        "harness": "claude",
+                        "model": "sonnet",
+                        "title": "Old bound task",
+                    },
+                ],
+            })
+        raise urllib.error.HTTPError(url, 404, "not found", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+    assert mod._engines_refreshing.acquire(blocking=False)
+    mod._refresh_engines()
+
+    assert any("include=" in u and "alpha-old-09-aaaaaa" in u and "alpha-missing-dead-000000" in u for u in seen_urls)
+    st = mod.state(0)
+    assert st["session_info"][t_old] == {
+        "status": "stopped",
+        "openable": True,
+        "harness": "claude",
+        "model": "sonnet",
+        "title": "Old bound task",
+    }
+    assert t_old not in st["ended"]
+    assert st["ended"][t_gone] == "unknown"
+    assert st["unconfirmed"] == {t_unconf: True}

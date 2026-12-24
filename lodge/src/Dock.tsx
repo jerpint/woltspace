@@ -50,6 +50,7 @@ import {
 } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
 import { ChatView, LinkPill, type TermLink } from "./App";
+import { ChatContinuationFooter, ChatSessionBar } from "./ChatSessionBar";
 import { InstallCommand } from "./InstallSuggestion";
 import { DeskList, LodgeHome, Members, Rail, TrayRail, TrayTabs, WoltsPage, titled, waits } from "./Lodge";
 import { LiveGroup, LiveWolt } from "./LiveWolt";
@@ -63,6 +64,7 @@ import { woltName } from "./room";
 import { starterWolt } from "./Welcome";
 import type { Msg, State } from "./room";
 import { buildSessionStream, replyCount, SessionContextBar } from "./SessionStream";
+import { pickPreferredWoltChat } from "./sessionsListModel";
 import { place as placeOf, terminalFor, type From, type Surface } from "./opener";
 import { setSide, sideOf, useSide } from "./side";
 
@@ -79,6 +81,8 @@ type Data = {
   lodgeLink?: TermLink; // how this page's own line to the lodge stands: the pill in a chat's bar, while the chat shows
   termHere?: string; // this page's own address, when the lodge's terminal page is here and may be framed (opener.ts terminalFor)
   toWolt: (wolt: string) => void; // a wolt picked on the Wolts page: its chat, or a new one with it
+  openSession?: (wolt: string, session: string) => void;
+  newSession?: (opts: { wolt: string; fromThread?: string; fromSession?: string }) => void;
   hello?: (wolt: string) => Promise<unknown>; // a new lodge's welcome card: say hi to the starter wolt
   newWith?: (wolt: string) => void;
   draftHere?: (wolt: string) => void; // a new chat with this wolt, shown where it was asked for (the map's popup), no tab  // a new chat with this wolt, even when there is one already (the wolt card's New chat)
@@ -343,9 +347,29 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
         d.seen,
       )
     : null;
+  const boundSession =
+    (chat &&
+      (d.state.sessions?.[chat.id] ||
+        chat.root.session ||
+        chatList(d, chat)
+          .filter((m) => m.meta?.session)
+          .at(-1)?.meta?.session)) ||
+    "";
   const talk = (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
       {toggle}
+      {d.state.lodge && wolt && !chat.group && (
+        <ChatSessionBar
+          thread={chat.id}
+          wolt={wolt}
+          session={boundSession}
+          state={d.state}
+          terminal={term.link || undefined}
+          onTerminal={term.frame ? () => setView(view === "term" ? "chat" : "term") : undefined}
+          onNewSession={() => d.newSession?.({ wolt, fromThread: chat.id, fromSession: boundSession })}
+          onOpenThread={(id) => to.chat(id)}
+        />
+      )}
       {/* a page tapped in this chat opens where opener.ts says: this tab's own side (in a group, which has none, a tab) */}
       <ChatView
         list={stream ? stream.list : [chat.root, ...(d.replies.get(chat.id) || [])]}
@@ -373,6 +397,9 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
           term.frame && (termOn || showTerm) ? { url: term.frame, wolt, shown: showTerm, onLink: setLink } : undefined
         }
       />
+      {d.state.lodge && wolt && !chat.group && (
+        <ChatContinuationFooter thread={chat.id} wolt={wolt} state={d.state} onOpenThread={(id) => to.chat(id)} />
+      )}
     </div>
   );
   const box2 = showTerm ? null : <div className="flex-none relative border-t border-line">{d.composer(chat)}</div>; // in the terminal you type into the terminal itself  // the message box, the whole width of the tab: under the chat and under its side
@@ -1361,21 +1388,18 @@ export default function Dock({
     }
     for (const old of e.api.panels.filter((x) => x.id.startsWith("view:"))) old.api.close(); // tabs of the viewport pane that was tried and dropped
   };
-  // a wolt picked on the Wolts page: the tab of your chat with it, or the new-chat sheet when there is none yet
+  // a wolt picked on the Wolts page: its latest live or writable 1:1 chat, else start fresh
   const toWolt = (w: string) => {
-    const dm = data.chats.find((c) => c.wolt === w && !c.group);
+    const dm = pickPreferredWoltChat(w, data.chats, data.state);
     if (dm) openChat(dm.id);
     else data.toWolt(w);
   };
   // a wolt tapped on Home, Wolts or the map: its card (Profile.tsx, the same card the phone shows), and the card leads on
   const [who, setWho] = useState("");
   const card = (w: string) => setWho("w:" + w);
-  const talk = (w: string, name: string) => {
-    const dm = data.chats.find((c) => c.wolt === w && !c.group);
-    if (dm) {
-      openChat(dm.id);
-      data.ctx.talkTo?.(dm.id, name);
-    } else data.toWolt(w);
+  const openSession = (w: string, name: string) => {
+    if (data.openSession) data.openSession(w, name);
+    else toWolt(w);
   };
   return (
     <Live.Provider
@@ -1418,7 +1442,7 @@ export default function Dock({
               onSession={(w, name) => {
                 setWho("");
                 setHomeOn(false);
-                talk(w, name);
+                openSession(w, name);
               }}
               onMessage={(w) => {
                 setWho("");
@@ -1461,9 +1485,9 @@ export default function Dock({
                   current={current}
                   onCollapse={() => setList(false)}
                   onOpen={openChat}
-                  onAttachSession={(w, name) => {
+                  onOpenSession={(w, name) => {
                     setHomeOn(false);
-                    talk(w, name);
+                    openSession(w, name);
                   }}
                   onNew={newChat}
                   onWolt={openSite}

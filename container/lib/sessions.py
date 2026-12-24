@@ -738,13 +738,14 @@ class SessionRegistry:
         return sorted(results, key=lambda s: s.get("created_at") or 0, reverse=True)
 
     def list_lodge_view(
-        self, *, recent_seconds: int = 86400, per_wolt: int = 8,
+        self, *, recent_seconds: int = 86400, per_wolt: int = 8, include_names: set[str] | None = None,
     ) -> dict:
         """Return the small, liveness-aware session projection used by the lodge.
 
         The full registry remains available through ``list()``. This view reads
         only display/state fields, keeps the newest rows needed by each wolt
-        expander, and never performs liveness work for terminal records.
+        expander (plus any explicitly requested ``include_names``), and never
+        performs liveness work for terminal records.
         """
         with self._reader() as conn:
             records = [_lodge_record(data) for data in self._rows(conn)]
@@ -758,6 +759,7 @@ class SessionRegistry:
 
         now = int(time.time())
         cutoff = now - recent_seconds
+        wanted = set(include_names) if include_names else set()
         selected: list[dict] = []
         for wolt_records in by_wolt.values():
             ordered = sorted(
@@ -771,6 +773,7 @@ class SessionRegistry:
                 if row.get("status") == "running"
                 or (row.get("last_activity") or row.get("created_at") or 0) >= cutoff
                 or row["name"] in newest
+                or (wanted and row["name"] in wanted)
             )
 
         # Lodge state has one deliberately lightweight meaning: an "open"
@@ -793,7 +796,10 @@ class SessionRegistry:
                 -(row.get("last_activity") or row.get("created_at") or 0),
             )
         )
-        return {"sessions": selected, "totals": totals}
+        out: dict = {"sessions": selected, "totals": totals}
+        if include_names is not None:
+            out["included"] = True
+        return out
 
     def reconcile(self) -> list[str]:
         """Check all 'running' sessions against tmux. Mark dead ones as orphaned."""

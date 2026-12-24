@@ -2059,18 +2059,43 @@ def _refresh_engines():
     found = {}
     sess_map = {}
     try:
-        with urllib.request.urlopen(LODGE_API + "/sessions?view=lodge", timeout=3) as r:
+        bound_by_name = {}
+        try:
+            for c in chats():
+                if (not c.get("parent") and not c.get("frozen")
+                        and not c.get("opener_pending") and not c.get("opener_waiting_wake")
+                        and isinstance(c.get("session"), str) and c["session"]):
+                    bound_by_name[c["session"]] = c["wolt"]
+        except Exception:
+            bound_by_name = {}
+        bound_names = sorted(bound_by_name)[:500]
+        url = LODGE_API + "/sessions?view=lodge"
+        if bound_names:
+            url += "&include=" + urllib.parse.quote(",".join(bound_names), safe=",")
+        with urllib.request.urlopen(url, timeout=3) as r:
             d = json.load(r)
         for x in (d if isinstance(d, list) else d.get("sessions", [])):
             if not isinstance(x, dict) or not isinstance(x.get("name"), str):
                 continue
-            info = {"status": str(x.get("status") or ""), "wolt": str(x.get("wolt") or "")}
+            info: dict = {"status": str(x.get("status") or ""), "wolt": str(x.get("wolt") or "")}
             if "openable" in x:
                 info["openable"] = bool(x["openable"])
+            if x.get("harness"):
+                info["harness"] = str(x["harness"])[:40]
+            if x.get("model"):
+                info["model"] = str(x["model"])[:80]
+            if x.get("title"):
+                info["title"] = str(x["title"])[:120]
             sess_map[x["name"]] = info
             if x.get("status") == "running" and x.get("engine") in ("busy", "idle", "unknown"):
                 since = x.get("engine_since")
                 found[x["name"]] = (x["engine"], float(since) if isinstance(since, (int, float)) else 0.0)
+        # When the lodge honored `?include=`, any requested bound session absent from the
+        # response is missing from lodge.db (deleted/gone) and should surface as ended.
+        if isinstance(d, dict) and d.get("included"):
+            for sname in bound_names:
+                if sname not in sess_map:
+                    sess_map[sname] = {"status": "unknown", "wolt": bound_by_name[sname], "openable": False}
     except Exception:
         found = {}  # the lodge isn't answering: every chat falls back to its timer
         sess_map = {}
@@ -2138,10 +2163,20 @@ def state(n: int, rx: int = 0) -> dict:
     }
     sess_info = known_sessions()
     ended_by_thread = {}
+    session_info_by_thread = {}
     for tid, sname in session_by_thread.items():
         info = sess_info.get(sname)
+        if info:
+            session_info_by_thread[tid] = {
+                k: info[k] for k in ("status", "openable", "harness", "model", "title") if k in info and info[k] != ""
+            }
         if _session_is_ended(info):
             ended_by_thread[tid] = info["status"]
+    unconfirmed_by_thread = {
+        c["thread"]: True
+        for c in all_chats
+        if not c.get("parent") and c.get("opener_unconfirmed") and not c.get("session")
+    }
     former_by_thread = {
         c["thread"]: str(c.get("session") or c.get("former_session") or "")
         for c in all_chats
@@ -2179,8 +2214,10 @@ def state(n: int, rx: int = 0) -> dict:
                    {"type": "chats", "title": "Recent", "limit": 30}],
         "who": {c["thread"]: dict.fromkeys(c.get("members", [c["wolt"]]), "in") for c in all_chats if not c.get("parent")},
         "sessions": session_by_thread,
+        "session_info": session_info_by_thread,
         "frozen": {c["thread"]: c.get("frozen_reason") or "history" for c in all_chats if not c.get("parent") and c.get("frozen")},
         "ended": ended_by_thread,
+        "unconfirmed": unconfirmed_by_thread,
         "continued_from": continued_from,
         "continued_in": continued_in,
         "origins": {c["thread"]: page_origin.origin_preview(c["origin"]) for c in all_chats

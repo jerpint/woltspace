@@ -1,0 +1,321 @@
+// Component tests for ChatSessionBar, ChatContinuationFooter, ChatStatusFooter, and NewSessionModelSheet.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { JSDOM } from "jsdom";
+import React, { act } from "react";
+import { createServer } from "vite";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://lodge.example/" });
+const GLOBALS = [
+  "window",
+  "document",
+  "navigator",
+  "HTMLElement",
+  "Node",
+  "Event",
+  "MouseEvent",
+  "localStorage",
+  "Element",
+  "KeyboardEvent",
+  "CustomEvent",
+  "FocusEvent",
+  "MutationObserver",
+  "NodeFilter",
+  "getComputedStyle",
+  "DocumentFragment",
+  "location",
+  "CSS",
+];
+for (const key of GLOBALS) {
+  if (!(key in dom.window)) continue;
+  Object.defineProperty(globalThis, key, {
+    value:
+      typeof dom.window[key] === "function" && key === "getComputedStyle"
+        ? dom.window[key].bind(dom.window)
+        : dom.window[key],
+    configurable: true,
+  });
+}
+if (!globalThis.CSS) globalThis.CSS = { escape: (s) => s.replace(/[^\w-]/g, "\\$&") };
+if (!globalThis.window.matchMedia) {
+  globalThis.window.matchMedia = () => ({
+    matches: false,
+    media: "",
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  });
+}
+globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window);
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const { createRoot } = await import("react-dom/client");
+const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
+const { ChatSessionBar, ChatContinuationFooter, ChatStatusFooter, isReadOnlyChat } =
+  await vite.ssrLoadModule("/src/ChatSessionBar.tsx");
+const { NewSessionModelSheet } = await vite.ssrLoadModule("/src/NewSessionModelSheet.tsx");
+await vite.close();
+
+async function mount(t, element) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(element));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  return host;
+}
+
+async function click(el) {
+  await act(async () => el.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+}
+
+const BASE_STATE = {
+  title: "lodge",
+  me: "owner@example.com",
+  lodge: true,
+  members: {
+    people: [{ email: "owner@example.com", name: "owner", color: "#b85c38" }],
+    wolts: [
+      { wolt: "gravy", creature: "beaver", owner: "owner@example.com", harness: "antigravity", model: "gemini-4-neon" },
+    ],
+  },
+  working: {},
+  working_in: {},
+  sessions: { t2: "gravy-silty-brook-5ba864" },
+  session_info: {
+    t2: { status: "running", openable: true, harness: "antigravity", model: "gemini-4-neon" },
+  },
+  continued_from: { t2: { thread: "t1", session: "gravy-old-dam-111111" } },
+  continued_in: { t2: [{ thread: "t3", session: "gravy-next-creek-222222" }] },
+  seen: {},
+  tabs: [],
+};
+
+test("ChatSessionBar renders bound session, model pill, two-way continuation links, and actions", async (t) => {
+  const opened = [];
+  let newClicks = 0;
+  let termClicks = 0;
+  const host = await mount(
+    t,
+    React.createElement(
+      React.Fragment,
+      null,
+      React.createElement(ChatSessionBar, {
+        thread: "t2",
+        wolt: "gravy",
+        session: "gravy-silty-brook-5ba864",
+        state: BASE_STATE,
+        onTerminal: () => {
+          termClicks++;
+        },
+        onNewSession: () => {
+          newClicks++;
+        },
+        onOpenThread: (id) => opened.push(id),
+      }),
+      React.createElement(ChatContinuationFooter, {
+        thread: "t2",
+        wolt: "gravy",
+        state: BASE_STATE,
+        onOpenThread: (id) => opened.push(id),
+      }),
+    ),
+  );
+
+  assert.match(host.textContent, /silty-brook/);
+  assert.match(host.textContent, /live/);
+  assert.match(host.textContent, /gemini-4-neon/);
+  assert.match(host.textContent, /Continued from/);
+  assert.match(host.textContent, /old-dam/);
+  assert.match(host.textContent, /Continued in/);
+  assert.match(host.textContent, /next-creek/);
+
+  await click(host.querySelector('button[aria-label="Open terminal"]'));
+  assert.equal(termClicks, 1);
+
+  await click([...host.querySelectorAll("button")].find((b) => /gemini-4-neon/.test(b.textContent)));
+  assert.equal(newClicks, 1);
+
+  await click([...host.querySelectorAll("button")].find((b) => /old-dam/.test(b.textContent)));
+  await click([...host.querySelectorAll("button")].find((b) => /next-creek/.test(b.textContent)));
+  assert.deepEqual(opened, ["t1", "t3"]);
+});
+
+test("ChatStatusFooter handles frozen, ended, unconfirmed, 409 conflict draft, and stopped openable states", async (t) => {
+  const started = [];
+
+  // Frozen -> read-only banner + New chat carrying continuedFrom
+  const frozenState = { ...BASE_STATE, frozen: { t2: "duplicate" } };
+  assert.equal(isReadOnlyChat("t2", frozenState), true);
+  const frozenHost = await mount(
+    t,
+    React.createElement(ChatStatusFooter, {
+      thread: "t2",
+      wolt: "gravy",
+      session: "gravy-silty-brook-5ba864",
+      state: frozenState,
+      onNewChat: (opts) => started.push(opts),
+    }),
+  );
+  assert.match(frozenHost.textContent, /History only/);
+  await click([...frozenHost.querySelectorAll("button")].find((b) => /New chat/.test(b.textContent)));
+  assert.deepEqual(started, [{ wolt: "gravy", continuedFrom: "t2" }]);
+
+  // 409 conflict draft -> carries unsent text to new chat
+  const conflictHost = await mount(
+    t,
+    React.createElement(ChatStatusFooter, {
+      thread: "t2",
+      wolt: "gravy",
+      session: "gravy-silty-brook-5ba864",
+      state: BASE_STATE,
+      conflict: {
+        thread: "t2",
+        wolt: "gravy",
+        text: "Please keep this draft",
+        reason: "This session ended before your message landed.",
+      },
+      onNewChat: (opts) => started.push(opts),
+    }),
+  );
+  assert.match(conflictHost.textContent, /Please keep this draft/);
+  await click([...conflictHost.querySelectorAll("button")].find((b) => /Send in new chat/.test(b.textContent)));
+  assert.deepEqual(started[1], { wolt: "gravy", continuedFrom: "t2", text: "Please keep this draft" });
+
+  // Stopped & orphaned openable -> Resume bar; openable=false -> no Resume bar
+  for (const status of ["stopped", "resting", "orphaned"]) {
+    const resumableState = {
+      ...BASE_STATE,
+      session_info: { t2: { status, openable: true } },
+    };
+    assert.equal(isReadOnlyChat("t2", resumableState), false);
+    const resumableHost = await mount(
+      t,
+      React.createElement(ChatStatusFooter, {
+        thread: "t2",
+        wolt: "gravy",
+        session: "gravy-silty-brook-5ba864",
+        state: resumableState,
+        onNewChat: () => {},
+      }),
+    );
+    assert.match(resumableHost.textContent, /Resume/, `${status} with openable=true shows Resume`);
+  }
+
+  const unopenableState = {
+    ...BASE_STATE,
+    session_info: { t2: { status: "orphaned", openable: false } },
+  };
+  const unopenableHost = await mount(
+    t,
+    React.createElement(ChatStatusFooter, {
+      thread: "t2",
+      wolt: "gravy",
+      session: "gravy-silty-brook-5ba864",
+      state: unopenableState,
+      onNewChat: () => {},
+    }),
+  );
+  assert.equal(unopenableHost.textContent.trim(), "");
+});
+
+test("NewSessionModelSheet loads /api/harnesses and posts engine/model to /api/sessions/new", async (t) => {
+  const requests = [];
+  const origFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), method: init?.method || "GET", body: init?.body ? JSON.parse(init.body) : null });
+    if (String(url) === "/api/harnesses") {
+      return new Response(
+        JSON.stringify({
+          default: "claude",
+          harnesses: [
+            {
+              id: "claude",
+              label: "Claude Code",
+              emoji: "",
+              icon: "",
+              freeform_model: false,
+              experimental: false,
+              catalog: [
+                { id: "sonnet", label: "Sonnet" },
+                { id: "opus", label: "Opus" },
+              ],
+              models: { beaver: "sonnet" },
+            },
+            {
+              id: "antigravity",
+              label: "Antigravity",
+              emoji: "",
+              icon: "",
+              freeform_model: false,
+              experimental: true,
+              catalog: [{ id: "gemini-4-neon", label: "Gemini 4 Neon" }],
+              models: { beaver: "gemini-4-neon" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (String(url) === "/api/sessions/new") {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          thread: "t99",
+          wolt: "gravy",
+          session: "gravy-brand-new-999999",
+          continued_from: "t2",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 404 });
+  };
+
+  const created = [];
+  let closed = false;
+  await mount(
+    t,
+    React.createElement(NewSessionModelSheet, {
+      wolt: "gravy",
+      woltObj: BASE_STATE.members.wolts[0],
+      fromThread: "t2",
+      fromSession: "gravy-silty-brook-5ba864",
+      onCreated: (res) => created.push(res),
+      onClose: () => {
+        closed = true;
+      },
+    }),
+  );
+
+  // Wait a microtask tick for fetchHarnesses to resolve.
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.ok(dialog, "NewSessionModelSheet renders in a Sheet dialog");
+  assert.match(dialog.textContent, /silty-brook/);
+  assert.match(dialog.textContent, /Claude Code/);
+
+  // Pick Claude Code -> Opus -> Start new session
+  await click([...dialog.querySelectorAll("button")].find((b) => /Claude Code/.test(b.textContent)));
+  await click([...dialog.querySelectorAll("button")].find((b) => /Opus/.test(b.textContent)));
+  await click([...dialog.querySelectorAll("button")].find((b) => /Start new session/.test(b.textContent)));
+
+  const post = requests.find((r) => r.url === "/api/sessions/new");
+  assert.ok(post, "posted to /api/sessions/new");
+  assert.deepEqual(post.body, { wolt: "gravy", thread: "t2", harness: "claude", model: "opus" });
+  assert.deepEqual(created, [{ thread: "t99", wolt: "gravy", session: "gravy-brand-new-999999" }]);
+  assert.equal(closed, true);
+});

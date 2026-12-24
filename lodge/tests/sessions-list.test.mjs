@@ -1,4 +1,4 @@
-// Logic + React component tests for SessionsList ("Groups + Live", no status pills, shadow sessions, Earlier fold).
+// Logic + React component tests for unified SessionsList (All / Live / Groups, direct session open, Earlier fold).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
@@ -104,6 +104,15 @@ const CHATS = [
     fresh: false,
     unread: 0,
   },
+  {
+    id: "c-gravy-old",
+    root: { id: "c-gravy-old", n: 7, at: NOW - 900, kind: "human", text: "Old frozen chat" },
+    last: { id: "m-gr3", n: 8, at: NOW - 800, kind: "wolt", wolt: "gravy", text: "Old history" },
+    wolt: "gravy",
+    tag: "old-dam",
+    fresh: false,
+    unread: 0,
+  },
 ];
 
 const LIVE = [
@@ -117,6 +126,9 @@ const LIVE = [
     harness: "claude",
     model: "opus-5.5",
     chat: "c-softie",
+    status: "running",
+    openable: true,
+    adapter: "phone",
   },
   {
     name: "gravy-keen-lodge-cda7a7",
@@ -128,6 +140,9 @@ const LIVE = [
     harness: "antigravity",
     model: "gemini-4-neon",
     chat: "c-gravy",
+    status: "running",
+    openable: true,
+    adapter: "phone",
   },
   {
     name: "astre-quiet-creek-4b20f1",
@@ -138,6 +153,9 @@ const LIVE = [
     terminal: "https://lodge.example/tui?session=astre-quiet-creek-4b20f1",
     harness: "codex",
     model: "gpt-6",
+    status: "running",
+    openable: true,
+    adapter: "cli",
   },
 ];
 
@@ -151,6 +169,19 @@ const EARLIER = [
     terminal: "",
     harness: "antigravity",
     model: "gemini-4-neon",
+    status: "stopped",
+    openable: true,
+  },
+  {
+    name: "astre-wolf-run-9911aa",
+    wolt: "astre",
+    title: "Nightly wolf digest",
+    summary: "",
+    at: NOW - 90_000,
+    terminal: "",
+    status: "completed",
+    openable: false,
+    adapter: "wolf",
   },
 ];
 
@@ -168,6 +199,15 @@ const STATE = {
   },
   working: { gravy: true, astre: true },
   working_in: { gravy: ["c-gravy"] },
+  sessions: {
+    "c-softie": "softie-rugged-eddy-0abc1f",
+    "c-gravy": "gravy-keen-lodge-cda7a7",
+  },
+  session_info: {
+    "c-softie": { status: "running", openable: true },
+    "c-gravy": { status: "running", openable: true },
+  },
+  frozen: { "c-gravy-old": "duplicate" },
   seen: {},
   tabs: [],
 };
@@ -183,7 +223,7 @@ const CTX = {
   retry: () => {},
 };
 
-test("sessionsListModel classifies linked vs shadow sessions, sorts and filters cleanly", () => {
+test("sessionsListModel classifies linked vs background sessions, lifecycles, and preferred wolt chat", () => {
   assert.equal(model.shortSessionTag("gravy-keen-lodge-cda7a7", "gravy"), "keen-lodge");
   const items = model.buildSessionItems(LIVE, CHATS, STATE);
   const byName = Object.fromEntries(items.map((x) => [x.session.name, x]));
@@ -192,6 +232,28 @@ test("sessionsListModel classifies linked vs shadow sessions, sorts and filters 
   assert.equal(byName["gravy-keen-lodge-cda7a7"].state, "working");
   assert.equal(byName["astre-quiet-creek-4b20f1"].shadow, true);
   assert.equal(byName["astre-quiet-creek-4b20f1"].state, "working");
+
+  // chatLifecycle distinguishes frozen/ended/unconfirmed/live/stopped
+  const frozenChat = CHATS.find((c) => c.id === "c-gravy-old");
+  const liveGravy = CHATS.find((c) => c.id === "c-gravy");
+  assert.equal(model.chatLifecycle(frozenChat, undefined, STATE), "frozen");
+  assert.equal(model.chatLifecycle(liveGravy, byName["gravy-keen-lodge-cda7a7"], STATE), "working");
+  assert.equal(model.chatLifecycle(liveGravy, undefined, { ...STATE, ended: { "c-gravy": "reaped" } }), "ended");
+  assert.equal(
+    model.chatLifecycle(liveGravy, undefined, { ...STATE, unconfirmed: { "c-gravy": true } }),
+    "unconfirmed",
+  );
+  assert.equal(
+    model.chatLifecycle(liveGravy, undefined, {
+      ...STATE,
+      session_info: { "c-gravy": { status: "orphaned", openable: true } },
+    }),
+    "stopped",
+  );
+
+  // pickPreferredWoltChat skips frozen/ended/unconfirmed and prefers live
+  assert.equal(model.pickPreferredWoltChat("gravy", CHATS, STATE)?.id, "c-gravy");
+  assert.equal(model.pickPreferredWoltChat("gravy", [frozenChat], STATE), undefined);
 
   const byRecent = model.filterAndSortSessions(items, { query: "", wolt: "all", sort: "recent" });
   assert.deepEqual(
@@ -211,7 +273,7 @@ test("sessionsListModel classifies linked vs shadow sessions, sorts and filters 
     ["astre", "gravy", "softie"],
   );
 
-  const searchShadow = model.filterAndSortSessions(items, { query: "focus trap", wolt: "all", sort: "recent" });
+  const searchShadow = model.filterAndSortSessions(items, { query: "cli", wolt: "all", sort: "recent" });
   assert.deepEqual(
     searchShadow.map((x) => x.session.wolt),
     ["astre"],
@@ -220,42 +282,40 @@ test("sessionsListModel classifies linked vs shadow sessions, sorts and filters 
   const allChats = model.filterChats(CHATS, { query: "" });
   assert.deepEqual(
     allChats.map((c) => c.id),
-    ["c-gravy", "g-front", "c-softie"],
+    ["c-gravy", "g-front", "c-softie", "c-gravy-old"],
   );
-  const groupSearch = model.filterChats(CHATS, { query: "astre" });
+  const onlyGroups = model.filterChats(CHATS, { query: "", groupsOnly: true });
   assert.deepEqual(
-    groupSearch.map((c) => c.id),
+    onlyGroups.map((c) => c.id),
     ["g-front"],
   );
 });
 
-test("SessionsList defaults to clean Telegram-style Chats tab and switches cleanly to Sessions", async (t) => {
-  const opened = [];
-  const attached = [];
-  const terminals = [];
+test("SessionsList unified All / Live / Groups opens background & earlier sessions directly without modal", async (t) => {
+  const openedChats = [];
+  const openedSessions = [];
   const host = await mount(
     t,
     React.createElement(SessionsList, {
       state: STATE,
       ctx: CTX,
       chats: CHATS,
-      defaultTab: "chats",
+      defaultFilter: "all",
       sessions: LIVE,
       earlierSessions: EARLIER,
-      onOpenChat: (id) => opened.push(id),
-      onAttachSession: (w, s) => attached.push([w, s]),
-      onOpenTerminal: (s) => terminals.push(s.name),
+      onOpenChat: (id) => openedChats.push(id),
+      onOpenSession: (w, s) => openedSessions.push([w, s]),
     }),
   );
 
-  // Chats tab: 1:1 chats + groups together, with session/rename titles, no Sort bar, no wolt pills, no helper clutter.
+  // All view: 1:1 chats + groups + history badge + Background section with adapter pill (no modal!)
   assert.match(host.textContent, /group · 3/);
   assert.match(host.textContent, /Lodge sessions list/);
   assert.match(host.textContent, /Ready to merge\?/);
-  assert.doesNotMatch(host.textContent, /Reviewing Dialog focus trap/);
-  assert.doesNotMatch(host.textContent, /Sort/);
-  assert.doesNotMatch(host.textContent, /Background session/);
-  assert.doesNotMatch(host.textContent, /no chat/i);
+  assert.match(host.textContent, /history/);
+  assert.match(host.textContent, /Background · 1/);
+  assert.match(host.textContent, /Reviewing Dialog focus trap/);
+  assert.match(host.textContent, /cli/);
 
   // Explicit renamed chat title works even without a live session title.
   const softieChat = CHATS.find((c) => c.id === "c-softie");
@@ -265,76 +325,77 @@ test("SessionsList defaults to clean Telegram-style Chats tab and switches clean
   );
   assert.equal(model.explicitChatTitle(softieChat, undefined, {}), "");
 
-  // Clicking a chat opens it immediately.
-  const chatButtons = [...host.querySelectorAll("button")];
-  await click(chatButtons.find((b) => /Start building it now/.test(b.textContent)));
-  assert.deepEqual(opened, ["c-gravy"]);
+  // Clicking a 1:1 chat opens it immediately.
+  const buttons = [...host.querySelectorAll("button")];
+  await click(buttons.find((b) => /Start building it now/.test(b.textContent)));
+  assert.deepEqual(openedChats, ["c-gravy"]);
 
-  // Switch to Sessions tab -> shows all live sessions including un-messaged ones.
-  await click(host.querySelector('[role="tab"][data-key="sessions"]'));
+  // Clicking an unlinked background session calls onOpenSession directly (no SessionInspectSheet dialog!).
+  await click(buttons.find((b) => /Reviewing Dialog focus trap/.test(b.textContent)));
+  assert.deepEqual(openedSessions, [["astre", "astre-quiet-creek-4b20f1"]]);
+  assert.equal(document.querySelector('[role="dialog"]'), null, "no modal dialog opened");
+
+  // Groups tab shows only groups.
+  await click(host.querySelector('[role="tab"][data-key="groups"]'));
+  assert.match(host.textContent, /group · 3/);
+  assert.doesNotMatch(host.textContent, /Start building it now/);
+  assert.doesNotMatch(host.textContent, /Background/);
+
+  // Live tab shows all live sessions, linked & background, without duplicate rows.
+  await click(host.querySelector('[role="tab"][data-key="live"]'));
   assert.match(host.textContent, /Live · 3/);
   assert.match(host.textContent, /Reviewing Dialog focus trap/);
-
-  // Clicking a linked live session opens its chat directly.
-  const sessionButtons = [...host.querySelectorAll("button")];
-  await click(sessionButtons.find((b) => /Lodge sessions list/.test(b.textContent)));
-  assert.deepEqual(opened, ["c-gravy", "c-gravy"]);
-
-  // Clicking an un-messaged live session opens the kit Sheet with Message + Terminal + Stop (no "no chat" jargon).
-  await click(sessionButtons.find((b) => /Reviewing Dialog focus trap/.test(b.textContent)));
-  const sheet = document.querySelector('[role="dialog"]');
-  assert.ok(sheet, "live session opens a Sheet");
-  assert.doesNotMatch(sheet.textContent, /no chat/i);
-  assert.match(sheet.textContent, /Message this session directly/);
-
-  await click([...sheet.querySelectorAll("button")].find((b) => /Terminal/.test(b.textContent)));
-  assert.deepEqual(terminals, ["astre-quiet-creek-4b20f1"]);
-
-  await click([...sheet.querySelectorAll("button")].find((b) => b.textContent.trim() === "Message"));
-  assert.deepEqual(attached, [["astre", "astre-quiet-creek-4b20f1"]]);
-  assert.equal(document.querySelector('[role="dialog"]'), null, "sheet closes after message");
+  assert.match(host.textContent, /Lodge sessions list/);
 });
 
-test("Sessions tab supports desktop wolt pills, sort switching, Earlier fold, and hides wolt pills on mobile", async (t) => {
+test("Live view supports desktop wolt pills, sort switching, Earlier fold openable check, and hides wolt pills on mobile", async (t) => {
+  const openedSessions = [];
   const desktop = await mount(
     t,
     React.createElement(SessionsList, {
       state: STATE,
       ctx: CTX,
       chats: CHATS,
-      defaultTab: "sessions",
+      defaultFilter: "live",
       sessions: LIVE,
       earlierSessions: EARLIER,
       onOpenChat: () => {},
+      onOpenSession: (w, s) => openedSessions.push([w, s]),
     }),
   );
 
-  // Desktop Sessions tab: filter by wolt pill -> astre only.
+  // Desktop Live view: filter by wolt pill -> astre only.
   const astrePill = [...desktop.querySelectorAll("button")].find((b) => /astre · 1/.test(b.textContent));
-  assert.ok(astrePill, "desktop Sessions tab renders wolt pills");
+  assert.ok(astrePill, "desktop Live tab renders wolt pills");
   await click(astrePill);
   assert.match(desktop.textContent, /Live · 1/);
   assert.doesNotMatch(desktop.textContent, /Lodge sessions list/);
 
-  // Back to All, switch sort to Wolt -> renders wolt group headings.
+  // Back to All wolts, switch sort to Wolt.
   await click([...desktop.querySelectorAll("button")].find((b) => b.textContent.trim() === "All"));
   await click(desktop.querySelector('[role="radio"][data-value="wolt"]'));
   assert.match(desktop.textContent, /Live · 3/);
 
-  // Earlier sessions starts collapsed and expands on click.
+  // Earlier sessions starts collapsed and expands on click; only openable sessions show Resume.
   assert.doesNotMatch(desktop.textContent, /Landing page PR #47/);
-  await click([...desktop.querySelectorAll("button")].find((b) => /Earlier sessions · 1/.test(b.textContent)));
+  await click([...desktop.querySelectorAll("button")].find((b) => /Earlier sessions · 2/.test(b.textContent)));
   assert.match(desktop.textContent, /Landing page PR #47/);
-  assert.match(desktop.textContent, /Resume/);
+  assert.match(desktop.textContent, /Nightly wolf digest/);
+  const resumeButtons = [...desktop.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Resume");
+  assert.equal(resumeButtons.length, 1, "only openable earlier session renders Resume");
 
-  // Mobile (embedded) Sessions tab hides the wolt pills row.
+  // Tapping an earlier session row opens its 1:1 chat directly.
+  await click([...desktop.querySelectorAll("button")].find((b) => /Nightly wolf digest/.test(b.textContent)));
+  assert.deepEqual(openedSessions, [["astre", "astre-wolf-run-9911aa"]]);
+
+  // Mobile (embedded) Live tab hides the wolt pills row.
   const mobile = await mount(
     t,
     React.createElement(SessionsList, {
       state: STATE,
       ctx: CTX,
       chats: CHATS,
-      defaultTab: "sessions",
+      defaultFilter: "live",
       embedded: true,
       sessions: LIVE,
       earlierSessions: EARLIER,
