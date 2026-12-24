@@ -460,26 +460,53 @@
   // Touch scroll → mouse wheel escape sequences for tmux, at the place under the finger
   if ('ontouchstart' in window) {
     const STEP = 25;  // px of swipe per wheel step
-    let lastTouchY = 0, swiped = 0;
+    const SLOW = 0.998;  // speed kept per ms of glide, as a phone's own scrolling does
+    let lastTouchY = 0, lastX = 0, lastAt = 0, swiped = 0, speed = 0, glide = 0;
     const termEl = document.getElementById('terminal');
     termEl.addEventListener('touchstart', e => {
+      cancelAnimationFrame(glide);  // a finger down stops a glide
       lastTouchY = e.touches[0].clientY;
+      lastAt = e.timeStamp;
       swiped = 0;
+      speed = 0;
       // On the touched line itself: each scroll redraws it, and once it is off the page its events reach nothing else.
       e.target.addEventListener('touchmove', onSwipe, { passive: true });
+      e.target.addEventListener('touchend', onLift, { passive: true });
+      e.target.addEventListener('touchcancel', onLift, { passive: true });
     }, { passive: true });
-    function onSwipe(e) {
-      const { clientX, clientY } = e.touches[0];
-      swiped += lastTouchY - clientY;
-      lastTouchY = clientY;
+    function scroll(px, x, y) {
+      swiped += px;
       const steps = Math.trunc(swiped / STEP);
       if (steps === 0) return;
       swiped -= steps * STEP;  // what is left counts for the next move: a slow swipe scrolls too
       if (ws?.readyState !== WebSocket.OPEN) return;
       const box = (termEl.querySelector('.xterm-screen') || termEl).getBoundingClientRect();
       const cell = (at, start, size, count) => Math.max(1, Math.min(count, Math.floor((at - start) / size * count) + 1));
-      const place = `${cell(clientX, box.left, box.width, term.cols)};${cell(clientY, box.top, box.height, term.rows)}`;
+      const place = `${cell(x, box.left, box.width, term.cols)};${cell(y, box.top, box.height, term.rows)}`;
       ws.send(`\x1b[<${steps > 0 ? 65 : 64};${place}M`.repeat(Math.abs(steps)));
+    }
+    function onSwipe(e) {
+      const { clientX, clientY } = e.touches[0];
+      const moved = lastTouchY - clientY, ms = Math.max(1, e.timeStamp - lastAt);
+      speed = 0.7 * (moved / ms) + 0.3 * speed;  // px per ms, evened out over the last few moves
+      lastTouchY = clientY;
+      lastX = clientX;
+      lastAt = e.timeStamp;
+      scroll(moved, clientX, clientY);
+    }
+    // A flick keeps scrolling after the finger lifts, and slows down by itself.
+    function onLift(e) {
+      if (e.touches.length || e.timeStamp - lastAt > 80 || Math.abs(speed) < 0.3) return;  // held still, or too slow
+      let then = performance.now();
+      const x = lastX, y = lastTouchY;
+      const frame = now => {
+        const ms = Math.min(50, now - then);
+        then = now;
+        scroll(speed * ms, x, y);
+        speed *= Math.pow(SLOW, ms);
+        if (Math.abs(speed) > 0.03) glide = requestAnimationFrame(frame);
+      };
+      glide = requestAnimationFrame(frame);
     }
   }
 
