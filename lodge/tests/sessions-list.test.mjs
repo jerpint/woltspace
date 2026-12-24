@@ -361,6 +361,10 @@ test("SessionsList renders single-scroll Active + Recent, Live only switch, clea
     "Renamed PR review",
   );
   assert.equal(model.explicitChatTitle(softieChat, undefined, {}), "");
+  // One rule: your rename beats the title the wolt gave its session; without a rename the session's title is the name.
+  const titledLive = { session: { title: "What the wolt calls it" } };
+  assert.equal(model.explicitChatTitle(softieChat, titledLive, { "c-softie": "My own name" }), "My own name");
+  assert.equal(model.explicitChatTitle(softieChat, titledLive, {}), "What the wolt calls it");
 
   // Clicking a linked active chat opens it directly.
   const buttons = [...host.querySelectorAll("button")];

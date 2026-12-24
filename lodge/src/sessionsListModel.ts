@@ -206,7 +206,7 @@ export function explicitChatTitle(
   sessionInfo?: State["session_info"],
 ): string {
   return cleanPreview(
-    live?.session.title || sessionInfo?.[chat.id]?.title || names?.[chat.id] || chat.root.title || "",
+    names?.[chat.id] || live?.session.title || sessionInfo?.[chat.id]?.title || chat.root.title || "", // yours first: see threadTitle
   );
 }
 

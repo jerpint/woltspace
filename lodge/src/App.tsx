@@ -53,7 +53,7 @@ import {
 } from "./ChatSessionBar";
 import { NewSessionModelSheet } from "./NewSessionModelSheet";
 import { openSessionChat } from "./sessionsApi";
-import { pickPreferredWoltChat } from "./sessionsListModel";
+import { cleanPreview, pickPreferredWoltChat } from "./sessionsListModel";
 import { closeLodgeMap, LodgeMap, openLodgeMap } from "./LodgeMap";
 import {
   ChatTabs,
@@ -1559,7 +1559,17 @@ export function App() {
     state.members.wolts.map((w) => w.wolt),
   ); // every face drawn below wears its hat
   roomWolts.splice(0, roomWolts.length, ...state.members.wolts); // and each wolt's face is in its own colour
-  useMemo(() => nameChats(state.names), [JSON.stringify(state.names || {})]); // only when the room's names change, so a rename shows before the room confirms it
+  const sessionTitles = Object.fromEntries(
+    Object.entries(state.session_info || {}).flatMap(([id, info]) =>
+      info?.title && cleanPreview(info.title) ? [[id, cleanPreview(info.title)]] : [],
+    ),
+  );
+  const namesKey = JSON.stringify([state.names || {}, sessionTitles]);
+  // only when the names change, so a rename shows before the room confirms it
+  useMemo(() => {
+    const [names, sessions] = JSON.parse(namesKey);
+    nameChats(names, sessions);
+  }, [namesKey]);
   const firstState = useRef(told),
     loading = told === firstState.current && !told.cached; // nothing from the room yet
   const [naming, setNaming] = useState(needsName); // an invite link: who are you, first
