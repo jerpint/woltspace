@@ -28,14 +28,23 @@ for (const key of [
   "HTMLCollection",
   "Event",
   "MouseEvent",
+  "PointerEvent",
   "KeyboardEvent",
   "FocusEvent",
   "CustomEvent",
   "MutationObserver",
   "NodeFilter",
   "DocumentFragment",
+  "DOMParser",
+  "SVGElement",
 ]) {
-  Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true });
+  if (dom.window[key]) {
+    Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true });
+  }
+}
+if (!globalThis.PointerEvent) {
+  globalThis.PointerEvent = dom.window.MouseEvent;
+  window.PointerEvent = dom.window.MouseEvent;
 }
 Object.defineProperty(globalThis, "getComputedStyle", {
   value: dom.window.getComputedStyle.bind(dom.window),
@@ -47,6 +56,10 @@ globalThis.visualViewport = null;
 window.scrollTo = () => {};
 Element.prototype.scrollTo = () => {};
 Element.prototype.scrollIntoView = () => {};
+Element.prototype.setPointerCapture ??= () => {};
+Element.prototype.releasePointerCapture ??= () => {};
+URL.createObjectURL ??= () => "blob:mock";
+URL.revokeObjectURL ??= () => {};
 globalThis.addEventListener = window.addEventListener.bind(window);
 globalThis.removeEventListener = window.removeEventListener.bind(window);
 globalThis.requestAnimationFrame = (f) => setTimeout(f, 0);
@@ -458,4 +471,159 @@ test("state 4 (group chat, other wolt, and no terminal): stays a plain div with 
     assert.equal(r.getAttribute("data-tap"), null);
     assert.ok(!r.className.includes("cursor-pointer"));
   }
+});
+
+test("real Dock map popup: tapping the working line turns the popup to its terminal face (or new window when unframed) and keeps the map", async (t) => {
+  const viteReal = await createServer({
+    plugins: [
+      {
+        name: "stub-pixi-world",
+        enforce: "pre",
+        resolveId(source, importer) {
+          if (source.endsWith(".css")) return "\0empty-css";
+          if (source === "./map/world" && importer?.endsWith("/LodgeMap.tsx")) return "\0stub-world";
+        },
+        load(id) {
+          if (id === "\0empty-css") return "export default '';";
+          if (id === "\0stub-world")
+            return `export async function mountWorld(el, onPick) {
+              return {
+                update(wolts) {
+                  el.innerHTML = '';
+                  for (const w of wolts) {
+                    const b = el.ownerDocument.createElement('button');
+                    b.type = 'button';
+                    b.setAttribute('data-map-wolt', w.name);
+                    b.textContent = w.name;
+                    b.addEventListener('click', () => onPick(w.name));
+                    el.append(b);
+                  }
+                },
+                lodge() {},
+                fit() {},
+                destroy() { el.innerHTML = ''; },
+              };
+            }`;
+        },
+      },
+    ],
+    server: { middlewareMode: true, hmr: false, watch: null },
+    appType: "custom",
+    logLevel: "error",
+  });
+  t.after(async () => {
+    await viteReal.close();
+  });
+  await viteReal.ssrLoadModule("/src/Dock.tsx");
+  const { App: RealApp } = await viteReal.ssrLoadModule("/src/App.tsx");
+
+  // 1) Framed terminal in map popup: turns popup to terminal face and keeps map visible
+  viewportWidth = 1280;
+  windowOpened.length = 0;
+  localStorage.clear();
+  window.history.replaceState(null, "", "/#c=c1");
+  mockState = makeState({ sessions: { c1: "alpha-quiet-brook-111111" } });
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  await act(async () => {
+    root.render(React.createElement(RealApp));
+    await new Promise((r) => setTimeout(r, 90));
+  });
+  assert.ok(host.querySelector(".lodge-dock"), "mounted real Dock");
+
+  // Open the map from the Dock rail, then tap alpha on the map to open the chat popup (.map-pop)
+  await click(host.querySelector('[aria-label="The lodge map"]'));
+  for (let i = 0; i < 20 && !host.querySelector('[data-map-wolt="alpha"]'); i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+    });
+  }
+  await click(host.querySelector('[data-map-wolt="alpha"]'));
+  const popup = host.querySelector(".map-pop");
+  assert.ok(popup, "map chat popup opened over the map");
+  assert.equal(popup.querySelector('iframe[title="alpha\'s terminal"]'), null, "popup starts on chat face");
+
+  const popRow = popup.querySelector(".gnaw-row");
+  assert.ok(popRow, "working line rendered inside map popup");
+  assert.equal(popRow.tagName, "BUTTON");
+  await click(popRow);
+
+  assert.equal(windowOpened.length, 0, "framed terminal does not open a browser tab");
+  assert.ok(host.querySelector('[data-map-wolt="alpha"]'), "map stays on screen underneath popup");
+  assert.ok(host.querySelector(".map-pop"), "map popup stays open");
+  const popFrame = host.querySelector('.map-pop iframe[title="alpha\'s terminal"]');
+  assert.ok(popFrame, "map popup turns to its own terminal face");
+  assert.equal(
+    popFrame.getAttribute("src"),
+    "https://lodge.example/tui?session=alpha-quiet-brook-111111&view=terminal",
+  );
+  const termRadio = [...host.querySelectorAll('.map-pop [role="radio"]')].find(
+    (b) => b.textContent?.trim() === "terminal",
+  );
+  assert.equal(termRadio?.getAttribute("aria-checked"), "true", "popup FaceSwitch slid to terminal");
+  assert.equal(
+    host.querySelectorAll('iframe[title="alpha\'s terminal"]').length,
+    1,
+    "background chat tab was not flipped behind the map",
+  );
+  // Leaving the map shows the normal chat tab still on chat, where tapping its working line flips that tab to terminal.
+  await click(host.querySelector('[aria-label="Messages"]'));
+  assert.equal(host.querySelector(".map-pop"), null, "map closed when returning to Messages");
+  assert.equal(host.querySelector('iframe[title="alpha\'s terminal"]'), null, "chat tab stayed on chat face");
+  await click(host.querySelector(".gnaw-row"));
+  assert.ok(host.querySelector('iframe[title="alpha\'s terminal"]'), "chat tab tap still flips chat tab to terminal");
+
+  // 2) Unframeable terminal in map popup (term.frame empty): opens in browser window and keeps map & popup
+  await act(async () => root.unmount());
+  windowOpened.length = 0;
+  localStorage.clear();
+  window.history.replaceState(null, "", "/#c=c1");
+  mockState = makeState({
+    terminal_here: false,
+    sessions: { c1: "alpha-ext-999999" },
+    messages: [
+      { id: "c1", n: 1, at: 100, kind: "human", email: me, text: "check the build" },
+      {
+        id: "m1",
+        n: 2,
+        at: 110,
+        kind: "wolt",
+        wolt: "alpha",
+        creature: "raccoon",
+        owner: me,
+        thread: "c1",
+        text: "Working externally.",
+        meta: { session: "alpha-ext-999999" },
+        terminal: "https://public.lodge.example/tui?session=alpha-ext-999999",
+      },
+    ],
+  });
+  const root2 = createRoot(host);
+  t.after(async () => {
+    await act(async () => root2.unmount());
+  });
+  await act(async () => {
+    root2.render(React.createElement(RealApp));
+    await new Promise((r) => setTimeout(r, 90));
+  });
+  await click(host.querySelector('[aria-label="The lodge map"]'));
+  for (let i = 0; i < 20 && !host.querySelector('[data-map-wolt="alpha"]'); i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+    });
+  }
+  await click(host.querySelector('[data-map-wolt="alpha"]'));
+  const popup2 = host.querySelector(".map-pop");
+  assert.ok(popup2);
+  await click(popup2.querySelector(".gnaw-row"));
+  assert.equal(windowOpened.length, 1, "unframed terminal opens in new browser window");
+  assert.equal(windowOpened[0].url, "https://public.lodge.example/tui?session=alpha-ext-999999");
+  assert.ok(host.querySelector('[data-map-wolt="alpha"]'), "map stays on screen");
+  assert.ok(host.querySelector(".map-pop"), "map popup stays open");
 });

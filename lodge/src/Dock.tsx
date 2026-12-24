@@ -560,6 +560,12 @@ function MapTab() {
   const list = chat ? chatList(d, chat) : [];
   const term = chat ? dockTerm(d, chat) : { link: "", frame: "" },
     showTerm = view === "term" && !!term.frame;
+  const openTerminal = (place: string, wolt: string) => {
+    if (!chat || place !== chat.id || wolt !== chat.wolt) return undefined;
+    const p = placeOf({ kind: "terminal", wolt, thread: chat.id }, { layout: "dock", from: "map", terminal: term });
+    if (p.at === "face" && p.in === "popup") return () => setView("term");
+    return d.ctx.openTerminal?.(place, wolt);
+  };
   return (
     <div
       className="h-full min-h-0 flex overflow-hidden relative"
@@ -677,7 +683,7 @@ function MapTab() {
                           />
                         ) : undefined
                       }
-                      ctx={d.ctx}
+                      ctx={{ ...d.ctx, openTerminal }}
                       state={d.state}
                       stick={stick}
                       place={chat.id}
