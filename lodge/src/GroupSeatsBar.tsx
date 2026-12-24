@@ -3,10 +3,10 @@
 // A group is one chat with several seats, and each seat is one wolt's session.
 
 import * as Popover from "@radix-ui/react-popover";
-import { Pause, Pencil, Play, Plus, SquareTerminal } from "lucide-react";
+import { Pause, Pencil, Play, SquareTerminal } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import type { State } from "./room";
-import { addGroupWolt, fetchSessions, type LodgeSession, pauseGroupWolt } from "./sessionsApi";
+import { fetchSessions, type LodgeSession, pauseGroupWolt } from "./sessionsApi";
 import { LIVE_STATUSES, shortSessionTag } from "./sessionsListModel";
 import { IconButton } from "./ui/Button";
 import { Dot, MenuRow } from "./ui/parts";
@@ -29,13 +29,12 @@ export function GroupSeatsBar({
   sessions?: LodgeSession[]; // for tests and callers that already have them; otherwise asked for here
   onTerminal?: (wolt: string, session: LodgeSession) => void; // the seat's own session: a group's messages do not say whose terminal is whose
   onRename?: () => void;
-  controls?: boolean; // the owner's: pause a wolt in this chat, bring it back, add another
+  controls?: boolean; // the owner's: pause a wolt in this chat, bring it back
   extra?: ReactNode;
   link?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [asked, setAsked] = useState<LodgeSession[] | null>(null);
-  const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
   useEffect(() => {
@@ -81,7 +80,6 @@ export function GroupSeatsBar({
   });
   const liveCount = seats.filter((s) => s.live && !s.paused).length;
   const pausedCount = seats.filter((s) => s.paused).length;
-  const outside = state.members.wolts.filter((w) => !w.paused && !group.members.includes(w.wolt));
   const act = async (wolt: string, call: () => Promise<string | undefined | null>) => {
     setBusy(wolt);
     setErr("");
@@ -172,27 +170,6 @@ export function GroupSeatsBar({
               </div>
             ))}
             {err && <p className="px-3 py-1 m-0 font-mono text-label text-acc">{err}</p>}
-            {controls && outside.length > 0 && (
-              <div className="mt-1.5 pt-1.5 border-t border-line">
-                <MenuRow
-                  lead={<Plus size={16} className="flex-none text-dim" aria-hidden />}
-                  onClick={() => setAdding(!adding)}
-                >
-                  Add a wolt
-                </MenuRow>
-                {adding &&
-                  outside.map((w) => (
-                    <MenuRow
-                      key={w.wolt}
-                      lead={<span className="flex-none w-4" aria-hidden />}
-                      disabled={busy === w.wolt}
-                      onClick={() => void act(w.wolt, () => addGroupWolt(thread, w.wolt)).then(() => setAdding(false))}
-                    >
-                      {w.wolt}
-                    </MenuRow>
-                  ))}
-              </div>
-            )}
             {onRename && (
               <div className="mt-1.5 pt-1.5 border-t border-line">
                 <MenuRow

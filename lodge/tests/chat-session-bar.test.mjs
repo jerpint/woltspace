@@ -436,7 +436,7 @@ test("GroupSeatsBar shows a group's seats on one line, and its card gives each l
   assert.equal(renames, 1);
 });
 
-test("GroupSeatsBar, for the owner: a paused wolt is told apart, and pausing, bringing back and adding call the lodge", async (t) => {
+test("GroupSeatsBar, for the owner: a paused wolt is told apart, and pausing and bringing back call the lodge", async (t) => {
   const calls = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -490,13 +490,12 @@ test("GroupSeatsBar, for the owner: a paused wolt is told apart, and pausing, br
   assert.match(card().querySelector('[data-seat="gravy"]').textContent, /paused here/);
   await click(card().querySelector('button[aria-label="Bring gravy back"]'));
   await click(card().querySelector('button[aria-label="Pause softie in this chat"]'));
-  await click([...card().querySelectorAll("button")].find((b) => /Add a wolt/.test(b.textContent)));
-  const names = [...card().querySelectorAll("button")].map((b) => b.textContent.trim());
-  assert.ok(names.includes("astre"), "a wolt outside the group is offered");
-  await click([...card().querySelectorAll("button")].find((b) => b.textContent.trim() === "astre"));
+  assert.ok(
+    ![...card().querySelectorAll("button")].some((b) => /Add a wolt/.test(b.textContent)),
+    "adding is not offered",
+  );
   assert.deepEqual(calls, [
     ["/api/groups/pause", { thread: "g1", wolt: "gravy", paused: false }],
     ["/api/groups/pause", { thread: "g1", wolt: "softie", paused: true }],
-    ["/api/groups/add", { thread: "g1", wolt: "astre" }],
   ]);
 });
