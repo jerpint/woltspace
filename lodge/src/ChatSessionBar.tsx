@@ -1,13 +1,13 @@
 // Authoritative 1:1 chat session bar, two-way continuation banners, read-only/ended/frozen/unconfirmed footer,
 // 409 conflict draft recovery, and stopped-session one-tap Resume bar.
-import { ArrowUpLeft, CornerDownRight, Play, Plus, Square, SquareTerminal } from "lucide-react";
-import { useState } from "react";
+import * as Popover from "@radix-ui/react-popover";
+import { ArrowUpLeft, CornerDownRight, Ellipsis, Play, Plus, Square, SquareTerminal } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import type { State } from "./room";
 import { resumeLodgeSession, stopLodgeSession } from "./sessionsApi";
 import { LIVE_STATUSES, STOPPED_STATUSES, shortSessionTag } from "./sessionsListModel";
 import { Button, IconButton, LinkButton } from "./ui/Button";
-import { Dot, type DOT } from "./ui/parts";
-import { Pill } from "./ui/Pill";
+import { Dot, type DOT, MenuRow } from "./ui/parts";
 
 export type ConflictDraft = {
   thread: string;
@@ -38,6 +38,8 @@ export function ChatSessionBar({
   onNewSession,
   onOpenThread,
   onStopped,
+  right,
+  link,
 }: {
   thread: string;
   wolt: string;
@@ -48,7 +50,10 @@ export function ChatSessionBar({
   onNewSession: () => void;
   onOpenThread: (threadId: string) => void;
   onStopped?: () => void;
+  right?: ReactNode; // the chat / terminal switch, where the pane has one: it takes the place of the terminal button
+  link?: ReactNode; // shown only when the line to the lodge or the terminal is not up
 }) {
+  const [menu, setMenu] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopErr, setStopErr] = useState("");
@@ -59,6 +64,7 @@ export function ChatSessionBar({
     setConfirmStop(false);
     setStopping(false);
     setStopErr("");
+    setMenu(false);
   }
 
   if (!wolt || state.groups?.[thread]) return null;
@@ -73,7 +79,7 @@ export function ChatSessionBar({
   const isStopping = !isFrozen && !isEnded && !isUnconfirmed && infoStatus === "stopping";
   const isStopped = !isFrozen && !isEnded && !isUnconfirmed && STOPPED_STATUSES.has(infoStatus);
 
-  const dot: keyof typeof DOT = isWorking ? "working" : isLive ? "resting" : "off";
+  const dot: keyof typeof DOT = isWorking ? "working" : isLive ? "awake" : "off";
   const statusWord = isFrozen
     ? "history"
     : isEnded
@@ -120,17 +126,21 @@ export function ChatSessionBar({
           {tag}
         </span>
         <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
-        <span className="flex-1" />
 
         {engineLabel && (
-          <span className="min-w-0 max-w-36 shrink flex [&>*]:min-w-0 [&>*]:max-w-full [&>*]:overflow-hidden">
-            <Pill onClick={onNewSession} title="Start a new session with another engine or model">
-              <span className="min-w-0 truncate">{engineLabel}</span>
-            </Pill>
+          <span
+            className="min-w-0 max-w-36 truncate font-mono text-label text-dim"
+            title="The model this session runs on"
+          >
+            {`· ${engineLabel}`}
           </span>
         )}
+        {link}
+        <span className="flex-1" />
 
-        {isLive &&
+        {right}
+        {!right &&
+          isLive &&
           (onTerminal || terminal) &&
           (onTerminal ? (
             <IconButton
@@ -154,34 +164,62 @@ export function ChatSessionBar({
             </a>
           ))}
 
-        {isLive &&
-          session &&
-          (confirmStop ? (
-            <Button size="sm" tone="main" press="none" disabled={stopping} onClick={() => void handleStop()}>
-              {stopping ? "Stopping…" : "Stop?"}
-            </Button>
-          ) : (
+        {/* what is rarer than reading and switching face: a new chat, another model, stopping */}
+        <Popover.Root
+          open={menu}
+          onOpenChange={(on) => {
+            setMenu(on);
+            if (!on) setConfirmStop(false);
+          }}
+        >
+          <Popover.Trigger asChild>
             <IconButton
               press="none"
-              label="Stop session"
+              label="More for this chat"
               size="sm"
               tone="plain"
-              disabled={stopping}
-              icon={<Square size={13} aria-hidden />}
-              onClick={() => setConfirmStop(true)}
+              icon={<Ellipsis size={16} aria-hidden />}
             />
-          ))}
-
-        <Button
-          size="sm"
-          tone="plain"
-          press="none"
-          icon={<Plus size={13} aria-hidden />}
-          onClick={onNewSession}
-          title="Start a new session in a fresh chat"
-        >
-          New
-        </Button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content
+              align="end"
+              sideOffset={4}
+              data-chat-session-menu
+              className="z-popover w-72 py-1.5 rounded-field border border-line bg-panel shadow-raise"
+            >
+              <MenuRow
+                lead={<Plus size={16} className="flex-none text-dim" aria-hidden />}
+                onClick={() => {
+                  setMenu(false);
+                  onNewSession();
+                }}
+              >
+                {`New chat with ${wolt}`}
+                <span className="block text-small text-dim">A new session; pick its model there</span>
+              </MenuRow>
+              {isLive &&
+                session &&
+                (confirmStop ? (
+                  <MenuRow
+                    lead={<Square size={14} className="flex-none text-acc" aria-hidden />}
+                    disabled={stopping}
+                    onClick={() => void handleStop().then(() => setMenu(false))}
+                  >
+                    <span className="text-acc font-semibold">{stopping ? "Stopping…" : `Yes, stop ${tag}`}</span>
+                    <span className="block text-small text-dim">This chat becomes read-only</span>
+                  </MenuRow>
+                ) : (
+                  <MenuRow
+                    lead={<Square size={14} className="flex-none text-dim" aria-hidden />}
+                    onClick={() => setConfirmStop(true)}
+                  >
+                    Stop this session
+                  </MenuRow>
+                ))}
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
       </div>
 
       {stopErr && <div className="px-3 pb-1.5 font-mono text-label text-acc">{stopErr}</div>}

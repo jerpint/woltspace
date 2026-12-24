@@ -140,7 +140,17 @@ test("ChatSessionBar renders bound session, model pill, two-way continuation lin
   await click(host.querySelector('button[aria-label="Open terminal"]'));
   assert.equal(termClicks, 1);
 
-  await click([...host.querySelectorAll("button")].find((b) => /gemini-4-neon/.test(b.textContent)));
+  // the model is told, not a button; a new chat is in the chat's menu
+  assert.equal(
+    [...host.querySelectorAll("button")].find((b) => /gemini-4-neon/.test(b.textContent)),
+    undefined,
+  );
+  await click(host.querySelector('button[aria-label="More for this chat"]'));
+  await click(
+    [...document.querySelectorAll("[data-chat-session-menu] button")].find((b) =>
+      /New chat with gravy/.test(b.textContent),
+    ),
+  );
   assert.equal(newClicks, 1);
 
   await click([...host.querySelectorAll("button")].find((b) => /old-dam/.test(b.textContent)));
