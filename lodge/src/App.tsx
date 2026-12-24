@@ -1181,7 +1181,7 @@ function ThreadSheet({
   under,
   children,
 }: {
-  under?: React.ReactNode; // on a phone, a one-wolt chat's session line and its buttons: cells of this head, so there is one bar
+  under?: (rename: () => void) => React.ReactNode; // on a phone, a one-wolt chat's session line and its buttons: cells of this head, so there is one bar
   link?: TermLink;
   back?: boolean;
   side?: { on: boolean; flip: () => void; label?: string };
@@ -1247,8 +1247,10 @@ function ThreadSheet({
             />
           ) : (
             <>
+              {under ? <span className="min-w-0 truncate font-semibold text-reading text-ink">{name}</span> : null}
               <button
                 type="button"
+                hidden={!!under}
                 disabled={!onRename}
                 title={onRename ? "Click to rename" : undefined}
                 onClick={() => setEditing(true)}
@@ -1262,7 +1264,7 @@ function ThreadSheet({
             </>
           )}
         </div>
-        {under}
+        {under?.(() => setEditing(true))}
         {!under && link && link.state !== "connected" && <LinkPill link={link} bare />}{" "}
         {/* trouble also says its word, not colour alone */}
         {side && !under && (
@@ -3034,7 +3036,7 @@ export function App() {
     const solo = Boolean(state.lodge && thread && activeNow.w && !state.groups?.[thread]);
     const oneBar = solo && !roomy; // on a phone the chat's head and its session line are one bar
     const tray = !broad && trayWolt ? { on: sheet, flip: openTray, label: `What ${trayWolt} shows you` } : undefined;
-    const sessionBar = (bare: boolean) => (
+    const sessionBar = (bare: boolean, rename?: () => void) => (
       <ChatSessionBar
         thread={thread}
         wolt={activeNow.w}
@@ -3049,6 +3051,7 @@ export function App() {
         onNewSession={() => setNewSessionModal({ wolt: activeNow.w, fromThread: thread, fromSession: activeNow.ses })}
         onOpenThread={open}
         bare={bare}
+        onRename={rename}
         link={bare && lodgeLink && lodgeLink.state !== "connected" ? <LinkPill link={lodgeLink} bare /> : undefined}
         extra={
           bare && tray ? (
@@ -3078,7 +3081,7 @@ export function App() {
           setThread((t) => (t === was ? "" : t));
         }}
         side={tray}
-        under={oneBar ? sessionBar(true) : undefined}
+        under={oneBar ? (rename) => sessionBar(true, guestMe ? undefined : rename) : undefined}
       >
         {solo && !oneBar && sessionBar(false)}
         <ChatView

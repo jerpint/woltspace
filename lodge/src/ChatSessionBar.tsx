@@ -1,13 +1,14 @@
 // Authoritative 1:1 chat session bar, two-way continuation banners, read-only/ended/frozen/unconfirmed footer,
 // 409 conflict draft recovery, and stopped-session one-tap Resume bar.
 import * as Popover from "@radix-ui/react-popover";
-import { ArrowUpLeft, CornerDownRight, Ellipsis, Play, Plus, Square, SquareTerminal } from "lucide-react";
+import { ArrowUpLeft, CornerDownRight, Ellipsis, Pencil, Play, Plus, Square, SquareTerminal } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { State } from "./room";
 import { resumeLodgeSession, stopLodgeSession } from "./sessionsApi";
 import { LIVE_STATUSES, STOPPED_STATUSES, shortSessionTag } from "./sessionsListModel";
 import { Button, IconButton, LinkButton } from "./ui/Button";
 import { Dot, type DOT, MenuRow } from "./ui/parts";
+import { Press } from "./ui/Press";
 
 export type ConflictDraft = {
   thread: string;
@@ -42,6 +43,7 @@ export function ChatSessionBar({
   link,
   extra,
   bare,
+  onRename,
 }: {
   thread: string;
   wolt: string;
@@ -55,6 +57,7 @@ export function ChatSessionBar({
   right?: ReactNode; // the chat / terminal switch, where the pane has one: it takes the place of the terminal button
   link?: ReactNode; // shown only when the line to the lodge or the terminal is not up
   extra?: ReactNode; // one more button beside the menu: on a phone, the side pane's
+  onRename?: () => void; // on a phone the chat's name is not a box to tap: renaming is in the menu
   bare?: boolean; // on a phone the chat's own head holds this: no band of its own, and its two halves are cells of that head's grid
 }) {
   const [menu, setMenu] = useState(false);
@@ -128,25 +131,57 @@ export function ChatSessionBar({
         data-chat-session-bar
         className={bare ? "contents" : "flex items-center gap-1.5 px-3 py-1.5 min-w-0 overflow-hidden"}
       >
-        <div
-          className={bare ? "col-start-2 row-start-2 flex items-center gap-1.5 min-w-0 overflow-hidden" : "contents"}
-        >
-          <Dot state={dot} className="flex-none" />
-          <span className="min-w-0 truncate font-mono text-caption font-semibold text-ink" title={session || tag}>
-            {tag}
-          </span>
-          <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
-
-          {engineLabel && (
-            <span
-              className="min-w-0 max-w-36 truncate font-mono text-label text-dim"
-              title="The model this session runs on"
+        {bare ? (
+          <div className="col-start-2 row-start-2 flex items-center gap-1.5 min-w-0">
+            {/* the session's line is a way in: a tap opens what there is to know and do about it */}
+            <Press
+              press="none"
+              onClick={() => setMenu(true)}
+              aria-label={`Session ${tag}, ${statusWord}: details`}
+              className="min-w-0 flex items-center gap-1.5 border-0 bg-transparent p-0 py-1 text-left cursor-pointer overflow-hidden"
             >
-              {`· ${engineLabel}`}
+              <Dot state={dot} className="flex-none" />
+              <span
+                className={`${bare ? "flex-none" : "min-w-0 truncate"} font-mono text-caption font-semibold text-ink`}
+                title={session || tag}
+              >
+                {tag}
+              </span>
+              <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
+
+              {engineLabel && (
+                <span
+                  className={`min-w-0 ${bare ? "" : "max-w-36 "}truncate font-mono text-label text-dim`}
+                  title="The model this session runs on"
+                >
+                  {`· ${engineLabel}`}
+                </span>
+              )}
+            </Press>
+            {link}
+          </div>
+        ) : (
+          <div className="contents">
+            <Dot state={dot} className="flex-none" />
+            <span
+              className={`${bare ? "flex-none" : "min-w-0 truncate"} font-mono text-caption font-semibold text-ink`}
+              title={session || tag}
+            >
+              {tag}
             </span>
-          )}
-          {link}
-        </div>
+            <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
+
+            {engineLabel && (
+              <span
+                className={`min-w-0 ${bare ? "" : "max-w-36 "}truncate font-mono text-label text-dim`}
+                title="The model this session runs on"
+              >
+                {`· ${engineLabel}`}
+              </span>
+            )}
+            {link}
+          </div>
+        )}
         {!bare && <span className="flex-1" />}
         <div className={bare ? "col-start-3 row-start-1 row-span-2 flex items-center" : "contents"}>
           {right}
@@ -200,6 +235,29 @@ export function ChatSessionBar({
                 data-chat-session-menu
                 className="z-popover w-72 py-1.5 rounded-field border border-line bg-panel shadow-raise"
               >
+                {bare && (
+                  <div data-session-card className="px-3 pt-1 pb-2 mb-1.5 border-b border-line min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Dot state={dot} className="flex-none" />
+                      <span className="font-mono text-caption font-semibold text-ink break-all">{session || tag}</span>
+                    </div>
+                    <div className="font-mono text-label text-dim break-words">
+                      {statusWord}
+                      {engineLabel ? ` · ${engineLabel}` : ""}
+                    </div>
+                  </div>
+                )}
+                {onRename && (
+                  <MenuRow
+                    lead={<Pencil size={15} className="flex-none text-dim" aria-hidden />}
+                    onClick={() => {
+                      setMenu(false);
+                      onRename();
+                    }}
+                  >
+                    Rename this chat
+                  </MenuRow>
+                )}
                 <MenuRow
                   lead={<Plus size={16} className="flex-none text-dim" aria-hidden />}
                   onClick={() => {
