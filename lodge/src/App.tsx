@@ -53,6 +53,7 @@ import {
 } from "./ChatSessionBar";
 import { NewSessionModelSheet } from "./NewSessionModelSheet";
 import { openSessionChat } from "./sessionsApi";
+import { GroupSeatsBar } from "./GroupSeatsBar";
 import { cleanPreview, pickPreferredWoltChat } from "./sessionsListModel";
 import { closeLodgeMap, LodgeMap, openLodgeMap } from "./LodgeMap";
 import {
@@ -3044,8 +3045,19 @@ export function App() {
   const chatSheet = () => {
     const stream = state.lodge && thread ? buildSessionStream(thread, roots, replies, state, seen) : null;
     const solo = Boolean(state.lodge && thread && activeNow.w && !state.groups?.[thread]);
+    const groupBar = Boolean(state.lodge && thread && state.groups?.[thread]) && !roomy; // and a group's head holds its seats
     const oneBar = solo && !roomy; // on a phone the chat's head and its session line are one bar
     const tray = !broad && trayWolt ? { on: sheet, flip: openTray, label: `What ${trayWolt} shows you` } : undefined;
+    const trayButton = tray ? (
+      <IconButton
+        press="none"
+        label={tray.label}
+        size="sm"
+        tone="plain"
+        icon={<PanelRight size={15} aria-hidden />}
+        onClick={tray.flip}
+      />
+    ) : undefined;
     const sessionBar = (bare: boolean, rename?: () => void) => (
       <ChatSessionBar
         thread={thread}
@@ -3063,18 +3075,7 @@ export function App() {
         bare={bare}
         onRename={rename}
         link={bare && lodgeLink && lodgeLink.state !== "connected" ? <LinkPill link={lodgeLink} bare /> : undefined}
-        extra={
-          bare && tray ? (
-            <IconButton
-              press="none"
-              label={tray.label}
-              size="sm"
-              tone="plain"
-              icon={<PanelRight size={15} aria-hidden />}
-              onClick={tray.flip}
-            />
-          ) : undefined
-        }
+        extra={bare ? trayButton : undefined}
       />
     );
     return (
@@ -3091,7 +3092,30 @@ export function App() {
           setThread((t) => (t === was ? "" : t));
         }}
         side={tray}
-        under={oneBar ? (rename) => sessionBar(true, guestMe ? undefined : rename) : undefined}
+        under={
+          oneBar
+            ? (rename) => sessionBar(true, guestMe ? undefined : rename)
+            : groupBar
+              ? (rename) => (
+                  <GroupSeatsBar
+                    thread={thread}
+                    state={state}
+                    onTerminal={(w, ses) => {
+                      // each seat's terminal is its own session's, at this page's address where the lodge frames it
+                      if (termHere) {
+                        const url = new URL("/tui", termHere);
+                        url.searchParams.set("session", ses.name);
+                        url.searchParams.set("view", "terminal");
+                        setTermOver({ url: url.href, wolt: w });
+                      } else if (ses.terminal) window.open(ses.terminal, "_blank", "noopener");
+                    }}
+                    onRename={guestMe ? undefined : rename}
+                    extra={trayButton}
+                    link={lodgeLink && lodgeLink.state !== "connected" ? <LinkPill link={lodgeLink} bare /> : undefined}
+                  />
+                )
+              : undefined
+        }
       >
         {solo && !oneBar && sessionBar(false)}
         <ChatView

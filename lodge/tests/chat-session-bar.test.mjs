@@ -58,6 +58,7 @@ const vite = await createServer({ server: { middlewareMode: true }, appType: "cu
 const { ChatSessionBar, ChatContinuationFooter, ChatStatusFooter, isReadOnlyChat } =
   await vite.ssrLoadModule("/src/ChatSessionBar.tsx");
 const { NewSessionModelSheet } = await vite.ssrLoadModule("/src/NewSessionModelSheet.tsx");
+const { GroupSeatsBar } = await vite.ssrLoadModule("/src/GroupSeatsBar.tsx");
 await vite.close();
 
 async function mount(t, element) {
@@ -358,4 +359,79 @@ test("ChatSessionBar, bare, is cells of the chat's own head: no band, and its li
   const line = host.querySelector('button[aria-label^="Session "]');
   assert.ok(line, "the session's line is a button");
   assert.equal(line.getAttribute("aria-haspopup"), "dialog", "and it opens the menu");
+});
+
+test("GroupSeatsBar shows a group's seats on one line, and its card gives each live wolt its own terminal", async (t) => {
+  const state = {
+    ...BASE_STATE,
+    groups: { g1: { gid: "g1", lead: "gravy", members: ["gravy", "softie"], closed: false } },
+    working_in: { gravy: ["g1"] },
+  };
+  const sessions = [
+    {
+      name: "gravy-silty-brook-5ba864",
+      wolt: "gravy",
+      title: "",
+      summary: "",
+      at: 1,
+      terminal: "",
+      status: "running",
+      model: "gemini-4-neon",
+      groups: ["g1"],
+    },
+    {
+      name: "softie-rugged-bank-57ae20",
+      wolt: "softie",
+      title: "",
+      summary: "",
+      at: 1,
+      terminal: "",
+      status: "stopped",
+      group: "g1",
+    },
+    {
+      name: "softie-other-chat-aaaaaa",
+      wolt: "softie",
+      title: "",
+      summary: "",
+      at: 1,
+      terminal: "",
+      status: "running",
+      chat: "t9",
+    },
+  ];
+  const opened = [];
+  let renames = 0;
+  const host = await mount(
+    t,
+    React.createElement(GroupSeatsBar, {
+      thread: "g1",
+      state,
+      sessions,
+      onTerminal: (wolt, session) => opened.push([wolt, session.name]),
+      onRename: () => {
+        renames++;
+      },
+    }),
+  );
+  const line = host.querySelector("[data-group-seats-bar] button");
+  assert.match(line.textContent, /gravy/);
+  assert.match(line.textContent, /softie/);
+  assert.match(line.textContent, /1 live/, "a wolt's session in another chat is not this group's seat");
+  await click(line);
+  const card = document.querySelector("[data-group-seats-card]");
+  assert.ok(card, "the card opens");
+  assert.match(card.querySelector('[data-seat="gravy"]').textContent, /silty-brook/);
+  assert.match(card.querySelector('[data-seat="gravy"]').textContent, /working/);
+  assert.match(card.querySelector('[data-seat="softie"]').textContent, /stopped/);
+  assert.equal(card.querySelector('[data-seat="softie"] button'), null, "no terminal for a seat that is not running");
+  await click(card.querySelector('[data-seat="gravy"] button[aria-label="Open gravy\'s terminal"]'));
+  assert.deepEqual(opened, [["gravy", "gravy-silty-brook-5ba864"]]);
+  await click(line);
+  await click(
+    [...document.querySelectorAll("[data-group-seats-card] button")].find((b) =>
+      /Rename this chat/.test(b.textContent),
+    ),
+  );
+  assert.equal(renames, 1);
 });
