@@ -2290,14 +2290,16 @@ export function App() {
   // loaded). If it failed but a poll already brought the room's copy, it did get there: nothing to retry.
   async function settle(cid: string, r: Response | null): Promise<boolean> {
     const real = r?.ok ? ((await r.json().catch(() => null)) as Msg | null) : null;
-    if (real?.id || msgsNow.current.some((x) => x.cid === cid && x.id !== cid)) {
+    const polled = real?.id ? undefined : msgsNow.current.find((x) => x.cid === cid && x.id !== cid);
+    const landed = real?.id ? real : polled;
+    if (landed) {
       outgoing.current.delete(cid);
       drop(cid);
+      if (cid !== landed.id) {
+        settledSlot.current.set(landed.id, settledSlot.current.get(cid) || cid);
+        moveDraft(cid, landed.id);
+      }
       if (real?.id) {
-        if (cid !== real.id) {
-          settledSlot.current.set(real.id, settledSlot.current.get(cid) || cid);
-          moveDraft(cid, real.id);
-        }
         for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
         setMsgs((m) => {
           const local = m.find((x) => x.id === cid);
@@ -2307,9 +2309,9 @@ export function App() {
             m.some((x) => x.id === real.id) ? m.filter((x) => x.id !== cid) : m.map((x) => (x.id === cid ? real : x))
           ).sort((a, b) => a.n - b.n);
         });
-        setThread((cur) => (cur === cid ? real.id : cur));
         if (!real.thread) window.dispatchEvent(new Event("room:refresh"));
       }
+      setThread((cur) => (cur === cid ? landed.id : cur));
       return true;
     }
     shown(cid, { pending: false, failed: true, progress: undefined });
@@ -2320,9 +2322,11 @@ export function App() {
     );
     return false;
   }
+  const [outboxFor, setOutboxFor] = useState("");
   // after a reload or a closed app: notes the room never got come back, ready to send again
   useEffect(() => {
     if (!state.me) return;
+    const who = state.me;
     waiting().then((list) => {
       const have = new Set(msgs.map((m) => m.cid).filter(Boolean));
       // only what you recorded: someone else signed in on this phone never sees or sends it
@@ -2360,6 +2364,7 @@ export function App() {
             };
           }),
         ]);
+      setOutboxFor(who);
     });
   }, [state.me]);
   retryRef.current = (cid) => retry(cid);
@@ -3487,6 +3492,7 @@ export function App() {
               hello={hello}
               newWith={(w) => draftChat(w, true)}
               draftHere={(w) => draftChat(w, false, true)}
+              restoring={!!state.me && outboxFor !== state.me}
               lodgeBase={lodgeBase}
               termHere={termHere}
               lodgeLink={lodgeLink}
