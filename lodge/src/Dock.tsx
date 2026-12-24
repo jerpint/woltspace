@@ -13,6 +13,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MutableRefObject,
   type ReactNode,
+  type CSSProperties,
 } from "react";
 import {
   Map as MapIcon,
@@ -51,6 +52,7 @@ import {
 import "dockview-react/dist/styles/dockview.css";
 import { ChatView, LinkPill, type TermLink } from "./App";
 import { ChatContinuationFooter, ChatSessionBar } from "./ChatSessionBar";
+import { GentleButton } from "./GentleButton";
 import { InstallCommand } from "./InstallSuggestion";
 import { DeskList, LodgeHome, Members, Rail, TrayRail, TrayTabs, WoltsPage, titled, waits } from "./Lodge";
 import { LiveGroup, LiveWolt } from "./LiveWolt";
@@ -98,6 +100,12 @@ const Live = createContext<
     })
   | null
 >(null); // what the tabs draw from: the same state the rest of the page has
+const LIST_PIN = "lodge-list-pinned";
+const RAIL_W = "lodge-rail-width",
+  RAIL_MIN = 300,
+  RAIL_MAX = 520,
+  RAIL_DEFAULT = 320; // how wide the open bar is: yours to drag once it is pinned, remembered on this computer
+const railWidth = (n: number) => Math.min(RAIL_MAX, Math.max(RAIL_MIN, Math.round(n) || RAIL_DEFAULT));
 const SAVED = "lodge-dock-layout",
   LIST_W = "lodge-dock-list"; // remembered on this computer: the tabs' layout, and how wide you set the chat list
 // The chat list and the tabs sit in a split (dockview's Splitview): the line between them drags, like the lines between
@@ -355,11 +363,18 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
           .filter((m) => m.meta?.session)
           .at(-1)?.meta?.session)) ||
     "";
+  const oneLine = !!(d.state.lodge && wolt && !chat.group);
+  const shownLink = (showTerm && link) || d.lodgeLink || null;
+  const lineDown = shownLink && shownLink.state !== "connected" ? shownLink : null;
   const talk = (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
-      {toggle}
-      {d.state.lodge && wolt && !chat.group && (
+      {/* one line at the head of a chat: who and what is on the other end, the switch to its terminal, a menu. A group,
+          which has no one session, keeps the plain switch line. */}
+      {!oneLine && toggle}
+      {oneLine && (
         <ChatSessionBar
+          right={term.link ? <FaceSwitch view={view} set={setView} term={term} /> : undefined}
+          link={lineDown ? <LinkPill link={lineDown} /> : undefined}
           thread={chat.id}
           wolt={wolt}
           session={boundSession}
@@ -1125,7 +1140,41 @@ export default function Dock({
     live = useRef(data);
   live.current = data;
   const [current, setCurrent] = useState("");
-  const [list, setList] = useState(true);
+  // the chat list: pinned beside the tabs, or put away and slid out over the page while the pointer is on the rail
+  const [railW, setRailW] = useState(() => {
+    try {
+      return railWidth(Number(localStorage.getItem(RAIL_W)));
+    } catch {
+      return RAIL_DEFAULT;
+    }
+  });
+  const [railDrag, setRailDrag] = useState(false);
+  const keepRailW = (w: number) => {
+    const next = railWidth(w);
+    setRailW(next);
+    try {
+      localStorage.setItem(RAIL_W, String(next));
+    } catch {
+      // not remembered: the width still holds until the page is closed
+    }
+  };
+  const [list, setListNow] = useState(() => {
+    try {
+      return localStorage.getItem(LIST_PIN) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const setList = (v: boolean | ((on: boolean) => boolean)) =>
+    setListNow((on) => {
+      const next = typeof v === "function" ? v(on) : v;
+      try {
+        localStorage.setItem(LIST_PIN, next ? "1" : "0");
+      } catch {
+        /* not remembered */
+      }
+      return next;
+    });
   const [palette, setPalette] = useState(false);
   const [spot, setSpot] = useState<"home" | "messages" | "wolts" | "map">("messages"); // what the rail lights up: the tab in use
   // The rail's places (Home, Wolts, the map) are not tabs: one shows over the whole desk, and the tabs wait under it
@@ -1201,7 +1250,7 @@ export default function Dock({
     });
   };
   useEffect(() => {
-    split.current?.getPanel("list")?.api.setVisible(list);
+    split.current?.getPanel("list")?.api.setVisible(false); // the list lives in the rail now
   }, [list]); // folded: the tabs take the whole width
   // the page's open chat changed from outside the tabs (a new chat started, a notification followed): it gets a tab.
   // A chat still being sent has a passing name; once the room names it, the tab under the passing name goes.
@@ -1416,20 +1465,77 @@ export default function Dock({
       <Open.Provider value={opens}>
         <div className="lodge-dock relative h-full w-full flex bg-paper text-ink">
           {/* the rail is the desk's own: Home and Wolts open as tabs here, Messages folds the chat list, the last button opens the command menu */}
-          <Rail
-            at={over || "messages"}
-            waiting={data.chats.filter(waits).length}
-            onHome={() => setOver("home")}
-            onMessages={() => {
-              if (over) setOver("");
-              else setList(!list);
-            }}
-            onWolts={() => setOver("wolts")}
-            onMap={() => setOver("map")}
-            onApps={apps}
-            onWolves={wolves}
-            onMenu={() => setPalette(true)}
-          />
+          <div
+            data-rail-zone
+            data-pinned={list ? "" : undefined}
+            data-resizing={railDrag ? "" : undefined}
+            className="lodge-rail-slot"
+            style={{ "--rail-w": `${railW}px` } as CSSProperties}
+          >
+            {list && (
+              <GentleButton
+                type="button"
+                aria-label={`Width of the bar: ${railW} pixels. Drag, or use the left and right arrow keys`}
+                className="lodge-rail-grip"
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setRailDrag(true);
+                }}
+                onPointerMove={(e) => {
+                  if (!railDrag) return;
+                  const left = e.currentTarget.parentElement?.getBoundingClientRect().left || 0;
+                  setRailW(railWidth(e.clientX - left));
+                }}
+                onPointerUp={() => {
+                  setRailDrag(false);
+                  keepRailW(railW);
+                }}
+                onPointerCancel={() => setRailDrag(false)}
+                onDoubleClick={() => keepRailW(RAIL_DEFAULT)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") keepRailW(railW - 16);
+                  else if (e.key === "ArrowRight") keepRailW(railW + 16);
+                }}
+              />
+            )}
+            <Rail
+              at={over || "messages"}
+              waiting={data.chats.filter(waits).length}
+              onHome={() => setOver("home")}
+              onMessages={() => {
+                if (over) setOver("");
+                else setList(!list);
+              }}
+              onWolts={() => setOver("wolts")}
+              onMap={() => setOver("map")}
+              onApps={apps}
+              onWolves={wolves}
+              onMenu={() => setPalette(true)}
+              pinned={list}
+              onPin={() => setList(!list)}
+              list={
+                <DeskList
+                  state={data.state}
+                  ctx={data.ctx}
+                  chats={data.chats}
+                  current={current}
+                  onOpen={away(openChat)}
+                  onOpenSession={(w, name) => {
+                    setHomeOn(false);
+                    openSession(w, name);
+                  }}
+                  onNew={newChat}
+                  onWolt={openSite}
+                  onHello={data.hello}
+                  helloCompact
+                  noSearch
+                  onSearch={() => setPalette(true)}
+                  tiles
+                  fill
+                />
+              }
+            />
+          </div>
           {overlays}
           {who && (
             <Profile

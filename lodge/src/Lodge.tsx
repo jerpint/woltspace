@@ -8,7 +8,6 @@ import {
   ChevronLeft,
   ExternalLink,
   RotateCw,
-  Home as HomeIcon,
   Hammer,
   Menu as MenuIcon,
   List,
@@ -17,6 +16,8 @@ import {
   PanelRightClose,
   PanelRightOpen,
   PawPrint,
+  Pin,
+  PinOff,
   Search,
   SquarePen,
   X,
@@ -54,6 +55,9 @@ export function Rail({
   onApps,
   onWolves,
   onMenu,
+  list,
+  pinned,
+  onPin,
 }: {
   at: Spot;
   waiting: number;
@@ -64,73 +68,118 @@ export function Rail({
   onApps: () => void;
   onWolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   onMenu: () => void;
+  list?: ReactNode; // the chat list: narrow, the bar shows its faces; wide, all of it
+  pinned?: boolean; // kept wide, beside the page; else it widens over the page while the pointer is on it
+  onPin?: () => void;
 }) {
   const b = (on: boolean) =>
-    `relative w-11 h-11 grid place-items-center rounded-field border-0 cursor-pointer text-rail-ink hover:bg-rail-hover transition-colors ${on ? "bg-rail-on" : "bg-transparent"}`;
+    `relative flex-none w-10 h-10 grid place-items-center rounded-field border-0 cursor-pointer text-rail-ink hover:bg-rail-hover transition-colors ${on ? "bg-rail-on" : "bg-transparent"}`;
   const here = (on: boolean) => (on ? ("page" as const) : undefined);
+  const places: { key: string; label: string; title: string; icon: ReactNode; on: boolean; go: () => void }[] = [
+    {
+      key: "messages",
+      label: waiting ? `Messages: ${waiting} waiting on you` : "Messages",
+      title: "Messages",
+      icon: <MessageCircle size={18} />,
+      on: at === "messages",
+      go: onMessages,
+    },
+    {
+      key: "wolts",
+      label: "Wolts",
+      title: "Your wolts",
+      icon: <PawPrint size={18} />,
+      on: at === "wolts",
+      go: onWolts,
+    },
+    ...(onMap
+      ? [
+          {
+            key: "map",
+            label: "The lodge map",
+            title: "The lodge map",
+            icon: <MapIcon size={18} />,
+            on: at === "map",
+            go: onMap,
+          },
+        ]
+      : []),
+    { key: "apps", label: "Apps", title: "Apps", icon: <Hammer size={17} />, on: false, go: onApps },
+    ...(onWolves
+      ? [{ key: "wolves", label: "Wolves", title: "Wolves", icon: <AlarmClock size={17} />, on: false, go: onWolves }]
+      : []),
+  ];
   return (
-    <nav aria-label="Lodge" className="flex-none w-[60px] h-full flex flex-col items-center gap-1.5 py-3 bg-rail">
-      <img src="/room-icon.png" alt="" className="w-9 h-9 rounded-full mb-2" />
-      <button
-        type="button"
-        aria-label="Home"
-        title="Home"
-        aria-current={here(at === "home")}
-        onClick={onHome}
-        className={b(at === "home")}
-      >
-        <HomeIcon size={20} />
-      </button>
-      <button
-        type="button"
-        aria-label={waiting ? `Messages: ${waiting} waiting on you` : "Messages"}
-        title="Messages"
-        aria-current={here(at === "messages")}
-        onClick={onMessages}
-        className={b(at === "messages")}
-      >
-        <MessageCircle size={20} />
-        {waiting > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-acc text-white font-mono font-semibold text-tag leading-4 text-center">
-            {waiting}
+    <nav aria-label="Lodge" data-pinned={pinned ? "" : undefined} className="lodge-rail bg-rail text-rail-ink">
+      {/* One strip, as wide as the open bar, and the bar shows as much of it as it is wide: narrow, that is the
+          lodge's icon, the search glass and each chat's face, exactly where the open bar has them. */}
+      <div className="lodge-rail-in rail-dark relative h-full flex flex-col">
+        <div className="flex-none flex items-center gap-0.5 pl-3 pr-2 py-2">
+          <GentleButton
+            type="button"
+            data-rail-home
+            aria-label="Home"
+            title="Home"
+            aria-current={here(at === "home")}
+            onClick={onHome}
+            className={`flex-none w-9 h-9 p-0 mr-3 rounded-full border-0 bg-transparent cursor-pointer ${at === "home" ? "ring-2 ring-acc" : "hover:ring-2 hover:ring-rail-on"}`}
+          >
+            <img src="/room-icon.png" alt="" className="w-full h-full rounded-full" />
+          </GentleButton>
+          <span className="rail-wide flex-1 min-w-0 flex items-center gap-0.5">
+            <span className="min-w-0 flex items-center gap-0.5 overflow-hidden">
+              {places.map((x) => (
+                <IconButton
+                  key={x.key}
+                  size="sm"
+                  press="none"
+                  label={x.title}
+                  tone={x.on ? "outline" : "plain"}
+                  icon={x.icon}
+                  onClick={x.go}
+                />
+              ))}
+            </span>
+            <span className="flex-1" />
+            <IconButton
+              size="sm"
+              press="none"
+              label="Menu and settings"
+              icon={<MenuIcon size={17} />}
+              onClick={onMenu}
+            />
+            {onPin && (
+              <IconButton
+                size="sm"
+                press="none"
+                label={pinned ? "Let the bar fold away" : "Keep the bar open"}
+                icon={pinned ? <PinOff size={15} aria-hidden /> : <Pin size={15} aria-hidden />}
+                onClick={onPin}
+              />
+            )}
           </span>
-        )}
-      </button>
-      <button
-        type="button"
-        aria-label="Wolts"
-        title="Your wolts"
-        aria-current={here(at === "wolts")}
-        onClick={onWolts}
-        className={b(at === "wolts")}
-      >
-        <PawPrint size={20} />
-      </button>
-      {onMap && (
-        <button
-          type="button"
-          aria-label="The lodge map"
-          title="The lodge map"
-          aria-current={here(at === "map")}
-          onClick={onMap}
-          className={b(at === "map")}
-        >
-          <MapIcon size={20} />
-        </button>
-      )}
-      <button type="button" aria-label="Apps" title="Apps" onClick={onApps} className={b(false)}>
-        <Hammer size={19} />
-      </button>
-      {onWolves && <IconButton size="lg" label="Wolves" icon={<AlarmClock size={19} />} onClick={onWolves} />}
-      <GentleButton
-        type="button"
-        aria-label="Menu"
-        title="Menu and settings"
-        onClick={onMenu}
-        className={`${b(false)} mt-auto`}
-      >
-        <MenuIcon size={20} />
-      </GentleButton>
+        </div>
+        <div data-rail-list className="flex-1 min-h-0 flex flex-col">
+          {list}
+        </div>
+        {/* narrow only: one mark at the foot says there is more; the places themselves come with the open bar */}
+        <div className="rail-narrow rail-foot flex-none w-15 flex flex-col items-center gap-1 pt-1 pb-2 bg-rail">
+          <GentleButton
+            type="button"
+            aria-label={waiting ? `Menu. ${waiting} waiting on you` : "Menu"}
+            title="Menu and settings"
+            onClick={onMenu}
+            className={b(false)}
+          >
+            <MenuIcon size={20} />
+            {waiting > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-acc text-white font-mono font-semibold text-tag leading-4 text-center">
+                {waiting}
+              </span>
+            )}
+          </GentleButton>
+        </div>
+      </div>
     </nav>
   );
 }
@@ -192,6 +241,8 @@ type DeskListProps = {
   onHello?: (wolt: string) => Promise<unknown>; // a new lodge: the empty list greets you with the starter wolt
   helloCompact?: boolean;
   noSearch?: boolean;
+  onSearch?: () => void;
+  tiles?: boolean;
   fill?: boolean;
 };
 
@@ -211,6 +262,9 @@ export function DeskList(props: DeskListProps) {
         onNew={props.onNew}
         onCollapse={props.onCollapse}
         fill={props.fill}
+        noSearch={props.noSearch}
+        onSearch={props.onSearch}
+        tiles={props.tiles}
         footer={<InstallSuggestion />}
       />
     );

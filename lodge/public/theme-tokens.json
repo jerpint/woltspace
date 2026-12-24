@@ -260,6 +260,10 @@
    "default": "#2a1d13",
    "opaque": true
   },
+  "color-rail-shade": {
+   "kind": "color",
+   "default": "#18100a59"
+  },
   "color-terminal": {
    "kind": "color",
    "default": "#14110e"
