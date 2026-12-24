@@ -52,7 +52,7 @@ Pick the smallest level that gets you the look you want.
 }
 ```
 
-Every field is optional. The same tokens skin the built-in pages. By default the shell uses the lodge fonts when your page already loads them and system fonts otherwise; `fonts_href` opts into web fonts.
+Every field is optional. The same tokens skin the built-in pages. By default the shell uses the lodge fonts when your page already loads them and system fonts otherwise; `fonts_href` opts into web fonts. The built-in pages load it only from `https://fonts.googleapis.com/`.
 
 **2. Your own shell CSS** - `"custom_css": "shell.css"` loads `wolt/site/shell.css` last, inside the shell. Classes you can target: `.pill`, `.drawer`, `.who`, `.avatar`, `.title`, `.role`, `.section`, `.tree`, `.builtins`, `a.active`, `.slot`.
 

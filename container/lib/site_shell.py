@@ -220,12 +220,15 @@ def wolt_fields(wolt_dir: Path, wolt_name: str) -> dict:
 
 
 _CSS_TOKEN_KEYS = ("accent", "bg", "ink", "muted", "line", "display_font", "body_font")
-_BAD_CSS_TOKEN_RE = re.compile(r"[;{}<>\\\x00-\x1f\x7f@]|\burl\s*\(", re.I)
+_BAD_CSS_TOKEN_RE = re.compile(r"[;{}<>\\\x00-\x1f\x7f@]|(?:url|src|image|image-set|cross-fade)\s*\(", re.I)
+#: A stylesheet can restyle the whole page, so the built-in pages load one only
+#: from a host that serves nothing but fonts.
+_BUILTIN_FONTS_PREFIX = "https://fonts.googleapis.com/"
 _BAD_HREF_CHAR_RE = re.compile(r"""[\s\\"'<>`\x00-\x1f\x7f]""")
 
 
 def clean_token(value: object) -> str:
-    """Allow plain CSS color/font values; refuse rule breakouts, @-rules and url()."""
+    """Allow plain CSS color/font values; refuse rule breakouts, @-rules and what loads a file."""
     if not isinstance(value, str):
         return ""
     s = value.strip()
@@ -293,7 +296,7 @@ def shell_manifest(
         if tokens:
             site["tokens"] = tokens
     fonts_href = clean_fonts_href(cfg.get("fonts_href"))
-    if fonts_href:
+    if fonts_href and (not builtin_tab or fonts_href.startswith(_BUILTIN_FONTS_PREFIX)):
         site["fonts_href"] = fonts_href
     for k in ("custom_css", "header_html", "footer_html"):
         if k in cfg:

@@ -289,6 +289,17 @@ class TestLightweight:
         assert site_shell.clean_fonts_href("https://fonts.googleapis.com/css2?family=DM+Sans") != ""
         assert site_shell.clean_fonts_href("/static/fonts.css") == "/static/fonts.css"
 
+        for loads_a_file in (
+            'image-set("https://evil.example/a.png" 1x)',
+            '-webkit-image-set("https://evil.example/a.png" 1x)',
+            'image("https://evil.example/a.png")',
+            'src("https://evil.example/a.png")',
+            "URL(https://evil.example/a.png)",
+        ):
+            assert site_shell.clean_token(loads_a_file) == ""
+        for plain in ("rgb(1 2 3 / 50%)", "color-mix(in srgb, red, blue)", '"DM Sans", system-ui'):
+            assert site_shell.clean_token(plain) == plain
+
         root = Path(__file__).resolve().parent.parent
         out = subprocess.run(
             ["node", "--test", str(root / "test" / "site-shell-slots.test.mjs")],
@@ -296,3 +307,15 @@ class TestLightweight:
             text=True,
         )
         assert out.returncode == 0, out.stdout + out.stderr
+
+    @pytest.mark.parametrize("href, on_builtin", [
+        ("https://fonts.googleapis.com/css2?family=DM+Sans", True),
+        ("https://fonts.googleapis.com.evil.example/a.css", False),
+        ("https://evil.example/a.css", False),
+        ("/wolt/testwolt/site/evil.css", False),
+    ])
+    def test_builtin_pages_take_a_stylesheet_only_from_google_fonts(self, client, tmp_wolts, href, on_builtin):
+        (site_dir(tmp_wolts) / "site.json").write_text(json.dumps({"fonts_href": href}))
+        for path in ("/wolt/testwolt/_/", "/wolt/testwolt/%5F/settings"):
+            assert ("fonts_href" in manifest_of(client.get(path).text)["site"]) is on_builtin
+        assert manifest_of(client.get("/wolt/testwolt/site/").text)["site"]["fonts_href"] == href
