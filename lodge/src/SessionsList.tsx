@@ -82,6 +82,7 @@ export function SessionsList({
   const [earlier, setEarlier] = useState<LodgeSession[] | null>(controlledEarlier ?? null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [showEarlier, setShowEarlier] = useState(false);
+  const [showRecent, setShowRecent] = useState(!embedded); // on a phone the list opens on what is running; Recent unfolds on a tap
   const [query, setQuery] = useState("");
   const [resuming, setResuming] = useState("");
   const [actionErr, setActionErr] = useState("");
@@ -432,8 +433,31 @@ export function SessionsList({
 
           {!liveOnly && recent.length > 0 && (
             <section aria-label="Recent">
-              {secHead("Recent")}
-              {recent.map((c) => renderChat(c, liveByChatId.get(c.id)))}
+              {embedded ? (
+                <Press
+                  press="none"
+                  onClick={() => setShowRecent(!showRecent)}
+                  aria-expanded={showRecent || !!query.trim()}
+                  className="w-full flex items-center gap-1.5 px-4 py-3 border-0 border-b border-line bg-transparent text-dim hover:bg-wash hover:text-ink font-mono text-ui font-semibold cursor-pointer text-left"
+                >
+                  {showRecent || query.trim() ? (
+                    <ChevronDown size={16} aria-hidden />
+                  ) : (
+                    <ChevronRight size={16} aria-hidden />
+                  )}
+                  <span>Recent</span>
+                  <span className="font-normal">{recent.length}</span>
+                  {recent.some((c) => c.fresh) && (
+                    <>
+                      <span className="ml-auto flex-none w-2.5 h-2.5 rounded-full bg-acc" aria-hidden />
+                      <span className="sr-only">new messages</span>
+                    </>
+                  )}
+                </Press>
+              ) : (
+                secHead("Recent")
+              )}
+              {(showRecent || !!query.trim()) && recent.map((c) => renderChat(c, liveByChatId.get(c.id)))}
             </section>
           )}
         </>

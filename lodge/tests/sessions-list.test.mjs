@@ -469,3 +469,27 @@ test("group-seat sessions stay hidden as ghost rows while open group with live s
   await click([...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Earlier"));
   assert.doesNotMatch(host.textContent, /Old group seat/);
 });
+
+test("SessionsList on a phone (embedded) keeps Recent folded until it is tapped, and unfolds it for a search", async (t) => {
+  const host = await mount(
+    t,
+    React.createElement(SessionsList, {
+      state: STATE,
+      ctx: CTX,
+      chats: CHATS,
+      sessions: LIVE,
+      earlierSessions: [],
+      embedded: true,
+      defaultLiveOnly: false,
+      onOpenChat: () => {},
+    }),
+  );
+  const recent = host.querySelector('section[aria-label="Recent"]');
+  assert.ok(recent, "Recent section rendered");
+  const fold = recent.querySelector("button[aria-expanded]");
+  assert.equal(fold.getAttribute("aria-expanded"), "false");
+  assert.equal(recent.querySelectorAll("button").length, 1, "only the fold itself, no rows");
+  await click(fold);
+  assert.equal(fold.getAttribute("aria-expanded"), "true");
+  assert.ok(recent.querySelectorAll("button").length > 1, "rows shown once unfolded");
+});
