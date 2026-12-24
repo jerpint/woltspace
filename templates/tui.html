@@ -726,7 +726,9 @@
         location.replace('/tui?session=' + encodeURIComponent(data.redirect));
         return;
       }
-      if (data.url && data.url !== lastUrl) {
+      // The same address can turn from an outside link into one of our apps, once it runs.
+      const appIsUp = currentViewportMeta?.external && data.external === false;
+      if (data.url && (data.url !== lastUrl || appIsUp)) {
         currentViewportMeta = data;
         const title = data.url.split('/').pop().replace('.html','').replace(/-/g,' ') || data.url;
         loadView(data.url, title);
