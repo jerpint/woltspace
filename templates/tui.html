@@ -457,21 +457,30 @@
   new ResizeObserver(() => fitAddon.fit()).observe(document.getElementById('terminal'));
   setTimeout(() => fitAddon.fit(), 100);
 
-  // Touch scroll → mouse wheel escape sequences for tmux
+  // Touch scroll → mouse wheel escape sequences for tmux, at the place under the finger
   if ('ontouchstart' in window) {
-    let lastTouchY = 0;
+    const STEP = 25;  // px of swipe per wheel step
+    let lastTouchY = 0, swiped = 0;
     const termEl = document.getElementById('terminal');
     termEl.addEventListener('touchstart', e => {
       lastTouchY = e.touches[0].clientY;
+      swiped = 0;
+      // On the touched line itself: each scroll redraws it, and once it is off the page its events reach nothing else.
+      e.target.addEventListener('touchmove', onSwipe, { passive: true });
     }, { passive: true });
-    termEl.addEventListener('touchmove', e => {
-      const dy = lastTouchY - e.touches[0].clientY;
-      lastTouchY = e.touches[0].clientY;
-      const lines = Math.round(Math.abs(dy) / 25);
-      if (lines === 0 || ws?.readyState !== WebSocket.OPEN) return;
-      const seq = dy > 0 ? '\x1b[<65;1;1M' : '\x1b[<64;1;1M';
-      for (let i = 0; i < lines; i++) ws.send(seq);
-    }, { passive: true });
+    function onSwipe(e) {
+      const { clientX, clientY } = e.touches[0];
+      swiped += lastTouchY - clientY;
+      lastTouchY = clientY;
+      const steps = Math.trunc(swiped / STEP);
+      if (steps === 0) return;
+      swiped -= steps * STEP;  // what is left counts for the next move: a slow swipe scrolls too
+      if (ws?.readyState !== WebSocket.OPEN) return;
+      const box = (termEl.querySelector('.xterm-screen') || termEl).getBoundingClientRect();
+      const cell = (at, start, size, count) => Math.max(1, Math.min(count, Math.floor((at - start) / size * count) + 1));
+      const place = `${cell(clientX, box.left, box.width, term.cols)};${cell(clientY, box.top, box.height, term.rows)}`;
+      ws.send(`\x1b[<${steps > 0 ? 65 : 64};${place}M`.repeat(Math.abs(steps)));
+    }
   }
 
   // Auto-resume dead sessions
