@@ -14,9 +14,9 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | Call | Method | What it is |
 |---|---|---|
 | `/api/state` | GET | The room: members, chats, thread sessions/origins, and the messages after `after` (at most 500 an answer, oldest first) |
-| `/api/messages` | POST | Say something in a chat (or open a new chat with optional `session` and `origin`) |
-| `/api/files` | POST | Send a file (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`) |
-| `/api/voice` | POST | Send a voice note (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`) |
+| `/api/messages` | POST | Say something in a chat (or open a new chat with optional `session`, `origin`, `continued_from`) |
+| `/api/files` | POST | Send a file (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`) |
+| `/api/voice` | POST | Send a voice note (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`) |
 | `/api/react` | POST | React to a message |
 | `/api/read` | POST | Say which messages were read, so every device shows the same chats as read |
 | `/api/rename` | POST | Rename a chat |
@@ -35,8 +35,9 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/wolts/archived` | GET | The archived wolts |
 | `/api/wolts/unarchive` | POST | Bring an archived wolt back |
 | `/api/sessions` | GET | Live sessions for one wolt (`?wolt=`) or the whole lodge; with `earlier=1`, the ones that stopped |
-| `/api/sessions/talk` | POST | Point a chat at another live session |
-| `/api/sessions/new` | POST | Start a fresh session for a chat |
+| `/api/sessions/open` | POST | Idempotently open (or create) the 1:1 chat for a session without re-pointing any other chat |
+| `/api/sessions/talk` | POST | Alias for `/api/sessions/open` (idempotent open-or-create 1:1 chat for a session) |
+| `/api/sessions/new` | POST | Start a fresh session in a new 1:1 chat (linking `continued_from`/`continued_in` when continuing from a chat) |
 | `/api/sessions/stop` | POST | Stop a live session |
 | `/api/sessions/resume` | POST | Wake an earlier session |
 | `/api/apps` | GET | The lodge's apps |

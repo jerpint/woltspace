@@ -158,6 +158,7 @@ jobs:
           test/test_channel_connectors.py
           test/test_lodge_page.py
           test/test_lodge_connector.py
+          test/test_phone_1to1_sessions.py
           test/test_lodge_theme.py
           test/test_whatsapp_connector.py
           test/test_whatsapp_setup.py

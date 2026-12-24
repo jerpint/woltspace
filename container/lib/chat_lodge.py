@@ -579,6 +579,7 @@ class ChatLodge:
             hold=(lambda text: self._hold(route, out, sender, event_id, text))
             if event_id and sender and not author else None,
             waiting=None if author else (lambda: self._waiting(route, out)),
+            allow_replace=self.name != "phone",
             log=lambda event, data: _bot_log(f"{self.name}_{event}", data),
             log_error=lambda message: logger.error(message),
         )
@@ -641,12 +642,17 @@ class ChatLodge:
             status = await asyncio.to_thread(partial(
                 store.admit, f"connector:{self.name}", key, wolt, body, human=not author, route=where,
                 revive=None if fresh or author or not where.get("session") else fresh_session_name(wolt),
-                start_fresh=fresh))
+                start_fresh=fresh, allow_replace=self.name != "phone"))
         except inbox.InboxError as e:
             code = getattr(e, "code", "invalid")
             _bot_log(f"{self.name}_inbox_refused", {"wolt": wolt, "key": key, "code": code})
             if code in _SESSION_GONE:
-                await out.say(Reply(f"🪵 not sent: that session of {self._shown(wolt)} {_SESSION_GONE[code]}"))
+                if self.name == "phone" and code != "session_stopping":
+                    await out.say(Reply(
+                        f"🪵 not sent: that session of {self._shown(wolt)} can't take messages any more. "
+                        "Start a new chat to continue."))
+                else:
+                    await out.say(Reply(f"🪵 not sent: that session of {self._shown(wolt)} {_SESSION_GONE[code]}"))
             else:
                 await out.say(Reply(f"🪵 not queued for {self._shown(wolt)}: {code}"))
             return

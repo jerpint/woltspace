@@ -1,0 +1,501 @@
+"""Tests for PR 1a: immutable 1:1 DM sessions, upgrade pass with backup/restore, and bare-notify isolation."""
+
+from __future__ import annotations
+
+import asyncio
+import http.client
+import importlib.util
+import io
+import json
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+CONNECTOR_PATH = ROOT / "container" / "connectors" / "phone" / "phone_connector.py"
+
+
+def _load_connector():
+    spec = importlib.util.spec_from_file_location("phone_connector_1to1_mod", CONNECTOR_PATH)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, sock_path: str):
+        super().__init__("localhost")
+        self._sock_path = sock_path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(self._sock_path)
+        self.sock = s
+
+
+class _FakeResponse:
+    def __init__(self, payload: dict | list, status: int = 200):
+        self._raw = json.dumps(payload).encode("utf-8")
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self._raw
+
+
+@pytest.fixture
+def phone_env(tmp_path, monkeypatch):
+    mod = _load_connector()
+    data_dir = tmp_path / "phone_data"
+    data_dir.mkdir()
+    monkeypatch.setattr(mod, "DATA", data_dir)
+    monkeypatch.setattr(mod, "LOOP", None)
+    monkeypatch.setattr(mod, "LODGE_API", "http://127.0.0.1:9")
+    monkeypatch.setenv("WOLTSPACE_CONNECTOR_OWNERS", "owner@example.test")
+    monkeypatch.setattr(
+        mod,
+        "wolts",
+        lambda: [
+            {"wolt": "alpha", "owner": "owner@example.test", "creature": "beaver"},
+            {"wolt": "beta", "owner": "owner@example.test", "creature": "otter"},
+        ],
+    )
+    monkeypatch.setattr(mod, "_cached_wolts", mod.wolts)
+    monkeypatch.setattr(mod, "wolt_statuses", dict)
+    monkeypatch.setattr(mod, "lodge_origin", lambda: "")
+
+    sock_path = str(tmp_path / "phone.page.sock")
+    server = mod.PageServer(sock_path, mod.Page)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def request(method: str, path: str, body: bytes | dict | None = None, headers: dict | None = None):
+        hdrs = {"Host": "localhost", "Sec-Fetch-Site": "same-origin", **(headers or {})}
+        raw = b""
+        if isinstance(body, dict):
+            raw = json.dumps(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        elif isinstance(body, bytes):
+            raw = body
+        hdrs["Content-Length"] = str(len(raw))
+        conn = _UnixHTTPConnection(sock_path)
+        try:
+            conn.request(method, path, body=raw, headers=hdrs)
+            resp = conn.getresponse()
+            data = resp.read()
+            return resp.status, json.loads(data.decode("utf-8"))
+        finally:
+            conn.close()
+
+    try:
+        yield mod, request, data_dir
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _seed_legacy_phone_db(db_path: Path) -> dict[str, str]:
+    """Create a pre-1:1 phone.db with every row shape for migration testing."""
+    conn = sqlite3.connect(db_path)
+    conn.execute("pragma user_version = 1")
+    conn.execute("create table messages(n integer primary key autoincrement, id text unique, cid text, at real, data text)")
+    conn.execute("create table chats(thread text primary key, wolt text, data text)")
+    conn.execute("create table kv(k text primary key, v text)")
+
+    def add_chat(tid: str, wolt: str, data: dict):
+        conn.execute("insert into chats(thread, wolt, data) values(?,?,?)", (tid, wolt, json.dumps(data)))
+
+    def add_msg(tid: str, text: str, root: bool = False):
+        mid = tid if root else uuid.uuid4().hex
+        payload = {"id": mid, "at": 1000.0, "kind": "human", "text": text}
+        if not root:
+            payload["thread"] = tid
+        conn.execute("insert into messages(id, cid, at, data) values(?,?,?,?)", (mid, None, 1000.0, json.dumps(payload)))
+
+    ids = {
+        "dm_session": "a" * 32,
+        "dm_session_and_next": "b" * 32,
+        "dm_next_only": "c" * 32,
+        "dm_dup_older": "d" * 32,
+        "dm_dup_newer_next": "e" * 32,
+        "dm_no_session": "f" * 32,
+        "group_root": "1" * 32,
+        "group_slot": "2" * 32,
+        "embed_thread": "3" * 32,
+    }
+
+    # 1. Plain DM with session + obsolete switch_uncertain
+    add_chat(ids["dm_session"], "alpha", {"session": "alpha-one-oak-1111", "switch_uncertain": True})
+    add_msg(ids["dm_session"], "root", root=True)
+
+    # 2. Plain DM with BOTH session and next -> keeps session, drops next
+    add_chat(ids["dm_session_and_next"], "alpha", {"session": "alpha-two-pine-2222", "next": "alpha-other-elm-9999"})
+    add_msg(ids["dm_session_and_next"], "root", root=True)
+
+    # 3. Plain DM with ONLY next -> promotes next to session
+    add_chat(ids["dm_next_only"], "beta", {"next": "beta-three-birch-3333"})
+    add_msg(ids["dm_next_only"], "root", root=True)
+
+    # 4. Duplicate session: dm_dup_older (n=4) vs dm_dup_newer_next (n > 600, well past old 500-row scan!)
+    add_chat(ids["dm_dup_older"], "alpha", {"session": "alpha-shared-cedar-4444"})
+    add_msg(ids["dm_dup_older"], "older root", root=True)
+    # Insert 550 filler messages on another thread so old 500-row tail scan would miss dm_dup_older
+    for i in range(550):
+        add_msg(ids["dm_session"], f"filler {i}")
+    add_chat(ids["dm_dup_newer_next"], "alpha", {"next": "alpha-shared-cedar-4444"})
+    add_msg(ids["dm_dup_newer_next"], "newer root", root=True)
+
+    # 5. DM with neither session nor next -> frozen no_session
+    add_chat(ids["dm_no_session"], "beta", {"chosen": True})
+    add_msg(ids["dm_no_session"], "orphan", root=True)
+
+    # 6. Group root, group member slot, and embed page thread -> all untouched!
+    add_chat(ids["group_root"], "alpha", {"members": ["alpha", "beta"], "lead": "alpha", "closed": False, "gid": ids["group_root"]})
+    add_chat(ids["group_slot"], "alpha", {"parent": ids["group_root"], "next": "alpha-shared-cedar-4444"})
+    add_chat(ids["embed_thread"], "alpha", {"session": "alpha-shared-cedar-4444", "origin": {"page": "/wolt/alpha/site/doc.html", "quote": "hi"}})
+
+    conn.commit()
+    conn.close()
+    return ids
+
+
+def test_upgrade_chats_1to1_backup_idempotency_and_restore(tmp_path):
+    mod = _load_connector()
+    db_path = tmp_path / "phone.db"
+    ids = _seed_legacy_phone_db(db_path)
+
+    conn = sqlite3.connect(db_path)
+    before_chats = dict(conn.execute("select thread, wolt || '|' || data from chats").fetchall())
+    before_msg_count = conn.execute("select count(*) from messages").fetchone()[0]
+
+    # Run one-pass upgrade
+    summary = mod.upgrade_chats_1to1(conn)
+    conn.commit()
+
+    assert summary["total_rows"] == 9
+    assert summary["kept_session"] == 2  # dm_session, dm_session_and_next
+    assert summary["promoted_next"] == 2  # dm_next_only, dm_dup_newer_next
+    assert summary["frozen_duplicate"] == 1  # dm_dup_older
+    assert summary["frozen_no_session"] == 1  # dm_no_session
+    assert summary["untouched_groups"] == 1
+    assert summary["untouched_slots"] == 1
+    assert summary["untouched_embeds"] == 1
+
+    # Zero messages deleted
+    assert conn.execute("select count(*) from messages").fetchone()[0] == before_msg_count
+
+    # Backup table saved every pre-upgrade row verbatim
+    backup_rows = dict(conn.execute("select thread, wolt || '|' || data from chats_backup_1to1").fetchall())
+    assert backup_rows == before_chats
+
+    def row_data(tid: str) -> dict:
+        return json.loads(conn.execute("select data from chats where thread=?", (tid,)).fetchone()[0])
+
+    assert row_data(ids["dm_session"]) == {"session": "alpha-one-oak-1111"}
+    assert row_data(ids["dm_session_and_next"]) == {"session": "alpha-two-pine-2222"}
+    assert row_data(ids["dm_next_only"]) == {"session": "beta-three-birch-3333"}
+    assert row_data(ids["dm_dup_newer_next"]) == {"session": "alpha-shared-cedar-4444"}
+    assert row_data(ids["dm_dup_older"]) == {
+        "frozen": True,
+        "frozen_reason": "duplicate_session",
+        "former_session": "alpha-shared-cedar-4444",
+    }
+    assert row_data(ids["dm_no_session"]) == {
+        "chosen": True,
+        "frozen": True,
+        "frozen_reason": "no_session",
+    }
+    # Untouched: group root, group slot, embed page thread
+    assert row_data(ids["group_root"])["members"] == ["alpha", "beta"]
+    assert row_data(ids["group_slot"]) == {"parent": ids["group_root"], "next": "alpha-shared-cedar-4444"}
+    assert row_data(ids["embed_thread"])["session"] == "alpha-shared-cedar-4444"
+    assert row_data(ids["embed_thread"])["origin"]["page"] == "/wolt/alpha/site/doc.html"
+
+    # Idempotent: second call returns same summary and leaves backup untouched
+    second = mod.upgrade_chats_1to1(conn)
+    assert second == summary
+
+    # Restore puts every pre-upgrade chat row back verbatim and clears kv marker
+    res = mod.restore_chats_1to1_backup(conn)
+    assert res == {"restored": 9, "exact": False}
+    restored_chats = dict(conn.execute("select thread, wolt || '|' || data from chats").fetchall())
+    assert restored_chats == before_chats
+    assert conn.execute("select 1 from kv where k=?", (mod._UPGRADE_1TO1_KEY,)).fetchone() is None
+    conn.close()
+
+
+def test_cli_maintenance_upgrade_report_and_restore(tmp_path):
+    db_path = tmp_path / "phone.db"
+    _seed_legacy_phone_db(db_path)
+
+    up = subprocess.run(
+        [sys.executable, str(CONNECTOR_PATH), "--upgrade-chats", str(db_path)],
+        capture_output=True, text=True, check=True,
+    )
+    summary = json.loads(up.stdout)
+    assert summary["kept_session"] == 2 and summary["frozen_duplicate"] == 1
+
+    rep = subprocess.run(
+        [sys.executable, str(CONNECTOR_PATH), "--upgrade-report", str(db_path)],
+        capture_output=True, text=True, check=True,
+    )
+    report = json.loads(rep.stdout)
+    assert report["migrated"] is True and report["backup_rows"] == 9
+
+    rst = subprocess.run(
+        [sys.executable, str(CONNECTOR_PATH), "--restore-chats-backup", str(db_path)],
+        capture_output=True, text=True, check=True,
+    )
+    assert json.loads(rst.stdout)["restored"] == 9
+
+
+def test_rule1_frozen_and_gone_dm_refuses_without_spawning_new_session(phone_env, monkeypatch):
+    mod, req, _ = phone_env
+
+    # 1. Already frozen DM refuses POST /api/messages with 409 chat_frozen
+    m_frozen = mod.append(
+        "human", email="owner@example.test", text="old",
+        new_chat=("alpha", {"frozen": True, "frozen_reason": "duplicate_session"}),
+    )
+    before_msgs = len(mod.after(0))
+    code, body = req("POST", "/api/messages", {"thread": m_frozen["id"], "text": "try typing"})
+    assert code == 409 and body["code"] == "chat_frozen" and body["frozen"] is True
+    assert len(mod.after(0)) == before_msgs
+
+    # 2. Active DM whose session is permanently ended -> 409 session_gone and freezes DM
+    m_dead = mod.append(
+        "human", email="owner@example.test", text="hi",
+        new_chat=("alpha", {"session": "alpha-dead-oak-1111", "chosen": True}),
+    )
+    monkeypatch.setattr(
+        mod.urllib.request, "urlopen",
+        lambda req_obj, timeout=2: _FakeResponse({"name": "alpha-dead-oak-1111", "wolt": "alpha", "status": "completed"}),
+    )
+    before_msgs = len(mod.after(0))
+    code, body = req("POST", "/api/messages", {"thread": m_dead["id"], "text": "carry me over"})
+    assert code == 409 and body["code"] == "session_gone" and body["frozen"] is True
+    assert mod.chat(m_dead["id"])["frozen"] is True
+    assert len(mod.after(0)) == before_msgs
+    assert mod.state(0)["frozen"][m_dead["id"]] == "session_gone"
+    assert m_dead["id"] not in mod.state(0)["sessions"]
+
+    # 3. Active DM whose session is stopped/resting and openable -> 200 (resumes same session)
+    m_rest = mod.append(
+        "human", email="owner@example.test", text="hi",
+        new_chat=("alpha", {"session": "alpha-rest-oak-2222", "chosen": True}),
+    )
+    monkeypatch.setattr(
+        mod.urllib.request, "urlopen",
+        lambda req_obj, timeout=2: _FakeResponse({
+            "name": "alpha-rest-oak-2222", "wolt": "alpha", "status": "resting", "openable": True,
+        }),
+    )
+    code, body = req("POST", "/api/messages", {"thread": m_rest["id"], "text": "wake up"})
+    assert code == 200 and body["thread"] == m_rest["id"]
+    assert not mod.chat(m_rest["id"]).get("frozen")
+
+
+def test_inbox_allow_replace_false_resumes_stopped_but_refuses_unresumable(tmp_path):
+    import inbox
+    import lodge_db
+
+    root = tmp_path / "wolts"
+    (root / "alpha" / "wolt").mkdir(parents=True)
+    (root / "alpha" / "wolt" / "wolt.json").write_text(json.dumps({"name": "alpha", "type": "beaver"}))
+    now = time.time()
+    with lodge_db.write(root) as conn:
+        conn.execute(
+            "INSERT INTO sessions(name, wolt, status, created_at, finished_at, updated_at, record) VALUES (?,?,?,?,?,?,?)",
+            ("alpha-stop-oak-1111", "alpha", "stopped", now - 60, now - 10, now - 10,
+             json.dumps({"name": "alpha-stop-oak-1111", "wolt": "alpha", "status": "stopped",
+                         "harness_session_id": "conv-1"})),
+        )
+        conn.execute(
+            "INSERT INTO sessions(name, wolt, status, created_at, finished_at, updated_at, record) VALUES (?,?,?,?,?,?,?)",
+            ("alpha-done-oak-2222", "alpha", "completed", now - 60, now - 10, now - 10,
+             json.dumps({"name": "alpha-done-oak-2222", "wolt": "alpha", "status": "completed"})),
+        )
+    store = inbox.Store(root, inbox.LIMITS)
+
+    # Stopped + resumable -> wakes the SAME session even with allow_replace=False
+    st = store.admit(
+        "connector:phone", "k-resume", "alpha", "wake me",
+        human=True, route={"session": "alpha-stop-oak-1111"},
+        revive="alpha-fresh-unused-9999", allow_replace=False,
+    )
+    assert st.session == "alpha-stop-oak-1111" and st.revive == "resume"
+
+    # Completed / gone for good -> raises Refused instead of spawning alpha-fresh-unused-9999
+    with pytest.raises(inbox.Refused) as exc:
+        store.admit(
+            "connector:phone", "k-ended", "alpha", "hello?",
+            human=True, route={"session": "alpha-done-oak-2222"},
+            revive="alpha-fresh-unused-9999", allow_replace=False,
+        )
+    assert exc.value.code == "session_ended"
+
+
+def test_rule2_bare_notify_from_session_in_group_and_dm_lands_in_dm_not_group(phone_env, tmp_path, monkeypatch):
+    """Seat a session in a group + give it a DM -> message the group -> bare notify -> lands in DM, not group."""
+    import connector_registry
+    import server.notify as notify_mod
+    from server.notification_types import Plugin
+
+    mod, _, _ = phone_env
+    session = "alpha-seat-oak-1234"
+
+    # Give session its own 1:1 DM
+    dm_root = mod.append(
+        "wolt", new_chat=("alpha", {"session": session}),
+        wolt="alpha", owner="owner@example.test", creature="beaver", text="dm start",
+    )
+    dm_thread = dm_root["id"]
+
+    # Also seat the SAME session in a group
+    group_root = mod.append(
+        "human", email="owner@example.test", text="group start",
+        new_chat=("alpha", {"members": ["alpha", "beta"], "lead": "alpha", "closed": False}),
+    )
+    group_thread = group_root["id"]
+    slot_thread = uuid.uuid5(uuid.NAMESPACE_URL, group_thread + "/alpha").hex
+    mod.keep(slot_thread, "alpha", parent=group_thread, session=session)
+    group_slot_route = mod.route_of({"thread": slot_thread, "wolt": "alpha"})
+
+    # Wire real server/notify.py -> phone connector on_send via a fake socket sender
+    real_spec = connector_registry.load_folder(ROOT / "container" / "connectors" / "phone", bundled=True)
+    spec = SimpleNamespace(
+        name="phone", manifest=real_spec.manifest, codec=real_spec.codec,
+        default_route_env=None, bundled=True, launchable=True,
+    )
+    monkeypatch.setattr(notify_mod, "WOLTS_DIR", tmp_path)
+    monkeypatch.setattr(notify_mod, "OUTBOX_DIR", tmp_path / "outbox")
+    monkeypatch.setattr(notify_mod, "_connector_up", lambda name: name == "phone")
+    monkeypatch.setattr(notify_mod, "_declared", lambda adapter: spec if adapter == "phone" else None)
+
+    async def fake_phone_send(message, destination, context):
+        frame = {
+            "method": "message",
+            "route": destination,
+            "text": message.text,
+            "sender_session": message.sender_session,
+        }
+        res = await mod.on_send(frame)
+        assert res["status"] == "delivered"
+
+    monkeypatch.setitem(notify_mod.SENDERS, "phone", Plugin("phone", fake_phone_send))
+
+    # Case A: session's registry record points at its DM; bare notify -> lands in DM
+    monkeypatch.setattr(
+        notify_mod, "read_session_registry",
+        lambda s: {"name": session, "wolt": "alpha", "adapter": "phone", "chat_id": mod.route_of(mod.chat(dm_thread))},
+    )
+    asyncio.run(notify_mod.send_notification(session, "🦫 alpha: bare from dm-origin"))
+    msgs = [m for m in mod.after(0) if m.get("text") == "bare from dm-origin"]
+    assert len(msgs) == 1 and msgs[0]["thread"] == dm_thread
+
+    # Case B: even if session's registry record points at the GROUP slot, bare notify STILL lands in DM!
+    monkeypatch.setattr(
+        notify_mod, "read_session_registry",
+        lambda s: {"name": session, "wolt": "alpha", "adapter": "phone", "chat_id": group_slot_route},
+    )
+    asyncio.run(notify_mod.send_notification(session, "🦫 alpha: bare from group-origin"))
+    msgs = [m for m in mod.after(0) if m.get("text") == "bare from group-origin"]
+    assert len(msgs) == 1 and msgs[0]["thread"] == dm_thread
+
+    # Case C: explicit --to phone:<group_slot_route> lands in the group!
+    asyncio.run(notify_mod.send_notification(
+        session, "🦫 alpha: explicit to group",
+        explicit={"adapter": "phone", "route": group_slot_route},
+    ))
+    msgs = [m for m in mod.after(0) if m.get("text") == "explicit to group"]
+    assert len(msgs) == 1 and msgs[0]["thread"] == group_thread
+
+
+def test_rule3_open_new_session_chats_and_continued_links_and_sessions_api(phone_env, monkeypatch):
+    mod, req, _ = phone_env
+    lodge_sessions = [
+        {"name": "alpha-live-one-1111", "wolt": "alpha", "status": "running", "openable": True,
+         "adapter": "phone", "engine": "idle", "last_activity": 200},
+        {"name": "alpha-stop-two-2222", "wolt": "alpha", "status": "stopped", "openable": True,
+         "adapter": "lodge", "last_activity": 100},
+        {"name": "alpha-dead-three-3333", "wolt": "alpha", "status": "completed", "openable": False,
+         "adapter": "wolf", "last_activity": 50},
+    ]
+    spawned_payloads = []
+
+    def fake_urlopen(req_or_url, timeout=5):
+        url = req_or_url.full_url if hasattr(req_or_url, "full_url") else str(req_or_url)
+        if url.endswith("/sessions?view=lodge"):
+            return _FakeResponse({"sessions": lodge_sessions})
+        if url.endswith("/tunnel"):
+            return _FakeResponse({"url": "https://lodge.example"})
+        if url.endswith("/sessions/new/lodge"):
+            spawned_payloads.append(json.loads(req_or_url.data.decode("utf-8")))
+            return _FakeResponse({"name": "alpha-fresh-four-4444", "wolt": "alpha"})
+        raise urllib.error.HTTPError(url, 404, "not found", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+
+    # GET /api/sessions exposes status, openable, adapter, engine
+    code, live_res = req("GET", "/api/sessions")
+    assert code == 200 and len(live_res["sessions"]) == 1
+    s_live = live_res["sessions"][0]
+    assert s_live["name"] == "alpha-live-one-1111"
+    assert s_live["status"] == "running" and s_live["openable"] is True
+    assert s_live["adapter"] == "phone" and s_live["engine"] == "idle"
+
+    code, earlier_res = req("GET", "/api/sessions?earlier=1")
+    assert code == 200 and [s["name"] for s in earlier_res["sessions"]] == ["alpha-stop-two-2222", "alpha-dead-three-3333"]
+    assert earlier_res["sessions"][0]["openable"] is True and earlier_res["sessions"][0]["adapter"] == "lodge"
+    assert earlier_res["sessions"][1]["openable"] is False and earlier_res["sessions"][1]["adapter"] == "wolf"
+
+    # POST /api/sessions/open (and /talk alias) is idempotent open-or-create, never re-points another DM
+    code, opened1 = req("POST", "/api/sessions/open", {"name": "alpha-live-one-1111"})
+    assert code == 200 and opened1["created"] is True and opened1["session"] == "alpha-live-one-1111"
+    t1 = opened1["thread"]
+    assert mod.chat(t1)["session"] == "alpha-live-one-1111" and "next" not in mod.chat(t1)
+
+    code, opened2 = req("POST", "/api/sessions/talk", {"name": "alpha-live-one-1111", "thread": t1})
+    assert code == 200 and opened2["created"] is False and opened2["thread"] == t1
+
+    # Opening an earlier/stopped session creates its 1:1 chat without touching t1
+    code, opened_stop = req("POST", "/api/sessions/open", {"name": "alpha-stop-two-2222"})
+    assert code == 200 and opened_stop["created"] is True and opened_stop["thread"] != t1
+    assert mod.chat(t1)["session"] == "alpha-live-one-1111"
+
+    # POST /api/sessions/new from t1 spawns a NEW chat with two-way continued_from/continued_in and forwards harness/model
+    code, created = req("POST", "/api/sessions/new", {
+        "thread": t1, "harness": "antigravity", "model": "gemini-4-neon-high",
+    })
+    assert code == 200 and created["session"] == "alpha-fresh-four-4444"
+    assert created["thread"] != t1 and created["continued_from"] == t1
+    assert spawned_payloads == [{"wolt": "alpha", "harness": "antigravity", "model": "gemini-4-neon-high"}]
+    assert mod.chat(t1)["session"] == "alpha-live-one-1111"  # old chat untouched!
+
+    st = mod.state(0)
+    assert st["continued_from"][created["thread"]] == {"thread": t1, "session": "alpha-live-one-1111"}
+    assert st["continued_in"][t1] == [{"thread": created["thread"], "session": "alpha-fresh-four-4444"}]
+
+    # POST /api/messages with continued_from also creates the two-way link
+    code, m_cont = req("POST", "/api/messages", {
+        "who": {"alpha": "in"}, "text": "carrying draft text", "continued_from": t1,
+    })
+    assert code == 200 and m_cont["id"] != t1
+    st2 = mod.state(0)
+    assert st2["continued_from"][m_cont["id"]] == {"thread": t1, "session": "alpha-live-one-1111"}
+    assert [item["thread"] for item in st2["continued_in"][t1]] == [created["thread"], m_cont["id"]]

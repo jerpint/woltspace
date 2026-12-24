@@ -199,7 +199,7 @@ def _lodge_record(raw: dict) -> dict:
         record["last_activity"] = raw["last_activity"]
     elif raw.get("created_at") is not None:
         record["created_at"] = raw["created_at"]
-    for field in ("title", "summary", "harness", "model"):
+    for field in ("title", "summary", "harness", "model", "adapter"):
         if raw.get(field):
             record[field] = raw[field]
     if hold_active(raw, int(time.time())):
