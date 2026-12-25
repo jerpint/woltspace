@@ -1,7 +1,8 @@
 """The terminal's side of a chat: what a session says and asks shows in its chat, and a tap there answers it.
 
-Events come from chat_mirror_hook.py. Answers go back as the key presses the owner would make, and only while the
-screen shows the dialog they answer: a late tap must never answer a later question.
+Events come from chat_mirror_hook.py. A permission is answered through the hook itself: its request is held open
+until a tap, and the engine shows its own dialog meanwhile, so either place can answer. A question has no such way
+back, so it is answered with the key presses the owner would make, only while the screen shows that question.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import threading
 import time
 from pathlib import Path
 
@@ -17,14 +19,40 @@ from pathlib import Path
 HIDDEN = "\u200b\u200c\u200d\u2060"
 PERMISSION_REPLY = re.compile(rf"(allow|deny)([{HIDDEN}]{{8}})", re.I)
 # Prompts the platform typed itself: they are in the chat already, or were never the owner's words.
-PLATFORM = ("[From the Lodge app", "reply to this message to talk to this session", "notify --", "WOLTSPACE_")
+PLATFORM = ("You have lodge inbox mail", "New inbox mail", "[From the Lodge app", "reply to this message to talk to this session", "notify --", "WOLTSPACE_")
 VIA_PUSH = "notify (terminal)"  # a line that starts with "notify" also sends a push: it waits for the owner
 SETTLE = 0.6  # seconds for the terminal to redraw after a key
 RULE = re.compile(r"^\s*─{20,}\s*$")  # a plain rule: the one naming the session is below the dialog
+WAIT = 590  # seconds a permission request is held; the hook itself is given a little longer
+WAITING: dict = {}  # a button's hidden code -> the Request its hook is waiting on
+
+
+class Request:
+    def __init__(self, session: str, tool: str, tool_input: dict):
+        self.session, self.tool, self.tool_input = session, tool, tool_input
+        self.done, self.decision = threading.Event(), None
+
+
+def release(session: str, only=None) -> None:
+    """Let the session's waiting hooks go without a decision: the terminal has moved on."""
+    for code, request in list(WAITING.items()):
+        if request.session == session and (only is None or only == (request.tool, request.tool_input)):
+            WAITING.pop(code, None)
+            request.done.set()
+
+
+# spaces, and the box and block characters a terminal draws down the side of wrapped text
+FRAME = re.compile(r"[\s\u2500-\u259f]+")
 
 
 def squash(text: str) -> str:
-    return "".join(str(text).split())
+    return FRAME.sub("", str(text))
+
+
+def shows(screen: str, *words: str) -> bool:
+    """Any of `words` is on screen, however the terminal wrapped or cased them."""
+    flat = squash(screen).lower()
+    return any(squash(w).lower() in flat for w in words)
 
 
 def hidden(code: str) -> str:
@@ -52,20 +80,23 @@ class Mirror:
                 c.execute("insert or replace into kv values (?, ?)", ("mirror:" + session, json.dumps(now)))
 
     def chat_of(self, session: str) -> dict | None:
-        """The owner's one-wolt chat that talks to this session. Group chats are left alone."""
-        found = [c for c in self.chats.chats() if not c.get("parent") and not c.get("members")
-                 and session in (c.get("session"), c.get("next"))]
-        return self.chats.most_recent_chat(found)
+        """The owner's one-wolt chat that is this session's. Group chats and page threads are left alone."""
+        return self.chats.chat_for_session(session)
 
     def say(self, c: dict, session: str, text: str, via: str = "terminal") -> None:
         self.chats.said(c, text, {"via": via, "session": session})
 
     # -- terminal -> chat ------------------------------------------------------------------
 
-    def event(self, data: dict) -> None:
+    def event(self, data: dict, gone=lambda: False) -> str | None:
+        """Take one hook event. For a permission request, wait for the owner's tap and return "allow" or "deny"."""
         session, name = str(data.get("session") or ""), data.get("hook_event_name")
         if not session:
             return
+        if name in ("UserPromptSubmit", "Stop"):
+            release(session)
+        elif name == "PostToolUse":
+            release(session, (str(data.get("tool_name") or "a tool"), data.get("tool_input") or {}))
         if name == "UserPromptSubmit":
             self.remember(session, notified=False, pending=None)
         elif name in ("PostToolUse", "Stop") and self.state(session).get("pending"):
@@ -83,7 +114,7 @@ class Mirror:
         elif name == "PreToolUse" and data.get("tool_name") == "AskUserQuestion":
             self.ask(c, session, (data.get("tool_input") or {}).get("questions") or [])
         elif name == "PermissionRequest" and data.get("tool_name") not in ("AskUserQuestion", "ExitPlanMode"):
-            self.permission(c, session, str(data.get("tool_name") or "a tool"), data.get("tool_input") or {})
+            return self.permission(c, session, str(data.get("tool_name") or "a tool"), data.get("tool_input") or {}, gone)
 
     def typed(self, c: dict, prompt: str) -> None:
         if not prompt or prompt.startswith(("<", "/woltspace")) or any(mark in prompt for mark in PLATFORM):
@@ -122,20 +153,20 @@ class Mirror:
             text = "\n".join(lines) + "\nbuttons: " + " | ".join(buttons)
         self.say(c, session, text, VIA_PUSH)
 
-    def permission(self, c: dict, session: str, tool: str, tool_input: dict) -> None:
+    def permission(self, c: dict, session: str, tool: str, tool_input: dict, gone) -> str | None:
         detail = str(tool_input.get("command") or tool_input.get("file_path") or tool_input.get("url")
                      or json.dumps(tool_input))
-        code = secrets.token_hex(2)
-        # What the dialog will show of it: a file by its name, a command or address by its start. Other tools'
-        # dialogs word their input their own way, so for those only the code is checked.
-        if tool_input.get("file_path"):
-            needle = Path(str(tool_input["file_path"])).name
-        else:
-            needle = str(tool_input.get("command") or tool_input.get("url") or "").strip().split("\n")[0]
-        self.remember(session, pending={"kind": "permission", "code": code, "needle": squash(needle)[:30]})
+        code = hidden(secrets.token_hex(2))
+        request = WAITING[code] = Request(session, tool, tool_input)  # before the buttons show: a tap can be quick
+        self.remember(session, pending={"kind": "permission"})
         shown = detail[:1500].replace("```", "'''")
-        self.say(c, session, f"Permission needed: {tool}\n```\n{shown}\n```\nbuttons: Allow{hidden(code)} | Deny{hidden(code)}",
-                 VIA_PUSH)
+        self.say(c, session, f"Permission needed: {tool}\n```\n{shown}\n```\nbuttons: Allow{code} | Deny{code}", VIA_PUSH)
+        until = time.monotonic() + WAIT
+        while not request.done.wait(0.5):
+            if gone() or time.monotonic() > until:
+                WAITING.pop(code, None)
+                break
+        return request.decision
 
     # -- chat -> terminal ------------------------------------------------------------------
 
@@ -151,36 +182,40 @@ class Mirror:
 
     def answer(self, c: dict, session: str, text: str) -> bool:
         """True when `text` was for an open dialog (or a closed one) and must not be delivered as a message."""
-        pending = self.state(session).get("pending")
-        reply = PERMISSION_REPLY.fullmatch(text.strip())
-        if not pending:
-            if reply:
-                self.say(c, session, "That request is no longer open.")
-            return bool(reply)
-        screen = self.dialog(session)
-        if pending["kind"] == "permission":
-            return self.answer_permission(c, session, pending, reply, screen)
-        return self.answer_question(c, session, pending, text.strip(), screen)
-
-    def answer_permission(self, c, session, pending, reply, screen) -> bool:
-        open_now = "Do you want to" in screen and pending["needle"] in squash(screen)
-        if reply and (not open_now or reply[2] != hidden(pending["code"])):
-            self.say(c, session, "That request is no longer open.")
+        pending = self.state(session).get("pending") or {}
+        if reply := PERMISSION_REPLY.fullmatch(text.strip()):
+            self.decide(c, session, reply[1].lower(), reply[2])
             return True
-        if not open_now:  # answered in the terminal: this is an ordinary message
+        waiting = any(r.session == session for r in list(WAITING.values()))
+        # Typed text ends in Enter, which an open dialog reads as yes. The screen is looked at only when no hook is
+        # waiting any more (a restarted connector, or a request held too long) and the dialog may still be up.
+        if waiting or (pending.get("kind") == "permission" and shows(self.dialog(session), "do you want to")):
+            self.say(c, session, "The terminal is waiting for a permission: tap Allow or Deny first, or answer there.")
+            return True
+        if pending.get("kind") == "ask":
+            return self.answer_question(c, session, pending, text.strip(), self.dialog(session))
+        if pending:
             self.remember(session, pending=None)
-            return False
-        if not reply:
-            self.say(c, session, "The terminal is waiting for a permission: tap Allow or Deny first.")
-            return True
+        return False
+
+    def decide(self, c: dict, session: str, behavior: str, code: str) -> None:
+        request = WAITING.get(code)
+        if not request or request.session != session or not WAITING.pop(code, None):
+            self.say(c, session, "That request is no longer open.")
+            return
+        # A terminal that already said yes leaves the hook waiting until the tool ends, and the tap changes nothing.
+        if not shows(self.dialog(session), "do you want to"):
+            self.say(c, session, "The terminal may have answered this already: check there.")
+        request.decision = behavior  # once only, never "always allow"
         self.remember(session, pending=None)
-        self.key(session, "1" if reply[1].lower() == "allow" else "Escape")  # never "always allow"
-        return True
+        request.done.set()
 
     def answer_question(self, c, session, pending, text, screen) -> bool:
         questions = pending["questions"]
         current = next((q for q in questions if squash(q["question"]) in squash(screen)), None)
-        if "to navigate" not in screen or (current is None and "Submit answers" not in screen):
+        # A narrow terminal (a phone's) shortens the line under a question and leaves "to navigate" out.
+        if not shows(screen, "to navigate", "enter to select", "space to toggle", "submit answers") or (
+                current is None and not shows(screen, "submit answers")):
             self.remember(session, pending=None)
             return False
         if current is None:  # every question answered, only the last confirmation is left
@@ -199,7 +234,7 @@ class Mirror:
                     self.key(session, str(i))
             self.key(session, "Right")
             after = self.dialog(session)
-            if squash(current["question"]) in squash(after) and "enter to confirm" in after:
+            if squash(current["question"]) in squash(after) and shows(after, "enter to confirm"):
                 self.key(session, "Enter")
         elif len(wanted) == 1:
             self.key(session, str(wanted[0]))
@@ -208,7 +243,7 @@ class Mirror:
             self.terminal.paste(session, text)
             self.sleep(SETTLE)
         after = self.dialog(session)
-        if "Submit answers" in after:
+        if shows(after, "submit answers"):
             self.key(session, "1")
             return True
         following = questions[questions.index(current) + 1:]

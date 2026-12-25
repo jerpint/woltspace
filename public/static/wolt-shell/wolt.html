@@ -44,7 +44,7 @@
 <script>
 (function () {
   var m = window.__WOLT_SHELL__, w = m.wolt, site = m.site || {}, t = site.tokens || {};
-  var tab = location.pathname.slice(m.builtin.length).split('/')[0] || 'about';
+  var tab = m.builtin_tab || 'about';
   var EMOJI = { raccoon: '🦝', beaver: '🦫', otter: '🦦', wolf: '🐺', dog: '🐶', rodent: '🐿️' };
   var map = { accent: '--s-accent', bg: '--s-bg', ink: '--s-ink', muted: '--s-muted', line: '--s-line', display_font: '--s-display', body_font: '--s-body' };
   for (var k in map) if (t[k]) document.documentElement.style.setProperty(map[k], t[k]);

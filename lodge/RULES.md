@@ -2,6 +2,9 @@
 
 For anyone who changes `lodge/`, wolt or person. Read this once; the tests hold you to it.
 
+What a chat, a session and a group are, and what was decided about them, is in `MODEL.md`. Read it before you
+change how any of them behaves.
+
 ## Before you write
 
 1. **Look in `src/ui/` first** (`src/ui/README.md` lists the pieces). A button, a pill, a switch, a sheet, a row of

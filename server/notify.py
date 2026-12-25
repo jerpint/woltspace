@@ -251,7 +251,13 @@ def _declared_outbound(spec) -> _Outbound:
 
     def from_session(routing):
         route = codec.from_record(routing)
-        return (codec.format(route), None) if route else None
+        if not route:
+            return None
+        # Bare `notify` on the Lodge phone connector always lands in the sender's own
+        # 1:1 chat via its wolt route, never in a group seat.
+        if getattr(spec, "bundled", False) and spec.manifest.can("sender_session") and routing.get("wolt"):
+            return (str(routing["wolt"]), None)
+        return (codec.format(route), None)
 
     return _Outbound(
         route_key="route",

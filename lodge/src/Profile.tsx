@@ -286,7 +286,7 @@ export function Profile({
 }
 
 // a lodge phone: the wolt's live sessions on your lodge, newest first. Tap one to talk to it; ▸_ opens its terminal.
-type Session = { name: string; title: string; summary: string; at: number; terminal: string };
+type Session = { name: string; title: string; summary: string; at: number; terminal: string; openable?: boolean };
 const lastSessions = new Map<string, Session[]>(); // what each wolt's list held last time: shown at once, then refreshed
 function Sessions({ wolt, pick, current }: { wolt: string; pick: (name: string) => void; current?: string }) {
   const [list, setListNow] = useState<Session[] | null>(lastSessions.get(wolt) || null),
@@ -412,6 +412,7 @@ function Sessions({ wolt, pick, current }: { wolt: string; pick: (name: string) 
           wolt={wolt}
           short={short}
           since={since}
+          pick={pick}
           woke={(s) => setList((l) => [s, ...(l || []).filter((x) => x.name !== s.name)])}
         />
       )}
@@ -425,11 +426,13 @@ function Earlier({
   wolt,
   short,
   since,
+  pick,
   woke,
 }: {
   wolt: string;
   short: (n: string) => string;
   since: (t: number) => string;
+  pick: (name: string) => void;
   woke: (s: Session) => void;
 }) {
   const [list, setList] = useState<Session[] | null>(null),
@@ -483,22 +486,24 @@ function Earlier({
       ) : (
         list.map((s) => (
           <div key={s.name} className="flex items-center gap-2 py-2 border-t border-line">
-            <span className="flex-1 min-w-0">
+            <LinkButton tone="quiet" onClick={() => pick(s.name)} className="flex-1 min-w-0 text-left block">
               <span className="flex items-baseline gap-2">
                 <b className="truncate font-mono text-chat text-dim">{short(s.name)}</b>
                 <small className="ml-auto flex-none text-dim text-small">{since(s.at)}</small>
               </span>
               <span className="block truncate text-note text-dim">{s.title || s.summary || ""}</span>
-            </span>
-            <IconButton
-              press="none"
-              label={`${s.name}: resume`}
-              size="md"
-              tone="outline"
-              disabled={!!waking}
-              onClick={() => wake(s)}
-              icon={<Play size={15} />}
-            />
+            </LinkButton>
+            {s.openable !== false && (
+              <IconButton
+                press="none"
+                label={`${s.name}: resume`}
+                size="md"
+                tone="outline"
+                disabled={!!waking}
+                onClick={() => wake(s)}
+                icon={<Play size={15} />}
+              />
+            )}
           </div>
         ))
       )}

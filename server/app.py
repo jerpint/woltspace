@@ -744,7 +744,7 @@ def _proxy_request_headers(request: Request) -> httpx.Headers:
     forwarded = []
     for name, value in request.headers.items():
         if name in {"host", "cf-access-jwt-assertion", "cf-access-authenticated-user-email",
-                    "x-woltspace-verified-email"}:
+                    "x-woltspace-verified-email"} or name.startswith("cf-access-client-"):
             continue
         if name == "cookie":
             cookies = [cookie.strip() for cookie in value.split(";")
@@ -2090,11 +2090,17 @@ def _last_keys() -> dict[str, int]:
 
 
 @app.get("/sessions")
-async def list_sessions(view: str = ""):
+async def list_sessions(view: str = "", include: str = ""):
     from sessions import SessionRegistry
     reg = SessionRegistry(WOLTS_DIR)
     if view == "lodge":
-        payload = await asyncio.to_thread(reg.list_lodge_view)
+        include_names = (
+            {s.strip() for s in include.split(",") if s.strip() and len(s.strip()) <= 128}
+            if include else None
+        )
+        if include_names is not None and len(include_names) > 500:
+            include_names = set(sorted(include_names)[:500])
+        payload = await asyncio.to_thread(reg.list_lodge_view, include_names=include_names)
         sessions = payload["sessions"]
     else:
         # Liveness asks tmux and ps: off the event loop, or every other request waits.
@@ -3518,7 +3524,7 @@ async def wolt_builtin_page(wolt_name: str, tab: str = "about"):
         return PlainTextResponse("Not found", status_code=404)
     sdir = site_dir(wolt_name)
     site_cfg = load_site_config(sdir)
-    manifest = shell_manifest(wolt_name, wolt_dir, sdir, site_cfg)
+    manifest = shell_manifest(wolt_name, wolt_dir, sdir, site_cfg, builtin_tab=tab)
     page = (STATIC_DIR / "wolt-shell" / "wolt.html").read_text(encoding="utf-8")
     # The built-in page always needs the manifest; the drawer only when the
     # wolt has not switched the shell off.

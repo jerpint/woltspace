@@ -30,6 +30,7 @@ import type { Got } from "./pages.js";
 import { personAvatar, woltAvatar } from "./sprites";
 import { worn } from "./hats";
 import { mentionNames } from "./mentions.js";
+import { useVoicePeaks } from "./voicePeaks";
 import { Markdown } from "./Markdown";
 import { Reactable, Reactions, type Reaction } from "./React";
 import { QuoteCard } from "./ui/QuoteCard";
@@ -41,7 +42,7 @@ export type PageDoor = {
 };
 export type Ctx = {
   sayIn?: (thread: string, text: string) => void;
-  talkTo?: (thread: string, session: string) => void;
+  openSession?: (wolt: string, session: string) => void;
   me: string;
   person: (e?: string) => Person;
   wolts: Wolt[];
@@ -77,8 +78,9 @@ function Words({ text, ctx }: { text: string; ctx: Ctx }) {
 }
 
 // A round play button, a waveform that fills as it plays, and the length. The bars are the note's real loudness,
-// measured while it was recorded; a note without them (an older one, a wolt's spoken reply) gets a flat line, never
-// made-up bars: a silent note must look silent.
+// measured while it was recorded; a note without them (an older one, a wolt's spoken reply) is measured by the page
+// from its sound (voicePeaks.ts). Until then, and when it cannot be read, a flat line, never made-up bars: a silent
+// note must look silent.
 const FLAT = Array(32).fill(0);
 function Player({ src, seconds, peaks, guess }: { src?: string; seconds?: number; peaks?: number[]; guess?: number }) {
   // The button follows your taps, never the audio's own events: tap = play, tap again = pause, as fast as you like.
@@ -196,12 +198,13 @@ function Unsent({ m, ctx }: { m: Msg; ctx: Ctx }) {
 function Voice({ m, ctx }: { m: Msg; ctx: Ctx }) {
   const [open, setOpen] = useState(false);
   const src = m.localUrl || (m.audio && m.audio !== "local" && !relayRoom ? "/voice/" + m.audio : undefined); // through the relay: words only, for now
+  const peaks = useVoicePeaks(m.peaks, src);
   return (
     <div className="w-[min(260px,68vw)]">
       <Player
         src={src}
         seconds={m.seconds}
-        peaks={m.peaks}
+        peaks={peaks}
         guess={m.text ? Math.max(1, m.text.split(/\s+/).length / 2.6) : undefined}
       />
       {m.failed ? (
@@ -431,7 +434,7 @@ function SessionNote({ m, ctx }: { m: Msg; ctx: Ctx }) {
 
 // a lodge phone: this line came from another session of the wolt than the one this chat talks to. Said on the line,
 // because an answer typed under it goes to the chat's session, not to the one that wrote this
-// The choices a wolt offers under its words (asks.js): rows inside its bubble, in its own colour, the first one (its pick) filled in.
+// The choices a wolt offers under its words (asks.js): rows inside its bubble, in its own colour, all drawn alike.
 // A tap says those words for you in that chat. Once you have answered, by a tap or in your own words, they are spent.
 function Asks({
   m,
@@ -455,8 +458,7 @@ function Asks({
   return (
     <div className="mt-2 mb-1 flex flex-col gap-1.5" role="group" aria-label="Choices">
       {options.map((o, i) => {
-        const on = picked === o,
-          first = i === 0 && live;
+        const on = picked === o;
         return (
           <button
             key={o}
@@ -469,13 +471,11 @@ function Asks({
             }}
             className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-bubble-sm border-[1.5px] font-mono font-semibold text-body text-left ${live ? "cursor-pointer active:scale-[.99] transition-transform" : "cursor-default"}`}
             style={
-              first
-                ? { background: color, borderColor: color, color: "#fff" }
-                : live
-                  ? { background: "var(--color-bubble-glass)", borderColor: mix(color, "#ffffff", 0.55), color }
-                  : on
-                    ? { background: "var(--color-bubble-glass)", borderColor: color, color: "var(--color-ink-bubble)" }
-                    : { background: "transparent", borderColor: "var(--color-bubble-line)", color: "#8a7b6a" }
+              live
+                ? { background: "var(--color-bubble-glass)", borderColor: mix(color, "#ffffff", 0.55), color }
+                : on
+                  ? { background: "var(--color-bubble-glass)", borderColor: color, color: "var(--color-ink-bubble)" }
+                  : { background: "transparent", borderColor: "var(--color-bubble-line)", color: "#8a7b6a" }
             }
           >
             <span className="min-w-0 break-words">
@@ -485,8 +485,8 @@ function Asks({
                 <span
                   className="block mt-0.5 font-sans font-normal text-note leading-snug"
                   style={{
-                    opacity: first ? 0.9 : 0.75,
-                    color: first ? "#fff" : live || on ? "var(--color-ink-bubble)" : undefined,
+                    opacity: 0.75,
+                    color: live || on ? "var(--color-ink-bubble)" : undefined,
                   }}
                 >
                   {notes[i]}
@@ -503,21 +503,23 @@ function Asks({
 function OtherSession({ m, ctx }: { m: Msg; ctx?: Ctx }) {
   const ses = m.meta?.from || "",
     short = m.wolt ? ses.replace(`${m.wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : ses;
+  const openSes = ctx?.openSession;
+  const wolt = m.wolt;
   // the chat's own session isn't known yet (the lodge hasn't said): then only who wrote this, no claim about a reply
   if (!m.meta?.session) return null; // the chat's own session isn't known: the bubble names who wrote it, nothing more to say
   return (
     <div title={ses} className="mt-1 font-mono text-label text-dim">
       another session ({short}) · your reply goes to this chat's session
-      {ctx?.talkTo && (
+      {openSes && wolt && (
         <>
           {" "}
           ·{" "}
           <button
             type="button"
-            onClick={() => ctx.talkTo!(m.thread || m.id, ses)}
+            onClick={() => openSes(wolt, ses)}
             className="border-0 bg-transparent p-0 font-mono text-label text-acc underline cursor-pointer"
           >
-            talk to {short} here
+            open {short}
           </button>
         </>
       )}

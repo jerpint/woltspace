@@ -1,6 +1,7 @@
 """Claude Code hook: hand one event to the Lodge page's connector. See chat_mirror.py.
 
-Prints nothing and always exits 0: it never decides anything for the engine, and a lodge that is down is ignored.
+Always exits 0, and a lodge that is down is ignored. It prints only the owner's own answer to a permission request:
+the page holds that request until a tap, while the terminal shows its dialog. No answer prints nothing.
 """
 
 import http.client
@@ -13,8 +14,8 @@ FIELDS = ("hook_event_name", "prompt", "last_assistant_message", "tool_name", "t
 
 
 class Local(http.client.HTTPConnection):
-    def __init__(self, path: str):
-        super().__init__("lodge", timeout=5)
+    def __init__(self, path: str, timeout: int):
+        super().__init__("lodge", timeout=timeout)
         self.path = path
 
     def connect(self):
@@ -29,9 +30,13 @@ def main() -> None:
     if not session or event.get("agent_id"):  # a subagent's turn is not the session's
         return
     body = json.dumps({"session": session, **{k: event[k] for k in FIELDS if k in event}})
-    connection = Local(sys.argv[1])
+    asking = event.get("hook_event_name") == "PermissionRequest"
+    connection = Local(sys.argv[1], 595 if asking else 5)
     connection.request("POST", "/hook/mirror", body, {"Content-Type": "application/json"})
-    connection.getresponse().read()
+    decision = json.loads(connection.getresponse().read() or b"{}").get("decision")
+    if asking and decision in ("allow", "deny"):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                                 "decision": {"behavior": decision}}}))
 
 
 if __name__ == "__main__":
