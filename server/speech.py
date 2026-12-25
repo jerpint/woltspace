@@ -1,11 +1,17 @@
 """Speech: text in, an audio file out. The one module that talks to the speech service.
 
-The service is any OpenAI-style `/audio/speech` endpoint: `woltspace.json` `speech`
-(container/lib/speech_settings.py) picks it; OpenAI when unset.
+The service is any OpenAI-style `/audio/speech` or Gemini `generateContent`
+endpoint: `woltspace.json` `speech` (container/lib/speech_settings.py) picks it;
+OpenAI when unset.
 """
 
+import asyncio
+import base64
+import io
 import json
 import os
+import re
+import wave
 from pathlib import Path
 
 import httpx
@@ -16,6 +22,12 @@ SPEECH_URL = "https://api.openai.com/v1/audio/speech"
 # Two tries' read waits (2 x 50 s) stay under a caller's two minutes; connecting
 # and sending keep their own 30 s limits, so that is no bound on the whole call.
 SPEECH_TIMEOUT = httpx.Timeout(30.0, read=50.0)
+# Gemini TTS is unary generateContent: give long messages more read time so we
+# do not time out and double-bill on retry, while staying bounded.
+GEMINI_SPEECH_TIMEOUT = httpx.Timeout(30.0, read=90.0)
+GEMINI_RESPONSE_MAX_BYTES = 32 * 1024 * 1024
+_OPUS_SAMPLE_RATES = frozenset({8000, 12000, 16000, 24000, 48000})
+_RATE_PARAM_RE = re.compile(r"(?:^|;\s*)rate=(\d+)(?:\s*;|$)", re.IGNORECASE)
 SPEECH_ATTEMPTS = 2
 DEFAULT_SPEECH_MODEL = "gpt-4o-mini-tts"
 DEFAULT_SPEECH_VOICE = "alloy"
@@ -58,7 +70,7 @@ def _is_audio(speech_format: str, head: bytes) -> bool:
     )
 
 
-def _refusal(status: int, body: bytes, api_key: str, key_env: str = "OPENAI_API_KEY") -> str:
+def _refusal(status: int, body: bytes, api_key: str, key_env: str = "OPENAI_API_KEY", *, api: str = "speech") -> str:
     """What to say about an answer that is not 200, in the service's words if it has any."""
     if status == 401:
         if not key_env:
@@ -68,9 +80,20 @@ def _refusal(status: int, body: bytes, api_key: str, key_env: str = "OPENAI_API_
             "check the key in the lodge's .env"
         )
     try:
-        detail = json.loads(body)["error"]["message"]
+        parsed = json.loads(body)
+        err = parsed["error"]
+        detail = err["message"]
     except (ValueError, KeyError, TypeError):
-        detail = None
+        parsed, detail = None, None
+    if api == "gemini" and status == 400:
+        raw_text = (detail if isinstance(detail, str) else "") + " " + json.dumps(parsed or {})
+        if "api_key_invalid" in raw_text.lower() or "api key" in raw_text.lower():
+            if not key_env:
+                return "the speech service asked for a key (HTTP 400); set key_env in woltspace.json speech"
+            return (
+                f"the speech service refused {key_env} (HTTP 400); "
+                "check the key in the lodge's .env"
+            )
     if not isinstance(detail, str) or not detail.strip():
         return f"the speech service answered HTTP {status}"
     if api_key:
@@ -80,10 +103,146 @@ def _refusal(status: int, body: bytes, api_key: str, key_env: str = "OPENAI_API_
     return f"the speech service answered HTTP {status}: {detail}"
 
 
+def _extract_pcm(raw: bytes, mime_type: str) -> tuple[bytes, int]:
+    """Extract raw 16-bit LE mono PCM and sample rate from Gemini audio bytes (never via FFmpeg)."""
+    mime_lower = mime_type.strip().lower()
+    if mime_lower.startswith("audio/wav") or (len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WAVE"):
+        try:
+            with wave.open(io.BytesIO(raw), "rb") as wf:
+                if (
+                    wf.getnchannels() != 1
+                    or wf.getsampwidth() != 2
+                    or wf.getframerate() not in _OPUS_SAMPLE_RATES
+                    or wf.getnframes() <= 0
+                ):
+                    raise SpeechError("speech_failed", "the speech service returned unsupported audio")
+                pcm = wf.readframes(wf.getnframes())
+                if not pcm or len(pcm) % 2 != 0:
+                    raise SpeechError("speech_failed", "the speech service returned unsupported audio")
+                return pcm, wf.getframerate()
+        except (wave.Error, EOFError, ValueError):
+            raise SpeechError("speech_failed", "the speech service returned unsupported audio") from None
+    if mime_lower.startswith("audio/l16") or mime_lower.startswith("audio/pcm"):
+        match = _RATE_PARAM_RE.search(mime_lower)
+        try:
+            rate = int(match.group(1)) if match else 24000
+        except ValueError:
+            raise SpeechError("speech_failed", "the speech service returned unsupported audio") from None
+        if rate not in _OPUS_SAMPLE_RATES or not raw or len(raw) % 2 != 0:
+            raise SpeechError("speech_failed", "the speech service returned unsupported audio")
+        return raw, rate
+    raise SpeechError("speech_failed", "the speech service returned unsupported audio")
+
+
+def _parse_gemini_audio(body: bytes) -> tuple[bytes, int]:
+    """Extract (pcm, sample_rate) from a Gemini generateContent JSON response."""
+    try:
+        payload = json.loads(body)
+        parts = payload["candidates"][0]["content"]["parts"]
+        if not isinstance(parts, list):
+            raise TypeError("parts")
+    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+        raise SpeechError("speech_failed", "the speech service returned no audio") from None
+    inline = None
+    for part in parts:
+        if isinstance(part, dict):
+            inline = part.get("inlineData") or part.get("inline_data")
+            if isinstance(inline, dict) and isinstance(inline.get("data"), str):
+                break
+            inline = None
+    if inline is None:
+        raise SpeechError("speech_failed", "the speech service returned no audio")
+    mime_type = inline.get("mimeType") or inline.get("mime_type") or ""
+    if not isinstance(mime_type, str):
+        raise SpeechError("speech_failed", "the speech service returned no audio")
+    try:
+        raw = base64.b64decode(inline["data"], validate=True)
+    except (ValueError, TypeError):
+        raise SpeechError("speech_failed", "the speech service returned no audio") from None
+    return _extract_pcm(raw, mime_type)
+
+
+def _decode_and_encode_gemini(raw_body: bytes, target: Path, max_bytes: int | None, created_ref: list[bool]) -> int:
+    """Parse Gemini JSON, extract PCM, and encode Ogg/Opus off the event loop."""
+    pcm, sample_rate = _parse_gemini_audio(raw_body)
+    return _encode_pcm_to_ogg_opus(pcm, sample_rate, target, max_bytes, created_ref)
+
+
+def _encode_pcm_to_ogg_opus(
+    pcm: bytes, sample_rate: int, target: Path, max_bytes: int | None, created_ref: list[bool] | None = None,
+) -> int:
+    """Encode raw 16-bit LE mono PCM into an Ogg/Opus file at `target` (lazy-imports av)."""
+    try:
+        import av
+    except ImportError:
+        raise SpeechError(
+            "speech_not_configured",
+            "gemini speech requires the av package; send the message as text",
+        ) from None
+
+    frame_size = sample_rate // 50  # exact 20 ms Opus frame
+    buf = io.BytesIO()
+    try:
+        with av.open(buf, mode="w", format="ogg") as container:
+            stream = container.add_stream("libopus", rate=sample_rate)
+            stream.layout = "mono"
+            fifo = av.AudioFifo()
+            in_frame = av.AudioFrame(format="s16", layout="mono", samples=len(pcm) // 2)
+            in_frame.sample_rate = sample_rate
+            in_frame.planes[0].update(pcm)
+            fifo.write(in_frame)
+            pts = 0
+            while fifo.samples >= frame_size:
+                frame = fifo.read(frame_size, partial=False)
+                frame.sample_rate = sample_rate
+                frame.pts = pts
+                pts += frame.samples
+                for packet in stream.encode(frame):
+                    container.mux(packet)
+            if fifo.samples > 0:
+                tail = fifo.read(partial=True)
+                padded = bytes(tail.planes[0]) + b"\x00" * ((frame_size - tail.samples) * 2)
+                frame = av.AudioFrame(format="s16", layout="mono", samples=frame_size)
+                frame.sample_rate = sample_rate
+                frame.planes[0].update(padded)
+                frame.pts = pts
+                for packet in stream.encode(frame):
+                    container.mux(packet)
+            for packet in stream.encode(None):
+                container.mux(packet)
+    except (av.FFmpegError, ValueError):
+        raise SpeechError("speech_failed", "the speech service returned unusable audio") from None
+
+    data = buf.getvalue()
+    if max_bytes is not None and len(data) > max_bytes:
+        raise SpeechError(
+            "speech_too_large",
+            f"the spoken audio is over {max_bytes} bytes; send a shorter message",
+        )
+    if not _is_audio("opus", data[:4]):
+        raise SpeechError("speech_failed", "the speech service returned no audio")
+
+    created, complete = False, False
+    try:
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
+        if created_ref is not None:
+            created_ref[0] = True
+        with os.fdopen(descriptor, "wb") as audio:
+            audio.write(data)
+        complete = True
+        return len(data)
+    except OSError as exc:
+        raise write_failure(exc) from None
+    finally:
+        if created and not complete:
+            Path(target).unlink(missing_ok=True)
+
+
 async def synthesize(
     text: str, speech_format: str, target: Path, *, api_key: str, model: str, voice: str,
     max_bytes: int | None = None, url: str = SPEECH_URL, key_env: str = "OPENAI_API_KEY",
-    local: bool = False, instructions: str | None = None,
+    local: bool = False, instructions: str | None = None, api: str = "speech",
 ) -> int:
     """Write `text`, spoken, to the new file `target`; return its size in bytes.
 
@@ -91,7 +250,7 @@ async def synthesize(
     `max_bytes` stops the download as soon as the audio outgrows what the
     sender can carry, instead of measuring it once it is all on disk.
     A stalled or dropped request is tried once more before it fails.
-    `url` is the endpoint; an empty `api_key` sends no Authorization header, and
+    `url` is the endpoint; an empty `api_key` sends no key header, and
     a `local` server (on this machine) is reached directly, never through a proxy.
     `instructions`, a hint on how to speak, goes in the request only when set.
     """
@@ -100,7 +259,7 @@ async def synthesize(
             return await _synthesize_once(
                 text, speech_format, target, api_key=api_key, model=model, voice=voice,
                 max_bytes=max_bytes, url=url, key_env=key_env, local=local,
-                instructions=instructions,
+                instructions=instructions, api=api,
             )
         except SpeechError as exc:
             if not exc.transient or attempt == SPEECH_ATTEMPTS:
@@ -111,47 +270,91 @@ async def synthesize(
 async def _synthesize_once(
     text: str, speech_format: str, target: Path, *, api_key: str, model: str, voice: str,
     max_bytes: int | None = None, url: str = SPEECH_URL, key_env: str = "OPENAI_API_KEY",
-    local: bool = False, instructions: str | None = None,
+    local: bool = False, instructions: str | None = None, api: str = "speech",
 ) -> int:
     if speech_format not in SPEECH_FILES:
         raise SpeechError("speech_failed", f"unknown speech format: {speech_format}")
+    if api == "gemini" and speech_format != "opus":
+        raise SpeechError("speech_failed", f"gemini speech supports opus only, not {speech_format}")
+
+    if api == "gemini":
+        payload = {
+            "contents": [{"parts": [{"text": text}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
+            },
+        }
+        headers = {"Accept-Encoding": "identity"}
+        if api_key:
+            headers["x-goog-api-key"] = api_key
+        timeout = GEMINI_SPEECH_TIMEOUT
+    else:
+        payload = {
+            "model": model, "voice": voice,
+            "input": text, "response_format": speech_format,
+        } | ({"instructions": instructions} if instructions else {})
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        timeout = SPEECH_TIMEOUT
+
     size, head, created, complete = 0, b"", False, False
+    gemini_body: bytearray | None = bytearray() if api == "gemini" else None
     try:
         async with httpx.AsyncClient(follow_redirects=False, trust_env=not local) as client:
             async with client.stream(
-                "POST", url,
-                json={
-                    "model": model, "voice": voice,
-                    "input": text, "response_format": speech_format,
-                } | ({"instructions": instructions} if instructions else {}),
-                headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
-                timeout=SPEECH_TIMEOUT,
+                "POST", url, json=payload, headers=headers, timeout=timeout,
             ) as response:
                 if response.status_code != 200:
                     raise SpeechError(
                         "speech_failed",
-                        _refusal(response.status_code, await response.aread(), api_key, key_env),
+                        _refusal(response.status_code, await response.aread(), api_key, key_env, api=api),
                         transient=response.status_code >= 500,
                     )
-                descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                created = True
-                with os.fdopen(descriptor, "wb") as audio:
+                if api == "gemini":
+                    if response.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
+                        raise SpeechError("speech_failed", "the speech service returned no audio")
                     async for chunk in response.aiter_bytes():
-                        size += len(chunk)
-                        if max_bytes is not None and size > max_bytes:
+                        if len(gemini_body) + len(chunk) > GEMINI_RESPONSE_MAX_BYTES:
                             raise SpeechError(
                                 "speech_too_large",
-                                f"the spoken audio is over {max_bytes} bytes; "
-                                "send a shorter message",
+                                "the spoken audio is too large; send a shorter message",
                             )
-                        audio.write(chunk)
-                        if len(head) < 4:
-                            head = (head + chunk)[:4]
+                        gemini_body += chunk
+                else:
+                    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    created = True
+                    with os.fdopen(descriptor, "wb") as audio:
+                        async for chunk in response.aiter_bytes():
+                            size += len(chunk)
+                            if max_bytes is not None and size > max_bytes:
+                                raise SpeechError(
+                                    "speech_too_large",
+                                    f"the spoken audio is over {max_bytes} bytes; "
+                                    "send a shorter message",
+                                )
+                            audio.write(chunk)
+                            if len(head) < 4:
+                                head = (head + chunk)[:4]
+        if api == "gemini":
+            raw_body = bytes(gemini_body)
+            gemini_body = None
+            created_ref = [False]
+            try:
+                return await asyncio.to_thread(_decode_and_encode_gemini, raw_body, target, max_bytes, created_ref)
+            except BaseException:
+                if created_ref[0]:
+                    Path(target).unlink(missing_ok=True)
+                raise
         # A 200 can still be an error page, or audio in another format.
         if not _is_audio(speech_format, head):
             raise SpeechError("speech_failed", "the speech service returned no audio")
         complete = True
         return size
+    except httpx.TimeoutException as exc:
+        raise SpeechError(
+            "speech_failed", f"could not reach the speech service: {type(exc).__name__}",
+            transient=api != "gemini",
+        ) from None
     except httpx.HTTPError as exc:
         raise SpeechError(
             "speech_failed", f"could not reach the speech service: {type(exc).__name__}",

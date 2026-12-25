@@ -1512,7 +1512,7 @@ def transcribe_audio(file_path: str) -> str:
         settings = stt.load_settings(stt.config_path(WOLTS_DIR))
     except stt.SettingsInvalid as exc:
         return f"{TRANSCRIPTION_PLACEHOLDER_PREFIX}transcription settings unusable: {exc}]"
-    key = os.environ.get(settings.key_env) if settings.key_env else None
+    key = stt.read_env_key(WOLTS_DIR, settings.key_env) or None if settings.key_env else None
     if settings.key_env and not key:
         return f"{TRANSCRIPTION_PLACEHOLDER_PREFIX}no {settings.key_env} set for transcription]"
     return stt.transcribe(Path(file_path), settings, key)

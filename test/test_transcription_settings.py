@@ -241,3 +241,88 @@ def test_the_cli_reports_a_malformed_url_without_a_traceback(tmp_path, monkeypat
     assert cli.main(["transcription", "set", "--base-url", base_url, "--no-key"]) == 1
     assert capsys.readouterr().err.startswith("woltspace transcription: ")
     assert not (tmp_path / "woltspace.json").exists()
+
+
+def test_gemini_defaults_model_validation_and_endpoint():
+    settings = TranscriptionSettings.parse({"api": "gemini"})
+    assert settings.endpoint == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent"
+    assert (settings.model, settings.key_env) == ("gemini-3-flash-preview", "GEMINI_API_KEY")
+    stripped = TranscriptionSettings.parse({"api": "gemini", "model": "models/gemini-2.5-flash"})
+    assert stripped.model == "gemini-2.5-flash"
+    for bad in ("../evil", "foo/bar", "a..b", "models/a/b", "bad:model", "", "gemini-3-flash-preview\n"):
+        with pytest.raises(SettingsInvalid):
+            TranscriptionSettings.parse({"api": "gemini", "model": bad})
+
+
+def test_gemini_transcribe_request_response_and_guards(tmp_path, monkeypatch):
+    audio = tmp_path / "note.ogg"
+    audio.write_bytes(b"OggS1234")
+    responses = [
+        {"candidates": [{
+            "finishReason": "STOP",
+            "content": {"parts": [
+                {"text": "thinking...", "thought": True},
+                {"text": "  hello   gemini  "},
+            ]},
+        }]},
+        {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "cut"}]}}]},
+        {"candidates": [{"finishReason": "SAFETY", "content": {"parts": [{"text": "no"}]}}]},
+        {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "only", "thought": True}]}}]},
+        {"candidates": [{"finishReason": "STOP", "content": None}]},
+        {"candidates": [{"finishReason": "STOP", "content": ["not", "a", "dict"]}]},
+    ]
+    seen = _mock(monkeypatch, lambda: httpx.Response(200, stream=httpx.ByteStream(json.dumps(responses.pop(0)).encode())))
+    settings = TranscriptionSettings.parse({"api": "gemini"})
+    assert stt.transcribe(audio, settings, "gem-key") == "hello gemini"
+    req = seen["requests"][0]
+    assert req.headers["x-goog-api-key"] == "gem-key"
+    assert "authorization" not in req.headers and "key=" not in str(req.url)
+    body = json.loads(req.content)
+    assert body["contents"][0]["parts"][0]["inline_data"]["mime_type"] == "audio/ogg"
+    assert body["generationConfig"] == {"temperature": 0, "maxOutputTokens": 8192}
+
+    # Non-STOP finishReason, empty text, or null/non-dict content fails cleanly
+    for _ in range(5):
+        with pytest.raises(stt.TranscriptionFailed):
+            stt.transcribe(audio, settings, "gem-key")
+
+    # Unsupported suffix and oversized file fail before HTTP call
+    bad_file = tmp_path / "note.bin"
+    bad_file.write_bytes(b"123")
+    with pytest.raises(stt.TranscriptionFailed, match="not supported"):
+        stt.transcribe(bad_file, settings, "gem-key")
+    monkeypatch.setattr(stt, "GEMINI_AUDIO_MAX_BYTES", 4)
+    with pytest.raises(stt.TranscriptionFailed, match="too large"):
+        stt.transcribe(audio, settings, "gem-key")
+
+
+def test_adapter_reads_gemini_key_from_lodge_dotenv_live(tmp_path, monkeypatch):
+    from bot import core
+
+    monkeypatch.setattr(core, "WOLTS_DIR", tmp_path)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    (tmp_path / "woltspace.json").write_text(json.dumps({"transcription": {"api": "gemini"}}))
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=live-from-dotenv\n")
+    audio = tmp_path / "note.ogg"
+    audio.write_bytes(b"OggS")
+    seen = []
+    monkeypatch.setattr(stt, "transcribe", lambda p, s, k: seen.append((s.api, k)) or "heard")
+    assert core.transcribe_audio(str(audio)) == "heard"
+    assert seen == [("gemini", "live-from-dotenv")]
+
+
+def test_cli_transcription_api_switching_and_guard(tmp_path, monkeypatch, capsys):
+    cli = _cli(monkeypatch, tmp_path)
+    path = tmp_path / "woltspace.json"
+    assert cli.main(["transcription", "set", "--api", "gemini"]) == 0
+    s = load_settings(path)
+    assert (s.api, s.model, s.key_env) == ("gemini", "gemini-3-flash-preview", "GEMINI_API_KEY")
+    # Preserves api when omitted
+    assert cli.main(["transcription", "set", "--model", "gemini-2.5-flash"]) == 0
+    assert load_settings(path).api == "gemini" and load_settings(path).model == "gemini-2.5-flash"
+    # Authority guard against target API default
+    assert cli.main(["transcription", "set", "--api", "gemini", "--base-url", "https://custom.example/v1beta"]) == 1
+    assert "GEMINI_API_KEY is not sent" in capsys.readouterr().err
+    # Switching back resets to transcriptions defaults
+    assert cli.main(["transcription", "set", "--api", "transcriptions"]) == 0
+    assert load_settings(path) == TranscriptionSettings()
