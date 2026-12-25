@@ -1594,7 +1594,8 @@ export default function Dock({
             className="lodge-rail-slot"
             style={{ "--rail-w": `${railW}px` } as CSSProperties}
           >
-            {list && (
+            {/* the bar's edge drags whether the bar is shown or hidden: pulled out from the strip, it opens */}
+            {
               <GentleButton
                 type="button"
                 aria-label={`Width of the bar: ${railW} pixels. Drag, or use the left and right arrow keys`}
@@ -1602,14 +1603,17 @@ export default function Dock({
                 onPointerDown={(e) => {
                   e.currentTarget.setPointerCapture(e.pointerId);
                   railKept.current = railW;
-                  setRailDrag(railW);
+                  setRailDrag(list ? railW : 1);
                 }}
                 onPointerMove={(e) => {
                   if (!railDrag) return;
                   const left = e.currentTarget.parentElement?.getBoundingClientRect().left || 0;
                   const asked = Math.max(1, e.clientX - left);
                   setRailDrag(asked);
-                  if (asked >= RAIL_HIDE) setRailW(railWidth(asked));
+                  if (asked >= RAIL_HIDE) {
+                    setRailW(railWidth(asked));
+                    if (!list) setList(true);
+                  }
                 }}
                 onPointerUp={() => {
                   if (railDrag && railDrag < RAIL_HIDE) {
@@ -1619,13 +1623,18 @@ export default function Dock({
                   setRailDrag(0);
                 }}
                 onPointerCancel={() => setRailDrag(0)}
-                onDoubleClick={() => keepRailW(RAIL_DEFAULT)}
+                onDoubleClick={() => {
+                  keepRailW(RAIL_DEFAULT);
+                  setList(true);
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft") keepRailW(railW - 16);
+                  if (!list) {
+                    if (e.key === "ArrowRight") setList(true);
+                  } else if (e.key === "ArrowLeft") keepRailW(railW - 16);
                   else if (e.key === "ArrowRight") keepRailW(railW + 16);
                 }}
               />
-            )}
+            }
             <Rail
               at={over || "messages"}
               waiting={data.chats.filter(waits).length}
