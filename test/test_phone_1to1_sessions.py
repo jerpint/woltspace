@@ -793,3 +793,140 @@ def test_wolt_sessions_tags_group_slot_sessions_with_parent_group(phone_env, mon
     assert by_name["beta-seat-two-222222"]["group"] == grp_tid
     assert by_name["alpha-dm-one-333333"]["chat"] == m_dm["id"]
     assert "group" not in by_name["alpha-dm-one-333333"]
+
+
+def test_review_retry(phone_env, monkeypatch):
+    """P2: identical retry of a draft sent to an existing session returns 200 with the original message,
+    while mismatched session/wolt/fresh-draft collisions with the same cid still return 409."""
+    m, req, _ = phone_env
+    s = "alpha-live-one-1111"
+    monkeypatch.setattr(m, "wolt_sessions", lambda *a, **kw: [{"name": s, "wolt": "alpha"}])
+    t = m.watch_chat("alpha", s)
+    data = {"cid": "retryone", "text": "hello", "who": {"alpha": "in"}, "session": s}
+    one = req("POST", "/api/messages", data)
+    assert one[0] == 200 and one[1]["thread"] == t
+    two = req("POST", "/api/messages", data)
+    assert two[0] == 200 and one[1]["id"] == two[1]["id"] and two[1]["thread"] == t, two
+
+    # Reusing the same cid for a different target must still be refused with 409.
+    assert req("POST", "/api/messages", {"cid": "retryone", "text": "hello", "who": {"alpha": "in"}})[0] == 409
+    assert req("POST", "/api/messages", {"cid": "retryone", "text": "hello", "who": {"alpha": "in"}, "session": "alpha-other-2222"})[0] == 409
+    assert req("POST", "/api/messages", {"cid": "retryone", "text": "hello", "who": {"beta": "in"}, "session": s})[0] == 409
+
+
+def test_review_race(phone_env, monkeypatch):
+    """P1: bare notify arriving before new_session_chat finishes never creates two writable DMs,
+    and continuation links are preserved when watch_chat reuses the notify-created chat."""
+    m, _req, _ = phone_env
+    s = "alpha-live-one-1111"
+    old_tid = m.watch_chat("alpha", "alpha-prev-zero-0000")
+
+    def spawn(*a, **kw):
+        res = asyncio.run(
+            m.on_send({"method": "message", "text": "ready", "sender_session": s, "route": {"chat_id": "alpha"}})
+        )
+        assert res["status"] == "delivered"
+        return _FakeResponse({"name": s})
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", spawn)
+    code, data = m.new_session_chat("alpha", thread=old_tid)
+    assert code == 200, data
+    bound = [c for c in m.chats() if c.get("session") == s]
+    assert len(bound) == 1, m.chats()
+    assert data["thread"] == bound[0]["thread"]
+    assert bound[0].get("continued_from") == old_tid
+    assert bound[0]["thread"] in (m.chat(old_tid).get("continued_in") or [])
+
+    # Reverse race: watch_chat creates the chat while bare notify is awaiting _known_wolt_async.
+    s2 = "alpha-live-two-2222"
+    orig_known = m._known_wolt_async
+
+    async def slow_known(wolt_name):
+        ok = await orig_known(wolt_name)
+        m.watch_chat("alpha", s2)
+        return ok
+
+    monkeypatch.setattr(m, "_known_wolt_async", slow_known)
+    res2 = asyncio.run(
+        m.on_send({"method": "message", "text": "late hello", "sender_session": s2, "route": {"chat_id": "alpha"}})
+    )
+    assert res2["status"] == "delivered"
+    bound2 = [c for c in m.chats() if c.get("session") == s2]
+    assert len(bound2) == 1, bound2
+    msgs2 = [msg for msg in m.after(0) if msg.get("thread") == bound2[0]["thread"]]
+    assert any(msg.get("text") == "late hello" for msg in msgs2)
+
+
+def test_review_pending(phone_env, monkeypatch):
+    """P1: upgrade_chats_1to1 preserves queued/in-flight openers instead of freezing them,
+    and delivery sends the queued opener exactly once after a simulated restart."""
+    m, _req, _ = phone_env
+    root = m.append("human", email="owner@example.test", text="pending", new_chat=("alpha", {}), deliver=True)
+    with m.db() as conn:
+        conn.execute("delete from migrations")
+        summary = m.upgrade_chats_1to1(conn)
+    assert summary["kept_pending_opener"] == 1
+    assert not m.chat(root["id"]).get("frozen")
+
+    # Simulate post-restart delivery: exactly once to CLIENT, drained cleanly.
+    events = []
+
+    class _FakeClient:
+        welcome = {"features": ["fresh_chat", "session_follow_guard", "no_replace"]}
+
+        async def event(self, kind, route, sender, body, eid):
+            events.append((kind, route, sender, body, eid))
+            m.keep(root["id"], "alpha", session="alpha-boot-1111", opener_pending=None, opener_started=None)
+            return "accepted"
+
+    monkeypatch.setattr(m, "CLIENT", _FakeClient())
+    asyncio.run(m.drain_thread(root["id"]))
+    assert len(events) == 1
+    assert events[0][0] == "message" and "pending" in events[0][3]["text"]
+    # Second drain delivers nothing more.
+    asyncio.run(m.drain_thread(root["id"]))
+    assert len(events) == 1
+
+
+def test_review_failed_resume(phone_env, tmp_path):
+    """P2: a stopped session with resume_failed=True remains openable for manual retry but sets
+    auto_resumable=False so _session_is_ended reports True, matching inbox.py refusal."""
+    import sessions
+    import inbox
+    import lodge_db
+
+    m, _, _ = phone_env
+    root = tmp_path / "wolts"
+    (root / "alpha" / "wolt").mkdir(parents=True)
+    (root / "alpha" / "wolt" / "wolt.json").write_text('{"name":"alpha","type":"beaver"}')
+    s = "alpha-old-oak-1234"
+    rec = dict(name=s, wolt="alpha", status="stopped", resume_failed=True, harness_session_id="conv")
+    now = time.time()
+    with lodge_db.write(root) as conn:
+        conn.execute(
+            "INSERT INTO sessions(name,wolt,status,created_at,finished_at,updated_at,record) VALUES (?,?,?,?,?,?,?)",
+            (s, "alpha", "stopped", now - 60, now - 10, now, json.dumps(rec)),
+        )
+    with pytest.raises(inbox.Refused):
+        inbox.Store(root, inbox.LIMITS).admit(
+            "connector:phone",
+            "k-fail",
+            "alpha",
+            "ping",
+            human=True,
+            route={"session": s},
+            revive="alpha-new-oak-2345",
+            allow_replace=False,
+        )
+    info = sessions._lodge_record(rec)
+    assert info["openable"] is True
+    assert info["auto_resumable"] is False
+    assert m._session_is_ended(info), info
+    assert not m._can_auto_resume(info)
+
+    # Normal stopped session with saved ID and no resume_failed remains auto-resumable.
+    ok_rec = dict(name="alpha-ok-oak-5678", wolt="alpha", status="stopped", harness_session_id="conv")
+    ok_info = sessions._lodge_record(ok_rec)
+    assert ok_info["openable"] is True
+    assert ok_info["auto_resumable"] is True
+    assert not m._session_is_ended(ok_info)

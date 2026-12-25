@@ -209,9 +209,11 @@ def _lodge_record(raw: dict) -> dict:
         report = engine_report(raw)
         if report:
             record["engine"], record["engine_since"] = report
-    record["openable"] = bool(
+    has_resume_id = bool(
         raw.get("harness_session_id") or raw.get("claude_session_id")
     )
+    record["openable"] = has_resume_id
+    record["auto_resumable"] = has_resume_id and not bool(raw.get("resume_failed"))
     record["_tmux_session_name"] = (
         RuntimeHandle.from_record(raw).tmux_session_name or record["name"]
     )
