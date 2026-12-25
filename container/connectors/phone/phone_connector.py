@@ -372,21 +372,25 @@ def append(kind: str, cid: str | None = None, *, deliver=False, new_chat=None, p
                 c.execute("insert into messages(id,at,data) values(?,?,?)", (patch["id"],patch["at"],json.dumps(patch)))
                 return {"n":seq, **card}
             c.execute("insert into pages values(?,?,?,?,?,?,?,?)", (pid,thread,writer,filename,title,m["wolt"],source,version))
-        n = c.execute("insert into messages(id, cid, at, data) values(?,?,?,?)", (m["id"], cid, m["at"], json.dumps(m))).lastrowid
         thread = m.get("thread", m["id"])
         if new_chat:
             wolt, details = new_chat
             if details.get("members"):
                 details = {**details, "gid": thread}
             c.execute("insert into chats(thread,wolt,data) values(?,?,?)", (thread, wolt, json.dumps(details)))
+        targets = None
         if deliver:
-            c.execute("insert into delivery(n,thread) values(?,?)", (n,thread))
             root = c.execute("select data from chats where thread=?", (thread,)).fetchone()
             group = json.loads(root[0]) if root else {}
-            slots = [thread]
             if group.get("members"):
-                targets = m["group_to"] if "group_to" in m else group_targets(m.get("text", ""), group, lead=kind == "human")
-                slots = [uuid.uuid5(uuid.NAMESPACE_URL, thread + "/" + w).hex for w in targets]
+                targets = list(m["group_to"]) if "group_to" in m else group_targets(m.get("text", ""), group, lead=kind == "human")
+                if kind == "wolt" and m.get("wolt"):
+                    targets = [w for w in targets if w != m["wolt"]]
+                m["group_to"] = targets
+        n = c.execute("insert into messages(id, cid, at, data) values(?,?,?,?)", (m["id"], cid, m["at"], json.dumps(m))).lastrowid
+        if deliver:
+            c.execute("insert into delivery(n,thread) values(?,?)", (n,thread))
+            slots = [uuid.uuid5(uuid.NAMESPACE_URL, thread + "/" + w).hex for w in targets] if targets is not None else [thread]
             for slot in slots:
                 row = c.execute("select data from chats where thread=?", (slot,)).fetchone()
                 state = json.loads(row[0]) if row else {}
@@ -2040,8 +2044,8 @@ def pause_group_member(thread, wolt, paused):
                     "select count(*) from messages where n > ? and (id = ? or json_extract(data, '$.thread') = ?)",
                     (seen_n, thread, thread),
                 ).fetchone()[0]
-                if missed > 20:
-                    line = f"{wolt} is back (missed {missed} lines; catch-up keeps the last 20)"
+                if missed >= 20:
+                    line = f"{wolt} is back (missed {missed} lines; catch-up keeps the most recent lines)"
                 else:
                     line = f"{wolt} is back"
             updated = {**group}
@@ -2053,51 +2057,6 @@ def pause_group_member(thread, wolt, paused):
             delivery_notice(conn, thread, line, {"via": "lodge phone", **noted(line, "lodge")})
             group = updated
     return 200, {"ok": True, "thread": thread, "wolt": wolt, "paused": paused, "who": group_who(group)}
-
-
-def add_group_member(thread, wolt):
-    """Owner-only: add a known wolt to an existing open group. The wolt gets its seat on its
-    first delivered message and starts reading from its join notice onward."""
-    if not isinstance(thread, str) or not thread.strip() or not isinstance(wolt, str) or not wolt.strip():
-        return 400, {"error": "adding a member needs a group thread and a wolt"}
-    thread, wolt = thread.strip(), wolt.strip()
-    existing = chat(thread)
-    if not existing or existing.get("parent") or not existing.get("members"):
-        return 404, {"error": "no such group"}
-    if existing.get("closed"):
-        return 409, {"error": "this group is closed"}
-    if not known_wolt(wolt):
-        return 404, {"error": f"no such wolt: {wolt}"}
-    with LOCK, db() as conn:
-        conn.execute("begin immediate")
-        row = conn.execute("select wolt, data from chats where thread=?", (thread,)).fetchone()
-        group = json.loads(row[1] or "{}") if row else {}
-        members = list(group.get("members") or [])
-        if not row or group.get("parent") or not members:
-            return 404, {"error": "no such group"}
-        if group.get("closed"):
-            return 409, {"error": "this group is closed"}
-        if wolt in members:
-            return 409, {"error": f"{wolt} is already in this group"}
-        if len(members) >= 8:
-            return 400, {"error": "a group has at most 8 wolts"}
-        members.append(wolt)
-        paused = [w for w in (group.get("paused") or []) if w != wolt and w in members]
-        updated = {**group, "members": members}
-        if paused:
-            updated["paused"] = paused
-        else:
-            updated.pop("paused", None)
-        conn.execute("update chats set data=? where thread=?", (json.dumps(updated), thread))
-        line = f"{wolt} joined"
-        note = delivery_notice(conn, thread, line, {"via": "lodge phone", **noted(line, "lodge")})
-        slot = uuid.uuid5(uuid.NAMESPACE_URL, thread + "/" + wolt).hex
-        old = conn.execute("select data from chats where thread=?", (slot,)).fetchone()
-        slot_data = {**(json.loads(old[0] or "{}") if old else {}), "parent": thread, "seen_n": note["n"] - 1}
-        conn.execute("insert into chats(thread,wolt,data) values(?,?,?) on conflict(thread) do update set data=excluded.data",
-                     (slot, wolt, json.dumps(slot_data)))
-        group = updated
-    return 200, {"ok": True, "thread": thread, "wolt": wolt, "members": group["members"], "who": group_who(group)}
 
 
 def rename_chat(thread, name):
@@ -2427,15 +2386,16 @@ async def group_delivery(group, message, author=""):
     group = chat(group["thread"]) or group
     if group.get("closed"):
         return
-    frozen = message.get("group_to")  # fixed when the message was written (a wolt opening a group), not read from its words
-    targets = list(frozen) if frozen is not None else group_targets(message.get("text", ""), group, lead=not author)
-    if not author and not targets:
+    members = set(group.get("members") or ())
+    frozen = message.get("group_to")  # fixed when the message was written, including [], never widened on retry
+    targets = [w for w in frozen if w in members] if frozen is not None else group_targets(message.get("text", ""), group, lead=not author)
+    if not author and not (frozen if frozen is not None else targets):
         await _warm_wolts()
-        members_lc = {w.lower() for w in group.get("members") or ()}
+        members_lc = {w.lower() for w in members}
         outside = any(n not in members_lc for n in _group_mentions(message.get("text", "")))
         if outside:
             notice = "That mention names someone outside this group. Nobody was sent this message."
-        elif group.get("members"):
+        elif members:
             notice = "Everyone in this group is paused. Nobody was sent this message."
         else:
             notice = "This group has no members. Nobody was sent this message."
@@ -3835,9 +3795,6 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, response)
         if url.path == "/api/groups/pause" and isinstance(data, dict):
             code, response = pause_group_member(data.get("thread"), data.get("wolt"), data.get("paused"))
-            return self.answer(code, response)
-        if url.path == "/api/groups/add" and isinstance(data, dict):
-            code, response = add_group_member(data.get("thread"), data.get("wolt"))
             return self.answer(code, response)
         if url.path != "/api/messages" or not isinstance(data, dict):
             return self.answer(404, {"error": "not in this proof of concept"})

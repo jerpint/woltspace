@@ -1,4 +1,4 @@
-"""Tests for Step 2 group controls: pause/resume a wolt in a group, real state.who, and owner add-wolt."""
+"""Tests for Step 2 group controls: pause/resume a wolt in a group and real state.who."""
 
 from __future__ import annotations
 
@@ -129,16 +129,14 @@ def _woken_wolts(mod) -> list[str]:
 def test_group_controls_require_same_origin_owner_page(group_env):
     mod, request, _ = group_env
     group, _ = _create_group(mod)
-    for path, payload in (
-        ("/api/groups/pause", {"thread": group["thread"], "wolt": "beta", "paused": True}),
-        ("/api/groups/add", {"thread": group["thread"], "wolt": "gamma"}),
-    ):
-        status, _ = request("POST", path, payload, headers={"Sec-Fetch-Site": "cross-site"})
-        assert status == 403
-        status, _ = request("POST", path, payload, headers={"Sec-Fetch-Site": ""})
-        assert status == 403
-        status, _ = request("POST", path, payload, headers={"Origin": "https://evil.example"})
-        assert status == 403
+    path = "/api/groups/pause"
+    payload = {"thread": group["thread"], "wolt": "beta", "paused": True}
+    status, _ = request("POST", path, payload, headers={"Sec-Fetch-Site": "cross-site"})
+    assert status == 403
+    status, _ = request("POST", path, payload, headers={"Sec-Fetch-Site": ""})
+    assert status == 403
+    status, _ = request("POST", path, payload, headers={"Origin": "https://evil.example"})
+    assert status == 403
 
 
 def test_pause_and_resume_api_validation_idempotency_and_state_who(group_env):
@@ -315,7 +313,7 @@ def test_catchup_covers_lines_written_while_paused_and_notes_overflow(group_env)
             mod.append("human", email=ME, text=f"busy line {idx}", thread=group["thread"])
         assert request("POST", "/api/groups/pause", {"thread": group["thread"], "wolt": "beta", "paused": False})[0] == 200
         resume_line = mod.after(0)[-1]["text"]
-        assert resume_line.startswith("beta is back (missed ") and "last 20" in resume_line
+        assert resume_line.startswith("beta is back (missed ") and "most recent lines" in resume_line
 
         mod.CLIENT.events.clear()
         m_latest = mod.append("human", email=ME, text="final ping", thread=group["thread"])
@@ -331,74 +329,70 @@ def test_catchup_covers_lines_written_while_paused_and_notes_overflow(group_env)
     asyncio.run(run())
 
 
-def test_add_group_member_api_guards_join_notice_and_lazy_seat(group_env):
-    mod, request, roster = group_env
-    group, opening = _create_group(mod, members=("alpha", "beta"), text="before gamma joined")
+def test_queued_message_freezes_recipients_across_resume_and_retry(group_env):
+    mod, request, _ = group_env
+    group, _ = _create_group(mod, members=("alpha", "beta"))
     _bind_slots(mod, group)
 
-    dm = mod.append("human", email=ME, text="solo dm", new_chat=("alpha", {"session": "alpha-dm-222222"}))
-
-    # 400 invalid inputs
-    for bad in ({}, {"thread": "", "wolt": "gamma"}, {"thread": group["thread"], "wolt": ""}):
-        assert request("POST", "/api/groups/add", bad)[0] == 400
-
-    # 404 unknown group, DM, unknown wolt
-    assert request("POST", "/api/groups/add", {"thread": "nope", "wolt": "gamma"})[0] == 404
-    assert request("POST", "/api/groups/add", {"thread": dm["id"], "wolt": "gamma"})[0] == 404
-    assert request("POST", "/api/groups/add", {"thread": group["thread"], "wolt": "stranger"})[0] == 404
-
-    # 409 already a member
-    assert request("POST", "/api/groups/add", {"thread": group["thread"], "wolt": "beta"})[0] == 409
-
-    # Valid add -> 200, member added, state.who updated, notice line written, no session created yet
-    status, body = request("POST", "/api/groups/add", {"thread": group["thread"], "wolt": "gamma"})
-    assert status == 200
-    assert body == {
-        "ok": True,
-        "thread": group["thread"],
-        "wolt": "gamma",
-        "members": ["alpha", "beta", "gamma"],
-        "who": {"alpha": "in", "beta": "in", "gamma": "in"},
-    }
-    st = mod.state(0)
-    assert st["groups"][group["thread"]]["members"] == ["alpha", "beta", "gamma"]
-    assert st["who"][group["thread"]] == {"alpha": "in", "beta": "in", "gamma": "in"}
-    assert mod.after(0)[-1]["text"] == "gamma joined"
-    assert mod.after(0)[-1]["meta"]["note"] == "lodge"
-    gamma_slot_id = uuid.uuid5(uuid.NAMESPACE_URL, group["thread"] + "/gamma").hex
-    gamma_slot = mod.chat(gamma_slot_id)
-    assert gamma_slot is not None and not gamma_slot.get("session")
-
-    # First delivered message to gamma does NOT leak pre-join lines, and includes the join notice
-    mod.keep(gamma_slot_id, "gamma", chosen=True, session="gamma-seat-111111")
-
     async def run():
+        # 1. Pause beta, queue a plain owner message, resume beta, then drain:
+        # beta must NOT wake on the old queued message.
+        assert request("POST", "/api/groups/pause", {"thread": group["thread"], "wolt": "beta", "paused": True})[0] == 200
+        m1 = mod.append("human", email=ME, text="queued while beta paused", thread=group["thread"], deliver=True)
+        assert m1["group_to"] == ["alpha"]
+        assert request("POST", "/api/groups/pause", {"thread": group["thread"], "wolt": "beta", "paused": False})[0] == 200
         mod.CLIENT.events.clear()
-        m_post = mod.append("human", email=ME, text="welcome everyone", thread=group["thread"])
-        await mod.group_delivery(group, m_post)
-        assert sorted(_woken_wolts(mod)) == ["alpha", "beta", "gamma"]
-        gamma_text = next(
-            body["text"]
-            for kind, route, _, body, _ in mod.CLIENT.events
-            if kind == "message" and mod.chat_of_route(route)["wolt"] == "gamma"
-        )
-        assert "gamma joined" in gamma_text
-        assert "before gamma joined" not in gamma_text
+        await mod.drain_thread(group["thread"])
+        assert _woken_wolts(mod) == ["alpha"]
+
+        # 2. Everyone paused when queued -> frozen empty list [] stays empty even after resuming both
+        for w in ("alpha", "beta"):
+            assert request("POST", "/api/groups/pause", {"thread": group["thread"], "wolt": w, "paused": True})[0] == 200
+        m2 = mod.append("human", email=ME, text="queued while all paused", thread=group["thread"], deliver=True)
+        assert m2["group_to"] == []
+        for w in ("alpha", "beta"):
+            assert request("POST", "/api/groups/pause", {"thread": group["thread"], "wolt": w, "paused": False})[0] == 200
+        mod.CLIENT.events.clear()
+        await mod.drain_thread(group["thread"])
+        assert _woken_wolts(mod) == []
+
+        # 3. Retry after transient delivery failure never widens recipients to a newly resumed wolt
+        assert request("POST", "/api/groups/pause", {"thread": group["thread"], "wolt": "beta", "paused": True})[0] == 200
+        m3 = mod.append("human", email=ME, text="retry after resume", thread=group["thread"], deliver=True)
+        assert m3["group_to"] == ["alpha"]
+
+        orig_event = mod.CLIENT.event
+        fail_once = {"fail": True}
+
+        async def flaky_event(kind, route, sender, body, eid):
+            if fail_once["fail"]:
+                fail_once["fail"] = False
+                return "timeout"
+            return await orig_event(kind, route, sender, body, eid)
+
+        mod.CLIENT.event = flaky_event
+        mod.CLIENT.events.clear()
+        await mod.drain_thread(group["thread"])
+        assert _woken_wolts(mod) == []
+
+        # Resume beta, make delivery due immediately, and drain retry
+        assert request("POST", "/api/groups/pause", {"thread": group["thread"], "wolt": "beta", "paused": False})[0] == 200
+        with mod.db() as conn:
+            conn.execute("update delivery set due=0 where n=?", (m3["n"],))
+        await mod.drain_thread(group["thread"])
+        assert _woken_wolts(mod) == ["alpha"]
+        mod.CLIENT.event = orig_event
+
+        # 4. Wolt @mentioning a paused wolt freezes [] at write time and stays [] after resume
+        assert request("POST", "/api/groups/pause", {"thread": group["thread"], "wolt": "beta", "paused": True})[0] == 200
+        m4 = mod.append("wolt", wolt="alpha", text="@beta check this", thread=group["thread"], deliver=True)
+        assert m4["group_to"] == []
+        assert request("POST", "/api/groups/pause", {"thread": group["thread"], "wolt": "beta", "paused": False})[0] == 200
+        mod.CLIENT.events.clear()
+        await mod.drain_thread(group["thread"])
+        assert _woken_wolts(mod) == []
 
     asyncio.run(run())
-
-    # Max 8 members cap -> 400
-    for idx in range(6):
-        name = f"extra{idx}"
-        roster.append({"wolt": name, "owner": ME, "creature": "beaver"})
-    for idx in range(5):
-        assert request("POST", "/api/groups/add", {"thread": group["thread"], "wolt": f"extra{idx}"})[0] == 200
-    assert len(mod.chat(group["thread"])["members"]) == 8
-    assert request("POST", "/api/groups/add", {"thread": group["thread"], "wolt": "extra5"})[0] == 400
-
-    # Closed group -> 409
-    mod.keep(group["thread"], "alpha", closed=True)
-    assert request("POST", "/api/groups/add", {"thread": group["thread"], "wolt": "extra5"})[0] == 409
 
 
 def test_member_leaving_clears_paused_flag(group_env):
