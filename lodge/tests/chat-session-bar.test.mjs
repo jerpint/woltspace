@@ -541,3 +541,25 @@ test("GroupSeatsBar: a pause still on its way keeps its button off, whatever ano
   });
   assert.ok(!button("gravy").disabled);
 });
+
+test("ChatStatusFooter: a stopped session the lodge could not wake says so, and offers Resume beside a new chat", async (t) => {
+  const state = {
+    ...BASE_STATE,
+    ended: { t1: true },
+    session_info: { t1: { status: "stopped", openable: true, auto_resumable: false } },
+  };
+  const host = await mount(
+    t,
+    React.createElement(ChatStatusFooter, {
+      thread: "t1",
+      wolt: "gravy",
+      session: "gravy-a",
+      state,
+      onNewChat: () => {},
+    }),
+  );
+  const foot = host.querySelector("[data-readonly-footer]");
+  assert.match(foot.textContent, /did not wake by itself/);
+  const words = [...foot.querySelectorAll("button")].map((b) => b.textContent.trim());
+  assert.deepEqual(words, ["Resume", "New chat"]);
+});

@@ -421,41 +421,9 @@ export function ChatStatusFooter({
     );
   }
 
-  const frozen = state.frozen?.[thread];
-  const ended = state.ended?.[thread];
-  const unconfirmed = state.unconfirmed?.[thread];
-
-  if (frozen || ended || unconfirmed) {
-    const headline = frozen
-      ? "History only. This chat is no longer bound to a live session."
-      : ended
-        ? "This session has ended. Start a new chat to keep going."
-        : "Could not confirm this session started. Start a new chat to continue.";
-    return (
-      <div
-        role="status"
-        data-readonly-footer
-        className="flex-none px-4 py-3 border-t border-line bg-wash flex items-center gap-3"
-      >
-        <div className="flex-1 min-w-0 font-mono text-caption text-dim">{headline}</div>
-        <Button
-          size="sm"
-          tone="main"
-          press="none"
-          icon={<Plus size={14} aria-hidden />}
-          onClick={() => onNewChat({ wolt, continuedFrom: thread })}
-        >
-          New chat
-        </Button>
-      </div>
-    );
-  }
-
   const info = state.session_info?.[thread];
   const infoStatus = (info?.status || "").toLowerCase();
   const canResume = Boolean(session) && STOPPED_STATUSES.has(infoStatus) && info?.openable !== false;
-
-  if (!canResume) return null;
 
   const handleResume = async () => {
     setResuming(true);
@@ -468,6 +436,55 @@ export function ChatStatusFooter({
     }
     window.dispatchEvent(new Event("room:refresh"));
   };
+
+  const frozen = state.frozen?.[thread];
+  const ended = state.ended?.[thread];
+  const unconfirmed = state.unconfirmed?.[thread];
+
+  // stopped, and the lodge could not wake it by itself: a message will not get there, but you can still try it by hand
+  const byHand = Boolean(ended && !frozen && canResume && info?.auto_resumable === false);
+  if (frozen || ended || unconfirmed) {
+    const headline = frozen
+      ? "History only. This chat is no longer bound to a live session."
+      : byHand
+        ? "This session stopped and did not wake by itself. Resume it, or start a new chat."
+        : ended
+          ? "This session has ended. Start a new chat to keep going."
+          : "Could not confirm this session started. Start a new chat to continue.";
+    return (
+      <div
+        role="status"
+        data-readonly-footer
+        className="flex-none px-4 py-3 border-t border-line bg-wash flex flex-wrap items-center gap-3"
+      >
+        <div className="flex-1 min-w-0 font-mono text-caption text-dim">{headline}</div>
+        {byHand && (
+          <Button
+            size="sm"
+            tone="plain"
+            press="none"
+            icon={<Play size={13} aria-hidden />}
+            disabled={resuming}
+            onClick={() => void handleResume()}
+          >
+            {resuming ? "Resuming…" : "Resume"}
+          </Button>
+        )}
+        <Button
+          size="sm"
+          tone="main"
+          press="none"
+          icon={<Plus size={14} aria-hidden />}
+          onClick={() => onNewChat({ wolt, continuedFrom: thread })}
+        >
+          New chat
+        </Button>
+        {byHand && resumeErr && <span className="w-full font-mono text-label text-acc">{resumeErr}</span>}
+      </div>
+    );
+  }
+
+  if (!canResume) return null;
 
   return (
     <div

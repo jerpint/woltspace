@@ -4,6 +4,7 @@ import { say, send } from "./room";
 export type SessionMeta = {
   status?: string;
   openable?: boolean;
+  auto_resumable?: boolean; // false: stopped, and the lodge could not wake it by itself
   harness?: string;
   model?: string;
   title?: string;
