@@ -104,54 +104,88 @@ export function Rail({
       : []),
   ];
   return (
-    <nav
-      aria-label="Lodge"
-      data-pinned={pinned ? "" : undefined}
-      inert={!pinned}
-      className="lodge-rail bg-rail text-rail-ink"
-    >
-      <div className="lodge-rail-in rail-dark relative h-full flex flex-col">
-        <div className="flex-none flex items-center gap-0.5 h-10 pl-11 pr-2">
-          <GentleButton
-            type="button"
-            data-rail-home
-            aria-label="Home"
-            title="Home"
-            aria-current={here(at === "home")}
-            onClick={onHome}
-            className={`flex-none w-7 h-7 p-0 mr-2 rounded-full border-0 bg-transparent cursor-pointer ${at === "home" ? "ring-2 ring-acc" : "hover:ring-2 hover:ring-rail-on"}`}
-          >
-            <img src="/room-icon.png" alt="" className="w-full h-full rounded-full" />
-          </GentleButton>
-          <span className="rail-wide flex-1 min-w-0 flex items-center gap-0.5">
-            <span className="min-w-0 flex items-center gap-0.5 overflow-hidden">
-              {places.map((x) => (
-                <IconButton
-                  key={x.key}
-                  size="sm"
-                  press="none"
-                  label={x.title}
-                  tone={x.on ? "outline" : "plain"}
-                  icon={x.icon}
-                  onClick={x.go}
-                />
-              ))}
-            </span>
-            <span className="flex-1" />
+    <>
+      {/* hidden, the bar leaves its places as a column of icons under its button: one click to each, no list */}
+      <nav aria-label="Lodge places" inert={pinned} className="lodge-bar-strip">
+        <GentleButton
+          type="button"
+          aria-label="Home"
+          title="Home"
+          aria-current={here(at === "home")}
+          onClick={onHome}
+          className={`flex-none w-7 h-7 p-0 mb-1 rounded-full border-0 bg-transparent cursor-pointer ${at === "home" ? "ring-2 ring-acc" : "hover:ring-2 hover:ring-rail-on"}`}
+        >
+          <img src="/room-icon.png" alt="" className="w-full h-full rounded-full" />
+        </GentleButton>
+        {places.map((x) => (
+          <span key={x.key} className="relative">
             <IconButton
               size="sm"
               press="none"
-              label="Menu and settings"
-              icon={<MenuIcon size={17} />}
-              onClick={onMenu}
+              label={x.label}
+              tone={x.on ? "outline" : "plain"}
+              icon={x.icon}
+              onClick={x.go}
             />
+            {x.key === "messages" && waiting > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-acc text-white font-mono font-semibold text-tag leading-4 text-center pointer-events-none">
+                {waiting}
+              </span>
+            )}
           </span>
+        ))}
+        <span className="flex-1" />
+        <IconButton size="sm" press="none" label="Menu and settings" icon={<MenuIcon size={17} />} onClick={onMenu} />
+      </nav>
+      <nav
+        aria-label="Lodge"
+        data-pinned={pinned ? "" : undefined}
+        inert={!pinned}
+        className="lodge-rail bg-rail text-rail-ink"
+      >
+        <div className="lodge-rail-in rail-dark relative h-full flex flex-col">
+          <div className="flex-none flex items-center gap-0.5 h-10 pl-11 pr-2">
+            <GentleButton
+              type="button"
+              data-rail-home
+              aria-label="Home"
+              title="Home"
+              aria-current={here(at === "home")}
+              onClick={onHome}
+              className={`flex-none w-7 h-7 p-0 mr-2 rounded-full border-0 bg-transparent cursor-pointer ${at === "home" ? "ring-2 ring-acc" : "hover:ring-2 hover:ring-rail-on"}`}
+            >
+              <img src="/room-icon.png" alt="" className="w-full h-full rounded-full" />
+            </GentleButton>
+            <span className="rail-wide flex-1 min-w-0 flex items-center gap-0.5">
+              <span className="min-w-0 flex items-center gap-0.5 overflow-hidden">
+                {places.map((x) => (
+                  <IconButton
+                    key={x.key}
+                    size="sm"
+                    press="none"
+                    label={x.title}
+                    tone={x.on ? "outline" : "plain"}
+                    icon={x.icon}
+                    onClick={x.go}
+                  />
+                ))}
+              </span>
+              <span className="flex-1" />
+              <IconButton
+                size="sm"
+                press="none"
+                label="Menu and settings"
+                icon={<MenuIcon size={17} />}
+                onClick={onMenu}
+              />
+            </span>
+          </div>
+          <div data-rail-list className="flex-1 min-h-0 flex flex-col">
+            {list}
+          </div>
         </div>
-        <div data-rail-list className="flex-1 min-h-0 flex flex-col">
-          {list}
-        </div>
-      </div>
-    </nav>
+      </nav>
+    </>
   );
 }
 
