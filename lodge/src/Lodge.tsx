@@ -55,7 +55,6 @@ export function Rail({
   onMenu,
   list,
   pinned,
-  onPin,
 }: {
   at: Spot;
   waiting: number;
@@ -68,7 +67,6 @@ export function Rail({
   onMenu: () => void;
   list?: ReactNode; // the chat list: narrow, the bar shows its faces; wide, all of it
   pinned?: boolean; // shown, beside the page; else the bar is put away and takes no room
-  onPin?: () => void; // the bar's own button: hide it
 }) {
   const here = (on: boolean) => (on ? ("page" as const) : undefined);
   const places: { key: string; label: string; title: string; icon: ReactNode; on: boolean; go: () => void }[] = [
@@ -113,7 +111,7 @@ export function Rail({
       className="lodge-rail bg-rail text-rail-ink"
     >
       <div className="lodge-rail-in rail-dark relative h-full flex flex-col">
-        <div className="flex-none flex items-center gap-0.5 pl-3 pr-2 py-2">
+        <div className="flex-none flex items-center gap-0.5 h-10 pl-11 pr-2">
           <GentleButton
             type="button"
             data-rail-home
@@ -121,7 +119,7 @@ export function Rail({
             title="Home"
             aria-current={here(at === "home")}
             onClick={onHome}
-            className={`flex-none w-9 h-9 p-0 mr-3 rounded-full border-0 bg-transparent cursor-pointer ${at === "home" ? "ring-2 ring-acc" : "hover:ring-2 hover:ring-rail-on"}`}
+            className={`flex-none w-7 h-7 p-0 mr-2 rounded-full border-0 bg-transparent cursor-pointer ${at === "home" ? "ring-2 ring-acc" : "hover:ring-2 hover:ring-rail-on"}`}
           >
             <img src="/room-icon.png" alt="" className="w-full h-full rounded-full" />
           </GentleButton>
@@ -147,15 +145,6 @@ export function Rail({
               icon={<MenuIcon size={17} />}
               onClick={onMenu}
             />
-            {onPin && (
-              <IconButton
-                size="sm"
-                press="none"
-                label="Hide sidebar (⌘B)"
-                icon={<PanelLeftClose size={16} aria-hidden />}
-                onClick={onPin}
-              />
-            )}
           </span>
         </div>
         <div data-rail-list className="flex-1 min-h-0 flex flex-col">

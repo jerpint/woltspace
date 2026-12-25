@@ -100,7 +100,7 @@ const Live = createContext<
     })
   | null
 >(null); // what the tabs draw from: the same state the rest of the page has
-const LIST_PIN = "lodge-list-pinned";
+const LIST_PIN = "lodge-sidebar"; // "0" once you hide it
 const RAIL_W = "lodge-rail-width",
   RAIL_MIN = 300,
   RAIL_MAX = 520,
@@ -1530,7 +1530,6 @@ export default function Dock({
               onWolves={wolves}
               onMenu={() => setPalette(true)}
               pinned={list}
-              onPin={() => setList(false)}
               list={
                 <DeskList
                   state={data.state}
@@ -1553,17 +1552,16 @@ export default function Dock({
               }
             />
           </div>
-          {!list && (
-            <span className="lodge-bar-show">
-              <IconButton
-                size="sm"
-                press="none"
-                label="Show sidebar (⌘B)"
-                icon={<PanelLeft size={16} aria-hidden />}
-                onClick={() => setList(true)}
-              />
-            </span>
-          )}
+          {/* one button, always in the same place: over the bar's corner while it is shown, at the page's corner once it is hidden */}
+          <span className="lodge-bar-show">
+            <IconButton
+              size="sm"
+              press="none"
+              label={list ? "Hide sidebar (⌘B)" : "Show sidebar (⌘B)"}
+              icon={<PanelLeft size={16} aria-hidden />}
+              onClick={() => setList(!list)}
+            />
+          </span>
           {overlays}
           {who && (
             <Profile

@@ -895,12 +895,13 @@ body {
 .lodge-rail .rail-wide {
   display: flex;
 }
-/* hidden, the bar leaves one button at the page's top corner, and the tab strip makes room for it */
+/* the button that shows and hides the bar never moves: it stands at the window's top corner, over the bar's own
+   corner while the bar is shown; hidden, the tab strip makes room for it */
 .lodge-bar-show {
   position: absolute;
-  top: 3px;
-  left: 6px;
-  z-index: var(--z-index-rail);
+  top: 4px;
+  left: 8px;
+  z-index: calc(var(--z-index-rail) + 2);
 }
 .lodge-dock[data-bar="hidden"] .dv-tabs-and-actions-container {
   padding-left: 42px;
