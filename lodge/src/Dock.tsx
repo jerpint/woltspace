@@ -264,7 +264,7 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
     return [{ wolt: w, link: ses.terminal || url.href, frame: url.href }];
   });
   const ALL = "*";
-  const [pick, setPick] = useState(""); // the wolt whose terminal shows, ALL for every running one, "" for the first
+  const [pick, setPick] = useState<string>(ALL); // the wolt whose terminal shows; ALL, the start, for every running one
   const tiles =
     pick === ALL
       ? seats
@@ -407,7 +407,7 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
           <span className="relative inline-flex flex-none items-center">
             <select
               aria-label="Whose terminal"
-              value={pick === ALL ? ALL : tiles[0]?.wolt || ""}
+              value={pick === ALL && seats.length > 1 ? ALL : tiles[0]?.wolt || ""}
               onChange={(e) => setPick(e.target.value)}
               className="h-7 max-w-40 appearance-none pl-3 pr-8 rounded-full border border-line bg-white font-mono text-small text-ink cursor-pointer"
             >
