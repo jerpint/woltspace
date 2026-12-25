@@ -16,8 +16,6 @@ import {
   PanelRightClose,
   PanelRightOpen,
   PawPrint,
-  Pin,
-  PinOff,
   Search,
   SquarePen,
   X,
@@ -69,11 +67,9 @@ export function Rail({
   onWolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   onMenu: () => void;
   list?: ReactNode; // the chat list: narrow, the bar shows its faces; wide, all of it
-  pinned?: boolean; // kept wide, beside the page; else it widens over the page while the pointer is on it
-  onPin?: () => void;
+  pinned?: boolean; // shown, beside the page; else the bar is put away and takes no room
+  onPin?: () => void; // the bar's own button: hide it
 }) {
-  const b = (on: boolean) =>
-    `relative flex-none w-10 h-10 grid place-items-center rounded-field border-0 cursor-pointer text-rail-ink hover:bg-rail-hover transition-colors ${on ? "bg-rail-on" : "bg-transparent"}`;
   const here = (on: boolean) => (on ? ("page" as const) : undefined);
   const places: { key: string; label: string; title: string; icon: ReactNode; on: boolean; go: () => void }[] = [
     {
@@ -110,9 +106,12 @@ export function Rail({
       : []),
   ];
   return (
-    <nav aria-label="Lodge" data-pinned={pinned ? "" : undefined} className="lodge-rail bg-rail text-rail-ink">
-      {/* One strip, as wide as the open bar, and the bar shows as much of it as it is wide: narrow, that is the
-          lodge's icon, the search glass and each chat's face, exactly where the open bar has them. */}
+    <nav
+      aria-label="Lodge"
+      data-pinned={pinned ? "" : undefined}
+      inert={!pinned}
+      className="lodge-rail bg-rail text-rail-ink"
+    >
       <div className="lodge-rail-in rail-dark relative h-full flex flex-col">
         <div className="flex-none flex items-center gap-0.5 pl-3 pr-2 py-2">
           <GentleButton
@@ -152,8 +151,8 @@ export function Rail({
               <IconButton
                 size="sm"
                 press="none"
-                label={pinned ? "Let the bar fold away" : "Keep the bar open"}
-                icon={pinned ? <PinOff size={15} aria-hidden /> : <Pin size={15} aria-hidden />}
+                label="Hide sidebar (⌘B)"
+                icon={<PanelLeftClose size={16} aria-hidden />}
                 onClick={onPin}
               />
             )}
@@ -161,23 +160,6 @@ export function Rail({
         </div>
         <div data-rail-list className="flex-1 min-h-0 flex flex-col">
           {list}
-        </div>
-        {/* narrow only: one mark at the foot says there is more; the places themselves come with the open bar */}
-        <div className="rail-narrow rail-foot flex-none w-15 flex flex-col items-center gap-1 pt-1 pb-2 bg-rail">
-          <GentleButton
-            type="button"
-            aria-label={waiting ? `Menu. ${waiting} waiting on you` : "Menu"}
-            title="Menu and settings"
-            onClick={onMenu}
-            className={b(false)}
-          >
-            <MenuIcon size={20} />
-            {waiting > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-acc text-white font-mono font-semibold text-tag leading-4 text-center">
-                {waiting}
-              </span>
-            )}
-          </GentleButton>
         </div>
       </div>
     </nav>

@@ -826,19 +826,21 @@ body {
   }
 }
 
-/* The lodge's one bar (Lodge.tsx Rail): narrow, it shows the places and the chats in use as icons; with the pointer
-   or the keyboard on it, or pinned, the same bar widens and shows their names and the whole chat list. Narrow it
-   lies over the page's edge; pinned it stands beside the page. */
+/* The lodge's sidebar (Lodge.tsx Rail): the places and the chat list, beside the page. It is shown or hidden, nothing
+   in between: its own button or ⌘B hides it, a button at the page's corner brings it back, and its edge drags to
+   set its width (dragged to nothing, it is hidden). */
 .lodge-rail-slot {
+  --rail-ease: cubic-bezier(0.32, 0.72, 0, 1);
   position: relative;
   flex: none;
   height: 100%;
-  width: 60px;
+  width: 0;
+  transition: width 220ms var(--rail-ease);
 }
 .lodge-rail-slot[data-pinned] {
   width: var(--rail-w, 320px);
 }
-/* pinned, the bar's edge drags: a thin strip over the edge, which shows itself under the pointer */
+/* the bar's edge drags: a thin strip over the edge, which shows itself under the pointer */
 .lodge-rail-grip {
   padding: 0;
   border: 0;
@@ -866,83 +868,48 @@ body {
   --color-rail-line: var(--color-line-strong);
   --color-rail-dim: var(--color-ink-soft);
   --color-rail-soft: var(--color-acc-soft);
-  --rail-ease: cubic-bezier(0.32, 0.72, 0, 1);
   border-right: 1px solid var(--color-line-strong);
   position: absolute;
-  inset: 0 auto 0 0;
-  z-index: var(--z-index-rail);
-  width: 60px;
+  inset: 0 0 0 auto; /* held by its right edge: hidden, it slides out to the left with the slot */
+  width: var(--rail-w, 320px);
   overflow: hidden;
   contain: layout paint;
-  will-change: width;
-  /* closing: at once, a little quicker than opening */
-  transition:
-    width 240ms var(--rail-ease),
-    box-shadow 240ms var(--rail-ease);
+  visibility: hidden;
+  transition: visibility 0s 220ms;
 }
-.lodge-rail:hover,
-.lodge-rail:has(:focus-visible),
 .lodge-rail[data-pinned] {
-  width: var(--rail-w, 320px);
-}
-/* opening: after a short pause, so that passing over the bar does not open it */
-.lodge-rail:hover:not([data-pinned]),
-.lodge-rail:has(:focus-visible):not([data-pinned]) {
-  box-shadow: 16px 0 40px -16px var(--color-rail-shade);
-  transition:
-    width 300ms var(--rail-ease) 80ms,
-    box-shadow 300ms var(--rail-ease) 80ms;
-}
-/* while its edge is dragged the bar follows the pointer, with no easing */
-.lodge-rail-slot[data-resizing] .lodge-rail {
+  visibility: visible;
   transition: none;
+}
+/* while its edge is dragged the bar follows the pointer, with no easing; dragged past its least width it dims, to
+   say that letting go there hides it */
+.lodge-rail-slot[data-resizing] {
+  transition: none;
+}
+.lodge-rail-slot[data-letting-go] .lodge-rail {
+  opacity: 0.45;
 }
 .lodge-rail-in {
   width: var(--rail-w, 320px);
 }
-/* The narrow bar's icons and the wide bar's content lie over each other and cross-fade while the bar moves: neither
-   is taken away before the other is there, and the wide content slides the last few pixels into place. */
 .lodge-rail .rail-wide {
-  opacity: 0;
-  visibility: hidden;
-  transform: translateX(-10px);
-  transition:
-    opacity 110ms linear,
-    transform 240ms var(--rail-ease),
-    visibility 0s 110ms;
+  display: flex;
 }
-.lodge-rail:hover .rail-wide,
-.lodge-rail:has(:focus-visible) .rail-wide,
-.lodge-rail[data-pinned] .rail-wide {
-  opacity: 1;
-  visibility: visible;
-  transform: none;
-  transition:
-    opacity 200ms linear 130ms,
-    transform 300ms var(--rail-ease) 80ms,
-    visibility 0s 80ms;
-}
-.lodge-rail .rail-narrow {
-  opacity: 1;
-  visibility: visible;
-  transition:
-    opacity 160ms linear 70ms,
-    visibility 0s;
-}
-.lodge-rail:hover .rail-narrow,
-.lodge-rail:has(:focus-visible) .rail-narrow,
-.lodge-rail[data-pinned] .rail-narrow {
-  opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity 130ms linear 80ms,
-    visibility 0s 210ms;
-}
-/* the places at the narrow bar's foot stand under the list; once the bar opens they step out of its way */
-.lodge-rail:is(:hover, :has(:focus-visible), [data-pinned]) .rail-foot {
+/* hidden, the bar leaves one button at the page's top corner, and the tab strip makes room for it */
+.lodge-bar-show {
   position: absolute;
-  bottom: 0;
-  left: 0;
+  top: 3px;
+  left: 6px;
+  z-index: var(--z-index-rail);
+}
+.lodge-dock[data-bar="hidden"] .dv-tabs-and-actions-container {
+  padding-left: 42px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lodge-rail-slot,
+  .lodge-rail {
+    transition: none;
+  }
 }
 /* the chat list drawn in the bar takes the bar's colours */
 .rail-dark {
@@ -960,11 +927,4 @@ body {
   --color-sidebar-row-hover: var(--color-rail-on);
   --color-sidebar-button-hover: var(--color-rail-hover);
   color: var(--color-rail-ink);
-}
-@media (prefers-reduced-motion: reduce) {
-  .lodge-rail,
-  .lodge-rail .rail-wide,
-  .lodge-rail .rail-narrow {
-    transition: none;
-  }
 }

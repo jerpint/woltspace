@@ -104,7 +104,8 @@ const LIST_PIN = "lodge-list-pinned";
 const RAIL_W = "lodge-rail-width",
   RAIL_MIN = 300,
   RAIL_MAX = 520,
-  RAIL_DEFAULT = 320; // how wide the open bar is: yours to drag once it is pinned, remembered on this computer
+  RAIL_DEFAULT = 320, // how wide the bar is: yours to drag, remembered on this computer
+  RAIL_HIDE = 150; // dragged narrower than this and let go, the bar is hidden
 const railWidth = (n: number) => Math.min(RAIL_MAX, Math.max(RAIL_MIN, Math.round(n) || RAIL_DEFAULT));
 const SAVED = "lodge-dock-layout",
   LIST_W = "lodge-dock-list"; // remembered on this computer: the tabs' layout, and how wide you set the chat list
@@ -1140,7 +1141,7 @@ export default function Dock({
     live = useRef(data);
   live.current = data;
   const [current, setCurrent] = useState("");
-  // the chat list: pinned beside the tabs, or put away and slid out over the page while the pointer is on the rail
+  // the bar with the chat list: shown beside the tabs, or hidden. Its button, ⌘B, or dragging its edge to nothing hides it
   const [railW, setRailW] = useState(() => {
     try {
       return railWidth(Number(localStorage.getItem(RAIL_W)));
@@ -1148,7 +1149,8 @@ export default function Dock({
       return RAIL_DEFAULT;
     }
   });
-  const [railDrag, setRailDrag] = useState(false);
+  const railKept = useRef(RAIL_DEFAULT);
+  const [railDrag, setRailDrag] = useState(0); // while its edge is dragged: how wide the pointer asks for, before the limits
   const keepRailW = (w: number) => {
     const next = railWidth(w);
     setRailW(next);
@@ -1160,9 +1162,9 @@ export default function Dock({
   };
   const [list, setListNow] = useState(() => {
     try {
-      return localStorage.getItem(LIST_PIN) === "1";
+      return localStorage.getItem(LIST_PIN) !== "0"; // shown until you hide it
     } catch {
-      return false;
+      return true;
     }
   });
   const setList = (v: boolean | ((on: boolean) => boolean)) =>
@@ -1175,6 +1177,8 @@ export default function Dock({
       }
       return next;
     });
+  const toggleBar = useRef(() => {});
+  toggleBar.current = () => setList((on) => !on);
   const [palette, setPalette] = useState(false);
   const [spot, setSpot] = useState<"home" | "messages" | "wolts" | "map">("messages"); // what the rail lights up: the tab in use
   // The rail's places (Home, Wolts, the map) are not tabs: one shows over the whole desk, and the tabs wait under it
@@ -1284,6 +1288,10 @@ export default function Dock({
         e.preventDefault();
         e.stopPropagation();
         setPalette((on) => !on);
+      } else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault(); // ⌘B (Ctrl+B): the sidebar, shown or hidden
+        e.stopPropagation();
+        toggleBar.current();
       }
     };
     window.addEventListener("keydown", down, true);
@@ -1463,12 +1471,16 @@ export default function Dock({
       }}
     >
       <Open.Provider value={opens}>
-        <div className="lodge-dock relative h-full w-full flex bg-paper text-ink">
+        <div
+          data-bar={list ? undefined : "hidden"}
+          className="lodge-dock relative h-full w-full flex bg-paper text-ink"
+        >
           {/* the rail is the desk's own: Home and Wolts open as tabs here, Messages folds the chat list, the last button opens the command menu */}
           <div
             data-rail-zone
             data-pinned={list ? "" : undefined}
             data-resizing={railDrag ? "" : undefined}
+            data-letting-go={railDrag && railDrag < RAIL_HIDE ? "" : undefined}
             className="lodge-rail-slot"
             style={{ "--rail-w": `${railW}px` } as CSSProperties}
           >
@@ -1479,18 +1491,24 @@ export default function Dock({
                 className="lodge-rail-grip"
                 onPointerDown={(e) => {
                   e.currentTarget.setPointerCapture(e.pointerId);
-                  setRailDrag(true);
+                  railKept.current = railW;
+                  setRailDrag(railW);
                 }}
                 onPointerMove={(e) => {
                   if (!railDrag) return;
                   const left = e.currentTarget.parentElement?.getBoundingClientRect().left || 0;
-                  setRailW(railWidth(e.clientX - left));
+                  const asked = Math.max(1, e.clientX - left);
+                  setRailDrag(asked);
+                  if (asked >= RAIL_HIDE) setRailW(railWidth(asked));
                 }}
                 onPointerUp={() => {
-                  setRailDrag(false);
-                  keepRailW(railW);
+                  if (railDrag && railDrag < RAIL_HIDE) {
+                    setList(false);
+                    setRailW(railKept.current); // shown again, it is as wide as before this drag
+                  } else keepRailW(railW);
+                  setRailDrag(0);
                 }}
-                onPointerCancel={() => setRailDrag(false)}
+                onPointerCancel={() => setRailDrag(0)}
                 onDoubleClick={() => keepRailW(RAIL_DEFAULT)}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowLeft") keepRailW(railW - 16);
@@ -1512,7 +1530,7 @@ export default function Dock({
               onWolves={wolves}
               onMenu={() => setPalette(true)}
               pinned={list}
-              onPin={() => setList(!list)}
+              onPin={() => setList(false)}
               list={
                 <DeskList
                   state={data.state}
@@ -1530,12 +1548,22 @@ export default function Dock({
                   helloCompact
                   noSearch
                   onSearch={() => setPalette(true)}
-                  tiles
                   fill
                 />
               }
             />
           </div>
+          {!list && (
+            <span className="lodge-bar-show">
+              <IconButton
+                size="sm"
+                press="none"
+                label="Show sidebar (⌘B)"
+                icon={<PanelLeft size={16} aria-hidden />}
+                onClick={() => setList(true)}
+              />
+            </span>
+          )}
           {overlays}
           {who && (
             <Profile
