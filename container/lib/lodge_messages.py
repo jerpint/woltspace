@@ -65,6 +65,8 @@ class MessagePorts:
     hold: Callable[[str], Awaitable[str | None]] | None = None
     # waiting(): whether a held message waits in this chat; nothing else overtakes it.
     waiting: Callable[[], Awaitable[bool]] | None = None
+    # Whether a dead/unresumable session may be silently replaced by a fresh one under the same chat.
+    allow_replace: bool = True
     log: Callable[[str, dict], None] = lambda event, data: None
     log_error: Callable[[str], None] = lambda message: None
 
@@ -217,6 +219,11 @@ async def route_message(p: MessagePorts, chat, text: str, *, reply_session: str 
                 else:
                     await say_switch(p, previous, wolt, delivered)
                 return
+            if not p.allow_replace:
+                await p.say(Reply(
+                    f"🪵 not sent: that session of {p.lodge.shown(wolt)} can't take messages any more. "
+                    "Start a new chat to continue."))
+                return
             await _spawn(p, chat, dict(previous), wolt, framed_text,
                          gone_notice(p, wolt, reply_session))
             return
@@ -249,6 +256,11 @@ async def route_message(p: MessagePorts, chat, text: str, *, reply_session: str 
             if delivered != session_name:
                 state["active_session"] = delivered
                 p.lodge.save_chat(chat, state)
+            return
+        if not p.allow_replace:
+            await p.say(Reply(
+                f"🪵 not sent: that session of {p.lodge.shown(wolt)} can't take messages any more. "
+                "Start a new chat to continue."))
             return
         await _spawn(p, chat, state, wolt, text, gone_notice(p, wolt, session_name))
         return

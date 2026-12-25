@@ -483,7 +483,7 @@ class Store:
 
     def admit(self, sender: str, key: str, to: str, body: str, *, human: bool = False,
               mailbox: int | None = None, route: dict | None = None, explicit: bool = False,
-              revive: str | None = None, start_fresh: bool = False) -> Status:
+              revive: str | None = None, start_fresh: bool = False, allow_replace: bool = True) -> Status:
         """Library admission for a trusted provider that has verified its
         sender itself; only it may say human. route: {"session", "chat"}, the
         session the message is for (its destination) and the chat its answer
@@ -500,7 +500,8 @@ class Store:
         never ask for either."""
         _text(sender, self.limits.name_chars, "sender")
         return self._admit(lambda conn: (provider_key(sender), sender), key, to, body, HUMAN if human else AGENT,
-                           mailbox, route, explicit=explicit, revive=revive, start_fresh=start_fresh)
+                           mailbox, route, explicit=explicit, revive=revive, start_fresh=start_fresh,
+                           allow_replace=allow_replace)
 
     def admit_within(self, conn, sender: str, key: str, to: str, body: str, *, human: bool = False,
                      route: dict | None = None, revive: str | None = None,
@@ -641,7 +642,7 @@ class Store:
     # -- inside a write ---------------------------------------------------------
 
     def _admit(self, sender_of, key, to, body, priority, expected=None, route=None, within=None,
-               explicit=False, revive=None, start_fresh=False) -> Status:
+               explicit=False, revive=None, start_fresh=False, allow_replace=True) -> Status:
         _text(key, self.limits.key_chars, "key")
         _text(to, self.limits.name_chars, "to")
         payload = _text(body, MAX_PAYLOAD_BYTES, "body", 0).encode("utf-8")
@@ -683,7 +684,9 @@ class Store:
                 try:
                     self._destination(conn, to, session)
                 except Refused as refused:
-                    plan, session, seen = self._revival(conn, session, revive, refused)
+                    plan, session, seen = self._revival(
+                        conn, session, revive, refused, allow_replace=allow_replace,
+                    )
             lodge, mine = self._usage(conn, ""), self._usage(conn, str(mailbox))
             limits = self.limits
             for code, over in (
@@ -711,16 +714,20 @@ class Store:
             return replace(status, revive=plan) if plan else status
 
     @staticmethod
-    def _revival(conn, session: str, fresh: str | None, refused: Refused) -> tuple[str, str, dict | None]:
+    def _revival(conn, session: str, fresh: str | None, refused: Refused, *,
+                 allow_replace: bool = True) -> tuple[str, str, dict | None]:
         """The owner's message for a session that can take no mail (refused), when its
         caller allows a revival (fresh). Returns (plan, destination, seen):
         ("resume", that session, the stop it saw) when the owner had stopped it, or it was
         orphaned (its runtime went away under it), and its conversation can be resumed,
         since their message to it is their word to bring it back, as it stood then and
         under no later stop (resume_ids.stop_seen); ("start", fresh, None) when
-        it ended, has nothing to resume, failed to resume, is archived or is gone: a new
-        session under that name, which only this mail's lane will start. Never an existing
-        sibling. A session still being stopped, or another wolt's, is refused as ever."""
+        it ended, has nothing to resume, failed to resume, is archived or is gone and
+        `allow_replace` is true: a new session under that name, which only this mail's
+        lane will start. When `allow_replace` is false (1:1 session-bound chats), an
+        unresumable session raises `refused` instead of silently spawning a replacement.
+        Never an existing sibling. A session still being stopped, or another wolt's, is
+        refused as ever."""
         if not fresh or refused.code in ("session_stopping", "session_not_wolts"):
             raise refused
         row = conn.execute("SELECT status, finished_at, record FROM sessions WHERE name=?", (session,)).fetchone()
@@ -734,6 +741,8 @@ class Store:
                 record = {}
             if stored_resume_id(record) and not record.get("resume_failed"):
                 return "resume", session, stop_seen({**record, "finished_at": row["finished_at"]})
+        if not allow_replace:
+            raise refused
         if conn.execute("SELECT 1 FROM sessions WHERE name=?", (fresh,)).fetchone():
             raise Invalid("revive must name no existing session")
         return "start", fresh, None

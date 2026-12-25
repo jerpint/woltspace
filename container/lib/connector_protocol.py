@@ -55,7 +55,7 @@ MAX_ROUTE_FIELDS = 4
 EVENT_KINDS = frozenset({"message", "command", "selection", "attachment"})
 # What this lodge does beyond version 1's first frames, said in its welcome. A connector
 # checks before it relies on one: a lodge without "from_wolt" reads every message as the owner's.
-FEATURES = ("from_wolt", "fresh_chat", "session_follow_guard")
+FEATURES = ("from_wolt", "fresh_chat", "session_follow_guard", "no_replace")
 # What a connector may ask for in `hello.wants`, today just the one. Not enforced on decode (an
 # unrecognized entry from a newer connector talking to this lodge is just never acted on, not refused):
 # listed here so a reader can see what exists, same spirit as FEATURES above but the other direction.
@@ -74,6 +74,8 @@ def needs(frame: dict) -> str | None:
         return "fresh_chat"
     if frame.get("type") == "event" and isinstance(body, dict) and body.get("guard_session"):
         return "session_follow_guard"
+    if frame.get("type") == "event" and isinstance(body, dict) and body.get("no_replace"):
+        return "no_replace"
     if frame.get("type") == "event" and isinstance(body, dict) and "from_wolt" in body:
         return "from_wolt"
     return None
@@ -253,6 +255,8 @@ def _check_event(f: dict) -> None:
             raise FrameError("a wolt's message has no reply_to and no mention")
     if "guard_session" in body and (body["guard_session"] is not True or kind != "message" or body.get("from_wolt") or body.get("group")):
         raise FrameError("session guard is only for a human direct message")
+    if "no_replace" in body and (body["no_replace"] is not True or kind not in ("message", "attachment") or body.get("from_wolt") or body.get("group")):
+        raise FrameError("no_replace is only for an owner's direct message or attachment")
     if "fresh_wolt" in body:
         if kind != "message" or not isinstance(body["fresh_wolt"], str) or not WOLT_NAME.fullmatch(body["fresh_wolt"]):
             raise FrameError("body.fresh_wolt is a wolt's name on a message")
