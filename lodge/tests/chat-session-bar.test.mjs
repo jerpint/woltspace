@@ -361,6 +361,33 @@ test("ChatSessionBar, bare, is cells of the chat's own head: no band, and its li
   assert.equal(line.getAttribute("aria-haspopup"), "dialog", "and it opens the menu");
 });
 
+test("ChatSessionBar, bare with the chat's name: the name, the wolt and the session are one thing to tap", async (t) => {
+  const opened = [];
+  const host = await mount(
+    t,
+    React.createElement(ChatSessionBar, {
+      thread: "t2",
+      wolt: "gravy",
+      session: "gravy-silty-brook-5ba864",
+      state: BASE_STATE,
+      bare: true,
+      name: "Fixing the dam",
+      onNewSession: () => {},
+      onOpenThread: (id) => opened.push(id),
+    }),
+  );
+  const line = host.querySelector('button[aria-label^="Session "]');
+  assert.match(line.textContent, /Fixing the dam/, "the chat's name is part of the button");
+  assert.match(line.textContent, /gravy/, "the wolt is named");
+  assert.match(line.textContent, /silty-brook · live · gemini-4-neon/);
+  assert.equal(line.getAttribute("aria-haspopup"), "dialog");
+  // the whole strip leads back, not only the name in it
+  const strip = host.querySelector("[data-continued-from]");
+  assert.equal(strip.tagName, "BUTTON");
+  await click(strip);
+  assert.deepEqual(opened, ["t1"]);
+});
+
 test("GroupSeatsBar shows a group's seats on one line, and its card gives each live wolt its own terminal", async (t) => {
   const state = {
     ...BASE_STATE,

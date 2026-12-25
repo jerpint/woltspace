@@ -1,7 +1,17 @@
 // Authoritative 1:1 chat session bar, two-way continuation banners, read-only/ended/frozen/unconfirmed footer,
 // 409 conflict draft recovery, and stopped-session one-tap Resume bar.
 import * as Popover from "@radix-ui/react-popover";
-import { ArrowUpLeft, CornerDownRight, Ellipsis, Pencil, Play, Plus, Square, SquareTerminal } from "lucide-react";
+import {
+  ArrowUpLeft,
+  ChevronDown,
+  CornerDownRight,
+  Ellipsis,
+  Pencil,
+  Play,
+  Plus,
+  Square,
+  SquareTerminal,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { State } from "./room";
 import { resumeLodgeSession, stopLodgeSession } from "./sessionsApi";
@@ -43,6 +53,7 @@ export function ChatSessionBar({
   link,
   extra,
   bare,
+  name,
   onRename,
 }: {
   thread: string;
@@ -58,6 +69,7 @@ export function ChatSessionBar({
   link?: ReactNode; // shown only when the line to the lodge or the terminal is not up
   extra?: ReactNode; // one more button beside the menu: on a phone, the side pane's
   onRename?: () => void; // on a phone the chat's name is not a box to tap: renaming is in the menu
+  name?: string; // with bare: the chat's name, drawn here so that the name and the session's line are one thing to tap
   bare?: boolean; // on a phone the chat's own head holds this: no band of its own, and its two halves are cells of that head's grid
 }) {
   const [menu, setMenu] = useState(false);
@@ -139,31 +151,29 @@ export function ChatSessionBar({
           }}
         >
           {bare ? (
-            <div className="col-start-2 row-start-2 flex items-center gap-1.5 min-w-0">
-              {/* the session's line is a way in: a tap opens what there is to know and do about it */}
+            <div
+              className={`col-start-2 ${name === undefined ? "row-start-2" : "row-start-1 row-span-2"} flex items-center gap-1.5 min-w-0`}
+            >
+              {/* the chat's name and its session's line are one way in: a tap anywhere on them opens what there is to know and do */}
               <Popover.Trigger asChild>
                 <Press
                   press="none"
                   aria-label={`Session ${tag}, ${statusWord}: details`}
-                  className="min-w-0 flex items-center gap-1.5 border-0 bg-transparent p-0 py-1 text-left cursor-pointer overflow-hidden"
+                  className="flex-1 min-w-0 flex flex-col items-stretch border-0 bg-transparent p-0 py-1 text-left cursor-pointer overflow-hidden rounded-field active:bg-wash"
                 >
-                  <Dot state={dot} className="flex-none" />
-                  <span
-                    className={`${bare ? "flex-none" : "min-w-0 truncate"} font-mono text-caption font-semibold text-ink`}
-                    title={session || tag}
-                  >
-                    {tag}
-                  </span>
-                  <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
-
-                  {engineLabel && (
-                    <span
-                      className={`min-w-0 ${bare ? "" : "max-w-36 "}truncate font-mono text-label text-dim`}
-                      title="The model this session runs on"
-                    >
-                      {`· ${engineLabel}`}
+                  {name !== undefined && (
+                    <span className="flex items-center gap-1 min-w-0">
+                      <span className="min-w-0 truncate font-semibold text-reading text-ink">{name}</span>
+                      <ChevronDown size={14} className="flex-none text-dim" aria-hidden />
                     </span>
                   )}
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <Dot state={dot} className="flex-none" />
+                    <span className="flex-none text-caption font-semibold text-ink">{wolt}</span>
+                    <span className="min-w-0 truncate font-mono text-label text-dim" title={session || tag}>
+                      {[tag, statusWord, engineLabel].filter(Boolean).join(" · ")}
+                    </span>
+                  </span>
                 </Press>
               </Popover.Trigger>
               {link}
@@ -171,17 +181,15 @@ export function ChatSessionBar({
           ) : (
             <div className="contents">
               <Dot state={dot} className="flex-none" />
-              <span
-                className={`${bare ? "flex-none" : "min-w-0 truncate"} font-mono text-caption font-semibold text-ink`}
-                title={session || tag}
-              >
+              <span className="flex-none text-caption font-semibold text-ink">{wolt}</span>
+              <span className="min-w-0 truncate font-mono text-caption text-ink" title={session || tag}>
                 {tag}
               </span>
               <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
 
               {engineLabel && (
                 <span
-                  className={`min-w-0 ${bare ? "" : "max-w-36 "}truncate font-mono text-label text-dim`}
+                  className="min-w-0 max-w-36 truncate font-mono text-label text-dim"
                   title="The model this session runs on"
                 >
                   {`· ${engineLabel}`}
@@ -301,21 +309,19 @@ export function ChatSessionBar({
       )}
 
       {fromRef && (
-        <div
+        // the whole strip is the way back, not only the name in it. In the chat's own head it runs edge to edge.
+        <Press
+          press="none"
           data-continued-from
-          className={`${bare ? "col-span-full " : ""}flex items-center gap-1.5 px-3 py-1 border-t border-line bg-wash font-mono text-label text-dim min-w-0`}
+          onClick={() => onOpenThread(fromRef.thread)}
+          className={`${bare ? "col-span-full -ml-1 -mr-2 -mb-1 mt-1 " : "w-full "}flex items-center gap-1.5 px-3 py-1.5 border-0 border-t border-solid border-line bg-wash font-mono text-label text-dim text-left min-w-0 cursor-pointer hover:text-ink active:bg-wash-faint`}
         >
           <ArrowUpLeft size={13} className="flex-none text-acc" aria-hidden />
           <span className="flex-none">Continued from</span>
-          <LinkButton
-            tone="warm"
-            underline
-            onClick={() => onOpenThread(fromRef.thread)}
-            className="min-w-0 truncate font-mono text-label"
-          >
+          <span className="min-w-0 truncate text-acc underline underline-offset-2">
             {continuationLabel(fromRef, wolt, state)}
-          </LinkButton>
-        </div>
+          </span>
+        </Press>
       )}
     </div>
   );
