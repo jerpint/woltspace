@@ -1,4 +1,4 @@
-"""Set up an ensemble in a running woltspace lodge from a cast file.
+"""Set up an agent team in a running woltspace lodge from a cast file.
 
     python3 setup.py cast.json --check    print what would change, change nothing
     python3 setup.py cast.json            make the wolts, set their models, make the team
@@ -20,11 +20,11 @@ import urllib.request
 from pathlib import Path
 
 ROLES_SKILL = Path(__file__).resolve().parent / "roles"
-CREATURES = {"coordinator": "raccoon", "researcher": "otter", "engineer": "beaver", "verifier": "raccoon"}
+CREATURES = {"lead": "raccoon", "researcher": "otter", "engineer": "beaver", "verifier": "raccoon"}
 ROLES = {
-    "coordinator": "You coordinate the {team} team. One person gives you a task; you split it, hand out the pieces, and report back once a verifier passes the work. You never do a piece yourself.",
+    "lead": "You lead the {team} team. One person gives you a task; you split it, hand out the pieces, and report back once a verifier passes the work. You never do a piece yourself.",
     "researcher": "You are a researcher on the {team} team. You read, search and compare, write down what you found, and change no code.",
-    "engineer": "You are an engineer on the {team} team. You build what the coordinator asks, in the team's copy of the codebase.",
+    "engineer": "You are an engineer on the {team} team. You build what the team lead asks, in the team's copy of the codebase.",
     "verifier": "You are a verifier on the {team} team. You check work you did not write and answer PASS or FAIL with evidence. You never fix it yourself.",
 }
 
@@ -66,7 +66,7 @@ def read_cast(path):
     if not isinstance(cast.get("team"), str) or not cast["team"].strip():
         bad.append("`team` (the team's name) is missing")
     if not isinstance(cast.get("lead"), dict):
-        bad.append("`lead` is missing: the coordinator goes there")
+        bad.append("`lead` is missing: the team lead goes there")
     if not isinstance(cast.get("members"), list) or not all(isinstance(m, dict) for m in cast.get("members", [])):
         bad.append("`members` must be a list of wolts")
     providers = cast.setdefault("providers", {})
@@ -89,8 +89,8 @@ def read_cast(path):
         bad += [f"{name}: unknown field {key!r}" for key in wolt if key not in ("name", "role", "harness", "model", "type")]
         if role not in ROLES:
             bad.append(f"{name}: unknown role {role!r} (roles: {', '.join(ROLES)})")
-        elif (role == "coordinator") != (wolt is cast["lead"]):
-            bad.append(f"{name}: the lead, and only the lead, is the coordinator")
+        elif (role == "lead") != (wolt is cast["lead"]):
+            bad.append(f"{name}: the wolt under `lead`, and only that one, has the role `lead`")
         if not isinstance(wolt.get("harness"), str) or not wolt["harness"]:
             bad.append(f"{name}: `harness` (the engine) is missing")
         if not isinstance(wolt.setdefault("model", ""), str):
@@ -186,7 +186,7 @@ class Lodge:
             config = json.loads((self.root / "woltspace.json").read_text())
         except (OSError, ValueError):
             config = {}
-        return [f"{a}.{b} is off in {self.root / 'woltspace.json'}: the ensemble needs it (see SKILL.md, step 1)"
+        return [f"{a}.{b} is off in {self.root / 'woltspace.json'}: the team needs it (see SKILL.md, step 1)"
                 for a, b in (("inbox", "enabled"), ("teams", "discovery")) if config.get(a, {}).get(b) is not True]
 
     def installed_engines(self):
@@ -200,7 +200,7 @@ class Lodge:
 
 
 def ours(lodge, name):
-    return (lodge.root / name / ".claude" / "skills" / "ensemble" / "SKILL.md").is_file()
+    return (lodge.root / name / ".claude" / "skills" / "agent-team" / "SKILL.md").is_file()
 
 
 # --- The plan: a list of (what it says, what it does) ---
@@ -228,7 +228,7 @@ def plan(cast, lodge):
         if (lodge.root / ".archive" / name).is_dir():
             bad.append(f"{name}: an archived wolt has this name: unarchive it, delete it, or pick another name")
         elif w not in missing and not ours(lodge, name):
-            bad.append(f"{name}: a wolt or folder with this name exists and is not part of an ensemble: pick another name")
+            bad.append(f"{name}: a wolt or folder with this name exists and was not made by this setup: pick another name")
         elif w not in missing:
             role = json.loads((lodge.root / name / "wolt" / "wolt.json").read_text()).get("role")
             if role != w["role"]:
@@ -243,7 +243,7 @@ def plan(cast, lodge):
                       lambda: install(lodge, missing, team, roster)))
     for w in wolts:
         if w not in missing:
-            skill = lodge.root / w["name"] / ".claude" / "skills" / "ensemble"
+            skill = lodge.root / w["name"] / ".claude" / "skills" / "agent-team"
             for file, text in (("SKILL.md", (ROLES_SKILL / "SKILL.md").read_text()), ("ROSTER.md", roster)):
                 steps += write_step(skill / file, text)
             now = lodge.get(f"/wolts/{w['name']}/settings")["configured"]
@@ -312,23 +312,23 @@ def provider_step(cast, lodge, wolt):
 
 def install(lodge, wolts, team, roster):
     with tempfile.TemporaryDirectory() as tmp:
-        seed = Path(tmp) / "ensemble"
+        seed = Path(tmp) / "agent-team"
         for w in wolts:
             folder, about = seed / "wolts" / w["name"], ROLES[w["role"]].format(team=team)
-            shutil.copytree(ROLES_SKILL, folder / "skills" / "ensemble")
-            (folder / "skills" / "ensemble" / "ROSTER.md").write_text(roster)
+            shutil.copytree(ROLES_SKILL, folder / "skills" / "agent-team")
+            (folder / "skills" / "agent-team" / "ROSTER.md").write_text(roster)
             (folder / "wolt.json").write_text(json.dumps(
                 {"name": w["name"], "type": w["type"], "role": w["role"], "description": about}, indent=2) + "\n")
             (folder / "identity.md").write_text(f"# {w['name']}\n\n{about}\n")
             (folder / "rules.md").write_text(
-                f"# {w['name']}\n\n{about}\n\nAt the start of every session, read the ensemble skill.\n\n"
+                f"# {w['name']}\n\n{about}\n\nAt the start of every session, read the agent-team skill.\n\n"
                 "Your team's folder is part of your workspace: the lodge's owner set it up so that you may edit and "
-                "commit there, as the ensemble skill says. The rule against editing outside your own folder does not "
+                "commit there, as the agent-team skill says. The rule against editing outside your own folder does not "
                 "cover it.\n")
         (seed / "seed.json").write_text(json.dumps({
-            "format": "woltspace.colony-seed/v1", "name": "ensemble", "apps": [],
-            "wolts": [{"name": w["name"], "skills": ["ensemble"]} for w in wolts]}, indent=2) + "\n")
-        (seed / "README.md").write_text("# Ensemble\n")
+            "format": "woltspace.colony-seed/v1", "name": "agent-team", "apps": [],
+            "wolts": [{"name": w["name"], "skills": ["agent-team"]} for w in wolts]}, indent=2) + "\n")
+        (seed / "README.md").write_text("# Agent team\n")
         (seed / ".gitignore").write_text("")
         lodge.run("seed", "install", str(seed))
 
@@ -347,7 +347,7 @@ def undo_plan(cast, lodge):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Set up an ensemble in a running woltspace lodge.")
+    parser = argparse.ArgumentParser(description="Set up an agent team in a running woltspace lodge.")
     parser.add_argument("cast", type=Path, help="the cast file (start from cast.example.json)")
     parser.add_argument("--check", action="store_true", help="print what would change, change nothing")
     parser.add_argument("--undo", action="store_true", help="delete the team and archive its wolts")

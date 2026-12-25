@@ -1,6 +1,6 @@
 {
-  "team": "Ensemble",
-  "lead": {"name": "maestro", "role": "coordinator", "harness": "claude", "model": "opus"},
+  "team": "Crew",
+  "lead": {"name": "maestro", "role": "lead", "harness": "claude", "model": "opus"},
   "members": [
     {"name": "scout", "role": "researcher", "harness": "opencode", "model": "featherless/Qwen/Qwen4-35B-A3B"},
     {"name": "forge", "role": "engineer", "harness": "codex", "model": ""},

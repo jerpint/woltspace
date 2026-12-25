@@ -36,7 +36,7 @@ def refused(tmp_path, data):
 
 def test_the_example_cast_is_accepted(tmp_path):
     wolts = setup.wolts_of(read(tmp_path, cast()))
-    assert [w["role"] for w in wolts] == ["coordinator", "researcher", "engineer", "verifier"]
+    assert [w["role"] for w in wolts] == ["lead", "researcher", "engineer", "verifier"]
 
 
 def test_a_second_engineer_is_accepted(tmp_path):

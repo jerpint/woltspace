@@ -1,6 +1,6 @@
 ---
 name: setup-team
-description: Set up a team of wolts in a woltspace lodge - a coordinator the person talks to plus researcher, engineer and verifier wolts, each on the model the person chooses, closed or open. Use when someone wants their own team of agents on woltspace, or wants to change, grow or remove one.
+description: Set up a team of wolts in a woltspace lodge - a team lead the person talks to plus researcher, engineer and verifier wolts, each on the model the person chooses, closed or open. Use when someone wants their own team of agents on woltspace, or wants to change, grow or remove one.
 user_invocable: true
 ---
 
@@ -9,10 +9,10 @@ user_invocable: true
 You are setting up a team of agents ("wolts") in the person's [woltspace](https://github.com/jerpint/woltspace) lodge:
 
 ```
-person <-> coordinator <-> researchers, engineers, verifiers
+person <-> team lead <-> researchers, engineers, verifiers
 ```
 
-The person gives the coordinator one task. The coordinator splits it, the others do the pieces, a verifier checks, the coordinator reports back.
+The person gives the team lead one task. The team lead splits it, the others do the pieces, a verifier checks, the team lead reports back.
 
 `setup.py` does the work. It starts no session and spends nothing. It only adds: it refuses to touch a wolt it did not make.
 
@@ -20,7 +20,7 @@ The person gives the coordinator one task. The coordinator splits it, the others
 |---|---|
 | `setup.py` | makes the wolts, sets their models, makes the team. Also `--check` and `--undo` |
 | `cast.example.json` | an example cast |
-| `roles/SKILL.md` | the skill every ensemble wolt reads. Read it, so you can explain it |
+| `roles/SKILL.md` | the skill every wolt on the team reads. Read it, so you can explain it |
 
 ## Rules for you
 
@@ -58,7 +58,7 @@ This was tested on woltspace 0.6.8. On an older lodge, offer to update first.
 
 The lodge picks this up at once. Its background mail retry only starts with the lodge, so also ask for a restart when it suits them.
 
-**On a native lodge, look at `sessions.default_execution_policy`** in `woltspace flags`. Ensemble wolts work with nobody at their terminal, so one that stops for permission stays stopped. New lodges use `auto`, which suits Claude Code and Codex. If it is not `auto`, explain this and let the person choose. OpenCode has no `auto` level: by default it runs commands and edits files anywhere the person's user can, without asking. Say so, and suggest a container lodge if they do not want that. Avoid Pi and Hermes on a native lodge.
+**On a native lodge, look at `sessions.default_execution_policy`** in `woltspace flags`. Team wolts work with nobody at their terminal, so one that stops for permission stays stopped. New lodges use `auto`, which suits Claude Code and Codex. If it is not `auto`, explain this and let the person choose. OpenCode has no `auto` level: by default it runs commands and edits files anywhere the person's user can, without asking. Say so, and suggest a container lodge if they do not want that. Avoid Pi and Hermes on a native lodge.
 
 ## 2. Ask who plays what
 
@@ -82,14 +82,14 @@ Good to know when they choose:
 
 **If they have one login, or do not care:** offer one answer they can accept as it is: every wolt on the engine they already use, and the verifier on a different one if the lodge has a second.
 
-Names are free; the role is a separate field. Default cast: **maestro** (coordinator), **scout** (researcher), **forge** (engineer), **hawk** (verifier).
+Names are free; the role is a separate field. Default cast: **maestro** (team lead), **scout** (researcher), **forge** (engineer), **hawk** (verifier).
 
 ## 3. Write the cast
 
 Copy `cast.example.json` to `cast.json` and edit it. Keep `cast.json` outside this skill's folder (in your own wolt folder if you are a wolt): the lodge refreshes its skills and would remove it.
 
 - `name`: lowercase letters, digits and hyphens.
-- `role`: `coordinator` (the lead, exactly one), `researcher`, `engineer`, `verifier` (at least one of each).
+- `role`: `lead` (the lead, exactly one), `researcher`, `engineer`, `verifier` (at least one of each).
 - `harness`: the engine.
 - `model`: as the engine writes it. Leave it empty for the default of `claude`, `codex` or `antigravity`. For `opencode` it is `provider/model`.
 
@@ -145,7 +145,7 @@ The script finds the lodge's address itself; `--api http://host:port` overrides 
 
 Tell the person two things it sets up: the wolts may read and write in the team's folder, `<wolts_dir>/teams/<slug>/`, and they mail each other without asking.
 
-To change the ensemble, edit `cast.json` and run it again. New models apply from each wolt's next session. A wolt taken out of the cast stays in the lodge and on the team.
+To change the team, edit `cast.json` and run it again. New models apply from each wolt's next session. A wolt taken out of the cast stays in the lodge and on the team.
 
 ## 6. Verify
 
@@ -162,16 +162,16 @@ This proves the setup, not the logins, keys or models. The first task does that.
 
 Tell the person:
 
-1. Open the lodge in the browser and start a chat with the coordinator, by its name ("open maestro").
+1. Open the lodge in the browser and start a chat with the team lead, by its name ("open maestro").
 2. Give it one task, with the repository's address if there is one. Start small.
-3. The coordinator mails the others. Their sessions start on their own and can be watched in the lodge. There is no team chat screen: the coordinator's chat is the place to talk.
+3. The team lead mails the others. Their sessions start on their own and can be watched in the lodge. There is no team chat screen: the team lead's chat is the place to talk.
 
 Suggest a first task that uses every role, so a bad login or key shows early.
 
 ## What can go wrong
 
 - **A wolt never answers.** Open its session in the lodge. Usual causes: engine not logged in, key missing from the lodge's environment, or a permission question on a native lodge.
-- **A wolt asks its terminal a question and waits.** The lodge tells every wolt that a person is there; for ensemble wolts nobody is. The roles skill says to mail the coordinator instead. If one still stalls, answer it in its session.
+- **A wolt asks its terminal a question and waits.** The lodge tells every wolt that a person is there; for team wolts nobody is. The roles skill says to mail the team lead instead. If one still stalls, answer it in its session.
 - **An engineer refuses to work in the team folder.** The lodge's general rules say to stay in your own folder. The wolt's own rules make an exception for the team folder, but a careful model may still want to hear it from the person. One line in its session settles it.
 - **An OpenCode wolt wants to search the web.** Setup turns OpenCode's web search off, because its first use stops on a question in the terminal and it sends queries to outside search services. If the person wants it, set `websearch` in that wolt's `opencode.json` and answer the question once in its session.
 - **The provider refuses a call.** Look at the plan's limits: some cap how many requests run at once.
