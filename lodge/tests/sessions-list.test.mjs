@@ -292,7 +292,8 @@ test("sessionsListModel classifies linked vs background sessions, lifecycles, an
   assert.equal(model.cleanChatPreview("Hello world"), "Hello world");
 });
 
-test("SessionsList renders single-scroll Active + Recent, Live only switch, clean previews, and direct open", async (t) => {
+test("SessionsList renders single-scroll Active + Recent, no live-only switch, clean previews, and direct open", async (t) => {
+  localStorage.removeItem("lodge-list-recent-open"); // each test starts as a first visit: Recent folded
   const openedChats = [];
   const openedSessions = [];
   const chatsWithSystemPreview = [
@@ -327,7 +328,6 @@ test("SessionsList renders single-scroll Active + Recent, Live only switch, clea
       state: STATE,
       ctx: CTX,
       chats: chatsWithSystemPreview,
-      defaultLiveOnly: false,
       sessions: LIVE,
       earlierSessions: EARLIER,
       onOpenChat: (id) => openedChats.push(id),
@@ -335,6 +335,14 @@ test("SessionsList renders single-scroll Active + Recent, Live only switch, clea
     }),
   );
 
+  // Recent is a fold that starts closed, on the desk as on a phone; there is no switch that hides it.
+  const recentFold = host.querySelector('section[aria-label="Recent"]').querySelector("button[aria-expanded]");
+  assert.equal(recentFold.getAttribute("aria-expanded"), "false");
+  await click(recentFold);
+  assert.equal(
+    [...host.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") || "").startsWith("Live only")),
+    undefined,
+  );
   // Zero tabs, zero refresh button, zero Background section, zero adapter pill clutter.
   assert.equal(host.querySelector('[role="tab"]'), null, "no tab switcher");
   assert.equal(host.querySelector('button[aria-label="Refresh sessions"]'), null, "no manual refresh button");
@@ -376,19 +384,6 @@ test("SessionsList renders single-scroll Active + Recent, Live only switch, clea
   assert.deepEqual(openedSessions, [["astre", "astre-quiet-creek-4b20f1"]]);
   assert.equal(document.querySelector('[role="dialog"]'), null, "no modal dialog opened");
 
-  // Toggling "Live only" hides Recent and Earlier, keeping Active visible.
-  const liveOnlyBtn = [...host.querySelectorAll("button")].find((b) =>
-    (b.getAttribute("aria-label") || "").startsWith("Live only"),
-  );
-  assert.ok(liveOnlyBtn, "Live only switch present");
-  await click(liveOnlyBtn);
-  assert.ok(host.querySelector('section[aria-label="Active"]'), "Active stays visible");
-  assert.equal(host.querySelector('section[aria-label="Recent"]'), null, "Recent hidden when Live only is on");
-  assert.doesNotMatch(host.textContent, /Earlier/);
-
-  // Turning "Live only" back off restores Recent and Earlier fold; only openable earlier session gets Resume.
-  await click(liveOnlyBtn);
-  assert.ok(host.querySelector('section[aria-label="Recent"]'), "Recent restored");
   assert.equal(
     [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Earlier"),
     undefined,
@@ -455,7 +450,6 @@ test("group-seat sessions stay hidden as ghost rows while open group with live s
       },
       ctx: CTX,
       chats: CHATS,
-      defaultLiveOnly: false,
       sessions: liveWithGroupSeats,
       earlierSessions: earlierWithGroupSeat,
       onOpenChat: () => {},
@@ -477,6 +471,7 @@ test("group-seat sessions stay hidden as ghost rows while open group with live s
 });
 
 test("SessionsList on a phone (embedded) keeps Recent folded until it is tapped, and unfolds it for a search", async (t) => {
+  localStorage.removeItem("lodge-list-recent-open"); // each test starts as a first visit: Recent folded
   const host = await mount(
     t,
     React.createElement(SessionsList, {
@@ -486,7 +481,6 @@ test("SessionsList on a phone (embedded) keeps Recent folded until it is tapped,
       sessions: LIVE,
       earlierSessions: [],
       embedded: true,
-      defaultLiveOnly: false,
       onOpenChat: () => {},
     }),
   );

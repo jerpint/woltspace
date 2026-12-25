@@ -1,6 +1,6 @@
 // Unified single-scroll Lodge list: Active (all running sessions & active groups) then Recent (stopped chats & groups),
 // with one "Live only" toggle, Search and New chat. What is over is in Recent, once. Zero tabs, zero counts, zero Background split.
-import { Activity, ChevronDown, ChevronRight, PanelLeftClose, Search, SquarePen, X } from "lucide-react";
+import { ChevronDown, ChevronRight, PanelLeftClose, Search, SquarePen, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import type { Chat } from "./Home";
 import { woltColor, woltFace, type Ctx } from "./Message";
@@ -24,13 +24,13 @@ import { Face } from "./ui/Face";
 import { Press } from "./ui/Press";
 import { Welcome, starterWolt } from "./Welcome";
 
-const LIVE_ONLY_KEY = "lodge-list-live-only";
+const RECENT_OPEN_KEY = "lodge-list-recent-open"; // Recent starts folded; unfolding it is remembered on this device
 
-function readLiveOnly(fallback: boolean): boolean {
+function readRecentOpen(): boolean {
   try {
-    return localStorage.getItem(LIVE_ONLY_KEY) === "1";
+    return localStorage.getItem(RECENT_OPEN_KEY) === "1";
   } catch {
-    return fallback;
+    return false;
   }
 }
 
@@ -41,7 +41,6 @@ export function SessionsList({
   ctx,
   chats,
   current,
-  defaultLiveOnly,
   sessions: controlledLive,
   earlierSessions: controlledEarlier,
   onOpenChat,
@@ -62,7 +61,6 @@ export function SessionsList({
   ctx: Ctx;
   chats: Chat[];
   current?: string;
-  defaultLiveOnly?: boolean;
   sessions?: LodgeSession[]; // optional: pass directly in tests or previews; otherwise fetched from /api/sessions
   earlierSessions?: LodgeSession[];
   onOpenChat: (threadId: string) => void;
@@ -79,23 +77,20 @@ export function SessionsList({
   tiles?: boolean; // in the lodge's bar: narrow, the chats are a column of faces; the list itself comes with the open bar
   footer?: ReactNode;
 }) {
-  const [liveOnly, setLiveOnlyState] = useState<boolean>(() => defaultLiveOnly ?? readLiveOnly(false));
   const [live, setLive] = useState<LodgeSession[] | null>(controlledLive ?? null);
   const [earlier, setEarlier] = useState<LodgeSession[] | null>(controlledEarlier ?? null);
   const [allLoose, setAllLoose] = useState(false); // sessions that never had a chat: a few, and the rest on a tap
-  const [showRecent, setShowRecent] = useState(!embedded); // on a phone the list opens on what is running; Recent unfolds on a tap
+  const [showRecent, setShowRecent] = useState(readRecentOpen); // the list opens on what is running; Recent unfolds on a tap
   const [query, setQuery] = useState("");
   const [resuming, setResuming] = useState("");
   const [actionErr, setActionErr] = useState("");
 
-  const setLiveOnly = (next: boolean) => {
-    setLiveOnlyState(next);
-    if (defaultLiveOnly === undefined) {
-      try {
-        localStorage.setItem(LIVE_ONLY_KEY, next ? "1" : "0");
-      } catch {
-        // ignore storage errors
-      }
+  const foldRecent = (open: boolean) => {
+    setShowRecent(open);
+    try {
+      localStorage.setItem(RECENT_OPEN_KEY, open ? "1" : "0");
+    } catch {
+      // not remembered: it still holds until the page is closed
     }
   };
 
@@ -125,7 +120,7 @@ export function SessionsList({
   // Sessions that are over and never had a chat (started in a terminal, by a schedule) sit at the foot of Recent.
   // They are asked for once, when Recent can be seen.
   useEffect(() => {
-    if (liveOnly || earlier !== null || controlledEarlier !== undefined) return;
+    if (earlier !== null || controlledEarlier !== undefined) return;
     let gone = false;
     void fetchSessions({ earlier: true }).then((rows) => {
       if (!gone) setEarlier(rows || []);
@@ -133,7 +128,7 @@ export function SessionsList({
     return () => {
       gone = true;
     };
-  }, [liveOnly, earlier, controlledEarlier]);
+  }, [earlier, controlledEarlier]);
 
   const titleOf = useCallback((chat: Chat) => threadTitle(chat.root), []);
   const explicitNameOf = useCallback((chat: Chat) => state.names?.[chat.id] || chat.root.title || "", [state.names]);
@@ -192,11 +187,9 @@ export function SessionsList({
       if (entry.kind === "chat" && entry.chat.wolt) seenWolts.add(entry.chat.wolt);
       if (entry.kind === "session") seenWolts.add(entry.item.session.wolt);
     }
-    if (!liveOnly) {
-      for (const c of recent) if (c.wolt) seenWolts.add(c.wolt);
-    }
+    for (const c of recent) if (c.wolt) seenWolts.add(c.wolt);
     return state.members.wolts.filter((w) => !w.paused && w.wolt.toLowerCase().includes(q) && !seenWolts.has(w.wolt));
-  }, [query, onStartWolt, active, recent, liveOnly, state.members.wolts]);
+  }, [query, onStartWolt, active, recent, state.members.wolts]);
 
   const compact = !embedded;
 
@@ -266,16 +259,6 @@ export function SessionsList({
     );
   };
 
-  const liveToggle = (
-    <IconButton
-      press="none"
-      label={liveOnly ? "Live only: showing running chats. Show all" : "Live only: show running chats"}
-      size="sm"
-      tone={liveOnly ? "accent" : "plain"}
-      icon={<Activity size={15} aria-hidden />}
-      onClick={() => setLiveOnly(!liveOnly)}
-    />
-  );
   const slim = (
     <div className="flex-none flex items-center gap-1 pl-3 pr-2 py-2 border-b border-line">
       {onSearch ? (
@@ -291,11 +274,8 @@ export function SessionsList({
           <kbd className="flex-none font-mono text-caption">⌘K</kbd>
         </GentleButton>
       ) : (
-        <span className="flex-1 font-mono font-semibold text-meta tracking-wider uppercase text-dim">
-          {liveOnly ? "Running" : "Chats"}
-        </span>
+        <span className="flex-1 font-mono font-semibold text-meta tracking-wider uppercase text-dim">Chats</span>
       )}
-      {liveToggle}
       {onNew && (
         <IconButton
           label="New chat"
@@ -334,7 +314,6 @@ export function SessionsList({
             />
           )}
         </label>
-        {liveToggle}
         {!embedded && onNew && (
           <IconButton
             label="New chat"
@@ -360,7 +339,7 @@ export function SessionsList({
   const controls = noSearch ? slim : fullControls;
   const greet = !query.trim() && !chats.length && !active.length && onHello ? starterWolt(state) : undefined;
   const older = recent.length + visibleEarlier.length;
-  const nothingShown = active.length === 0 && (liveOnly || older === 0);
+  const nothingShown = active.length === 0 && older === 0;
 
   const body = (
     <div className={embedded ? "pb-6" : "flex-1 min-h-0 overflow-y-auto overscroll-contain pb-4"}>
@@ -371,7 +350,7 @@ export function SessionsList({
           </div>
         ) : (
           <p className="px-4 py-6 text-center text-body text-dim">
-            {query.trim() ? "No matching chats." : liveOnly ? "No active sessions." : "No chats yet."}
+            {query.trim() ? "No matching chats." : "No chats yet."}
           </p>
         )
       ) : (
@@ -397,14 +376,14 @@ export function SessionsList({
             </section>
           )}
 
-          {!liveOnly && older > 0 && (
+          {older > 0 && (
             <section aria-label="Recent">
-              {embedded ? (
+              {
                 <Press
                   press="none"
-                  onClick={() => setShowRecent(!showRecent)}
+                  onClick={() => foldRecent(!showRecent)}
                   aria-expanded={showRecent || !!query.trim()}
-                  className="w-full flex items-center gap-1.5 px-4 py-3 border-0 border-b border-line bg-transparent text-dim hover:bg-wash hover:text-ink font-mono text-ui font-semibold cursor-pointer text-left"
+                  className={`w-full flex items-center gap-1.5 ${embedded ? "px-4 py-3 text-ui" : "px-3 py-2 text-meta tracking-wider uppercase"} border-0 border-b border-line bg-transparent text-dim hover:bg-wash hover:text-ink font-mono font-semibold cursor-pointer text-left`}
                 >
                   {showRecent || query.trim() ? (
                     <ChevronDown size={16} aria-hidden />
@@ -420,9 +399,7 @@ export function SessionsList({
                     </>
                   )}
                 </Press>
-              ) : (
-                secHead("Recent")
-              )}
+              }
               {(showRecent || !!query.trim()) && (
                 <>
                   {recent.map((c) => renderChat(c, liveByChatId.get(c.id)))}
