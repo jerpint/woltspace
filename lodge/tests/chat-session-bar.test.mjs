@@ -499,3 +499,45 @@ test("GroupSeatsBar, for the owner: a paused wolt is told apart, and pausing and
     ["/api/groups/pause", { thread: "g1", wolt: "softie", paused: true }],
   ]);
 });
+
+test("GroupSeatsBar: a pause still on its way keeps its button off, whatever another row does meanwhile", async (t) => {
+  const waiting = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = () =>
+    new Promise((done) => {
+      waiting.push(() =>
+        done(
+          new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } }),
+        ),
+      );
+    });
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  const state = {
+    ...BASE_STATE,
+    members: { ...BASE_STATE.members, wolts: [...BASE_STATE.members.wolts, { wolt: "softie", creature: "raccoon" }] },
+    groups: { g1: { gid: "g1", lead: "gravy", members: ["gravy", "softie"], closed: false } },
+    who: { g1: { gravy: "in", softie: "in" } },
+  };
+  const host = await mount(
+    t,
+    React.createElement(GroupSeatsBar, { thread: "g1", state, sessions: [], controls: true }),
+  );
+  await click(host.querySelector("[data-group-seats-bar] button"));
+  const button = (w) => document.querySelector(`[data-group-seats-card] button[aria-label="Pause ${w} in this chat"]`);
+  await click(button("gravy"));
+  await click(button("softie"));
+  assert.ok(button("gravy").disabled && button("softie").disabled, "both calls are out");
+  await act(async () => {
+    waiting[1]();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  assert.ok(button("gravy").disabled, "gravy's own call is not back yet");
+  assert.ok(!button("softie").disabled);
+  await act(async () => {
+    waiting[0]();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  assert.ok(!button("gravy").disabled);
+});

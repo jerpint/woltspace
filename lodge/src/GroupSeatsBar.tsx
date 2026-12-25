@@ -35,7 +35,7 @@ export function GroupSeatsBar({
 }) {
   const [open, setOpen] = useState(false);
   const [asked, setAsked] = useState<LodgeSession[] | null>(null);
-  const [busy, setBusy] = useState("");
+  const [busy, setBusy] = useState<string[]>([]); // wolts with a call still out: each stays off until its own call is back
   const [err, setErr] = useState("");
   useEffect(() => {
     if (given) return;
@@ -81,10 +81,10 @@ export function GroupSeatsBar({
   const liveCount = seats.filter((s) => s.live && !s.paused).length;
   const pausedCount = seats.filter((s) => s.paused).length;
   const act = async (wolt: string, call: () => Promise<string | undefined | null>) => {
-    setBusy(wolt);
+    setBusy((b) => [...b, wolt]);
     setErr("");
     const fail = await call();
-    setBusy("");
+    setBusy((b) => b.filter((w) => w !== wolt));
     if (fail) setErr(fail);
     else window.dispatchEvent(new Event("room:refresh"));
   };
@@ -149,7 +149,7 @@ export function GroupSeatsBar({
                     label={s.paused ? `Bring ${s.wolt} back` : `Pause ${s.wolt} in this chat`}
                     size="sm"
                     tone="plain"
-                    disabled={busy === s.wolt}
+                    disabled={busy.includes(s.wolt)}
                     icon={s.paused ? <Play size={15} aria-hidden /> : <Pause size={15} aria-hidden />}
                     onClick={() => void act(s.wolt, () => pauseGroupWolt(thread, s.wolt, !s.paused))}
                   />
