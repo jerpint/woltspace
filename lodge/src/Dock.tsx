@@ -106,7 +106,7 @@ const RAIL_W = "lodge-rail-width",
   RAIL_MIN = 300,
   RAIL_MAX = 520,
   RAIL_DEFAULT = 320, // how wide the bar is: yours to drag, remembered on this computer
-  RAIL_HIDE = 150; // dragged narrower than this and let go, the bar is hidden
+  RAIL_HIDE = 240; // dragged narrower than this, the bar closes: no need to drag it all the way to the edge
 const railWidth = (n: number) => Math.min(RAIL_MAX, Math.max(RAIL_MIN, Math.round(n) || RAIL_DEFAULT));
 const SAVED = "lodge-dock-layout",
   LIST_W = "lodge-dock-list"; // remembered on this computer: the tabs' layout, and how wide you set the chat list

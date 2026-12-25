@@ -882,13 +882,17 @@ body {
   visibility: visible;
   transition: none;
 }
-/* while its edge is dragged the bar follows the pointer, with no easing; dragged past its least width it dims, to
-   say that letting go there hides it */
+/* while its edge is dragged the bar follows the pointer, with no easing. Dragged a little under its least width it
+   closes there and then, still under the pointer: back out again and it is open, let go and it stays hidden. */
 .lodge-rail-slot[data-resizing] {
   transition: none;
 }
-.lodge-rail-slot[data-letting-go] .lodge-rail {
-  opacity: 0.45;
+.lodge-rail-slot[data-resizing][data-letting-go] {
+  width: 0;
+  transition: width 160ms var(--rail-ease);
+}
+.lodge-rail-slot[data-letting-go] .lodge-rail-grip {
+  background-color: transparent;
 }
 .lodge-rail-in {
   width: var(--rail-w, 320px);
