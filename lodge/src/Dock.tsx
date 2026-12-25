@@ -1651,7 +1651,6 @@ export default function Dock({
               onMap={() => setOver("map")}
               onApps={apps}
               onWolves={wolves}
-              onSearch={() => setPalette(true)}
               pinned={list}
               list={
                 <DeskList
