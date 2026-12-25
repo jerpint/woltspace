@@ -168,6 +168,17 @@ def cmd_app_keeper(args):
         raise SystemExit(1)
 
 
+def cmd_harness_refresh(args):
+    status, result = _req("POST", f"/harnesses/{quote(args.name, safe='')}/refresh")
+    if status >= 300:
+        print(result.get("error", f"HTTP {status}"), file=sys.stderr)
+        raise SystemExit(1)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"{result['harness']}: models refreshed ({len(result['catalog'])} available)")
+
+
 def cmd_wolt_set(args):
     if args.harness is None and args.model is None:
         print("woltspace: wolt set requires --harness and/or --model", file=sys.stderr)
@@ -820,6 +831,13 @@ def main():
     keeper.add_argument("keeper")
     keeper.add_argument("--json", action="store_true")
     keeper.set_defaults(func=cmd_app_keeper)
+
+    harness = sub.add_parser("harness", help="manage engine models")
+    hsub = harness.add_subparsers(dest="verb")
+    hrefresh = hsub.add_parser("refresh", help="refresh an engine's discovered models")
+    hrefresh.add_argument("name", help="engine name, for example codex")
+    hrefresh.add_argument("--json", action="store_true")
+    hrefresh.set_defaults(func=cmd_harness_refresh)
 
     wolt = sub.add_parser("wolt", help="configure, archive or delete a wolt")
     wsub = wolt.add_subparsers(dest="verb")

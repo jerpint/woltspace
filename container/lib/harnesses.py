@@ -1222,16 +1222,35 @@ def _write_model_cache(
             temporary.unlink(missing_ok=True)
 
 
-def _refresh_model_cache(harness: str) -> None:
+def _refresh_model_cache(harness: str) -> bool:
     try:
         discover = get_harness(harness).get("discover_models")
         if discover:
             models = discover()
             if models:
                 _write_model_cache(harness, models)
+                return True
+        return False
     finally:
         with _model_refresh_lock:
             _model_refreshing.discard(harness)
+
+
+def refresh_model_catalog(harness: str) -> str:
+    """Refresh one catalog now, without racing the background refresher."""
+    if harness not in HARNESSES:
+        return "unknown"
+    if not HARNESSES[harness].get("discover_models"):
+        return "unsupported"
+    with _model_refresh_lock:
+        if harness in _model_refreshing:
+            return "busy"
+        _model_refreshing.add(harness)
+    try:
+        return "refreshed" if _refresh_model_cache(harness) else "failed"
+    except OSError:
+        logger.exception("Could not refresh model catalog for %s", harness)
+        return "failed"
 
 
 def refresh_model_catalogs(*, force: bool = False) -> None:

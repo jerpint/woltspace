@@ -111,6 +111,7 @@ from harnesses import (
     creature_model,
     HARNESSES,
     refresh_model_catalogs,
+    refresh_model_catalog,
 )
 from apps import (
     CLOUDFLARE_OFF,
@@ -2533,6 +2534,16 @@ def wolf_cron_fire(wolt: str, name: str):
 async def list_harnesses():
     """Registered engines (id, label, emoji, per-tier models) + lodge default."""
     return {"default": get_default_harness(), "harnesses": harness_metadata()}
+
+
+@app.post("/harnesses/{harness}/refresh")
+async def refresh_harness_models(harness: str):
+    """Refresh a harness's discovered models before returning."""
+    result = await asyncio.to_thread(refresh_model_catalog, harness)
+    if result != "refreshed":
+        status = {"unknown": 404, "unsupported": 400, "busy": 409}.get(result, 502)
+        return JSONResponse({"error": f"model refresh {result}", "status": result}, status_code=status)
+    return {"harness": harness, "status": result, "catalog": model_catalog(harness)}
 
 
 @app.get("/settings/session-expiry")

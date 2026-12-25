@@ -1281,6 +1281,25 @@ class TestModelDiscovery:
         harnesses._refresh_model_cache("codex")
         assert harnesses._read_model_cache("codex") == (old, 1.0)
 
+    def test_explicit_refresh_reports_results_and_keeps_old_cache(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+        old = [{"id": "old", "label": "Old"}]
+        new = [{"id": "fresh", "label": "Fresh"}]
+        harnesses._write_model_cache("codex", old, fetched_at=1)
+        monkeypatch.setitem(harnesses.HARNESSES["codex"], "discover_models", lambda: new)
+        assert harnesses.refresh_model_catalog("codex") == "refreshed"
+        assert harnesses._read_model_cache("codex")[0] == new
+        monkeypatch.setitem(harnesses.HARNESSES["codex"], "discover_models", lambda: [])
+        assert harnesses.refresh_model_catalog("codex") == "failed"
+        assert harnesses._read_model_cache("codex")[0] == new
+        assert harnesses.refresh_model_catalog("missing") == "unknown"
+        assert harnesses.refresh_model_catalog("claude") == "unsupported"
+        harnesses._model_refreshing.add("codex")
+        try:
+            assert harnesses.refresh_model_catalog("codex") == "busy"
+        finally:
+            harnesses._model_refreshing.discard("codex")
+
     def test_scheduler_allows_only_one_refresh(self, tmp_path, monkeypatch):
         monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
         started = []
