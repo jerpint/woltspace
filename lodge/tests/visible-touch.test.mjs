@@ -44,3 +44,36 @@ test("the browser saying hidden again after a touch stops them again", (t) => {
   assert.equal(ticks, 3);
   stop();
 });
+
+test("a touch on a page in sight changes nothing: hidden with no event is still found", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let ticks = 0;
+  const stop = everyVisible(() => ticks++, 1000);
+  touch();
+  slip(false);
+  t.mock.timers.tick(5000);
+  assert.equal(ticks, 0);
+  assert.equal(isVisible(), false);
+  stop();
+  show(true);
+});
+
+test("a touch stops counting after five minutes without another, and when the page leaves", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+  const stop = everyVisible(() => {}, 1000);
+  slip(false);
+  touch();
+  t.mock.timers.tick(4 * 60_000);
+  assert.equal(isVisible(), true);
+  touch();
+  t.mock.timers.tick(4 * 60_000);
+  assert.equal(isVisible(), true);
+  t.mock.timers.tick(61_000);
+  assert.equal(isVisible(), false);
+  touch();
+  assert.equal(isVisible(), true);
+  w.dispatchEvent(new w.Event("pagehide"));
+  assert.equal(isVisible(), false);
+  stop();
+  show(true);
+});
