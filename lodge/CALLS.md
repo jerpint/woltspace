@@ -21,6 +21,7 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/read` | POST | Say which messages were read, so every device shows the same chats as read |
 | `/api/rename` | POST | Rename a chat |
 | `/api/groups/pause` | POST | Pause or resume one wolt in a group |
+| `/api/update` | POST | Install the newer Woltspace release the lodge offered |
 | `/api/page` | GET, POST | A page card's sealed content, and its key |
 | `/api/push` | GET, POST | Notifications: the key, and a device's subscription |
 | `/api/site` | GET | A wolt's site page, as a sealed copy |
