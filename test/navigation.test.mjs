@@ -303,3 +303,20 @@ test('a bare terminal tells the page that frames it how its connection stands, o
   assert.match(tuiSource, /classList\.contains\('bare'\) && window\.parent !== window/);
   assert.match(tuiSource, /window\.parent\.postMessage\(\{ type: 'woltspace-terminal-status', session, state, text \}, location\.origin\)/);
 });
+
+test('the outside-link card gives way to the preview once the app runs, and not back', async () => {
+  const source = /async function pollCurrent\(\) \{[\s\S]*?\n  \}/.exec(tuiSource)[0];
+  const answers = [true, true, false, false, true].map(external => ({ url: 'http://localhost:4123/', external }));
+  const poll = new Function('answers', 'shown', `
+    let lastUrl = null, currentViewportMeta = null;
+    const session = 's';
+    const fetch = async () => ({ json: async () => answers.shift() });
+    const loadView = url => { lastUrl = url; shown.push(currentViewportMeta.external); };
+    ${source}
+    return pollCurrent;
+  `);
+  const shown = [];
+  const pollCurrent = poll(answers, shown);
+  for (let i = 0; i < 5; i += 1) await pollCurrent();
+  assert.deepEqual(shown, [true, false]);
+});

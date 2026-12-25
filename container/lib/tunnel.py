@@ -42,6 +42,11 @@ def _is_loopback_host(host: str) -> bool:
     return ip.is_loopback or bool(getattr(ip, "ipv4_mapped", None) and ip.ipv4_mapped.is_loopback)
 
 
+def _refuse_in_test() -> None:
+    if os.environ.get("WOLTSPACE_TEST", "").strip().lower() in {"1", "true", "yes", "on"}:
+        raise RuntimeError("refusing to start cloudflared when WOLTSPACE_TEST is set")
+
+
 def start_cloudflared(
     port: int, host_header: str | None = None, log_path: str | None = None
 ) -> dict:
@@ -62,6 +67,7 @@ def start_cloudflared(
     """
     if host_header and int(port) == _control_plane_port() and _is_loopback_host(host_header):
         raise ValueError("refusing a loopback host header on the lodge port")
+    _refuse_in_test()
     log_file = tempfile.mktemp(suffix="-cloudflared.log")
     if log_path:
         log_file = log_path
@@ -202,6 +208,7 @@ def start_named_tunnel(
     Raises:
         RuntimeError: if tunnel fails to start
     """
+    _refuse_in_test()
     log_file = tempfile.mktemp(suffix="-cloudflared.log")
     if log_path:
         log_file = log_path

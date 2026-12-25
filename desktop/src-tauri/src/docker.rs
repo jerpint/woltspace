@@ -123,6 +123,21 @@ impl<R: CommandRunner> EngineController<R> {
     pub fn start(&self) -> Result<(), EngineError> { self.success(&["start", CONTAINER_NAME]).map(|_| ()) }
     pub fn pull(&self) -> Result<(), EngineError> { self.success(&["pull", &self.image]).map(|_| ()) }
 
+    fn image_disables_node_sudo(&self) -> bool {
+        self.docker(&[
+            "image",
+            "inspect",
+            "--format",
+            "{{index .Config.Labels \"woltspace.node_sudo\"}}",
+            &self.image,
+        ])
+        .map(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).trim() == "false"
+        })
+        .unwrap_or(false)
+    }
+
     pub fn run(&self) -> Result<(), EngineError> {
         std::fs::create_dir_all(self.data_dir.join(".claude"))?;
         let mount = format!("{}:/workspace/wolts:rw", self.data_dir.display());
@@ -131,6 +146,9 @@ impl<R: CommandRunner> EngineController<R> {
             "run".to_owned(), "-d".to_owned(), "--name".to_owned(), CONTAINER_NAME.to_owned(),
             "--restart".to_owned(), "unless-stopped".to_owned(),
         ];
+        if self.image_disables_node_sudo() {
+            args.extend(["--security-opt".to_owned(), "no-new-privileges".to_owned()]);
+        }
         let env_file = self.data_dir.join(".env");
         if env_file.is_file() {
             args.extend(["--env-file".to_owned(), env_file.display().to_string()]);
@@ -244,5 +262,30 @@ mod tests {
     #[test]
     fn candidates_use_the_runtime_home() {
         assert_eq!(docker_candidates(Path::new("/Users/wolt"))[1], PathBuf::from("/Users/wolt/.docker/bin/docker"));
+    }
+
+    #[test]
+    fn run_passes_no_new_privileges_when_image_label_is_false() {
+        let dir = env::temp_dir().join(format!("woltspace-docker-test-nnp-{}", std::process::id()));
+        let runner = FakeRunner::new(vec![output(0, "false\n"), output(0, "")]);
+        let engine = EngineController::with_candidates(runner, dir.clone(), DEFAULT_IMAGE.into(), vec!["docker".into()]);
+        engine.run().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let calls = engine.runner.calls.lock().unwrap();
+        assert_eq!(calls[0].1[..3], ["image", "inspect", "--format"]);
+        assert!(calls[1].1.windows(2).any(|w| w == ["--security-opt", "no-new-privileges"]));
+    }
+
+    #[test]
+    fn run_omits_no_new_privileges_when_image_label_is_true_or_absent() {
+        for label in ["true\n", "\n"] {
+            let dir = env::temp_dir().join(format!("woltspace-docker-test-sudo-{}", std::process::id()));
+            let runner = FakeRunner::new(vec![output(0, label), output(0, "")]);
+            let engine = EngineController::with_candidates(runner, dir.clone(), DEFAULT_IMAGE.into(), vec!["docker".into()]);
+            engine.run().unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            let calls = engine.runner.calls.lock().unwrap();
+            assert!(!calls[1].1.iter().any(|arg| arg == "no-new-privileges"));
+        }
     }
 }

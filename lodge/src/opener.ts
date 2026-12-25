@@ -109,7 +109,17 @@ export const closeOf = (p: Place): Close =>
 // `own` is this page's own address, given only when the room is the lodge itself and its terminal page is here
 // (and the page's lock lets it frame its own address): then the terminal is framed from here, alone (view=terminal),
 // whatever address the link was written with, and a lodge with no public address still gets its link.
-export function terminalFor(list: Msg[], wolt: string, lodgeBase: string, own = ""): { link: string; frame: string } {
+export function terminalFor(
+  said: Msg[],
+  wolt: string,
+  lodgeBase: string,
+  own = "",
+  now = "",
+): { link: string; frame: string } {
+  // the lodge's own word on the chat's session wins over what its messages last named
+  const list: Msg[] = now.startsWith(`${wolt}-`)
+    ? [...said, { id: "", n: 0, at: 0, kind: "wolt", meta: { session: now } }]
+    : said;
   let link = chatTerminal(list, wolt) || "";
   let frame = "";
   if (own) {

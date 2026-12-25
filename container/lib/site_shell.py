@@ -219,17 +219,99 @@ def wolt_fields(wolt_dir: Path, wolt_name: str) -> dict:
     return fields
 
 
-def shell_manifest(wolt_name: str, wolt_dir: Path, sdir: Path, site_cfg: dict | None = None) -> dict:
+_CSS_TOKEN_KEYS = ("accent", "bg", "ink", "muted", "line", "display_font", "body_font")
+_BAD_CSS_TOKEN_RE = re.compile(r"[;{}<>\\\x00-\x1f\x7f@]|(?:url|src|image|image-set|cross-fade)\s*\(", re.I)
+#: A stylesheet can restyle the whole page, so the built-in pages load one only
+#: from a host that serves nothing but fonts.
+_BUILTIN_FONTS_PREFIX = "https://fonts.googleapis.com/"
+_BAD_HREF_CHAR_RE = re.compile(r"""[\s\\"'<>`\x00-\x1f\x7f]""")
+
+
+def clean_token(value: object) -> str:
+    """Allow plain CSS color/font values; refuse rule breakouts, @-rules and what loads a file."""
+    if not isinstance(value, str):
+        return ""
+    s = value.strip()
+    if not s or len(s) > 200 or _BAD_CSS_TOKEN_RE.search(s):
+        return ""
+    return s
+
+
+def clean_fonts_href(value: object) -> str:
+    """Allow https:// (without userinfo) or single-slash local stylesheet paths."""
+    if not isinstance(value, str):
+        return ""
+    s = value.strip()
+    if not s or len(s) > 1024 or _BAD_HREF_CHAR_RE.search(s):
+        return ""
+    if s.startswith("/"):
+        return "" if (s.startswith("//") or s[:4].lower() == "/%5c") else s
+    from urllib.parse import urlsplit
+    try:
+        parsed = urlsplit(s)
+        _ = parsed.port
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme.lower() != "https"
+        or not parsed.netloc
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+    ):
+        return ""
+    return s
+
+
+def _clean_tokens(raw: object) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key in _CSS_TOKEN_KEYS:
+        cleaned = clean_token(raw.get(key))
+        if cleaned:
+            out[key] = cleaned
+    emoji = raw.get("emoji")
+    if isinstance(emoji, str) and emoji.strip() and len(emoji.strip()) <= 32:
+        out["emoji"] = emoji.strip()
+    return out
+
+
+def shell_manifest(
+    wolt_name: str,
+    wolt_dir: Path,
+    sdir: Path,
+    site_cfg: dict | None = None,
+    *,
+    builtin_tab: str | None = None,
+) -> dict:
     """Everything the drawer needs, inlined into the page so it draws with no fetch."""
     cfg = load_site_config(sdir) if site_cfg is None else site_cfg
-    return {
+    site: dict = {}
+    if isinstance(cfg.get("title"), str):
+        site["title"] = cfg["title"]
+    if "tokens" in cfg:
+        tokens = _clean_tokens(cfg.get("tokens"))
+        if tokens:
+            site["tokens"] = tokens
+    fonts_href = clean_fonts_href(cfg.get("fonts_href"))
+    if fonts_href and (not builtin_tab or fonts_href.startswith(_BUILTIN_FONTS_PREFIX)):
+        site["fonts_href"] = fonts_href
+    for k in ("custom_css", "header_html", "footer_html"):
+        if k in cfg:
+            site[k] = cfg[k]
+    manifest = {
         "v": 1,
         "wolt": wolt_fields(wolt_dir, wolt_name),
-        "site": {k: cfg[k] for k in ("title", "tokens", "fonts_href", "custom_css", "header_html", "footer_html") if k in cfg},
+        "site": site,
         "tree": page_tree(sdir, cfg),
         "base": f"/wolt/{wolt_name}/site/",
         "builtin": f"/wolt/{wolt_name}/_/",
     }
+    if builtin_tab:
+        manifest["builtin_tab"] = builtin_tab
+    return manifest
 
 
 def _head(path: Path, n: int) -> tuple[str, int]:
