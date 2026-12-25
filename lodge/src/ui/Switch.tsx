@@ -38,7 +38,7 @@ export function Switch<T extends string>({
       role="radiogroup"
       aria-label={label}
       onKeyDown={key}
-      className={`inline-flex p-0.5 rounded-full border border-line bg-white ${className}`}
+      className={`inline-flex p-0.5 rounded-full border border-line bg-surface ${className}`}
     >
       {options.map((o) => {
         const on = o.value === value;

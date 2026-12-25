@@ -3,7 +3,7 @@
 import { ChevronDown, ChevronRight, PanelLeftClose, Search, SquarePen, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import type { Chat } from "./Home";
-import { woltColor, woltFace, type Ctx } from "./Message";
+import { woltColor, woltFace, type Ctx, voiceInk } from "./Message";
 import type { State } from "./room";
 import { fetchSessions, resumeLodgeSession, type LodgeSession } from "./sessionsApi";
 import { DirectChatRow, EarlierSessionRow, GroupChatRow, LiveSessionRow } from "./SessionRows";
@@ -448,7 +448,7 @@ export function SessionsList({
               <Face src={woltFace(w.wolt, w.creature)} size={embedded ? "md" : "sm"} />
               <b
                 className={`font-mono font-bold ${embedded ? "text-reading" : "text-body"}`}
-                style={{ color: woltColor(w.wolt, ctx.wolts) }}
+                style={{ color: voiceInk(woltColor(w.wolt, ctx.wolts)) }}
               >
                 {w.wolt}
               </b>

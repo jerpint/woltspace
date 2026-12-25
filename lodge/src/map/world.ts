@@ -18,6 +18,8 @@ import {
 import { Viewport } from "pixi-viewport";
 import { CLOUD_PAL, CLOUDS, MAPS, PAL } from "../lodgeArt";
 
+import moonUrl from "../scene/sky-moon.png";
+
 const PROPS = import.meta.glob("./props/*.png", { eager: true, import: "default" }) as Record<string, string>;
 const propUrl = (k: string) => PROPS[`./props/${k}.png`];
 
@@ -25,6 +27,7 @@ export type MapWolt = {
   name: string;
   sprite: string;
   color: string;
+  ink?: string; // its colour as words on the page (a CSS value)
   kind?: string;
   drive?: string;
   st: "working" | "waiting" | "idle";
@@ -32,7 +35,13 @@ export type MapWolt = {
   unread?: number;
   inside?: boolean;
 }; // inside: in the hall; the rest wander the meadow
-export type World = { update: (wolts: MapWolt[]) => void; fit: () => void; lodge: () => void; destroy: () => void };
+export type World = {
+  update: (wolts: MapWolt[]) => void;
+  fit: () => void;
+  lodge: () => void;
+  destroy: () => void;
+  night: (on: boolean) => void;
+};
 
 const hex = (c: string) => parseInt(c.replace("#", "").slice(0, 6), 16);
 const AMBER = 0xe8a23a,
@@ -74,12 +83,12 @@ function mapTex(map: string[], pal: Record<string, string>) {
   );
   return tex(c);
 }
-function glowTex() {
+function glowTex(rgb = ["255,214,140", "255,170,80", "255,150,60"]) {
   const [c, x] = cnv(128, 128),
     g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
-  g.addColorStop(0, "rgba(255,214,140,.9)");
-  g.addColorStop(0.4, "rgba(255,170,80,.35)");
-  g.addColorStop(1, "rgba(255,150,60,0)");
+  g.addColorStop(0, `rgba(${rgb[0]},.9)`);
+  g.addColorStop(0.4, `rgba(${rgb[1]},.35)`);
+  g.addColorStop(1, `rgba(${rgb[2]},0)`);
   x.fillStyle = g;
   x.fillRect(0, 0, 128, 128);
   return Texture.from(c);
@@ -374,12 +383,10 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
   ro.observe(el);
 
   const Lr: Record<string, Container> = {};
-  ["clouds", "land", "river", "critters", "places", "lodge", "night", "hall", "hallW", "glow", "labels"].forEach(
-    (k) => {
-      Lr[k] = new Container();
-      vp.addChild(Lr[k]);
-    },
-  );
+  ["sky", "clouds", "land", "river", "critters", "places", "lodge", "hall", "hallW", "glow", "labels"].forEach((k) => {
+    Lr[k] = new Container();
+    vp.addChild(Lr[k]);
+  });
   Lr.hallW.sortableChildren = true;
   Lr.places.sortableChildren = true;
 
@@ -406,6 +413,7 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
     rd: "#1A5888",
     ba: "#3A7030",
   };
+  let daySky: Sprite; // behind the hills, by day; the night has its own (below)
   {
     const aw = WW / A,
       ah = RIVER / A,
@@ -414,8 +422,6 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
     const sky = x.createLinearGradient(0, 0, 0, BK);
     sky.addColorStop(0, "#bcd8e8");
     sky.addColorStop(1, "#e8f0ec");
-    x.fillStyle = sky;
-    x.fillRect(0, 0, aw, BK);
     const fp: number[] = [],
       np: number[] = [];
     for (let X = 0; X < aw; X++) {
@@ -433,7 +439,17 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
     haze.addColorStop(0, "rgba(232,240,236,0)");
     haze.addColorStop(1, "rgba(232,240,236,.55)");
     x.fillStyle = haze;
+    x.globalCompositeOperation = "source-atop"; // on the hills only: the sky behind has its own
     x.fillRect(0, BK - 90, aw, 90);
+    x.globalCompositeOperation = "source-over";
+    const [dc, dx] = cnv(1, BK);
+    dx.fillStyle = sky;
+    dx.fillRect(0, 0, 1, BK);
+    dx.fillStyle = haze;
+    dx.fillRect(0, BK - 90, 1, 90);
+    daySky = new Sprite(tex(dc));
+    daySky.scale.set(WW, A);
+    Lr.land.addChild(daySky);
     for (let X = 0; X < aw; X++) {
       const nt = (BK - 8 - np[X] * 2.4) | 0;
       for (let y = nt; y < BK; y++) P(x, X, y, 1, 1, y === nt ? C.nb : C.na);
@@ -677,7 +693,8 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
 
   // ---------- the places, free for teams ----------
   let fireS: Sprite | null = null,
-    fireG: Sprite | null = null;
+    fireG: Sprite | null = null,
+    camp: Place | null = null;
   const bigs: Container[] = [],
     signs: Container[] = [];
   PLACES.forEach((p) => {
@@ -688,12 +705,13 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
           i % 2 ? 0x8a8a8a : 0x9c9c9c,
         );
       Lr.places.addChild(st);
-      fireS = prop("fire0", p.x, p.y, 4, Lr.places);
+      fireS = prop("fire0", p.x, p.y, 4); // with the hall: the night dims the places, never a flame
       fireG = glow(p.x, p.y - 24, 3.4, 0.45);
       [
         [p.x - 100, p.y + 30],
         [p.x + 100, p.y + 30],
-      ].forEach(([x, y]) => prop("log", x, y, 4, Lr.places));
+      ].forEach(([x, y]) => prop("log", x, y, 4));
+      camp = p;
       p.w = 440;
       p.h = 200;
     } else {
@@ -786,11 +804,11 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
     maxWidth: "240px",
     padding: "8px 10px",
     borderRadius: "10px",
-    background: "#fffdf6",
-    border: "1px solid #d6ccba",
+    background: "var(--color-panel)",
+    border: "1px solid var(--color-line)",
     boxShadow: "0 8px 24px #30251833",
     font: "12px/1.4 " + MONO,
-    color: "#18100a",
+    color: "var(--color-ink)",
   });
   el.append(tip);
   const showTip = (w: W, x: number, y: number) => {
@@ -807,25 +825,25 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
       imageRendering: "pixelated",
       borderRadius: "50%",
       border: `2px solid ${w.color}`,
-      background: "#f4ede2",
+      background: "var(--color-pane-head)",
       objectFit: "contain",
     });
     const who = document.createElement("div");
     const b = document.createElement("b");
     b.textContent = w.name;
-    b.style.color = w.color;
+    b.style.color = w.ink || w.color;
     b.style.fontSize = "13px";
     who.append(b);
     if (w.kind) {
       const k = document.createElement("div");
       k.textContent = w.kind;
-      k.style.color = "#8a7a66";
+      k.style.color = "var(--color-dim)";
       who.append(k);
     }
     top.append(face, who);
     tip.append(top);
     const s = document.createElement("div");
-    Object.assign(s.style, { color: "#5c4d3c", marginTop: "6px" });
+    Object.assign(s.style, { color: "var(--color-ink-soft)", marginTop: "6px" });
     s.textContent =
       (w.st === "working" ? "● working" : w.st === "waiting" ? "● waiting on you" : "○ around") +
       (w.unread ? ` · ${w.unread} new` : "") +
@@ -837,15 +855,15 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
         display: "inline-block",
         marginTop: "6px",
         padding: "2px 8px",
-        border: "1px solid #d6ccba",
+        border: "1px solid var(--color-line)",
         borderRadius: "999px",
-        background: "#fff",
+        background: "var(--color-surface)",
       });
       c.textContent = w.drive;
       tip.append(c);
     }
     const hint = document.createElement("div");
-    Object.assign(hint.style, { marginTop: "6px", color: "#c4531e", fontSize: "11px" });
+    Object.assign(hint.style, { marginTop: "6px", color: "var(--color-acc)", fontSize: "11px" });
     hint.textContent = "click to open";
     tip.append(hint);
     const r = el.getBoundingClientRect();
@@ -985,28 +1003,113 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
   }
 
   // ---------- one ticker ----------
-  let far: boolean | null = null,
+  let gone = false,
+    far: boolean | null = null,
     night = false,
     clock = 0;
   const smoke: (Graphics & { l: number; vx: number })[] = [];
-  const nightG = new Graphics().rect(0, 0, WW, WH).fill(0x1b2448);
-  nightG.alpha = 0;
-  Lr.night.addChild(nightG);
-  const stars = new Graphics();
-  for (let i = 0; i < 160; i++)
-    stars.rect((i * 977) % WW, (i * 331) % 560, i % 7 ? 3 : 5, i % 7 ? 3 : 5).fill(0xfff6d8);
-  stars.alpha = 0;
-  Lr.night.addChild(stars);
+  // ---------- the night: its own sky behind the hills, and moonlight on everything that has no light of its own ----------
+  const MOONLIT = ["clouds", "land", "river", "critters", "places", "lodge"];
+  const sky = new Container();
+  sky.visible = false;
+  Lr.sky.addChild(sky);
+  {
+    const [c, x] = cnv(1, 64),
+      g = x.createLinearGradient(0, 0, 0, 64);
+    g.addColorStop(0, "#080720");
+    g.addColorStop(0.5, "#1a1545");
+    g.addColorStop(0.8, "#3b2463");
+    g.addColorStop(1, "#6a3672");
+    x.fillStyle = g;
+    x.fillRect(0, 0, 1, 64);
+    const s = new Sprite(tex(c));
+    s.width = WW;
+    s.height = GROUND;
+    sky.addChild(s);
+  }
+  // stars in five sets, each twinkling to its own beat; a pale river of small ones runs across
+  const STAR = [0xfff6d8, 0x9fe8ff, 0xc9b6ff, 0xffffff, 0xffc7e6];
+  const stars = STAR.map((col, k) => {
+    const g = new Graphics();
+    for (let i = 0; i < 64; i++) {
+      const x = Math.round((nz(i, k + 3) * WW) / A) * A,
+        y = Math.round((nz(i, k + 11) ** 1.4 * 640) / A) * A;
+      if (i % 9) g.rect(x, y, A, A).fill(col);
+      else
+        g.rect(x - A, y, A * 3, A)
+          .rect(x, y - A, A, A * 3)
+          .fill(col); // a bright one: a little cross
+    }
+    sky.addChild(g);
+    return g;
+  });
+  {
+    const milky = new Graphics();
+    for (let i = 0; i < 420; i++) {
+      const x = nz(i, 21) * WW,
+        y = 470 - x * 0.11 + (nz(i, 22) + nz(i, 23) - 1) * 150;
+      milky.rect(Math.round(x / A) * A, Math.round(y / A) * A, A, A).fill({
+        color: i % 3 ? 0xb9a8ff : 0x8fdcff,
+        alpha: 0.15 + nz(i, 24) * 0.35,
+      });
+    }
+    sky.addChild(milky);
+  }
+  void loadImg(moonUrl).then((im) => {
+    if (gone) return;
+    const [c, x] = cnv(im.width, im.height);
+    x.drawImage(im, 0, 0);
+    const halo = new Sprite(glowTex(["214,222,255", "150,160,255", "120,120,255"])),
+      moon = new Sprite(tex(c));
+    for (const m of [halo, moon]) {
+      m.anchor.set(0.5);
+      m.position.set(WW / 2 + 760, 210);
+      sky.addChild(m);
+    }
+    halo.alpha = 0.4;
+    halo.scale.set(5);
+    moon.scale.set(150 / im.width);
+  });
+  const shot = new Graphics();
+  for (let i = 0; i < 12; i++) shot.rect(i * A * 1.6, -i * A, A, A).fill({ color: 0xffffff, alpha: 1 - i / 12 });
+  shot.visible = false;
+  sky.addChild(shot);
+  let shotAt = 3,
+    shotT0 = -1;
+  // what glows at night only: the campfire's light on the grass, its sparks, and fireflies over the meadow
+  const nightGlow = new Container();
+  nightGlow.visible = false;
+  Lr.glow.addChild(nightGlow);
+  const lit = (x: number, y: number, sx: number, sy: number, col = 0xffffff) => {
+    const g = new Sprite(GLOW);
+    g.anchor.set(0.5);
+    g.position.set(x, y);
+    g.scale.set(sx, sy);
+    g.tint = col;
+    g.blendMode = "add";
+    nightGlow.addChild(g);
+    return g;
+  };
+  const fireplace = camp as Place | null;
+  const pool = fireplace && lit(fireplace.x, fireplace.y + 8, 6.4, 1.9);
+  for (const k of [0.75, 1.9]) lit(WW / 2 + A / 2, LTOP - 24 * A + A / 2, k, k); // someone is up in the attic
+  const flies = Array.from({ length: 22 }, (_, i) => ({
+    s: lit(0, 0, 0.16, 0.16, i % 3 ? 0xb6ff7a : 0x7affd8),
+    x: 120 + nz(i, 31) * (WW - 240),
+    y: GROUND + 40 + nz(i, 32) * (RIVER - GROUND - 60),
+    p: nz(i, 33) * 6.3,
+  }));
+  const sparks: (Graphics & { l: number; vx: number })[] = [];
   const setNight = (on: boolean) => {
     night = on;
-    nightG.alpha = on ? 0.55 : 0;
-    stars.alpha = on ? 0.9 : 0;
-    app.renderer.background.color = on ? 0x2b3350 : 0xcfe3ee;
+    sky.visible = nightGlow.visible = on;
+    daySky.visible = !on;
+    for (const k of MOONLIT) Lr[k].tint = on ? 0x5f6aa8 : 0xffffff;
+    Lr.clouds.alpha = on ? 0.45 : 1;
+    fireS?.scale.set(on ? 5.2 : 4);
+    fireG?.scale.set(on ? 5 : 3.4);
+    app.renderer.background.color = on ? 0x080720 : 0xcfe3ee;
   };
-  {
-    const h = new Date().getHours();
-    setNight(h >= 19 || h < 6);
-  }
   app.ticker.add((tk) => {
     const dt = Math.min(0.05, tk.deltaMS / 1000);
     clock += dt;
@@ -1058,12 +1161,59 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
     }
     if (fireS) fireS.texture = PR["fire" + (Math.floor(now * 8) % 4)];
     hallFireS.texture = PR["fire" + ((Math.floor(now * 8) + 2) % 4)];
-    if (fireG) fireG.alpha = (night ? 0.85 : 0.45) + 0.08 * Math.sin(now * 9);
+    if (fireG) fireG.alpha = (night ? 0.42 : 0.45) + 0.08 * Math.sin(now * 9);
     hallGlow.alpha = (night ? 0.9 : 0.5) + 0.08 * Math.sin(now * 7);
     Lr.glow.children.forEach((g) => {
       const b = (g as Sprite & { base?: number }).base;
       if (b != null) g.alpha = (night ? 0.9 : b) + 0.05 * Math.sin(now * 3);
     });
+    if (night) {
+      stars.forEach((g, i) => {
+        g.alpha = 0.62 + 0.38 * Math.sin(now * (0.9 + i * 0.35) + i * 1.7);
+      });
+      if (pool) pool.alpha = 0.4 + 0.07 * Math.sin(now * 8) + 0.04 * Math.sin(now * 13);
+      for (const f of flies) {
+        f.s.position.set(f.x + Math.sin(now * 0.5 + f.p) * 46, f.y + Math.sin(now * 0.8 + f.p * 2) * 18);
+        f.s.alpha = Math.max(0, Math.sin(now * 1.4 + f.p * 3));
+      }
+      if (shotT0 < 0 && now > shotAt) {
+        shotT0 = now;
+        shot.position.set(700 + Math.random() * (WW - 1000), 40 + Math.random() * 180);
+      }
+      if (shotT0 >= 0) {
+        const k = (now - shotT0) / 0.9;
+        shot.visible = k < 1;
+        shot.x -= dt * 620;
+        shot.y += dt * 390;
+        shot.alpha = 1 - k;
+        if (k >= 1) {
+          shotT0 = -1;
+          shotAt = now + 5 + Math.random() * 9;
+        }
+      }
+      if (fireplace && Math.random() < dt * 9) {
+        const s = new Graphics().rect(0, 0, A, A).fill(Math.random() < 0.5 ? 0xffb347 : 0xff6a2b) as Graphics & {
+          l: number;
+          vx: number;
+        };
+        s.position.set(fireplace.x + (Math.random() - 0.5) * 34, fireplace.y - 50);
+        s.l = 1;
+        s.vx = (Math.random() - 0.5) * 30;
+        nightGlow.addChild(s);
+        sparks.push(s);
+      }
+    }
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i];
+      s.l -= dt * 0.6;
+      s.y -= dt * 78;
+      s.x += dt * (s.vx + Math.sin(now * 5 + i) * 14);
+      s.alpha = Math.max(0, s.l);
+      if (s.l <= 0) {
+        s.destroy();
+        sparks.splice(i, 1);
+      }
+    }
     lanterns.forEach((g) => (g.alpha = night ? 0.95 : 0.5));
     if (Math.random() < dt * 6) {
       const s = new Graphics()
@@ -1234,7 +1384,9 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
     },
     fit,
     lodge,
+    night: setNight,
     destroy: () => {
+      gone = true;
       ro.disconnect();
       io.disconnect();
       document.removeEventListener("visibilitychange", vis);

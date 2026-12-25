@@ -4,7 +4,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, Maximize2, Minimize2, Home as HomeIcon, Plus, Scan } from "lucide-react";
 import { NewWoltSheet } from "./NewWolt";
-import { woltColor } from "./Message";
+import { useLook } from "./look";
+import { voiceInk, woltColor } from "./Message";
 import { worn } from "./hats";
 import { woltSprite } from "./sprites";
 import { HARNESS, MODEL } from "./Profile";
@@ -86,6 +87,7 @@ export function LodgeMap({
             name: w.wolt,
             sprite: woltSprite(w.creature || "raccoon", worn.wolts[w.wolt]),
             color: woltColor(w.wolt),
+            ink: voiceInk(woltColor(w.wolt)),
             kind: w.creature || "raccoon",
             drive: drive || undefined,
             st: (state.working?.[w.wolt] ? "working" : waiting ? "waiting" : "idle") as MapWolt["st"],
@@ -100,6 +102,14 @@ export function LodgeMap({
     [state, chats],
   );
   const key = JSON.stringify(wolts);
+  // night on the map: in the dark look always, else by the clock, as before
+  const dark = useLook() === "dark",
+    air = dark ? "bg-[#080720]" : "bg-[#cfe3ee]";
+  useEffect(() => {
+    if (!ready) return;
+    const h = new Date().getHours();
+    world.current?.night(dark || h >= 19 || h < 6);
+  }, [dark, ready]);
 
   // load Pixi only once the map comes near the screen
   useEffect(() => {
@@ -182,9 +192,9 @@ export function LodgeMap({
     <section
       className={
         tab
-          ? "relative h-full w-full bg-[#cfe3ee]"
+          ? `relative h-full w-full ${air}`
           : full
-            ? `fixed inset-0 ${overlay ? "z-overlay" : "z-50"} bg-[#cfe3ee]`
+            ? `fixed inset-0 ${overlay ? "z-overlay" : "z-50"} ${air}`
             : compact
               ? "relative w-full px-3 pb-4"
               : "relative w-full max-w-[1100px] mx-auto px-6 pb-10"
@@ -212,7 +222,9 @@ export function LodgeMap({
       >
         <div ref={box} className="absolute inset-0" />
         {!ready && (
-          <div className="absolute inset-0 grid place-items-center font-mono text-ui text-[#5c6f7d] bg-[#cfe3ee]">
+          <div
+            className={`absolute inset-0 grid place-items-center font-mono text-ui ${dark ? "text-dim" : "text-[#5c6f7d]"} ${air}`}
+          >
             {failed ? "the map didn't load" : "walking to the lodge…"}
           </div>
         )}

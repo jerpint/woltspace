@@ -7,15 +7,15 @@ import { Press, type PressProps } from "./Press";
 const ICON = { xs: "w-6 h-6", sm: "w-8 h-8", md: "w-9 h-9", lg: "w-10 h-10", xl: "w-11.5 h-11.5" } as const;
 const ICON_TONE = {
   plain: "bg-transparent text-dim border-transparent hover:text-ink", // quiet until hovered (a close ✕)
-  outline: "bg-white text-dim border-line", // a small boxed tool in a row
+  outline: "bg-surface text-dim border-line", // a small boxed tool in a row
   accent: "bg-acc text-white border-acc", // the one action that matters here
 } as const;
 // text buttons: main is filled; plain, quiet and warm are outlined in ink, dim or accent text; on is a choice that is on
 const TONE = {
   main: "bg-acc border-0 text-white",
-  plain: "bg-white border border-line text-ink hover:border-acc",
-  quiet: "bg-white border border-line text-dim hover:border-acc",
-  warm: "bg-white border border-line text-acc hover:border-acc",
+  plain: "bg-surface border border-line text-ink hover:border-acc",
+  quiet: "bg-surface border border-line text-dim hover:border-acc",
+  warm: "bg-surface border border-line text-acc hover:border-acc",
   on: "bg-acc-selected border border-acc text-acc",
 } as const;
 // sm / md: the mono pill of a card's row of actions. tool: a box in a row of tools (Restart · Logs).

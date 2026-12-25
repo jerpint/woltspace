@@ -84,6 +84,7 @@ import {
   useSeen,
 } from "./Threads";
 import { Menu } from "./Menu";
+import { useLook } from "./look";
 import { elsewhere, framesOwn, wrapper } from "./Sealed";
 import { PageViewer } from "./Page";
 import { roomPages } from "./roomPages";
@@ -1248,7 +1249,7 @@ function ThreadSheet({
                 const v = e.currentTarget.value.trim();
                 if (v !== (name || "")) onRename?.(v);
               }}
-              className="w-full max-w-[520px] -ml-1.5 font-semibold text-reading text-ink rounded-md border border-acc bg-white px-1.5 py-0.5 outline-none"
+              className="w-full max-w-[520px] -ml-1.5 font-semibold text-reading text-ink rounded-md border border-acc bg-surface px-1.5 py-0.5 outline-none"
             />
           ) : (
             <>
@@ -1259,7 +1260,7 @@ function ThreadSheet({
                 disabled={!onRename}
                 title={onRename ? "Click to rename" : undefined}
                 onClick={() => setEditing(true)}
-                className="min-w-0 truncate -ml-1.5 px-1.5 py-0.5 rounded-md border border-transparent bg-transparent text-left font-semibold text-reading text-ink cursor-text enabled:hover:bg-white enabled:hover:border-line disabled:cursor-default transition-colors"
+                className="min-w-0 truncate -ml-1.5 px-1.5 py-0.5 rounded-md border border-transparent bg-transparent text-left font-semibold text-reading text-ink cursor-text enabled:hover:bg-surface enabled:hover:border-line disabled:cursor-default transition-colors"
               >
                 {name}
               </button>
@@ -1563,6 +1564,7 @@ export function App() {
     watch: (thread: string) => void;
   } | null>(null); // set while the dock is up: what opens in its tabs, sides and faces
   useFit();
+  useLook(); // the drawn faces are redone when the page turns light or dark
   const { state: told, msgs, setMsgs, error, setError, person, after, refresh, link: line } = useRoom();
   const state = useMemo(() => withNewChats(told, msgs), [told, msgs]);
   // the page's own line to the lodge, said the way a terminal says its connection: the pill in a chat's bar shows it

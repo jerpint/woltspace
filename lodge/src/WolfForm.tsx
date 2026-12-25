@@ -10,7 +10,7 @@ import { DAY1, ord, wolfProblem, type NotifyChannel, type Pills, type Repeat } f
 
 export type WolfFormValue = { wolt: string; pills: Pills; prompt: string; notify: NotifyChannel | "" };
 
-const field = "mt-1 w-full h-10 px-2.5 rounded-xl border border-line bg-white font-mono text-ui text-ink";
+const field = "mt-1 w-full h-10 px-2.5 rounded-xl border border-line bg-surface font-mono text-ui text-ink";
 const label = "block mt-3 font-mono text-note font-semibold text-dim";
 
 export function WolfForm({
