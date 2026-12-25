@@ -5,6 +5,8 @@
 import { Switch } from "./ui/Switch";
 import { IconButton } from "./ui/Button";
 import { GroupSeatsBar } from "./GroupSeatsBar";
+import { fetchSessions, type LodgeSession } from "./sessionsApi";
+import { LIVE_STATUSES } from "./sessionsListModel";
 import {
   createContext,
   useContext,
@@ -230,9 +232,47 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   // pages you closed in this chat's side: remembered on this computer. A page the wolt sends afterwards is a new one and shows.
   // the terminal of the session this chat talks to: the chat's other face, framed when the lodge allows it
   // In a group each wolt has its own session, so there is no one terminal: the one picked in the wolts' card shows.
-  const [seat, setSeat] = useState<{ wolt: string; link: string; frame: string } | null>(null);
+  // Its terminal face shows the one you pick from the running ones, or all of them side by side.
+  const groupId = chat?.group && d.state.lodge ? chat.id : "";
+  const [groupRows, setGroupRows] = useState<LodgeSession[]>([]);
+  useEffect(() => {
+    if (!groupId) return;
+    let gone = false;
+    const ask = () =>
+      void fetchSessions().then((rows) => {
+        if (!gone && rows) setGroupRows(rows);
+      });
+    ask();
+    const timer = window.setInterval(ask, 10_000);
+    return () => {
+      gone = true;
+      window.clearInterval(timer);
+    };
+  }, [groupId]);
+  const seats = (groupId && d.termHere ? d.state.groups?.[groupId]?.members || [] : []).flatMap((w) => {
+    const ses = groupRows.find(
+      (x) =>
+        x.wolt === w &&
+        (x.group === groupId || x.groups?.includes(groupId)) &&
+        LIVE_STATUSES.has((x.status || "").toLowerCase()),
+    );
+    if (!ses) return [];
+    const url = new URL("/tui", d.termHere);
+    url.searchParams.set("session", ses.name);
+    url.searchParams.set("view", "terminal");
+    return [{ wolt: w, link: ses.terminal || url.href, frame: url.href }];
+  });
+  const ALL = "*";
+  const [pick, setPick] = useState(""); // the wolt whose terminal shows, ALL for every running one, "" for the first
+  const tiles =
+    pick === ALL
+      ? seats
+      : seats
+          .filter((x) => x.wolt === pick)
+          .concat(seats)
+          .slice(0, 1);
   const term =
-    chat && wolt ? terminalFor(chatList(d, chat), wolt, d.lodgeBase, d.termHere) : seat || { link: "", frame: "" };
+    chat && wolt ? terminalFor(chatList(d, chat), wolt, d.lodgeBase, d.termHere) : seats[0] || { link: "", frame: "" };
   // what this chat's side is on and the pages you closed in it: the one memory the tray shares (side.ts), kept on this
   // device. A page the wolt sends afterwards is a new one and shows.
   const mem = useSide(params.thread),
@@ -350,25 +390,34 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
         <GroupSeatsBar
           thread={chat.id}
           state={d.state}
+          sessions={groupRows}
           controls
           onTerminal={(w, ses) => {
             // each wolt's terminal is its own session's: framed in this tab where the lodge's page may, else a browser tab
             if (d.termHere) {
-              const url = new URL("/tui", d.termHere);
-              url.searchParams.set("session", ses.name);
-              url.searchParams.set("view", "terminal");
-              setSeat({ wolt: w, link: ses.terminal || url.href, frame: url.href });
+              setPick(w);
               setView("term");
             } else if (ses.terminal) window.open(ses.terminal, "_blank", "noopener");
           }}
         />
         <span className="flex-1" />
-        {seat && (
-          <>
-            <span className="flex-none font-mono text-label text-dim">{seat.wolt}</span>
-            <FaceSwitch view={view} set={setView} term={term} />
-          </>
+        {/* whose terminal: asked only once the terminal's face is on, where it means something */}
+        {showTerm && seats.length > 0 && (
+          <select
+            aria-label="Whose terminal"
+            value={pick === ALL ? ALL : tiles[0]?.wolt || ""}
+            onChange={(e) => setPick(e.target.value)}
+            className="flex-none h-7 max-w-40 pl-2 pr-1 rounded-full border border-line bg-white font-mono text-small text-ink cursor-pointer"
+          >
+            {seats.map((x) => (
+              <option key={x.wolt} value={x.wolt}>
+                {x.wolt}
+              </option>
+            ))}
+            {seats.length > 1 && <option value={ALL}>show all</option>}
+          </select>
         )}
+        {seats.length > 0 && <FaceSwitch view={view} set={setView} term={term} />}
       </div>
     ) : term.link ? (
       <div className="flex-none h-9 flex items-center justify-between gap-2 px-3 border-b border-line bg-pane-head">
@@ -398,7 +447,7 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   const shownLink = (showTerm && link) || d.lodgeLink || null;
   const lineDown = shownLink && shownLink.state !== "connected" ? shownLink : null;
   const talk = (
-    <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
+    <div className="relative flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
       {/* one line at the head of a chat: who and what is on the other end, the switch to its terminal, a menu. A group,
           which has no one session, keeps the plain switch line. */}
       {!oneLine && toggle}
@@ -440,11 +489,40 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
         stick={stick}
         place={chat.id}
         terminal={
-          term.frame && (termOn || showTerm)
-            ? { url: term.frame, wolt: wolt || seat?.wolt || "", shown: showTerm, onLink: setLink }
+          wolt && term.frame && (termOn || showTerm)
+            ? { url: term.frame, wolt, shown: showTerm, onLink: setLink }
             : undefined
         }
       />
+      {/* a group's terminals lie over its chat: one, or every running one in tiles. Once asked for they stay connected */}
+      {groupId && (termOn || showTerm) && tiles.length > 0 && (
+        <div
+          data-group-terminals
+          aria-hidden={!showTerm || undefined}
+          className={`absolute inset-x-0 bottom-0 top-9 grid gap-px bg-line-strong transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${tiles.length > 1 ? "grid-cols-2" : "grid-cols-1"} ${showTerm ? "opacity-100" : "opacity-0 invisible"}`}
+        >
+          {tiles.map((x, i) => (
+            <div
+              key={x.wolt}
+              className={`relative min-w-0 min-h-0 bg-terminal ${tiles.length % 2 === 1 && tiles.length > 1 && i === tiles.length - 1 ? "col-span-2" : ""}`}
+            >
+              <iframe
+                src={x.frame}
+                title={`${x.wolt}'s terminal`}
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+                referrerPolicy="no-referrer"
+                allow="clipboard-read; clipboard-write"
+                className="absolute inset-0 w-full h-full border-0 bg-terminal"
+              />
+              {tiles.length > 1 && (
+                <span className="absolute top-1 right-2 px-1.5 rounded bg-black/60 font-mono text-label text-white pointer-events-none">
+                  {x.wolt}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
       {d.state.lodge && wolt && !chat.group && (
         <ChatContinuationFooter thread={chat.id} wolt={wolt} state={d.state} onOpenThread={(id) => to.chat(id)} />
       )}
