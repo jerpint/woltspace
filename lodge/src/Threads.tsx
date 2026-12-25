@@ -93,14 +93,21 @@ export function ThreadHat({ id, className = "" }: { id: string; className?: stri
 }
 // chats renamed after they started, from the room's state (App fills it on every update, like the hats)
 export const named: Record<string, string> = {};
-export function nameChats(names: Record<string, string> = {}) {
+// what each one-wolt chat's session calls its work: the wolt says it, and it changes as the work does
+export const sessionTitled: Record<string, string> = {};
+export function nameChats(names: Record<string, string> = {}, sessions: Record<string, string> = {}) {
   for (const k in named) delete named[k];
   Object.assign(named, names);
+  for (const k in sessionTitled) delete sessionTitled[k];
+  Object.assign(sessionTitled, sessions);
 }
 // the first few words of the message it hangs off, without the @tags in front
 export function threadTitle(m?: Msg) {
   if (!m) return "thread";
+  // One rule for a chat's name, wherever it is shown: yours if you renamed it, else the one its session has, else
+  // the one it started with, else its first words.
   if (named[m.id]) return named[m.id]; // renamed since
+  if (sessionTitled[m.id]) return sessionTitled[m.id];
   if (m.title) return m.title; // named when it was started
   const words = (m.text || "")
     .replace(/\s+/g, " ")

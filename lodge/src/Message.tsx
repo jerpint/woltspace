@@ -41,7 +41,7 @@ export type PageDoor = {
 };
 export type Ctx = {
   sayIn?: (thread: string, text: string) => void;
-  talkTo?: (thread: string, session: string) => void;
+  openSession?: (wolt: string, session: string) => void;
   me: string;
   person: (e?: string) => Person;
   wolts: Wolt[];
@@ -503,21 +503,23 @@ function Asks({
 function OtherSession({ m, ctx }: { m: Msg; ctx?: Ctx }) {
   const ses = m.meta?.from || "",
     short = m.wolt ? ses.replace(`${m.wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : ses;
+  const openSes = ctx?.openSession;
+  const wolt = m.wolt;
   // the chat's own session isn't known yet (the lodge hasn't said): then only who wrote this, no claim about a reply
   if (!m.meta?.session) return null; // the chat's own session isn't known: the bubble names who wrote it, nothing more to say
   return (
     <div title={ses} className="mt-1 font-mono text-label text-dim">
       another session ({short}) · your reply goes to this chat's session
-      {ctx?.talkTo && (
+      {openSes && wolt && (
         <>
           {" "}
           ·{" "}
           <button
             type="button"
-            onClick={() => ctx.talkTo!(m.thread || m.id, ses)}
+            onClick={() => openSes(wolt, ses)}
             className="border-0 bg-transparent p-0 font-mono text-label text-acc underline cursor-pointer"
           >
-            talk to {short} here
+            open {short}
           </button>
         </>
       )}

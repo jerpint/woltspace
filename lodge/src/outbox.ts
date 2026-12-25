@@ -15,6 +15,7 @@ export type Outgoing = {
   group?: string[];
   session?: string;
   origin?: PageOrigin;
+  continued_from?: string;
   at: number;
 };
 

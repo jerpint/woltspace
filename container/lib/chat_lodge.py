@@ -291,7 +291,8 @@ class ChatLodge:
             await self._handle_dog(route, out, text)
             return
         await self._route(route, out, text, body.get("reply_to"), event_id=event_id, sender=sender,
-                          guarded=bool(body.get("guard_session")))
+                          guarded=bool(body.get("guard_session")),
+                          allow_replace=not bool(body.get("no_replace")))
 
     async def on_attachment(self, route: dict, body: dict, out, event_id: str | None = None,
                             sender: str | None = None) -> None:
@@ -318,7 +319,8 @@ class ChatLodge:
                 except Exception:
                     logger.exception(f"{self.name}: handing the transcript back to the connector failed")
             await self._route(route, out, f"[voice message] {text}", body.get("reply_to"),
-                              event_id=event_id, sender=sender)
+                              event_id=event_id, sender=sender,
+                              allow_replace=not bool(body.get("no_replace")))
             return
         file_msg = (f"[{_MEDIA_LABEL[media]}] {body['name']} ({body['mime']}, {body['size']} bytes)"
                     f" saved at {path}")
@@ -331,7 +333,8 @@ class ChatLodge:
                 "message": f"[image] {caption}" if caption else "[image]",
                 "content": photo_content(self._read_upload(path), body["mime"], caption),
             }
-        await self._route(route, out, file_msg, body.get("reply_to"), dog_content, event_id, sender)
+        await self._route(route, out, file_msg, body.get("reply_to"), dog_content, event_id, sender,
+                          allow_replace=not bool(body.get("no_replace")))
 
     # --- chats ----------------------------------------------------------------------
 
@@ -554,7 +557,8 @@ class ChatLodge:
     # --- routing ----------------------------------------------------------------------
 
     def _message_ports(self, route: dict, out, wrapped: bool = True, event_id: str | None = None,
-                       sender: str | None = None, author: str | None = None, guarded: bool = False) -> messages.MessagePorts:
+                       sender: str | None = None, author: str | None = None, guarded: bool = False,
+                       allow_replace: bool = True) -> messages.MessagePorts:
         chat = self.chat(route)
         # With the inbox on, an owner's event is queued for its wolt instead of pasted.
         queue = event_id is not None and inbox.enabled(self.wolts_dir)
@@ -574,11 +578,13 @@ class ChatLodge:
                 "role": "assistant", "content": f"[delivered to session {name}]"}),
             deliver=(lambda name, wolt, text: self._route_to_session(route, out, name, wolt, text, author))
             if wrapped else None,
-            admit=(lambda wolt, text, session: self._admit(route, out, event_id, wolt, text, session, author, guarded=guarded))
+            admit=(lambda wolt, text, session: self._admit(route, out, event_id, wolt, text, session, author,
+                                                           guarded=guarded, allow_replace=allow_replace))
             if queue else None,
             hold=(lambda text: self._hold(route, out, sender, event_id, text))
             if event_id and sender and not author else None,
             waiting=None if author else (lambda: self._waiting(route, out)),
+            allow_replace=allow_replace,
             log=lambda event, data: _bot_log(f"{self.name}_{event}", data),
             log_error=lambda message: logger.error(message),
         )
@@ -605,7 +611,8 @@ class ChatLodge:
         return session, quote_reply(body, file_name, text, bool(reply_to.get("voice")))
 
     async def _admit(self, route: dict, out, event_id: str, wolt: str, text: str,
-                     session: str | None = None, author: str | None = None, fresh: bool = False, guarded: bool = False) -> None:
+                     session: str | None = None, author: str | None = None, fresh: bool = False,
+                     guarded: bool = False, allow_replace: bool = True) -> None:
         """Queue an owner message in the wolt's inbox at human priority.
 
         `author`: another wolt wrote it in the owner's chat. It is queued as
@@ -641,12 +648,17 @@ class ChatLodge:
             status = await asyncio.to_thread(partial(
                 store.admit, f"connector:{self.name}", key, wolt, body, human=not author, route=where,
                 revive=None if fresh or author or not where.get("session") else fresh_session_name(wolt),
-                start_fresh=fresh))
+                start_fresh=fresh, allow_replace=allow_replace))
         except inbox.InboxError as e:
             code = getattr(e, "code", "invalid")
             _bot_log(f"{self.name}_inbox_refused", {"wolt": wolt, "key": key, "code": code})
             if code in _SESSION_GONE:
-                await out.say(Reply(f"🪵 not sent: that session of {self._shown(wolt)} {_SESSION_GONE[code]}"))
+                if not allow_replace and code != "session_stopping":
+                    await out.say(Reply(
+                        f"🪵 not sent: that session of {self._shown(wolt)} can't take messages any more. "
+                        "Start a new chat to continue."))
+                else:
+                    await out.say(Reply(f"🪵 not sent: that session of {self._shown(wolt)} {_SESSION_GONE[code]}"))
             else:
                 await out.say(Reply(f"🪵 not queued for {self._shown(wolt)}: {code}"))
             return
@@ -701,10 +713,12 @@ class ChatLodge:
 
     async def _route(self, route: dict, out, text: str, reply_to: dict | None = None,
                      dog_content=None, event_id: str | None = None, sender: str | None = None,
-                     guarded: bool = False) -> None:
+                     guarded: bool = False, allow_replace: bool = True) -> None:
         reply_session, reply_text = self._reply_target(reply_to, text)
         await messages.route_message(
-            self._message_ports(route, out, event_id=event_id, sender=sender, guarded=guarded), self.chat(route), text,
+            self._message_ports(route, out, event_id=event_id, sender=sender, guarded=guarded,
+                                allow_replace=allow_replace),
+            self.chat(route), text,
             reply_session=reply_session, reply_text=reply_text, dog_content=dog_content,
         )
 

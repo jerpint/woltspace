@@ -68,7 +68,7 @@ def test_hello_welcome_event_receipt_and_say(run_dir):
         client = _client(run_dir, broker_mod.new_token(run_dir, "echo"), on_say=on_say)
         welcome = await client.connect()
         assert welcome["commands"] == [["wolt", "pick a wolt"]]
-        assert set(welcome["features"]) == {"from_wolt", "fresh_chat", "session_follow_guard"}  # what a connector may rely on
+        assert set(welcome["features"]) == {"from_wolt", "fresh_chat", "session_follow_guard", "no_replace"}  # what a connector may rely on
         assert await client.event("message", ROUTE, "1", {"text": "hi"}, "e1") == "accepted"
         await broker.drain("echo")
         await client.ping()
