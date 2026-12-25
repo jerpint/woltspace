@@ -53,6 +53,7 @@ export function Rail({
   onApps,
   onWolves,
   onMenu,
+  onSearch,
   list,
   pinned,
 }: {
@@ -64,7 +65,8 @@ export function Rail({
   onMap?: () => void;
   onApps: () => void;
   onWolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
-  onMenu: () => void;
+  onMenu?: () => void; // a menu of its own, where the page has one. The desk's is the search box (⌘K), so it has no button for it
+  onSearch?: () => void; // the desk: ⌘K's menu, from the hidden bar's column
   list?: ReactNode; // the chat list: narrow, the bar shows its faces; wide, all of it
   pinned?: boolean; // shown, beside the page; else the bar is put away and takes no room
 }) {
@@ -134,8 +136,20 @@ export function Rail({
             )}
           </span>
         ))}
+        {/* hidden, the bar's search box is out of sight: its glass stands with the places */}
+        {onSearch && (
+          <IconButton
+            size="sm"
+            press="none"
+            label="Search chats, wolts and commands (⌘K)"
+            icon={<Search size={17} />}
+            onClick={onSearch}
+          />
+        )}
         <span className="flex-1" />
-        <IconButton size="sm" press="none" label="Menu and settings" icon={<MenuIcon size={17} />} onClick={onMenu} />
+        {onMenu && (
+          <IconButton size="sm" press="none" label="Menu and settings" icon={<MenuIcon size={17} />} onClick={onMenu} />
+        )}
       </nav>
       <nav
         aria-label="Lodge"
@@ -171,13 +185,15 @@ export function Rail({
                 ))}
               </span>
               <span className="flex-1" />
-              <IconButton
-                size="sm"
-                press="none"
-                label="Menu and settings"
-                icon={<MenuIcon size={17} />}
-                onClick={onMenu}
-              />
+              {onMenu && (
+                <IconButton
+                  size="sm"
+                  press="none"
+                  label="Menu and settings"
+                  icon={<MenuIcon size={17} />}
+                  onClick={onMenu}
+                />
+              )}
             </span>
           </div>
           <div data-rail-list className="flex-1 min-h-0 flex flex-col">
