@@ -379,7 +379,8 @@ test("ChatSessionBar, bare with the chat's name: the name, the wolt and the sess
   const line = host.querySelector('button[aria-label^="Session "]');
   assert.match(line.textContent, /Fixing the dam/, "the chat's name is part of the button");
   assert.match(line.textContent, /gravy/, "the wolt is named");
-  assert.match(line.textContent, /silty-brook · live · gemini-4-neon/);
+  assert.match(line.textContent, /silty-brook · gemini-4-neon/, "the dot says live: no word for it on the line");
+  assert.match(line.getAttribute("aria-label"), /live/, "but it is still said to a screen reader");
   assert.equal(line.getAttribute("aria-haspopup"), "dialog");
   // the whole strip leads back, not only the name in it
   const strip = host.querySelector("[data-continued-from]");

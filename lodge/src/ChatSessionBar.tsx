@@ -117,6 +117,8 @@ export function ChatSessionBar({
                   ? "bound"
                   : "new";
 
+  // the dot already says working and live; a word is kept only for what the dot's grey cannot tell apart
+  const dotSays = isWorking || isLive;
   const tag = session ? shortSessionTag(session, wolt) : "new chat";
   const woltObj = state.members.wolts.find((w) => w.wolt === wolt);
   const engineLabel = info?.model || info?.harness || woltObj?.model || woltObj?.harness || "";
@@ -171,7 +173,7 @@ export function ChatSessionBar({
                     <Dot state={dot} className="flex-none" />
                     <span className="flex-none text-caption font-semibold text-ink">{wolt}</span>
                     <span className="min-w-0 truncate font-mono text-label text-dim" title={session || tag}>
-                      {[tag, statusWord, engineLabel].filter(Boolean).join(" · ")}
+                      {[tag, dotSays ? "" : statusWord, engineLabel].filter(Boolean).join(" · ")}
                     </span>
                   </span>
                 </Press>
@@ -185,7 +187,9 @@ export function ChatSessionBar({
               <span className="min-w-0 truncate font-mono text-caption text-ink" title={session || tag}>
                 {tag}
               </span>
-              <span className="flex-none font-mono text-label text-dim">{`· ${statusWord}`}</span>
+              <span
+                className={dotSays ? "sr-only" : "flex-none font-mono text-label text-dim"}
+              >{`· ${statusWord}`}</span>
 
               {engineLabel && (
                 <span
