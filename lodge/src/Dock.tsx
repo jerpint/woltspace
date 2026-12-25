@@ -4,6 +4,7 @@
 // none of that is written here. A lodge on a screen 1100px or wider opens with it.
 import { Switch } from "./ui/Switch";
 import { IconButton } from "./ui/Button";
+import { GroupSeatsBar } from "./GroupSeatsBar";
 import {
   createContext,
   useContext,
@@ -228,7 +229,10 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   const pages = chat ? [chat.root, ...(d.replies.get(chat.id) || [])].flatMap((m) => (m.page ? [m.page] : [])) : [];
   // pages you closed in this chat's side: remembered on this computer. A page the wolt sends afterwards is a new one and shows.
   // the terminal of the session this chat talks to: the chat's other face, framed when the lodge allows it
-  const term = chat && wolt ? terminalFor(chatList(d, chat), wolt, d.lodgeBase, d.termHere) : { link: "", frame: "" };
+  // In a group each wolt has its own session, so there is no one terminal: the one picked in the wolts' card shows.
+  const [seat, setSeat] = useState<{ wolt: string; link: string; frame: string } | null>(null);
+  const term =
+    chat && wolt ? terminalFor(chatList(d, chat), wolt, d.lodgeBase, d.termHere) : seat || { link: "", frame: "" };
   // what this chat's side is on and the pages you closed in it: the one memory the tray shares (side.ts), kept on this
   // device. A page the wolt sends afterwards is a new one and shows.
   const mem = useSide(params.thread),
@@ -340,13 +344,39 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   }, [!!chat, wolt]);
   if (!chat)
     return <div className="h-full grid place-items-center bg-paper font-mono text-xs text-dim">This chat is gone.</div>;
-  const toggle = term.link ? (
-    <div className="flex-none h-9 flex items-center justify-between gap-2 px-3 border-b border-line bg-pane-head">
-      {/* one pill for both faces, on the left: the terminal's own connection while it shows, else this page's line to the lodge */}
-      <LinkPill link={(showTerm && link) || d.lodgeLink || null} />
-      <FaceSwitch view={view} set={setView} term={term} />
-    </div>
-  ) : null;
+  const toggle =
+    chat.group && d.state.lodge ? (
+      <div className="flex-none h-9 flex items-center gap-2 px-3 border-b border-line bg-pane-head">
+        <GroupSeatsBar
+          thread={chat.id}
+          state={d.state}
+          controls
+          onTerminal={(w, ses) => {
+            // each wolt's terminal is its own session's: framed in this tab where the lodge's page may, else a browser tab
+            if (d.termHere) {
+              const url = new URL("/tui", d.termHere);
+              url.searchParams.set("session", ses.name);
+              url.searchParams.set("view", "terminal");
+              setSeat({ wolt: w, link: ses.terminal || url.href, frame: url.href });
+              setView("term");
+            } else if (ses.terminal) window.open(ses.terminal, "_blank", "noopener");
+          }}
+        />
+        <span className="flex-1" />
+        {seat && (
+          <>
+            <span className="flex-none font-mono text-label text-dim">{seat.wolt}</span>
+            <FaceSwitch view={view} set={setView} term={term} />
+          </>
+        )}
+      </div>
+    ) : term.link ? (
+      <div className="flex-none h-9 flex items-center justify-between gap-2 px-3 border-b border-line bg-pane-head">
+        {/* one pill for both faces, on the left: the terminal's own connection while it shows, else this page's line to the lodge */}
+        <LinkPill link={(showTerm && link) || d.lodgeLink || null} />
+        <FaceSwitch view={view} set={setView} term={term} />
+      </div>
+    ) : null;
   const stream = d.state.lodge
     ? buildSessionStream(
         chat.id,
@@ -410,7 +440,9 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
         stick={stick}
         place={chat.id}
         terminal={
-          term.frame && (termOn || showTerm) ? { url: term.frame, wolt, shown: showTerm, onLink: setLink } : undefined
+          term.frame && (termOn || showTerm)
+            ? { url: term.frame, wolt: wolt || seat?.wolt || "", shown: showTerm, onLink: setLink }
+            : undefined
         }
       />
       {d.state.lodge && wolt && !chat.group && (

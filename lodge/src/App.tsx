@@ -54,6 +54,7 @@ import {
 import { NewSessionModelSheet } from "./NewSessionModelSheet";
 import { openSessionChat } from "./sessionsApi";
 import { GroupSeatsBar } from "./GroupSeatsBar";
+import { GROUP_SEATS_EVENT } from "./lodgeCommands";
 import { cleanPreview, pickPreferredWoltChat } from "./sessionsListModel";
 import { closeLodgeMap, LodgeMap, openLodgeMap } from "./LodgeMap";
 import {
@@ -2857,13 +2858,21 @@ export function App() {
       <SiteView key={wolt} wolt={wolt} full={full} answer={answer} />
     );
   const openTerminal = (id: string, wolt: string, from: From) => openHere({ kind: "terminal", wolt, thread: id }, from);
+  const lodgeGroup = (id: string) => Boolean(state.lodge && id && state.groups?.[id]); // a group chat on the lodge's own phone
   // Execute native shortcuts without putting a command message into the conversation.
   function runLodgeCommand(
-    action: "new" | "sessions" | "kill" | "apps" | "terminal" | "site",
+    action: "new" | "sessions" | "kill" | "apps" | "terminal" | "site" | "wolts",
     id: string,
     wolt: string,
   ) {
-    if (!id || !wolt || state.groups?.[id]) return report("Choose a one-wolt chat first.");
+    if (id && state.groups?.[id]) {
+      // a group: the lodge's apps, and its wolts' own card (pause one here, open its terminal) in the chat's head
+      if (action === "apps") setAppsOpen(true);
+      else if (action === "wolts") window.dispatchEvent(new CustomEvent(GROUP_SEATS_EVENT, { detail: id }));
+      else report("Choose a one-wolt chat first.");
+      return;
+    }
+    if (!id || !wolt || action === "wolts") return report("Choose a one-wolt chat first.");
     const stream = state.lodge ? buildSessionStream(id, roots, replies, state, seen) : null;
     if ((action === "new" || action === "sessions") && stream?.mode === "thread" && !stream.isDraft) {
       return report("This thread stays on its bound session.");
@@ -2950,10 +2959,11 @@ export function App() {
             onText={text}
             onFiles={(f, t) => files(f, t)}
             onMic={() => mic()}
-            lodgeCommandsAllowed={!!thread && !!activeNow.w && !state.groups?.[thread]}
+            lodgeCommandsAllowed={!!thread && (!!activeNow.w || lodgeGroup(thread))}
+            groupCommands={lodgeGroup(thread)}
             onLodgeCommand={(action) => runLodgeCommand(action, thread, activeNow.w)}
             terminalAvailable={!!activeNow.term}
-            actions={!!thread && !state.groups?.[thread]}
+            actions={!!thread && (!state.groups?.[thread] || lodgeGroup(thread))}
             placeholder={thread ? "$ message this chat" : "$ start a new chat…"}
           />
         </>
@@ -3434,10 +3444,11 @@ export function App() {
                 setThread(c.id);
                 mic();
               }}
-              lodgeCommandsAllowed={!!c.wolt && !c.group}
+              lodgeCommandsAllowed={c.group ? lodgeGroup(c.id) : !!c.wolt}
+              groupCommands={lodgeGroup(c.id)}
               onLodgeCommand={(action) => runLodgeCommand(action, c.id, c.wolt)}
               terminalAvailable={!c.group && !!chatTerm(c.id, c.wolt).link}
-              actions={!c.group}
+              actions={!c.group || lodgeGroup(c.id)}
               placeholder="$ message this chat"
             />
           </>

@@ -6,6 +6,7 @@ import * as Popover from "@radix-ui/react-popover";
 import { Pause, Pencil, Play, SquareTerminal } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import type { State } from "./room";
+import { GROUP_SEATS_EVENT } from "./lodgeCommands";
 import { fetchSessions, type LodgeSession, pauseGroupWolt } from "./sessionsApi";
 import { LIVE_STATUSES, shortSessionTag } from "./sessionsListModel";
 import { IconButton } from "./ui/Button";
@@ -51,6 +52,15 @@ export function GroupSeatsBar({
       window.clearInterval(timer);
     };
   }, [given]);
+
+  // the ⚡ menu's "Wolts in this chat" opens this card, from wherever the message box is
+  useEffect(() => {
+    const show = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === thread) setOpen(true);
+    };
+    window.addEventListener(GROUP_SEATS_EVENT, show);
+    return () => window.removeEventListener(GROUP_SEATS_EVENT, show);
+  }, [thread]);
 
   const group = state.groups?.[thread];
   if (!group) return null;
