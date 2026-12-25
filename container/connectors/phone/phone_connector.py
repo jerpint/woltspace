@@ -30,6 +30,7 @@ import base64
 import html.parser
 import http.client
 import socket
+import subprocess
 import http.server
 import json
 import logging
@@ -2177,6 +2178,96 @@ def page_activity(conn):
         conn.execute("delete from page_activity where page=?", (pid,))
 
 
+# --- A newer release ---------------------------------------------------------------------------------------------
+# The lodge's own command answers whether a newer Woltspace is out (`woltspace update --check`), and it is asked once
+# a day. The page shows what it said. The owner's tap runs the same command the owner could type; a release on a
+# newer line (X.Y) carries migration notes, so it is only shown, never installed from here.
+UPDATE_EVERY = 24 * 3600
+_update = {"info": None, "run": None, "asked": 0.0}
+_update_lock = threading.Lock()
+
+
+def _woltspace_command(*args: str) -> list[str]:
+    """The installed lodge's own command line, run with this program's Python."""
+    return [sys.executable, "-m", "woltspace", *args]
+
+
+def check_update() -> dict | None:
+    """What a newer release there is, or None: nothing newer, a lodge its host updates, or no answer."""
+    try:
+        done = subprocess.run(_woltspace_command("update", "--check", "--json"), capture_output=True, text=True,
+                              timeout=60, check=False, cwd=str(DATA), stdin=subprocess.DEVNULL)
+        got = json.loads(done.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(got, dict) or got.get("ok") is not True:
+        return None
+    installed, target, line = (got.get(k) if isinstance(got.get(k), str) else "" for k in ("installed", "target", "newer_line"))
+    if not installed or not all(RELEASE.fullmatch(v) for v in (installed, target, line) if v):
+        return None
+    if got.get("update_available") is True and target:
+        return {"installed": installed, "target": target, "notes": RELEASE_NOTES.format(version=target), "direct": True}
+    if line:
+        return {"installed": installed, "target": line, "notes": RELEASE_NOTES.format(version=line), "direct": False}
+    return None
+
+
+RELEASE = re.compile(r"[0-9]+(\.[0-9A-Za-z]+){1,5}")
+RELEASE_NOTES = "https://github.com/jerpint/woltspace/releases/tag/v{version}"
+
+
+def watch_updates(wait: float = 60):
+    """Asked a minute after the start, then once a day, for as long as this program runs."""
+    while True:
+        time.sleep(wait)
+        info = check_update()
+        with _update_lock:
+            _update["info"], _update["asked"] = info, time.time()
+        wait = UPDATE_EVERY
+
+
+def update_offer() -> dict | None:
+    """What the page shows: the newer release, whether its install is running, and why the last one failed."""
+    with _update_lock:
+        info, run = _update["info"], _update["run"]
+    if not info:
+        return None
+    offer = dict(info)
+    if run is not None:
+        code = run.poll()
+        if code is None:
+            offer["running"] = True
+        elif code:
+            error = ""
+            try:
+                last = json.loads((DATA / "update.log").read_text())
+                error = str(last.get("error") or "") if isinstance(last, dict) else ""
+            except (OSError, ValueError):
+                pass
+            offer["error"] = (error or "the update did not finish")[:300]
+    return offer
+
+
+def start_update(version) -> tuple[int, dict]:
+    """The owner's tap: install exactly the release that was shown. The lodge stops, installs and starts again, and
+    this program goes down with it, so the install runs on its own and writes what happened to update.log."""
+    with _update_lock:
+        info, run = _update["info"], _update["run"]
+        if not info or not info.get("direct") or version != info.get("target"):
+            return 409, {"error": "that release is not on offer here"}
+        if run is not None and run.poll() is None:
+            return 409, {"error": "the update is already running"}
+        try:
+            with open(DATA / "update.log", "wb") as log:
+                _update["run"] = subprocess.Popen(
+                    _woltspace_command("update", "--version", info["target"], "--yes", "--json"), stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(DATA))
+        except OSError as exc:
+            return 500, {"error": f"could not start the update: {exc}"}
+    return 202, {"ok": True, "target": info["target"]}
+
+
+
 def page_version() -> str:
     """Changes when the page does, so a page that is open takes the new one by itself."""
     try:
@@ -2341,6 +2432,7 @@ def state(n: int, rx: int = 0) -> dict:
     return {
         **({"lodge_url": origin} if (origin := lodge_origin()) else {}),
         "version": page_version(), "title": "lodge", "me": me, "host": me, "lodge": True,
+        **({"update": offer} if (offer := update_offer()) else {}),
         "members": {"people": [{"email": me, "name": me.split("@")[0], "color": "#b85c38"}],
                     "wolts": [{k: v for k, v in w.items() if k != "look"} for w in listed]},
         # each wolt's look (its hat), kept by the lodge in the wolt's own wolt.json; the page draws what it knows
@@ -3888,6 +3980,8 @@ class Page(http.server.BaseHTTPRequestHandler):
         if url.path == "/api/rename" and isinstance(data, dict):
             code, response = rename_chat(data.get("thread"), data.get("name"))
             return self.answer(code, response)
+        if url.path == "/api/update" and isinstance(data, dict):
+            return self.answer(*start_update(data.get("version")))
         if url.path == "/api/groups/pause" and isinstance(data, dict):
             code, response = pause_group_member(data.get("thread"), data.get("wolt"), data.get("paused"))
             return self.answer(code, response)
@@ -4034,6 +4128,7 @@ async def main() -> None:
     server = PageServer(str(at), Page)
     os.chmod(at, 0o600)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=watch_updates, daemon=True).start()
     log.info("the Lodge page: %s (built page from %s)", at, DIST)
     CLIENT = connector_client.Client(NAME, on_say=on_say, on_edit=on_edit, on_ack=on_ack, on_send=on_send,
                                      on_transcribed=on_transcribed)
