@@ -1,0 +1,5 @@
+{
+  "name": "woltspace-skills",
+  "description": "Woltspace skills for agents outside a lodge",
+  "skills": ["./container/skills/setup-team"]
+}

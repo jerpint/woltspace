@@ -154,6 +154,7 @@ from notify_prompt import session_send_reply_instruction
 from starlette.concurrency import run_in_threadpool
 from .state import (
     bot_log,
+    classify_viewport_url,
     get_current_meta,
     get_current_url,
     log_view,
@@ -744,7 +745,7 @@ def _proxy_request_headers(request: Request) -> httpx.Headers:
     forwarded = []
     for name, value in request.headers.items():
         if name in {"host", "cf-access-jwt-assertion", "cf-access-authenticated-user-email",
-                    "x-woltspace-verified-email"}:
+                    "x-woltspace-verified-email"} or name.startswith("cf-access-client-"):
             continue
         if name == "cookie":
             cookies = [cookie.strip() for cookie in value.split(";")
@@ -1240,19 +1241,26 @@ async def version():
 async def post_current(request: Request):
     session = sanitize_session(request.query_params.get("session", "main"))
     body = await request.json()
-    url = body.get("url")
-    if url:
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "invalid request body"}, status_code=400)
+    if "url" in body and body["url"] is not None:
+        url = body["url"]
+        checked = await asyncio.to_thread(classify_viewport_url, url)
+        if checked is None:
+            return JSONResponse({"error": "invalid viewport url"}, status_code=400)
         # set_viewport writes the record under the session's flock, which a rest
         # holds while it stops tmux: never wait for it on the event loop.
-        await asyncio.to_thread(set_current_url, url, session, body.get("port", 7777))
-        log_view(url, body.get("title"))
-    return {"url": get_current_url(session)}
+        await asyncio.to_thread(set_current_url, checked[0], session, body.get("port", 7777))
+        log_view(checked[0], body.get("title"))
+        if checked[1]:
+            return {"url": checked[0], "external": True}
+    return {"url": await asyncio.to_thread(get_current_url, session)}
 
 
 @app.get("/current")
 async def get_current(request: Request):
     session = sanitize_session(request.query_params.get("session", "main"))
-    url = get_current_url(session)
+    url = await asyncio.to_thread(get_current_url, session)
     if url:
         return RedirectResponse(url, status_code=302)
     return Response(status_code=204)
@@ -1261,7 +1269,7 @@ async def get_current(request: Request):
 @app.get("/current/meta")
 async def get_current_meta_route(request: Request):
     session = sanitize_session(request.query_params.get("session", "main"))
-    return get_current_meta(session)
+    return await asyncio.to_thread(get_current_meta, session)
 
 
 # jerpint: why this?
@@ -2090,11 +2098,17 @@ def _last_keys() -> dict[str, int]:
 
 
 @app.get("/sessions")
-async def list_sessions(view: str = ""):
+async def list_sessions(view: str = "", include: str = ""):
     from sessions import SessionRegistry
     reg = SessionRegistry(WOLTS_DIR)
     if view == "lodge":
-        payload = await asyncio.to_thread(reg.list_lodge_view)
+        include_names = (
+            {s.strip() for s in include.split(",") if s.strip() and len(s.strip()) <= 128}
+            if include else None
+        )
+        if include_names is not None and len(include_names) > 500:
+            include_names = set(sorted(include_names)[:500])
+        payload = await asyncio.to_thread(reg.list_lodge_view, include_names=include_names)
         sessions = payload["sessions"]
     else:
         # Liveness asks tmux and ps: off the event loop, or every other request waits.
@@ -2153,6 +2167,12 @@ async def history_meta(spark_id: str):
         return JSONResponse({"error": "not found"}, status_code=404)
 
 
+_SPARK_SECURITY_HEADERS = {
+    "content-security-policy": "sandbox allow-scripts",
+    "x-content-type-options": "nosniff",
+}
+
+
 @app.get("/history/{spark_id}")
 async def history_detail(spark_id: str):
     try:
@@ -2160,6 +2180,7 @@ async def history_detail(spark_id: str):
         return HTMLResponse(
             data["html"],
             headers={
+                **_SPARK_SECURITY_HEADERS,
                 "x-spark-id": data["id"],
                 "x-spark-parent": data.get("parentId") or "",
                 "x-spark-child": data.get("childId") or "",
@@ -2168,7 +2189,7 @@ async def history_detail(spark_id: str):
             },
         )
     except Exception:
-        return PlainTextResponse("spark not found", status_code=404)
+        return PlainTextResponse("spark not found", status_code=404, headers=_SPARK_SECURITY_HEADERS)
 
 
 # --- Wolts ---
@@ -3518,7 +3539,7 @@ async def wolt_builtin_page(wolt_name: str, tab: str = "about"):
         return PlainTextResponse("Not found", status_code=404)
     sdir = site_dir(wolt_name)
     site_cfg = load_site_config(sdir)
-    manifest = shell_manifest(wolt_name, wolt_dir, sdir, site_cfg)
+    manifest = shell_manifest(wolt_name, wolt_dir, sdir, site_cfg, builtin_tab=tab)
     page = (STATIC_DIR / "wolt-shell" / "wolt.html").read_text(encoding="utf-8")
     # The built-in page always needs the manifest; the drawer only when the
     # wolt has not switched the shell off.
@@ -3713,9 +3734,25 @@ async def tui_proxy(ws: WebSocket):
         await ws.close(code=1008)
         return
     session = ws.query_params.get("session", "main")
+    if session == "main":
+        tmux_name = "main"
+    else:
+        safe = "".join(c for c in session if c.isalnum() or c in "-_")
+        if not safe or safe != session:
+            await ws.close(code=1008)
+            return
+        from session_runtime import RuntimeHandle
+        from sessions import SessionRegistry
+        record = await asyncio.to_thread(
+            SessionRegistry(WOLTS_DIR).get, safe, check_alive=False,
+        )
+        if record is None:
+            await ws.close(code=1008)
+            return
+        tmux_name = RuntimeHandle.from_record(record).tmux_session_name or safe
     await ws.accept()
     try:
-        attachment = await attach_tmux(session, WOLTS_DIR)
+        attachment = await attach_tmux(tmux_name, WOLTS_DIR)
     except PtyBridgeError as error:
         try:
             await ws.send_text(f"\r\n[tui] connection failed: {error}\r\n")

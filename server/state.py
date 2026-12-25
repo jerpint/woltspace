@@ -7,6 +7,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .config import (
     STATE_DIR,
@@ -231,11 +232,109 @@ def _is_onboarding() -> bool:
     return onboarding_status()["needs_harness_choice"]
 
 
+def _is_internal_http_viewport(scheme: str, host: str, port: int | None) -> bool:
+    """True when an http(s) URL points at this lodge or one of its own apps."""
+    from .config import PORT
+    from . import tunnel as tunnel_mgr
+
+    effective_port = port or (443 if scheme == "https" else 80)
+    if host in {"localhost", "127.0.0.1", "::1"} and effective_port == PORT:
+        return True
+
+    if scheme == "https" and port in (None, 443):
+        tunnel_host = tunnel_mgr.get_tunnel_hostname().lower().rstrip(".")
+        if tunnel_host and host == tunnel_host:
+            return True
+        try:
+            live_tunnel = (urlsplit(tunnel_mgr.get_tunnel_url()).hostname or "").lower().rstrip(".")
+        except ValueError:
+            live_tunnel = ""
+        if live_tunnel and host == live_tunnel:
+            return True
+
+    try:
+        import apps as apps_mod
+    except Exception:
+        apps_mod = None
+
+    if host.endswith(".localhost"):
+        app_name = host.removesuffix(".localhost")
+        if not app_name or effective_port != PORT or apps_mod is None:
+            return False
+        return apps_mod.get_app(app_name) is not None or apps_mod.running_app(app_name) is not None
+
+    if scheme == "https" and port in (None, 443):
+        tunnel_domain = tunnel_mgr.get_tunnel_domain().lower().rstrip(".")
+        if tunnel_domain and host.endswith(f".{tunnel_domain}"):
+            app_name = host.removesuffix(f".{tunnel_domain}")
+            if app_name and apps_mod is not None and (
+                apps_mod.get_app(app_name) is not None or apps_mod.running_app(app_name) is not None
+            ):
+                return True
+
+    from . import app as server_app
+    if host in server_app._extra_hostnames():
+        host_header = f"{host}:{port}" if port is not None else host
+        return not server_app._nobodys_port(host_header)
+
+    if apps_mod is None:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        for state in apps_mod._all_states():
+            if state.get("port") == effective_port and apps_mod.running_app(state["name"]) is not None:
+                return True
+        return False
+    if scheme == "https" and port in (None, 443):
+        for state in apps_mod._all_states():
+            t_url = state.get("tunnel_url")
+            if isinstance(t_url, str) and t_url:
+                try:
+                    t_host = (urlsplit(t_url).hostname or "").lower().rstrip(".")
+                except ValueError:
+                    t_host = ""
+                if t_host and host == t_host and apps_mod.running_app(state["name"]) is not None:
+                    return True
+    return False
+
+
+def classify_viewport_url(raw: object) -> tuple[str, bool] | None:
+    """Validate a viewport URL and classify it as (url, is_external), or None if unsafe."""
+    if not isinstance(raw, str) or not raw or len(raw) > 2048:
+        return None
+    if raw[0] == " " or raw[-1] == " ":
+        return None
+    if any(ord(ch) <= 0x1F or ord(ch) == 0x7F or ch == "\\" for ch in raw):
+        return None
+    if raw.startswith("/"):
+        if raw.startswith("//") or raw[:4].lower() == "/%5c":
+            return None
+        return (raw, False)
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+        return None
+    if " " in parsed.scheme or " " in parsed.netloc:
+        return None
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return None
+    host = parsed.hostname.lower().rstrip(".")
+    if not host:
+        return None
+    return (raw, not _is_internal_http_viewport(scheme, host, port))
+
+
 def get_current_url(session: str = "main") -> str | None:
     reg = SessionRegistry(WOLTS_DIR)
     data = reg.get(sanitize_session(session), check_alive=False)
     if data:
-        return data.get("viewport_url") or None
+        checked = classify_viewport_url(data.get("viewport_url") or None)
+        if checked and not checked[1]:
+            return checked[0]
+        return None
     # No session found — show the lodge, whose home owns the first-run picker.
     if _is_onboarding():
         return "/"
@@ -243,23 +342,28 @@ def get_current_url(session: str = "main") -> str | None:
 
 
 def set_current_url(url: str, session: str = "main", port: int = 7777):
+    checked = classify_viewport_url(url)
+    if checked is None:
+        raise ValueError("invalid viewport url")
     reg = SessionRegistry(WOLTS_DIR)
     name = sanitize_session(session)
-    reg.set_viewport(name, url, port=port)
-    print(f"[current:{name}] → {url}")
+    reg.set_viewport(name, checked[0], port=port)
+    print(f"[current:{name}] → {checked[0]}")
 
 
 def get_current_meta(session: str = "main") -> dict:
-    """Get viewport metadata dict — url, port, updated, and any pending redirect."""
+    """Get viewport metadata dict — url, external, port, updated, and any pending redirect."""
     reg = SessionRegistry(WOLTS_DIR)
     name = sanitize_session(session)
     data = reg.get(name, check_alive=False)
     if not data:
         if _is_onboarding():
-            return {"url": "/", "updated": 0}
-        return {"url": None, "updated": 0}
+            return {"url": "/", "external": False, "updated": 0}
+        return {"url": None, "external": False, "updated": 0}
+    checked = classify_viewport_url(data.get("viewport_url") or None)
     meta = {
-        "url": data.get("viewport_url") or None,
+        "url": checked[0] if checked else None,
+        "external": bool(checked and checked[1]),
         "port": data.get("viewport_port", 7777),
         "updated": data.get("viewport_updated", 0),
     }
@@ -270,9 +374,8 @@ def get_current_meta(session: str = "main") -> dict:
         app_match = re.match(r"^/app/([^/]+)", vp_url)
         if app_match:
             try:
-                from apps import running_apps
-                running = {r["name"]: r for r in running_apps()}
-                run_state = running.get(app_match.group(1))
+                from apps import running_app
+                run_state = running_app(app_match.group(1))
                 if run_state and run_state.get("tunnel_url"):
                     meta["tunnel_url"] = run_state["tunnel_url"]
             except Exception:

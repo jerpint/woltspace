@@ -49,8 +49,7 @@
 
     // No third-party fonts by default: the stacks below use the lodge fonts
     // when the page already has them and system fonts otherwise. A wolt opts
-    // into web fonts with site.json "fonts_href". (@font-face does not apply
-    // inside a shadow root, so that link goes on the document.)
+    // into web fonts with site.json "fonts_href" (validated in site_shell.py).
     if (site.fonts_href && !document.querySelector('link[data-wolt-shell-fonts]')) {
       document.head.appendChild(el('link', { rel: 'stylesheet', href: site.fonts_href, 'data-wolt-shell-fonts': '' }));
     }
@@ -76,8 +75,8 @@
     if (site.custom_css) root.appendChild(el('link', { rel: 'stylesheet', href: m.base + enc(site.custom_css) }));
 
     var here = norm(location.pathname);
-    var onBuiltin = location.pathname.indexOf(m.builtin) === 0;
-    var tabHere = onBuiltin ? (location.pathname.slice(m.builtin.length).split('/')[0] || 'about') : '';
+    var onBuiltin = Boolean(m.builtin_tab);
+    var tabHere = m.builtin_tab || '';
 
     function link(item) {
       var href = m.base + enc(item.path);
@@ -96,7 +95,7 @@
       return ul;
     }
     function slot(file) {
-      if (!file) return null;
+      if (!file || onBuiltin) return null;
       var box = el('div', { class: 'slot' });
       fetch(m.base + enc(file)).then(function (r) { return r.ok ? r.text() : ''; }).then(function (h) { box.innerHTML = h; }).catch(function () {});
       return box;

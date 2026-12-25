@@ -1,10 +1,12 @@
 """Shared fixtures for woltspace integration tests."""
 
+import atexit
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -20,12 +22,56 @@ if LIB_DIR not in sys.path:
 from env_compat import get_env  # noqa: E402
 
 
+def _truthy_env(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _is_temp_dir(path_str: str) -> bool:
+    try:
+        resolved = Path(path_str).resolve()
+    except OSError:
+        return False
+    roots = {Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
+    for candidate in ("/var/tmp", "/private/tmp", os.environ.get("TMPDIR", "")):
+        if candidate:
+            try:
+                roots.add(Path(candidate).resolve())
+            except OSError:
+                pass
+    return any(resolved == root or root in resolved.parents for root in roots)
+
+
+def _init_test_env() -> None:
+    """Isolate the test environment at conftest import time, before any
+    platform or test module reads WOLTSPACE_WOLTS_DIR / WOLTS_DIR."""
+    os.environ.setdefault("WOLTSPACE_TEST", "1")
+    if _truthy_env("WOLTSPACE_TEST_ALLOW_LIVE"):
+        return
+    wolts_dir = get_env("WOLTSPACE_WOLTS_DIR", "")
+    if wolts_dir:
+        if not _is_temp_dir(wolts_dir):
+            raise pytest.UsageError(
+                f"Refusing to run pytest with WOLTSPACE_WOLTS_DIR={wolts_dir!r} outside a temp directory. "
+                "Point WOLTSPACE_WOLTS_DIR at a temp folder (or set WOLTSPACE_TEST_ALLOW_LIVE=1 to opt in)."
+            )
+        return
+    auto_dir = tempfile.mkdtemp(prefix="woltspace-pytest-")
+    os.environ["WOLTSPACE_WOLTS_DIR"] = auto_dir
+    os.environ["WOLTS_DIR"] = auto_dir
+    atexit.register(shutil.rmtree, auto_dir, True)
+
+
+_init_test_env()
+
+
 # ---------------------------------------------------------------------------
 # Environment detection
 # ---------------------------------------------------------------------------
 
 def _server_up() -> bool:
-    """Check if the woltspace server is running on localhost:7777."""
+    """Check if the woltspace server is running on localhost:7777 (opt-in only)."""
+    if not _truthy_env("WOLTSPACE_TEST_SERVER"):
+        return False
     import urllib.request
     try:
         urllib.request.urlopen("http://localhost:7777/", timeout=2)

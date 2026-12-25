@@ -32,6 +32,7 @@ class _Seen(list):
     """What reached the app, plus a way to rewrite a manifest."""
 
     manifest = None
+    headers = None  # of the last HTTP request
 
 
 @pytest.fixture
@@ -43,6 +44,7 @@ def lodge(tmp_path, monkeypatch):
         if request.headers.get("Upgrade", "").lower() == "websocket":
             return None
         seen.append(("http", request.path, request.headers.get_all("Cookie")))
+        seen.headers = {name.lower(): value for name, value in request.headers.raw_items()}
         return connection.respond(200, f"hello {request.path}")
 
     def handler(ws):
@@ -167,6 +169,13 @@ def test_a_private_app_answers_only_on_localhost(lodge, monkeypatch, case):
 
     assert _get("http://private.localhost:7777/").text == "hello /"
     assert _ws("ws://private.localhost:7777/hmr") == "echo ping"
+
+
+def test_access_client_credentials_stay_in_the_lodge(lodge):
+    sent = {"CF-Access-Client-Id": "id", "Cf-Access-Client-Secret": "dummy", "X-App-Key": "kept"}
+    assert _get("http://private.localhost:7777/", **sent).status_code == 200
+    assert lodge.headers["x-app-key"] == "kept"
+    assert not [name for name in lodge.headers if name.startswith("cf-access")]
 
 
 @pytest.mark.parametrize("unshare", ["/apps/private/unshare", "/apps/unshare-all"])

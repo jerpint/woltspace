@@ -186,8 +186,14 @@ def test_round_trip_restores_the_tree_byte_for_byte(wolts, tmp_path):
 
     before = snapshot(wolts)
     after = snapshot(restored.wolts_dir)
-    # The one file a restore adds: the mark that keeps the copy on its own tmux.
+    # What a restore adds: the mark that keeps the copy on its own tmux, and the wolf's time.
     assert after.pop(backup_mod.RESTORED_MARKER)[0] == "file"
+    assert after.pop(backup_mod.WOLF_RESTORED_AT)[0] == "file"
+    assert after.pop(".space/wolf")[0] == "dir"
+    # The link that led out of the lodge is listed beside the copy instead.
+    link = before.pop("beaverwolt/.claude/skills")
+    assert json.loads((restored.target / "restore-quarantine" / "symlinks.json").read_text()) == [
+        {"path": "beaverwolt/.claude/skills", "target": link[1]}]
     # The one it removes: a runtime record of the source's processes.
     assert before.pop(".space/platform/adoption.json")[0] == "file"
     assert before == after
@@ -436,10 +442,7 @@ def test_the_manifest_names_every_withheld_path(wolts_with_credentials, tmp_path
         ".gemini/antigravity-cli/antigravity-oauth-token": "antigravity-auth",
         ".gemini/antigravity-config/credential-user-scope": "antigravity-credential",
     }
-    assert {rule["rule"] for rule in withheld["rules"]} == {
-        "dotenv", "claude-credentials", "codex-auth", "antigravity-auth", "antigravity-credential",
-        "platform-config",
-    }
+    assert [rule["rule"] for rule in withheld["rules"]] == [rule for rule, _ in backup_mod.SECRET_RULES]
     assert SECRET not in json.dumps(result.manifest)
     assert "10 credential file(s)" in "\n".join(backup_mod.summary_lines(result))
 

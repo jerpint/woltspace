@@ -30,6 +30,7 @@ import type { Got } from "./pages.js";
 import { personAvatar, woltAvatar } from "./sprites";
 import { worn } from "./hats";
 import { mentionNames } from "./mentions.js";
+import { useVoicePeaks } from "./voicePeaks";
 import { Markdown } from "./Markdown";
 import { Reactable, Reactions, type Reaction } from "./React";
 import { QuoteCard } from "./ui/QuoteCard";
@@ -41,7 +42,7 @@ export type PageDoor = {
 };
 export type Ctx = {
   sayIn?: (thread: string, text: string) => void;
-  talkTo?: (thread: string, session: string) => void;
+  openSession?: (wolt: string, session: string) => void;
   me: string;
   person: (e?: string) => Person;
   wolts: Wolt[];
@@ -53,7 +54,7 @@ export type Ctx = {
   openPage?: (id: string) => void;
   openOrigin?: (page: string) => void;
   busy?: (place: string) => Wolt[];
-  chatTerminal?: (place: string, wolt: string) => string | undefined;
+  openTerminal?: (place: string, wolt: string) => (() => void) | undefined;
   freshChat?: (place: string) => boolean;
   rows?: boolean;
   compact?: boolean;
@@ -77,8 +78,9 @@ function Words({ text, ctx }: { text: string; ctx: Ctx }) {
 }
 
 // A round play button, a waveform that fills as it plays, and the length. The bars are the note's real loudness,
-// measured while it was recorded; a note without them (an older one, a wolt's spoken reply) gets a flat line, never
-// made-up bars: a silent note must look silent.
+// measured while it was recorded; a note without them (an older one, a wolt's spoken reply) is measured by the page
+// from its sound (voicePeaks.ts). Until then, and when it cannot be read, a flat line, never made-up bars: a silent
+// note must look silent.
 const FLAT = Array(32).fill(0);
 function Player({ src, seconds, peaks, guess }: { src?: string; seconds?: number; peaks?: number[]; guess?: number }) {
   // The button follows your taps, never the audio's own events: tap = play, tap again = pause, as fast as you like.
@@ -196,12 +198,13 @@ function Unsent({ m, ctx }: { m: Msg; ctx: Ctx }) {
 function Voice({ m, ctx }: { m: Msg; ctx: Ctx }) {
   const [open, setOpen] = useState(false);
   const src = m.localUrl || (m.audio && m.audio !== "local" && !relayRoom ? "/voice/" + m.audio : undefined); // through the relay: words only, for now
+  const peaks = useVoicePeaks(m.peaks, src);
   return (
     <div className="w-[min(260px,68vw)]">
       <Player
         src={src}
         seconds={m.seconds}
-        peaks={m.peaks}
+        peaks={peaks}
         guess={m.text ? Math.max(1, m.text.split(/\s+/).length / 2.6) : undefined}
       />
       {m.failed ? (
@@ -503,21 +506,23 @@ function Asks({
 function OtherSession({ m, ctx }: { m: Msg; ctx?: Ctx }) {
   const ses = m.meta?.from || "",
     short = m.wolt ? ses.replace(`${m.wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : ses;
+  const openSes = ctx?.openSession;
+  const wolt = m.wolt;
   // the chat's own session isn't known yet (the lodge hasn't said): then only who wrote this, no claim about a reply
   if (!m.meta?.session) return null; // the chat's own session isn't known: the bubble names who wrote it, nothing more to say
   return (
     <div title={ses} className="mt-1 font-mono text-label text-dim">
       another session ({short}) · your reply goes to this chat's session
-      {ctx?.talkTo && (
+      {openSes && wolt && (
         <>
           {" "}
           ·{" "}
           <button
             type="button"
-            onClick={() => ctx.talkTo!(m.thread || m.id, ses)}
+            onClick={() => openSes(wolt, ses)}
             className="border-0 bg-transparent p-0 font-mono text-label text-acc underline cursor-pointer"
           >
-            talk to {short} here
+            open {short}
           </button>
         </>
       )}

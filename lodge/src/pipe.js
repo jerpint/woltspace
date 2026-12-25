@@ -8,8 +8,11 @@
 //
 // It reconnects by itself. After a reconnect, a request whose answer never came is sent again only if repeating it
 // is safe: a GET, or a POST whose body carries the room's own name for it (cid). Any other fails with code "unknown".
+// While the page is hidden it sends no heartbeat and doesn't reconnect; back in sight it makes sure of a live
+// connection at once. A request made meanwhile still goes out. Without a page (node) it is always in sight.
 // "refused" means this link doesn't open this room: wrong or old key. It doesn't retry.
 import { b64d, Client, SealError } from "./seal.js";
+import { isVisible, onVisibility } from "./visible.js";
 
 export class PipeError extends Error {
   constructor(message, code) {
@@ -57,7 +60,10 @@ export function open(link, options = {}) {
     tries = 0,
     refusals = 0,
     nextId = 0,
-    timer = null;
+    timer = null,
+    beat = null,
+    held = false, // the connection went while nobody was looking: the next one is made on return, or for a request
+    hiddenAt = 0;
   let chain = Promise.resolve(); // seals and opens happen one after the other, in order
   const waiting = [],
     sent = new Map(),
@@ -129,22 +135,69 @@ export function open(link, options = {}) {
     waiting.sort((a, b) => a.order - b.order);
   }
 
+  function ping() {
+    if (!isVisible() || ws?.readyState !== 1) return;
+    try {
+      ws.send('{"ping":1}');
+    } catch {
+      /* closing: onclose follows */
+    }
+  }
+  function startBeat() {
+    clearInterval(beat);
+    beat = setInterval(ping, pingEvery);
+    beat.unref?.(); // under node (tests) it mustn't keep the process alive; a browser's timer has no such thing
+  }
+
+  // Out of sight: no heartbeat, no next try. Back: go on, or start afresh when the silence was long enough for the
+  // relay (or anything between) to have let the connection go without this page hearing of it.
+  const unwatch = onVisibility((visible) => {
+    if (state === "closed" || state === "refused") return;
+    if (!visible) {
+      hiddenAt = Date.now();
+      clearInterval(beat);
+      if (!ws && !waiting.length) {
+        // something still to send: it keeps trying until that is out or has waited too long
+        clearTimeout(timer);
+        held = true;
+      }
+      return;
+    }
+    tries = 0;
+    if (!ws) {
+      clearTimeout(timer);
+      return connect();
+    }
+    if (!session) {
+      // still shaking hands: that has its own deadline. A socket not open yet starts its heartbeat when it opens
+      if (ws.readyState === 1) startBeat();
+      return;
+    }
+    const unnamed = [...sent.values()].some((r) => !repeatable(r)); // can't be asked twice: its answer may still come here
+    if (Date.now() - hiddenAt < pingEvery || unnamed) {
+      ping();
+      return startBeat();
+    }
+    const old = ws;
+    ws = null;
+    drop();
+    connect();
+    try {
+      old.close(1000, "back");
+    } catch {
+      /* already gone */
+    }
+  });
+
   function connect() {
     if (state === "closed" || state === "refused") return;
+    held = false;
     const sock = (ws = new WS(address));
     let client = null,
       established = false,
       hello = null;
     sock.onopen = () => {
-      const beat = setInterval(() => {
-        if (sock !== ws || sock.readyState !== 1) return clearInterval(beat);
-        try {
-          sock.send('{"ping":1}');
-        } catch {
-          /* closing: the next turn clears it */
-        }
-      }, pingEvery);
-      beat.unref?.(); // under node (tests) it mustn't keep the process alive; a browser's timer has no such thing
+      if (sock === ws && isVisible()) startBeat();
       client = new Client(roomBytes, secret, kind);
       hello = setTimeout(() => {
         // no answer to the handshake: give up on this socket now, without waiting for it to close politely
@@ -235,8 +288,10 @@ export function open(link, options = {}) {
     };
     const gone = () => {
       clearTimeout(hello);
+      isVisible(); // first: finding the page back may already replace this socket
       if (sock !== ws) return;
       ws = null;
+      clearInterval(beat);
       const wasOpen = established;
       drop();
       if (state === "closed") return;
@@ -246,6 +301,10 @@ export function open(link, options = {}) {
         setState("refused");
         for (const entry of waiting.splice(0))
           fail(entry, new PipeError("this link doesn't open this room", "refused"));
+        return;
+      }
+      if (!isVisible() && !waiting.length) {
+        held = true; // said nothing: on return it connects before anyone can look
         return;
       }
       setState("offline");
@@ -273,7 +332,8 @@ export function open(link, options = {}) {
           reject(new PipeError("the room didn't answer in time", "timeout"));
         }, timeout);
         waiting.push(entry);
-        flush();
+        if (held) connect();
+        else flush();
       });
     },
     onState(listener) {
@@ -288,6 +348,8 @@ export function open(link, options = {}) {
       setState("closed");
       state = "closed";
       clearTimeout(timer);
+      clearInterval(beat);
+      unwatch();
       for (const entry of [...waiting.splice(0), ...sent.values()])
         fail(entry, new PipeError("the pipe is closed", "closed"));
       sent.clear();

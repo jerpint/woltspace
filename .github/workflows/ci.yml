@@ -54,6 +54,7 @@ jobs:
           test/test_push_view.py
           test/test_lodge_db.py
           test/test_team_roster.py
+          test/test_setup_team.py
           test/test_team_folders.py
           test/test_teams_page.py
           test/test_team_discovery.py
@@ -158,6 +159,9 @@ jobs:
           test/test_channel_connectors.py
           test/test_lodge_page.py
           test/test_lodge_connector.py
+          test/test_phone_1to1_sessions.py
+          test/test_phone_group_controls.py
+          test/test_phone_connector_threads.py
           test/test_lodge_theme.py
           test/test_whatsapp_connector.py
           test/test_whatsapp_setup.py

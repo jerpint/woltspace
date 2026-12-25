@@ -14,6 +14,7 @@ import { mix, woltColor, woltFace } from "./Message";
 import type { Msg, State } from "./room";
 import { personAvatar, verbs } from "./sprites";
 import { NO_HAT, woltHat, worn } from "./hats";
+import { useTick } from "./useTick";
 import { mood, type Who } from "./WoltStrip";
 import { ago, threadTitle, ThreadHat } from "./Threads";
 import { WoltSettings, WoltMemory } from "./WoltSettings";
@@ -53,11 +54,7 @@ export function Profile({
   // a lodge phone: pausing, crowning and removing are not wired to the lodge yet, so they stay off, and the hat
   // lives in its own row at the bottom rather than behind the face
   const lodge = !!onSession;
-  const [tick, setTick] = useState(0); // a busy wolt's line of lore changes every few seconds, like in the chats
-  useEffect(() => {
-    const t = setInterval(() => setTick((x) => x + 1), 2400);
-    return () => clearInterval(t);
-  }, []);
+  const tick = useTick(!!w && mood(w, state).busy); // a busy wolt's line of lore changes every few seconds, like in the chats
   if (!w && !p) return null;
   const color = w ? woltColor(w.wolt, state.members.wolts) : person(p!.email).color;
   const face = w ? woltFace(w.wolt, w.creature) : personAvatar(p!.name, color, worn.people[p!.email]);
@@ -286,7 +283,7 @@ export function Profile({
 }
 
 // a lodge phone: the wolt's live sessions on your lodge, newest first. Tap one to talk to it; ▸_ opens its terminal.
-type Session = { name: string; title: string; summary: string; at: number; terminal: string };
+type Session = { name: string; title: string; summary: string; at: number; terminal: string; openable?: boolean };
 const lastSessions = new Map<string, Session[]>(); // what each wolt's list held last time: shown at once, then refreshed
 function Sessions({ wolt, pick, current }: { wolt: string; pick: (name: string) => void; current?: string }) {
   const [list, setListNow] = useState<Session[] | null>(lastSessions.get(wolt) || null),
@@ -412,6 +409,7 @@ function Sessions({ wolt, pick, current }: { wolt: string; pick: (name: string) 
           wolt={wolt}
           short={short}
           since={since}
+          pick={pick}
           woke={(s) => setList((l) => [s, ...(l || []).filter((x) => x.name !== s.name)])}
         />
       )}
@@ -425,11 +423,13 @@ function Earlier({
   wolt,
   short,
   since,
+  pick,
   woke,
 }: {
   wolt: string;
   short: (n: string) => string;
   since: (t: number) => string;
+  pick: (name: string) => void;
   woke: (s: Session) => void;
 }) {
   const [list, setList] = useState<Session[] | null>(null),
@@ -483,22 +483,24 @@ function Earlier({
       ) : (
         list.map((s) => (
           <div key={s.name} className="flex items-center gap-2 py-2 border-t border-line">
-            <span className="flex-1 min-w-0">
+            <LinkButton tone="quiet" onClick={() => pick(s.name)} className="flex-1 min-w-0 text-left block">
               <span className="flex items-baseline gap-2">
                 <b className="truncate font-mono text-chat text-dim">{short(s.name)}</b>
                 <small className="ml-auto flex-none text-dim text-small">{since(s.at)}</small>
               </span>
               <span className="block truncate text-note text-dim">{s.title || s.summary || ""}</span>
-            </span>
-            <IconButton
-              press="none"
-              label={`${s.name}: resume`}
-              size="md"
-              tone="outline"
-              disabled={!!waking}
-              onClick={() => wake(s)}
-              icon={<Play size={15} />}
-            />
+            </LinkButton>
+            {s.openable !== false && (
+              <IconButton
+                press="none"
+                label={`${s.name}: resume`}
+                size="md"
+                tone="outline"
+                disabled={!!waking}
+                onClick={() => wake(s)}
+                icon={<Play size={15} />}
+              />
+            )}
           </div>
         ))
       )}

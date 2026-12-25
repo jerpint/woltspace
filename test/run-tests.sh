@@ -28,10 +28,49 @@ WOLTSPACE_DIR="$(dirname "$SCRIPT_DIR")"
 
 cd "$WOLTSPACE_DIR"
 
-# Source secrets for API keys (OpenRouter, Telegram, etc.)
+# Non-eval .env key reader (last matching KEY=value wins; never sources).
+_env_file_value() {
+  local file="$1" key="$2" line value="" found="" first=1
+  if [ -r "$file" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      if [ "$first" = 1 ]; then
+        line="${line#$'\xef\xbb\xbf'}"
+        first=0
+      fi
+      line="${line#"${line%%[![:space:]]*}"}"
+      case "$line" in
+        "${key}="*)
+          found=1
+          value="${line#*=}"
+          ;;
+      esac
+    done < "$file"
+  fi
+  if [ -n "$found" ]; then
+    case "$value" in
+      \"*\") value="${value#\"}"; value="${value%\"}" ;;
+      \'*\') value="${value#\'}"; value="${value%\'}" ;;
+    esac
+    printf '%s' "$value"
+    return 0
+  fi
+  return 1
+}
+
+TIER="${1:-all}"
+
+# Load only named test keys from .env when opted into non-unit tiers; never source.
 WOLTS_DIR="${WOLTSPACE_WOLTS_DIR:-${WOLTS_DIR:-/workspace/wolts}}"
-if [ -f "$WOLTS_DIR/.env" ]; then
-  set -a && source "$WOLTS_DIR/.env" && set +a
+if [ "$TIER" != "unit" ] && [ -r "$WOLTS_DIR/.env" ]; then
+  for _key in TELEGRAM_BOT_TOKEN TEST_CHAT_ID OPENROUTER_API_KEY ANTHROPIC_API_KEY OPENAI_API_KEY; do
+    if [ -z "${!_key:-}" ]; then
+      if _val="$(_env_file_value "$WOLTS_DIR/.env" "$_key")"; then
+        export "$_key=$_val"
+      fi
+    fi
+  done
+  unset _key _val
 fi
 
 # Ensure deps — the test extra of the root project owns pytest and the bot
@@ -50,9 +89,10 @@ _tg_send() {
   fi
   # Escape JSON special chars
   msg=$(printf '%s' "$msg" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read())[1:-1])')
-  curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-    -H "Content-Type: application/json" \
-    -d "{\"chat_id\": \"${TEST_CHAT_ID}\", \"text\": \"${msg}\"}" > /dev/null 2>&1 || true
+  printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_BOT_TOKEN" | \
+    curl -s --config - -X POST \
+      -H "Content-Type: application/json" \
+      -d "{\"chat_id\": \"${TEST_CHAT_ID}\", \"text\": \"${msg}\"}" > /dev/null 2>&1 || true
 }
 
 _run_tests() {
@@ -98,8 +138,6 @@ _run_tests() {
   return $RC
 }
 
-TIER="${1:-all}"
-
 # Route to test tier
 case "$TIER" in
   unit)
@@ -108,10 +146,16 @@ case "$TIER" in
     ;;
   integration)
     echo "=== Integration tests (requires server + tmux) ==="
+    export WOLTSPACE_WOLTS_DIR="$WOLTS_DIR"
+    export WOLTSPACE_TEST_ALLOW_LIVE=1
+    export WOLTSPACE_TEST_SERVER=1
     _run_tests "integration" uv run --extra test --project "$WOLTSPACE_DIR" pytest test/test_server_health.py test/test_session_lifecycle.py test/test_telegram_loop.py::TestNotifyRoundTrip -v "${@:2}"
     ;;
   closed-loop)
     echo "=== Closed-loop tests (full chain: telegram + server + tmux + registry) ==="
+    export WOLTSPACE_WOLTS_DIR="$WOLTS_DIR"
+    export WOLTSPACE_TEST_ALLOW_LIVE=1
+    export WOLTSPACE_TEST_SERVER=1
     _run_tests "closed-loop" uv run --extra test --project "$WOLTSPACE_DIR" pytest test/test_closed_loop.py -v "${@:2}"
     ;;
   agent)
@@ -141,6 +185,9 @@ case "$TIER" in
     fi
     echo "  chat: $TEST_CHAT_ID — every message lands here"
     echo "  wolt: test-shadow — created and removed per test; no real wolt is touched"
+    export WOLTSPACE_WOLTS_DIR="$WOLTS_DIR"
+    export WOLTSPACE_TEST_ALLOW_LIVE=1
+    export WOLTSPACE_TEST_SERVER=1
     export WOLTSPACE_TEST_REAL_SPAWN=1
     export WOLTSPACE_TEST_LIVE_SEND=1  # also unlocks the live getUpdates probes
     _run_tests "opt-in" uv run --extra test --project "$WOLTSPACE_DIR" pytest \
