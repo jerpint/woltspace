@@ -23,6 +23,7 @@ import {
   Bell,
   BellOff,
   BellRing,
+  ChevronDown,
   Columns2,
   FileText,
   Home as HomeIcon,
@@ -403,19 +404,22 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
         <span className="flex-1" />
         {/* whose terminal: asked only once the terminal's face is on, where it means something */}
         {showTerm && seats.length > 0 && (
-          <select
-            aria-label="Whose terminal"
-            value={pick === ALL ? ALL : tiles[0]?.wolt || ""}
-            onChange={(e) => setPick(e.target.value)}
-            className="flex-none h-7 max-w-40 pl-2 pr-1 rounded-full border border-line bg-white font-mono text-small text-ink cursor-pointer"
-          >
-            {seats.map((x) => (
-              <option key={x.wolt} value={x.wolt}>
-                {x.wolt}
-              </option>
-            ))}
-            {seats.length > 1 && <option value={ALL}>show all</option>}
-          </select>
+          <span className="relative inline-flex flex-none items-center">
+            <select
+              aria-label="Whose terminal"
+              value={pick === ALL ? ALL : tiles[0]?.wolt || ""}
+              onChange={(e) => setPick(e.target.value)}
+              className="h-7 max-w-40 appearance-none pl-3 pr-8 rounded-full border border-line bg-white font-mono text-small text-ink cursor-pointer"
+            >
+              {seats.map((x) => (
+                <option key={x.wolt} value={x.wolt}>
+                  {x.wolt}
+                </option>
+              ))}
+              {seats.length > 1 && <option value={ALL}>show all</option>}
+            </select>
+            <ChevronDown aria-hidden="true" size={14} className="pointer-events-none absolute right-2.5 text-ink" />
+          </span>
         )}
         {seats.length > 0 && <FaceSwitch view={view} set={setView} term={term} />}
       </div>
