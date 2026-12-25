@@ -2004,11 +2004,13 @@ export function App() {
     if (!thread || msgs.some((m) => m.id === thread)) return;
     const real = msgs.find((m) => m.cid === thread);
     if (real) {
-      if (thread !== real.id) {
-        settledSlot.current.set(real.id, settledSlot.current.get(thread) || thread);
-        moveDraft(thread, real.id);
+      // sent from a draft into a chat that already existed, the room's copy is a reply there: the chat is its parent
+      const home = real.thread || real.id;
+      if (thread !== home) {
+        settledSlot.current.set(home, settledSlot.current.get(thread) || thread);
+        moveDraft(thread, home);
       }
-      setThread(real.id);
+      setThread(home);
     }
   }, [msgs, thread]);
   const freshCount = roots.filter(
@@ -2187,6 +2189,8 @@ export function App() {
   const targetTo = (tgt?: ChatTarget): string[] | undefined =>
     tgt?.group?.length ? tgt.group : tgt?.wolt ? [tgt.wolt] : undefined;
   const outgoing = useRef(new Map<string, Outgoing | Typed | Uploaded>());
+  // a voice note or files a chat refused because its session was over: kept, by that chat, to go into the chat that continues it
+  const refused = useRef(new Map<string, Outgoing | Uploaded>());
   const voiceTarget = useRef<ChatTarget | null>(null);
   const [waitShown, setWaitShown] = useState<Record<string, boolean>>({});
   const clearMicPrompt = () => {
@@ -2334,9 +2338,10 @@ export function App() {
       outgoing.current.delete(cid);
       drop(cid);
       if (real?.id) {
-        if (cid !== real.id) {
-          settledSlot.current.set(real.id, settledSlot.current.get(cid) || cid);
-          moveDraft(cid, real.id);
+        const home = real.thread || real.id; // a reply's chat is its parent
+        if (cid !== home && !msgsNow.current.find((x) => x.id === cid)?.thread) {
+          settledSlot.current.set(home, settledSlot.current.get(cid) || cid);
+          moveDraft(cid, home);
         }
         for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
         setMsgs((m) => {
@@ -2347,7 +2352,7 @@ export function App() {
             m.some((x) => x.id === real.id) ? m.filter((x) => x.id !== cid) : m.map((x) => (x.id === cid ? real : x))
           ).sort((a, b) => a.n - b.n);
         });
-        setThread((cur) => (cur === cid ? real.id : cur));
+        setThread((cur) => (cur === cid ? home : cur));
         if (!real.thread) window.dispatchEvent(new Event("room:refresh"));
       }
       return true;
@@ -2365,6 +2370,13 @@ export function App() {
           const targetRoot = msgsNow.current.find((x) => x.id === targetThread);
           const targetWolt = chatsByWolt(targetRoot ? [targetRoot] : [], replies, state, seen)[0]?.wolt || "";
           const unsentText = (sent && "text" in sent ? sent.text : pendingMsg?.text) || "";
+          const kept = sent && ("blob" in sent || "files" in sent) ? sent : undefined;
+          if (targetWolt && kept) refused.current.set(targetThread, kept);
+          const keptWord = !kept
+            ? ""
+            : "blob" in kept
+              ? " Your voice note is kept: a new chat sends it."
+              : ` Your ${kept.files.length === 1 ? "file is" : `${kept.files.length} files are`} kept: a new chat sends ${kept.files.length === 1 ? "it" : "them"}.`;
           if (targetWolt) {
             setConflicts((prev) => ({
               ...prev,
@@ -2372,7 +2384,7 @@ export function App() {
                 thread: targetThread,
                 wolt: targetWolt,
                 text: unsentText,
-                reason: payload.error || "This session ended before your message landed.",
+                reason: (payload.error || "This session ended before your message landed.") + keptWord,
               },
             }));
           }
@@ -2574,6 +2586,47 @@ export function App() {
       delete next[opts.continuedFrom];
       return next;
     });
+    const kept = refused.current.get(opts.continuedFrom);
+    refused.current.delete(opts.continuedFrom);
+    if (kept && "files" in kept) {
+      void files(kept.files, kept.text, "", { wolt: opts.wolt, continued_from: opts.continuedFrom });
+      return;
+    }
+    if (kept) {
+      const cid = `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const o: Outgoing = {
+        cid,
+        owner: kept.owner,
+        blob: kept.blob,
+        type: kept.type,
+        seconds: kept.seconds,
+        ...(kept.peaks ? { peaks: kept.peaks } : {}),
+        wolt: opts.wolt,
+        continued_from: opts.continuedFrom,
+        at: Date.now() / 1000,
+      };
+      markSentMotion(cid);
+      setMsgs((m) => [
+        ...m,
+        {
+          id: cid,
+          cid,
+          n: after.current + 0.9,
+          at: o.at,
+          kind: "human",
+          email: state.me,
+          text: "",
+          pending: true,
+          to: [opts.wolt],
+          localUrl: URL.createObjectURL(kept.blob),
+          seconds: kept.seconds,
+          ...(kept.peaks ? { peaks: kept.peaks } : {}),
+        },
+      ]);
+      setThread(cid);
+      void keep(o).then(() => sendVoice(o));
+      return;
+    }
     if (opts.text?.trim()) {
       void startChat(opts.text.trim(), { [opts.wolt]: true }, {}, "", "", false, {
         continuedFrom: opts.continuedFrom,
@@ -2865,6 +2918,7 @@ export function App() {
           onNewChat={openContinuedNewChat}
           onDismissConflict={() =>
             setConflicts((prev) => {
+              refused.current.delete(thread);
               const next = { ...prev };
               delete next[thread];
               return next;
@@ -3345,6 +3399,7 @@ export function App() {
             onNewChat={openContinuedNewChat}
             onDismissConflict={() =>
               setConflicts((prev) => {
+                refused.current.delete(c.id);
                 const next = { ...prev };
                 delete next[c.id];
                 return next;
