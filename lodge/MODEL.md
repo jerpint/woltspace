@@ -20,8 +20,9 @@ accident. A change that goes against a line here is a change to this file first,
 
 6. **A group chat is one chat with several seats; each seat is one wolt's session.** Seat sessions are not rows of
    their own in the list.
-7. **Who gets a message**: the members it names with `@`; with no name, every member that is not paused. A name that
-   is not a member means nobody gets it.
+7. **Each message has its own audience.** With no mention, an owner's message goes to every unpaused member.
+   A wolt's message without a mention wakes nobody. An explicit `@` addresses only the named members, subject
+   to the pause rules below. Naming anyone outside the group means nobody gets the message.
 8. **Pause is per group and the owner's.** A paused wolt is skipped by plain messages; the owner naming it still
    reaches it; another wolt naming it does not.
 9. **Who a message is for is fixed when it is written.** A later delivery or retry never widens it, so a wolt that
