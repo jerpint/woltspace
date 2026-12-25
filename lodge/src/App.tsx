@@ -1340,6 +1340,14 @@ function useSwipeBack(close: () => void) {
           setTimeout(() => s.current?.dir !== "x" && lifts(false), 250);
         }
       },
+      // the phone took the touch away (a call, its own gesture): the chat goes back and covers the list again
+      onTouchCancel: () => {
+        const p = s.current;
+        s.current = null;
+        if (p?.dir !== "x") return;
+        glide(el.current, "translateX(0)");
+        setTimeout(() => s.current?.dir !== "x" && lifts(false), 250);
+      },
     },
   };
 }

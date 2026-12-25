@@ -416,7 +416,10 @@ body {
 :root:root:root[data-hidden] *,
 :root:root:root[data-hidden] *::before,
 :root:root:root[data-hidden] *::after,
-:root:root:root [data-offscreen] *,
+:root:root:root [data-offscreen] * {
+  animation-play-state: paused;
+}
+/* by itself: a browser that doesn't know :has() drops only this rule, not the ones above */
 :root:root:root [data-covered]:not(:has(~ [data-swiping])) * {
   animation-play-state: paused;
 }
