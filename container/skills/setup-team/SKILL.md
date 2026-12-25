@@ -1,10 +1,10 @@
 ---
-name: setup-ensemble
-description: Set up an ensemble in a woltspace lodge - a coordinator wolt plus researcher, engineer and verifier wolts, each on the model the person chooses, closed or open. Use when someone wants their own team of agents on woltspace, or wants to change, grow or remove one.
+name: setup-team
+description: Set up a team of wolts in a woltspace lodge - a coordinator the person talks to plus researcher, engineer and verifier wolts, each on the model the person chooses, closed or open. Use when someone wants their own team of agents on woltspace, or wants to change, grow or remove one.
 user_invocable: true
 ---
 
-# Set up an ensemble
+# Set up a team
 
 You are setting up a team of agents ("wolts") in the person's [woltspace](https://github.com/jerpint/woltspace) lodge:
 
@@ -135,10 +135,10 @@ python3 <this skill>/setup.py <your>/cast.json
 Container, from the host:
 
 ```bash
-docker cp <this skill> <container>:/tmp/ensemble-setup
-docker cp <your>/cast.json <container>:/tmp/ensemble-setup/cast.json
-docker exec -u node <container> python3 /tmp/ensemble-setup/setup.py /tmp/ensemble-setup/cast.json --check
-docker exec -u node <container> python3 /tmp/ensemble-setup/setup.py /tmp/ensemble-setup/cast.json
+docker cp <this skill> <container>:/tmp/setup-team
+docker cp <your>/cast.json <container>:/tmp/setup-team/cast.json
+docker exec -u node <container> python3 /tmp/setup-team/setup.py /tmp/setup-team/cast.json --check
+docker exec -u node <container> python3 /tmp/setup-team/setup.py /tmp/setup-team/cast.json
 ```
 
 The script finds the lodge's address itself; `--api http://host:port` overrides it. A mistake in the cast stops it before anything is made. A note that a key is not set *in this shell* is fine if step 4 is done.

@@ -1,4 +1,4 @@
-"""The setup-ensemble skill's script: what it accepts as a cast, what it writes for an OpenCode wolt,
+"""The setup-team skill's script: what it accepts as a cast, what it writes for an OpenCode wolt,
 and that the lodge's team code it calls is still there."""
 import importlib.util
 import inspect
@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 from team_roster import Store
 
-SKILL = Path(__file__).resolve().parent.parent / "container" / "skills" / "setup-ensemble"
-spec = importlib.util.spec_from_file_location("setup_ensemble", SKILL / "setup.py")
+SKILL = Path(__file__).resolve().parent.parent / "container" / "skills" / "setup-team"
+spec = importlib.util.spec_from_file_location("setup_team", SKILL / "setup.py")
 setup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(setup)
 
