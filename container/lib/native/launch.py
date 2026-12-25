@@ -13,7 +13,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
+import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -116,6 +119,70 @@ def plan_opencode(argv: list[str], directory: Path, cwd: str) -> dict:
     return {"backend": ["opencode", "serve", "--hostname", "127.0.0.1", "--port", str(port)], "backend_env": env,
             "tui": ["opencode", "--server", url], "tui_env": env, "cwd": cwd,
             "port": port, "password": password, "resume_id": _value(argv, "-s", "--session")}
+
+
+_PYTHON_NAME_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
+
+
+def _is_python_executable(candidate: str) -> bool:
+    return bool(candidate and _PYTHON_NAME_RE.match(Path(candidate).name.lower()))
+
+
+def _hermes_python(hermes_bin: str | Path | None = None) -> str:
+    """Resolve the Python interpreter that owns the installed `hermes` package.
+
+    Handles direct shebangs (`#!/opt/hermes/bin/python`), paths containing spaces,
+    `#!/usr/bin/env [-S] python3`, and shell shims (pyenv/mise/asdf/homebrew)
+    by probing `hermes --version` when the entry point is not a Python script.
+    """
+    resolved = str(hermes_bin) if hermes_bin else (shutil.which("hermes") or "")
+    if not resolved:
+        raise ValueError("hermes: binary not found on PATH")
+    path = Path(resolved)
+    try:
+        first_line = path.read_text(errors="replace").splitlines()[0]
+    except (OSError, IndexError):
+        first_line = ""
+
+    if first_line.startswith("#!"):
+        shebang = first_line[2:].strip()
+        if shebang:
+            # Handle paths containing spaces directly (e.g. `#!/Users/a b/venv/bin/python`).
+            if Path(shebang).is_file() and _is_python_executable(shebang):
+                return shebang
+            try:
+                parts = shlex.split(shebang)
+            except ValueError:
+                parts = shebang.split()
+            if parts:
+                exe = parts[0]
+                if Path(exe).name == "env":
+                    for token in parts[1:]:
+                        if token.startswith("-") or "=" in token:
+                            continue
+                        found = shutil.which(token)
+                        if found and _is_python_executable(found):
+                            return found
+                        break
+                elif _is_python_executable(exe):
+                    return exe
+
+    # Fallback for shell shims (pyenv/mise/asdf/homebrew wrappers): ask `hermes --version`
+    # for its install directory (`.../lib/pythonX.Y/site-packages`) and look for sibling python.
+    try:
+        out = subprocess.run([resolved, "--version"], capture_output=True, text=True, timeout=5).stdout
+        match = re.search(r"Install directory:\s*(.+)", out)
+        if match:
+            site = Path(match.group(1).strip())
+            for ancestor in site.parents:
+                for name in ("python3", "python"):
+                    cand = ancestor / "bin" / name
+                    if cand.is_file() and os.access(cand, os.X_OK):
+                        return str(cand)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    raise ValueError(f"hermes: could not locate Python interpreter for {resolved}")
 
 
 def plan_hermes(argv: list[str], directory: Path, attempt: str, python: str) -> dict:
@@ -315,8 +382,12 @@ def main(argv: list[str]) -> int:
     elif harness == "opencode":
         plan = plan_opencode(engine_argv, directory, cwd)
     else:
-        hermes = Path(subprocess.run(["sh", "-c", "command -v hermes"], capture_output=True, text=True).stdout.strip())
-        python = hermes.read_text(errors="replace").splitlines()[0].removeprefix("#!").strip().split()[0]
+        try:
+            python = _hermes_python()
+        except ValueError as refused:
+            retire(native)
+            print(f"woltspace: {refused}; not starting", file=sys.stderr)
+            return 1
         plan = plan_hermes(engine_argv, directory, attempt, python)
     backend = _own_backend(plan["backend"], {**os.environ, **plan["backend_env"]}, directory / "backend.log")
     tui = None

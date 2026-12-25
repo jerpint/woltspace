@@ -127,12 +127,71 @@ def _auth_paths(home: Path) -> dict[str, Path]:
     codex_home = Path(os.environ.get("CODEX_HOME", home / ".codex"))
     xdg_data = Path(os.environ.get("XDG_DATA_HOME", home / ".local" / "share"))
     pi_home = Path(os.environ.get("PI_CODING_AGENT_DIR", home / ".pi" / "agent"))
+    hermes_home = Path(os.environ.get("HERMES_HOME", home / ".hermes"))
     return {
         "claude": home / ".claude" / ".credentials.json",
         "codex": codex_home / "auth.json",
         "opencode": xdg_data / "opencode" / "auth.json",
         "pi": pi_home / "auth.json",
+        "hermes": hermes_home / "auth.json",
     }
+
+
+def _hermes_config_key_envs(hermes_home: Path) -> set[str]:
+    """Return any `key_env` names referenced in host ~/.hermes/config.yaml."""
+    cfg_path = hermes_home / "config.yaml"
+    if not cfg_path.is_file():
+        return set()
+    try:
+        import yaml
+        cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return set()
+    if not isinstance(cfg, dict):
+        return set()
+    found: set[str] = set()
+    provs = cfg.get("providers")
+    if isinstance(provs, dict):
+        for entry in provs.values():
+            if isinstance(entry, dict) and isinstance(entry.get("key_env"), str) and entry["key_env"].strip():
+                found.add(entry["key_env"].strip())
+    customs = cfg.get("custom_providers")
+    if isinstance(customs, list):
+        for entry in customs:
+            if isinstance(entry, dict) and isinstance(entry.get("key_env"), str) and entry["key_env"].strip():
+                found.add(entry["key_env"].strip())
+    model = cfg.get("model")
+    if isinstance(model, dict) and isinstance(model.get("key_env"), str) and model["key_env"].strip():
+        found.add(model["key_env"].strip())
+    return found
+
+
+def _hermes_dotenv_key(home: Path, env_vars: tuple[str, ...]) -> str | None:
+    """Return the first provider key name set in host ~/.hermes/.env, without reading values.
+
+    Only counts explicit Hermes auth_env names, `*_API_KEY` keys, or `key_env` names
+    referenced by host ~/.hermes/config.yaml — never generic `*_TOKEN` vars like GITHUB_TOKEN.
+    """
+    hermes_home = Path(os.environ.get("HERMES_HOME", home / ".hermes"))
+    dotenv_path = hermes_home / ".env"
+    if not dotenv_path.is_file():
+        return None
+    wanted = set(env_vars) | _hermes_config_key_envs(hermes_home)
+    try:
+        for raw in dotenv_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            key, sep, val = line.partition("=")
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if sep and key and val and (key in wanted or key.endswith("_API_KEY")):
+                return key
+    except OSError:
+        return None
+    return None
 
 
 def _claude_oauth_account_present(home: Path) -> bool:
@@ -460,6 +519,20 @@ def run_doctor(
         f"Install at least one supported CLI: {', '.join(names)}." if not installed else "",
     ))
 
+    missing_deps = [
+        f"{table.get(name, {}).get('label', name)} requires `{req}`"
+        for name in installed
+        for req in table.get(name, {}).get("requires_binaries", ())
+        if not shutil.which(req)
+    ]
+    if missing_deps:
+        checks.append(DoctorCheck(
+            "harness-deps",
+            "warn",
+            "; ".join(missing_deps),
+            "Install the missing runtime dependency so the harness TUI can start without prompting.",
+        ))
+
     home = Path.home()
     auth = _auth_paths(home)
     authenticated = [name for name in installed if name in auth and auth[name].is_file()]
@@ -470,7 +543,16 @@ def run_doctor(
             continue
         keys = [key for key in table.get(name, {}).get("auth_env", ()) if os.environ.get(key)]
         if keys:
-            authenticated.append(f"{name} ({keys[0]})")
+            note = ""
+            if name == "hermes" and keys[0] != "OPENROUTER_API_KEY":
+                default_models = table.get("hermes", {}).get("models", {})
+                if any(str(m).startswith("openrouter/") for m in default_models.values()):
+                    note = "; default tier models use openrouter/"
+            authenticated.append(f"{name} ({keys[0]}{note})")
+    if "hermes" in installed and not any(a == "hermes" or a.startswith("hermes ") for a in authenticated):
+        env_key = _hermes_dotenv_key(home, tuple(table.get("hermes", {}).get("auth_env", ())))
+        if env_key:
+            authenticated.append(f"hermes (~/.hermes/.env: {env_key})")
     if (
         "claude" in installed
         and "claude" not in authenticated

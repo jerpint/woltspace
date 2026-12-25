@@ -54,17 +54,29 @@ def _live_session():
         time.sleep(0.02)
     answer = answer or (sink.frames[0] if sink.frames else {})
     sessions = (answer.get("result") or {}).get("sessions") or []
-    return sessions[0].get("session_id") or sessions[0].get("id") if len(sessions) == 1 else None
+    if len(sessions) != 1 or not isinstance(sessions[0], dict):
+        return None, None
+    item = sessions[0]
+    gateway_id = item.get("session_id") or item.get("id")
+    session_key = item.get("session_key") or None
+    return gateway_id, session_key
 
 
-def _write_ready(session_id):
+def _write_ready(gateway_id, session_key=None):
     if (directory / "retired").exists():
         return
+    payload = {
+        "kind": "hermes-gateway",
+        "attempt": attempt,
+        "pid": os.getpid(),
+        "gateway_session": gateway_id,
+    }
+    if session_key:
+        payload["session_id"] = session_key
     tmp = directory / f".ready.json.{os.getpid()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as handle:
-        json.dump({"kind": "hermes-gateway", "attempt": attempt, "pid": os.getpid(), "gateway_session": session_id},
-                  handle)
+        json.dump(payload, handle)
     os.replace(tmp, directory / "ready.json")
     _announce_ready()
 
@@ -93,11 +105,12 @@ def _watch():
     published = None
     while not (directory / "retired").exists():
         time.sleep(0.2)
-        session_id = _live_session() if transports else None
-        if session_id and session_id != published:
-            _write_ready(session_id)
-            published = session_id
-        if not session_id:
+        gateway_id, session_key = _live_session() if transports else (None, None)
+        identity = (gateway_id, session_key) if gateway_id else None
+        if identity and identity != published:
+            _write_ready(gateway_id, session_key)
+            published = identity
+        if not gateway_id:
             continue
         claimed = directory / f".claimed.{os.getpid()}"
         try:
@@ -109,7 +122,7 @@ def _watch():
         # Bound to the TUI's transport, so the turn's events render there. Its reply (an id the TUI never
         # sent) goes there too; an inline one is returned here instead and dropped.
         server.dispatch({"jsonrpc": "2.0", "id": f"native-hint-{time.monotonic_ns()}", "method": "prompt.submit",
-                         "params": {"session_id": session_id, "text": text}}, transports[0])
+                         "params": {"session_id": gateway_id, "text": text}}, transports[0])
 
 
 threading.Thread(target=_watch, daemon=True).start()
