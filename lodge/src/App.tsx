@@ -28,12 +28,13 @@ import { iosApp } from "./iosApp";
 import { withNewChats } from "./newChats";
 import { woltAvatar } from "./sprites";
 import { WorkingLore } from "./WorkingLore";
-import { chatTerminal } from "./chatTerminal";
+import { Press } from "./ui/Press";
 import { DOCK_MIN, MEDIUM_MIN, place as placeOf, terminalFor, type From } from "./opener";
 import { setSide, useSide } from "./side";
 import type { Shown } from "./Dock";
 import { wear, worn } from "./hats";
 import { WoltStrip, type Who } from "./WoltStrip";
+import { Covered } from "./useTick";
 import { Sidebar } from "./Sidebar";
 import { LinkModal, roomInvite } from "./InviteModal";
 import { Profile, SessionSheet } from "./Profile";
@@ -189,23 +190,25 @@ function Gnaw({
       {!starting &&
         on.map((w) => {
           // one width whatever the line says, so it stays put under a finger; a tap opens the wolt's terminal where there is one
-          const href = ctx.chatTerminal ? ctx.chatTerminal(place, w.wolt) : ctx.terminals?.[w.wolt];
-          const Tag = href ? "a" : "div";
-          return (
-            <Tag
+          const open = ctx.openTerminal?.(place, w.wolt);
+          const cls =
+            "gnaw-row flex-[0_1_300px] min-w-0 flex items-center gap-1.5 pl-[3px] pr-[9px] py-[3px] bg-panel-glass border border-line rounded-lg font-mono font-semibold text-xs text-left whitespace-nowrap no-underline";
+          return open ? (
+            <Press
               key={w.wolt}
-              {...(Tag === "a" ? { href, target: "_blank", rel: "noopener noreferrer" } : {})}
-              {...(Tag === "div"
-                ? {}
-                : {
-                    "data-tap": true,
-                    title: `${w.display_name || w.wolt}'s terminal`,
-                    "aria-label": `${w.display_name || w.wolt} is working: open its terminal`,
-                  })}
-              className={`gnaw-row flex-[0_1_300px] min-w-0 flex items-center gap-1.5 pl-[3px] pr-[9px] py-[3px] bg-panel-glass border border-line rounded-lg font-mono font-semibold text-xs text-left whitespace-nowrap no-underline ${Tag === "div" ? "" : "cursor-pointer hover:border-acc"}`}
+              press="none"
+              data-tap
+              onClick={open}
+              title={`${w.display_name || w.wolt}'s terminal`}
+              aria-label={`${w.display_name || w.wolt} is working: open its terminal`}
+              className={`${cls} cursor-pointer hover:border-acc`}
             >
               <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
-            </Tag>
+            </Press>
+          ) : (
+            <div key={w.wolt} className={cls}>
+              <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
+            </div>
           );
         })}
     </div>
@@ -1290,7 +1293,9 @@ function useSwipeBack(close: () => void) {
   const el = useRef<HTMLDivElement>(null),
     s = useRef<Pt | null>(null),
     v = useRef(0);
+  const lifts = (on: boolean) => el.current?.toggleAttribute("data-swiping", on); // the list under it shows: index.css
   const back = () => {
+    lifts(true);
     glide(el.current, "translateX(100%)");
     setTimeout(close, 200);
   };
@@ -1320,6 +1325,7 @@ function useSwipeBack(close: () => void) {
         } // that's a scroll
         const d = el.current;
         if (!d || p.dir !== "x") return;
+        lifts(true);
         d.style.transition = "none";
         d.style.transform = `translateX(${Math.max(0, p.dx)}px)`;
         d.style.boxShadow = "-8px 0 24px #18100a22";
@@ -1329,7 +1335,18 @@ function useSwipeBack(close: () => void) {
         s.current = null;
         if (!p || p.dir !== "x") return;
         if (p.dx > 70 || (p.dx > 25 && v.current > 0.3)) back();
-        else glide(el.current, "translateX(0)");
+        else {
+          glide(el.current, "translateX(0)");
+          setTimeout(() => s.current?.dir !== "x" && lifts(false), 250);
+        }
+      },
+      // the phone took the touch away (a call, its own gesture): the chat goes back and covers the list again
+      onTouchCancel: () => {
+        const p = s.current;
+        s.current = null;
+        if (p?.dir !== "x") return;
+        glide(el.current, "translateX(0)");
+        setTimeout(() => s.current?.dir !== "x" && lifts(false), 250);
       },
     },
   };
@@ -1678,13 +1695,13 @@ export function App() {
     terminals: state.terminals,
     pages: roomPages,
     freshChat: (place) => !!place && !state.groups?.[place],
-    chatTerminal: (place, wolt) => {
+    openTerminal: (place, wolt) => {
       if (!place || state.groups?.[place]) return undefined;
       const root = msgs.find((m) => m.id === place);
       if (!root) return undefined;
       const chat = chatsByWolt([root], replies, state, seen)[0];
-      if (!chat || chat.group || chat.wolt !== wolt) return undefined;
-      return chatTerminal([root, ...(replies.get(place) || [])], wolt);
+      if (!chat || chat.group || chat.wolt !== wolt || !chatTerm(place, wolt).link) return undefined;
+      return () => openTerminal(place, wolt, "chat");
     },
     // who's working where ("" the main chat, else a thread); a room that doesn't say where: everywhere, as before
     busy: (place: string) =>
@@ -1979,6 +1996,7 @@ export function App() {
         />
       </div>
     ) : null;
+  const covered = !roomy && (thread ? !mapChat : !!mobPage); // on a phone: the chat list is behind an open chat, or Home or Wolts
   const homeView = state.layout ? (
     <div className="pb-24">
       <WoltStrip left only={state.active} state={state} person={person} open onPick={setWho} />
@@ -2801,6 +2819,7 @@ export function App() {
       wolt,
       lodgeBase,
       termHere,
+      state.sessions?.[id],
     );
   // the whole site of a one-wolt chat's wolt, at the https address its terminal is at (else the lodge's own)
   const siteUrl = (id: string, wolt: string) => {
@@ -3484,26 +3503,33 @@ export function App() {
         )}
         {!roomy ? (
           <>
-            <div className="flex-1 min-w-0 flex" aria-hidden={thread ? true : undefined} inert={!!thread}>
-              <Sidebar
-                full
-                home={homeView}
-                onRefresh={refresh}
-                onInvite={() => setInviting(true)}
-                state={state}
-                ctx={ctx}
-                roots={roots}
-                replies={replies}
-                seen={seen}
-                current={thread}
-                title={state.title || "shell"}
-                menu={menu}
-                onMenu={() => setMenu(!menu)}
-                onOpen={open}
-                onNew={() => setStarting(true)}
-                onPick={setWho}
-                onAgent={() => setAdding(true)}
-              />
+            <div
+              className="flex-1 min-w-0 flex"
+              aria-hidden={thread ? true : undefined}
+              inert={!!thread}
+              data-covered={covered || undefined}
+            >
+              <Covered.Provider value={covered}>
+                <Sidebar
+                  full
+                  home={homeView}
+                  onRefresh={refresh}
+                  onInvite={() => setInviting(true)}
+                  state={state}
+                  ctx={ctx}
+                  roots={roots}
+                  replies={replies}
+                  seen={seen}
+                  current={thread}
+                  title={state.title || "shell"}
+                  menu={menu}
+                  onMenu={() => setMenu(!menu)}
+                  onOpen={open}
+                  onNew={() => setStarting(true)}
+                  onPick={setWho}
+                  onAgent={() => setAdding(true)}
+                />
+              </Covered.Provider>
             </div>
             {thread && !mapChat && (
               <div ref={swipe.el} {...swipe.handlers} className="absolute inset-0 z-[20] min-w-0 flex bg-paper">

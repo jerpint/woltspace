@@ -280,3 +280,25 @@ test("at the lodge's own page the terminal is framed from this address, alone, w
   // not the lodge's own page: as before, nothing framed
   assert.deepEqual(terminalFor([m("w", "w-new", pub)], "w", "", ""), { link: pub, frame: "" });
 });
+
+test("state.sessions (now) wins when messages still name an older dead session", () => {
+  const here = "http://localhost:7777";
+  const oldPub = "https://lodge.example/tui?session=w-old";
+  const newPub = "https://lodge.example/tui?session=w-new";
+  // messages name w-old (no switch line in this sibling chat), state.sessions names w-new: w-new opens
+  assert.deepEqual(terminalFor([m("w", "w-old", oldPub)], "w", "", here, "w-new"), {
+    link: "http://localhost:7777/tui?session=w-new",
+    frame: "http://localhost:7777/tui?session=w-new&view=terminal",
+  });
+  // outside the lodge's own page, the stale w-old link is refused until w-new has a link of its own
+  assert.deepEqual(terminalFor([m("w", "w-old", oldPub)], "w", "https://lodge.example", "", "w-new"), {
+    link: "",
+    frame: "",
+  });
+  assert.deepEqual(
+    terminalFor([m("w", "w-old", oldPub), m("w", "w-new", newPub)], "w", "https://lodge.example", "", "w-new"),
+    { link: newPub, frame: newPub },
+  );
+  // another wolt's session name is ignored
+  assert.deepEqual(terminalFor([], "w", "", here, "other-new"), { link: "", frame: "" });
+});
