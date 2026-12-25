@@ -14,6 +14,7 @@ import { mix, woltColor, woltFace } from "./Message";
 import type { Msg, State } from "./room";
 import { personAvatar, verbs } from "./sprites";
 import { NO_HAT, woltHat, worn } from "./hats";
+import { useTick } from "./useTick";
 import { mood, type Who } from "./WoltStrip";
 import { ago, threadTitle, ThreadHat } from "./Threads";
 import { WoltSettings, WoltMemory } from "./WoltSettings";
@@ -53,11 +54,7 @@ export function Profile({
   // a lodge phone: pausing, crowning and removing are not wired to the lodge yet, so they stay off, and the hat
   // lives in its own row at the bottom rather than behind the face
   const lodge = !!onSession;
-  const [tick, setTick] = useState(0); // a busy wolt's line of lore changes every few seconds, like in the chats
-  useEffect(() => {
-    const t = setInterval(() => setTick((x) => x + 1), 2400);
-    return () => clearInterval(t);
-  }, []);
+  const tick = useTick(!!w && mood(w, state).busy); // a busy wolt's line of lore changes every few seconds, like in the chats
   if (!w && !p) return null;
   const color = w ? woltColor(w.wolt, state.members.wolts) : person(p!.email).color;
   const face = w ? woltFace(w.wolt, w.creature) : personAvatar(p!.name, color, worn.people[p!.email]);

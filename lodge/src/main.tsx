@@ -3,6 +3,9 @@ import "./install"; // catches the browser's install prompt at load, before anyt
 import { App } from "./App";
 import { EmbedChat } from "./EmbedChat";
 import "./index.css";
+import { stillWhileHidden } from "./still";
+
+stillWhileHidden();
 
 // `room.py serve --dev` lets the address pick who you are: ?as=EMAIL (only ever on your own computer)
 const as = new URLSearchParams(location.search).get("as");

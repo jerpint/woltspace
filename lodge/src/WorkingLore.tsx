@@ -1,7 +1,7 @@
 // The same creature-specific working indicator can fit under a message or in a chat row.
-import { useEffect, useState } from "react";
 import { woltFace } from "./Message";
 import { LORE } from "./sprites";
+import { useTick } from "./useTick";
 
 export function WorkingLore({
   wolt,
@@ -16,12 +16,7 @@ export function WorkingLore({
   away?: boolean;
   showName?: boolean;
 }) {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (away) return;
-    const timer = window.setInterval(() => setTick((n) => n + 1), 2400);
-    return () => window.clearInterval(timer);
-  }, [away]);
+  const tick = useTick(!away);
   const said = name || wolt;
   const lines = LORE[creature || ""] || LORE.beaver;
   return (

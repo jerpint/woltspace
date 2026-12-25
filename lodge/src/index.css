@@ -410,6 +410,20 @@ body {
   }
 }
 
+/* nobody can see it: the page is hidden, or it is scrolled out of view or behind an open chat (still.ts, App.tsx).
+   Every animation holds where it is and goes on from there. Swiping the chat aside shows the list, so then it moves.
+   :root is said three times over so this wins from any rule that starts an animation. */
+:root:root:root[data-hidden] *,
+:root:root:root[data-hidden] *::before,
+:root:root:root[data-hidden] *::after,
+:root:root:root [data-offscreen] * {
+  animation-play-state: paused;
+}
+/* by itself: a browser that doesn't know :has() drops only this rule, not the ones above */
+:root:root:root [data-covered]:not(:has(~ [data-swiping])) * {
+  animation-play-state: paused;
+}
+
 /* how far the everyone strip is open, 0 to 1: registered so it springs along with the strip instead of jumping */
 @property --p {
   syntax: "<number>";

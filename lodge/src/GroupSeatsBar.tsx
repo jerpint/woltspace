@@ -12,6 +12,7 @@ import { LIVE_STATUSES, shortSessionTag } from "./sessionsListModel";
 import { IconButton } from "./ui/Button";
 import { Dot, MenuRow } from "./ui/parts";
 import { Press } from "./ui/Press";
+import { everyVisible } from "./visible.js";
 
 const SHOWN = 3; // names on the line; the rest are a number
 
@@ -46,10 +47,10 @@ export function GroupSeatsBar({
         if (!gone && rows) setAsked(rows);
       });
     ask();
-    const timer = window.setInterval(ask, 10_000);
+    const stop = everyVisible(ask, 10_000, ask);
     return () => {
       gone = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, [given]);
 

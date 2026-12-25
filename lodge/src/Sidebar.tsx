@@ -1,7 +1,7 @@
 // The chats on a computer screen: one column on the left, like Slack or Messages. Your wolts on top (gnawing as they do
 // everywhere), then the chats sorted by what they need from you: the ones waiting on you, the ones a wolt is working in,
 // then the rest. The phone keeps its own home; this only shows at 900px and wider.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"; // home: a lodge phone's home (Home.tsx), in place of the room's lists
+import { useMemo, useRef, useState, type ReactNode } from "react"; // home: a lodge phone's home (Home.tsx), in place of the room's lists
 import { Menu as MenuIcon, Plus, Search } from "lucide-react";
 import { GentleButton } from "./GentleButton";
 import { mix, woltColor, woltFace, type Ctx } from "./Message";
@@ -9,6 +9,8 @@ import { Button } from "./ui/Button";
 import type { Msg, State } from "./room";
 import { personAvatar, verbs, woltAvatar } from "./sprites";
 import { worn } from "./hats";
+import { stillOffscreen } from "./still";
+import { useTick } from "./useTick";
 import { mood, type Who } from "./WoltStrip";
 import { PullHome } from "./Pull";
 import { handle } from "./mentions.js";
@@ -78,14 +80,9 @@ export function Sidebar({
   };
   const box = useRef<HTMLInputElement>(null);
   // a busy wolt chews through its lines of lore, a new one every few seconds, as in the strip
-  const [tick, setTick] = useState(0);
   const wolts = state.members.wolts;
   const anyBusy = wolts.some((w) => mood(w, state).busy);
-  useEffect(() => {
-    if (!anyBusy) return;
-    const t = setInterval(() => setTick((x) => x + 1), 2400);
-    return () => clearInterval(t);
-  }, [anyBusy]);
+  const tick = useTick(anyBusy);
 
   const me = state.me,
     myTag = handle(ctx.person(me).name).toLowerCase(); // how an @ names you: the composer's rule (mentions.js)
@@ -274,6 +271,7 @@ export function Sidebar({
               style={{ transform: crowd === "agents" ? "translateX(-50%)" : "none" }}
             >
               <div
+                ref={stillOffscreen}
                 className="w-1/2 flex gap-0.5 px-2 pt-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
                 aria-hidden={crowd !== "humans"}
               >
@@ -325,6 +323,7 @@ export function Sidebar({
                 })}
               </div>
               <div
+                ref={stillOffscreen}
                 className="w-1/2 flex gap-0.5 px-2 pt-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
                 aria-hidden={crowd !== "agents"}
               >
