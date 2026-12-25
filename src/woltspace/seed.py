@@ -21,6 +21,7 @@ from typing import Iterable
 from urllib.parse import urlsplit
 
 from . import flag_parse
+from .secret_files import SECRET_CONTENT, secret_rule
 
 
 FORMAT = "woltspace.colony-seed/v1"
@@ -32,18 +33,6 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MANAGED_START = "<!-- WOLTSPACE:BEGIN"
 MANAGED_END = "<!-- WOLTSPACE:END -->"
 SEED_WOLT_FIELDS = ("name", "type", "role", "capabilities", "description")
-SECRET_PARTS = {
-    ".env", ".credentials.json", "credentials.json", "secrets.json",
-    "id_rsa", "id_ed25519", "auth.json", "token.json",
-}
-SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
-SECRET_CONTENT = re.compile(
-    rb"(?:gh[ps]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|"
-    rb"npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|"
-    rb"xox(?:a|b|p|r|s)-[A-Za-z0-9-]{20,}|glpat-[A-Za-z0-9_-]{20,}|"
-    rb"AKIA[0-9A-Z]{16}|"
-    rb"-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----)"
-)
 ABSOLUTE_HOME = re.compile(rb"(?:/Users/[^/\s]+/|/home/[^/\s]+/)")
 
 
@@ -634,14 +623,11 @@ def _audit_relative_path(value: str) -> None:
     path = PurePosixPath(value)
     if path.is_absolute() or ".." in path.parts or not path.parts:
         raise SeedError(f"unsafe package path: {value}")
-    lower_parts = [part.lower() for part in path.parts]
-    for part in lower_parts:
+    for depth, part in enumerate((part.lower() for part in path.parts), 1):
         if part == ".git" or part == "node_modules" or part == "__pycache__":
             raise SeedError(f"generated/private path is not seed-safe: {value}")
-        if part in SECRET_PARTS or part.startswith(".env.") and not part.endswith((".example", ".sample")):
+        if secret_rule(PurePosixPath(*path.parts[:depth])):  # a folder named like one too
             raise SeedError(f"secret-shaped path is not seed-safe: {value}")
-        if part.endswith(SECRET_SUFFIXES):
-            raise SeedError(f"key-shaped path is not seed-safe: {value}")
 
 
 def _manifest_names(manifest: dict, key: str) -> list[str]:

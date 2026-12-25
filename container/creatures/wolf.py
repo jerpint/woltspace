@@ -310,6 +310,7 @@ def check_and_fire(crons: list[dict], now: datetime, *, catching_up: bool = Fals
     `wolfcore.due_slot` — one rule. A bad entry is skipped, never fatal.
     """
     lookback = CATCH_UP_WINDOW if catching_up else timedelta(0)
+    restored = wolfcore.restored_at(WOLTS_DIR)
     for entry in crons:
         name = entry.get("name")
         owner = entry.get("_owner", "")
@@ -329,6 +330,10 @@ def check_and_fire(crons: list[dict], now: datetime, *, catching_up: bool = Fals
             continue
 
         one_off = bool(entry.get("at"))
+        due = wolfcore.parse_at(entry["at"]) if one_off else slot
+        if due.timestamp() <= restored:
+            _skip(entry, "was due before this lodge was restored; give it a new time to run it")
+            continue
         when = f"at {entry['at']}" if one_off else f"schedule: {entry.get('schedule')}"
         print(f"[wolf] {'catch-up' if catching_up else 'firing'}: {name} (owner: {owner}, {when})")
         set_last_run(owner, name, slot)

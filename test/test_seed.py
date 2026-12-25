@@ -435,6 +435,10 @@ def test_seed_rejects_git_url_query_or_fragment(tmp_path, suffix):
     "xoxb-123456789012-abcdefghijklmnop",
     "glpat-abcdefghijklmnopqrstuvwx",
     "AKIA1234567890ABCDEF",
+    "github_pat_" + "a1B2" * 8,
+    "AIza" + "a1B2c" * 7,
+    "123456789:" + "AAbbC" * 7,
+    "AGE-SECRET-KEY-1" + "QPZRY9X8" * 7,
 ])
 def test_inspect_rejects_common_credential_families(tmp_path, credential):
     wolts = tmp_path / "wolts"
