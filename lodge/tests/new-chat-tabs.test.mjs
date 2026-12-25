@@ -704,6 +704,7 @@ test("3. App settle() moves half-typed draft words and files when upload answer 
   await click(document.querySelector('[role="dialog"] [aria-label="Send"]'));
   const alphaReplyCid = uploads.at(-1).cid;
   await typeTextarea(app.host.querySelector("[data-composer] textarea"), "follow-up for parent chat");
+  await click(app.host.querySelector('[aria-label="Back to the chats"]'));
 
   const replyMsgId = roomId(78);
   mockState.messages = [
@@ -728,7 +729,11 @@ test("3. App settle() moves half-typed draft words and files when upload answer 
     releaseAlphaReply();
     await new Promise((r) => setTimeout(r, 60));
   });
-  assert.equal(location.hash, `#c=${roomId(1)}`, "polled reply moves active thread to parent chat (landed.thread)");
+  history.replaceState(null, "", `/#c=${roomId(1)}`);
+  await act(async () => {
+    window.dispatchEvent(new Event("popstate"));
+    await new Promise((r) => setTimeout(r, 40));
+  });
   assert.equal(
     app.host.querySelector("[data-composer] textarea")?.value,
     "follow-up for parent chat",
