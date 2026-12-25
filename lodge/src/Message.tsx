@@ -54,7 +54,7 @@ export type Ctx = {
   openPage?: (id: string) => void;
   openOrigin?: (page: string) => void;
   busy?: (place: string) => Wolt[];
-  chatTerminal?: (place: string, wolt: string) => string | undefined;
+  openTerminal?: (place: string, wolt: string) => (() => void) | undefined;
   freshChat?: (place: string) => boolean;
   rows?: boolean;
   compact?: boolean;

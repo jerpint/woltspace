@@ -151,6 +151,10 @@ const store = (k: string, v: string) => {
 // lodge named its address as one this page may frame; else a link to it in the browser. One frame, one switch, for
 // the chat tab and the map's popup alike.
 const chatList = (d: { replies: Map<string, Msg[]> }, chat: Chat) => [chat.root, ...(d.replies.get(chat.id) || [])];
+export const dockTerm = (
+  d: { state: State; replies: Map<string, Msg[]>; lodgeBase: string; termHere?: string },
+  chat: Chat,
+) => terminalFor(chatList(d, chat), chat.wolt, d.lodgeBase, d.termHere, d.state.sessions?.[chat.id]);
 function FaceSwitch({
   view,
   set,
@@ -272,8 +276,7 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
           .filter((x) => x.wolt === pick)
           .concat(seats)
           .slice(0, 1);
-  const term =
-    chat && wolt ? terminalFor(chatList(d, chat), wolt, d.lodgeBase, d.termHere) : seats[0] || { link: "", frame: "" };
+  const term = chat && wolt ? dockTerm(d, chat) : seats[0] || { link: "", frame: "" };
   // what this chat's side is on and the pages you closed in it: the one memory the tray shares (side.ts), kept on this
   // device. A page the wolt sends afterwards is a new one and shows.
   const mem = useSide(params.thread),
@@ -711,8 +714,14 @@ function MapTab() {
     addEventListener("pointerup", up);
   };
   const list = chat ? chatList(d, chat) : [];
-  const term = chat ? terminalFor(list, chat.wolt, d.lodgeBase, d.termHere) : { link: "", frame: "" },
+  const term = chat ? dockTerm(d, chat) : { link: "", frame: "" },
     showTerm = view === "term" && !!term.frame;
+  const openTerminal = (place: string, wolt: string) => {
+    if (!chat || place !== chat.id || wolt !== chat.wolt) return undefined;
+    const p = placeOf({ kind: "terminal", wolt, thread: chat.id }, { layout: "dock", from: "map", terminal: term });
+    if (p.at === "face" && p.in === "popup") return () => setView("term");
+    return d.ctx.openTerminal?.(place, wolt);
+  };
   return (
     <div
       className="h-full min-h-0 flex overflow-hidden relative"
@@ -830,7 +839,7 @@ function MapTab() {
                           />
                         ) : undefined
                       }
-                      ctx={d.ctx}
+                      ctx={{ ...d.ctx, openTerminal }}
                       state={d.state}
                       stick={stick}
                       place={chat.id}
@@ -1146,7 +1155,7 @@ function Palette({
               <span className="text-dim">site</span>
             </Command.Item>,
             ...((dm) => {
-              const t = dm ? terminalFor(chatList(d, dm), w.wolt, d.lodgeBase, d.termHere) : null; // the terminal of your chat with it
+              const t = dm ? dockTerm(d, dm) : null; // the terminal of your chat with it
               return dm && t?.link
                 ? [
                     <Command.Item
@@ -1473,7 +1482,7 @@ export default function Dock({
     if (!c || c.group) return;
     const p = placeOf(
       { kind: "terminal", wolt: c.wolt, thread },
-      { layout: "dock", from, terminal: terminalFor(chatList(data, c), c.wolt, data.lodgeBase, data.termHere) },
+      { layout: "dock", from, terminal: dockTerm(data, c) },
     );
     if (p.at === "face") {
       openChat(thread);

@@ -28,7 +28,7 @@ import { iosApp } from "./iosApp";
 import { withNewChats } from "./newChats";
 import { woltAvatar } from "./sprites";
 import { WorkingLore } from "./WorkingLore";
-import { chatTerminal } from "./chatTerminal";
+import { Press } from "./ui/Press";
 import { DOCK_MIN, MEDIUM_MIN, place as placeOf, terminalFor, type From } from "./opener";
 import { setSide, useSide } from "./side";
 import type { Shown } from "./Dock";
@@ -189,23 +189,25 @@ function Gnaw({
       {!starting &&
         on.map((w) => {
           // one width whatever the line says, so it stays put under a finger; a tap opens the wolt's terminal where there is one
-          const href = ctx.chatTerminal ? ctx.chatTerminal(place, w.wolt) : ctx.terminals?.[w.wolt];
-          const Tag = href ? "a" : "div";
-          return (
-            <Tag
+          const open = ctx.openTerminal?.(place, w.wolt);
+          const cls =
+            "gnaw-row flex-[0_1_300px] min-w-0 flex items-center gap-1.5 pl-[3px] pr-[9px] py-[3px] bg-panel-glass border border-line rounded-lg font-mono font-semibold text-xs text-left whitespace-nowrap no-underline";
+          return open ? (
+            <Press
               key={w.wolt}
-              {...(Tag === "a" ? { href, target: "_blank", rel: "noopener noreferrer" } : {})}
-              {...(Tag === "div"
-                ? {}
-                : {
-                    "data-tap": true,
-                    title: `${w.display_name || w.wolt}'s terminal`,
-                    "aria-label": `${w.display_name || w.wolt} is working: open its terminal`,
-                  })}
-              className={`gnaw-row flex-[0_1_300px] min-w-0 flex items-center gap-1.5 pl-[3px] pr-[9px] py-[3px] bg-panel-glass border border-line rounded-lg font-mono font-semibold text-xs text-left whitespace-nowrap no-underline ${Tag === "div" ? "" : "cursor-pointer hover:border-acc"}`}
+              press="none"
+              data-tap
+              onClick={open}
+              title={`${w.display_name || w.wolt}'s terminal`}
+              aria-label={`${w.display_name || w.wolt} is working: open its terminal`}
+              className={`${cls} cursor-pointer hover:border-acc`}
             >
               <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
-            </Tag>
+            </Press>
+          ) : (
+            <div key={w.wolt} className={cls}>
+              <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
+            </div>
           );
         })}
     </div>
@@ -1678,13 +1680,13 @@ export function App() {
     terminals: state.terminals,
     pages: roomPages,
     freshChat: (place) => !!place && !state.groups?.[place],
-    chatTerminal: (place, wolt) => {
+    openTerminal: (place, wolt) => {
       if (!place || state.groups?.[place]) return undefined;
       const root = msgs.find((m) => m.id === place);
       if (!root) return undefined;
       const chat = chatsByWolt([root], replies, state, seen)[0];
-      if (!chat || chat.group || chat.wolt !== wolt) return undefined;
-      return chatTerminal([root, ...(replies.get(place) || [])], wolt);
+      if (!chat || chat.group || chat.wolt !== wolt || !chatTerm(place, wolt).link) return undefined;
+      return () => openTerminal(place, wolt, "chat");
     },
     // who's working where ("" the main chat, else a thread); a room that doesn't say where: everywhere, as before
     busy: (place: string) =>
@@ -2801,6 +2803,7 @@ export function App() {
       wolt,
       lodgeBase,
       termHere,
+      state.sessions?.[id],
     );
   // the whole site of a one-wolt chat's wolt, at the https address its terminal is at (else the lodge's own)
   const siteUrl = (id: string, wolt: string) => {
