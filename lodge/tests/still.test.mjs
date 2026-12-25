@@ -27,7 +27,7 @@ const { createRoot } = await import("react-dom/client");
 const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
 const { WoltStrip } = await vite.ssrLoadModule("/src/WoltStrip.tsx");
 const { LodgeScene } = await vite.ssrLoadModule("/src/LodgeScene.tsx");
-const { stillWhileHidden } = await vite.ssrLoadModule("/src/still.ts");
+const { stillWhileHidden, restWhenQuiet, REST } = await vite.ssrLoadModule("/src/still.ts");
 const { isVisible } = await vite.ssrLoadModule("/src/visible.js");
 await vite.close();
 
@@ -98,7 +98,7 @@ const strip = () =>
   });
 
 test("the rules that hold motion win from every rule that starts it", () => {
-  assert.equal(holds.length, 5);
+  assert.equal(holds.length, 9);
   assert.ok(forever.length > 25, `${forever.length} rules that never end`);
   for (const [h] of holds)
     for (const [s] of starts) {
@@ -172,4 +172,74 @@ test("the list behind an open chat holds still, and moves while the chat is swip
   chat.toggleAttribute("data-swiping", true);
   assert.equal(moving(), all);
   chat.remove();
+});
+
+test("the scenery rests a few seconds after the last touch, and a touch wakes it", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const root = document.documentElement,
+    resting = () => root.hasAttribute("data-rest"),
+    touch = () => window.dispatchEvent(new window.Event("pointerdown"));
+  const off = restWhenQuiet();
+  t.mock.timers.tick(REST - 1);
+  assert.ok(!resting(), "it plays first");
+  t.mock.timers.tick(1);
+  assert.ok(resting());
+  touch();
+  assert.ok(!resting(), "a touch wakes it");
+  t.mock.timers.tick(REST - 1000);
+  touch(); // a touch while it plays puts the rest off
+  t.mock.timers.tick(REST - 1);
+  assert.ok(!resting());
+  t.mock.timers.tick(1);
+  assert.ok(resting());
+  hide(); // out of sight the whole page is held: no rest is kept, none is waited for
+  assert.ok(!resting());
+  t.mock.timers.tick(REST * 3);
+  assert.ok(!resting());
+  show(true); // back in sight is like opening it
+  t.mock.timers.tick(REST - 1);
+  assert.ok(!resting());
+  t.mock.timers.tick(1);
+  assert.ok(resting());
+  off();
+  assert.ok(!resting(), "nothing left behind");
+  t.mock.timers.tick(REST * 3);
+  touch();
+  assert.ok(!resting());
+});
+
+test("at rest the home screen's loops hold, and only the loops", async (t) => {
+  const host = await mount(t, strip());
+  const root = document.documentElement;
+  const all = moving();
+  assert.ok(all > 3, `${all} moving`);
+  assert.ok(host.querySelector("[data-scenery] .gnaw-row .lore.new"), "the working wolt's label is scenery");
+  root.setAttribute("data-rest", "");
+  assert.equal(moving(), 0);
+  root.removeAttribute("data-rest");
+  assert.equal(moving(), all);
+  // what arrives and what loops share an element twice: the play states must be in the order of the animations
+  const body = (sel) => rules.filter(([s2]) => s2 === sel).map(([, b]) => b.replace(/\s+/g, " "));
+  const order = (sel) =>
+    body(sel)
+      .find((b) => /animation:/.test(b))
+      .match(/animation:([^;]*)/)[1];
+  const state2 = (sel) => body(`:root:root:root[data-rest] [data-scenery] ${sel}`)[0].match(/play-state:([^;]*)/)[1];
+  for (const sel of [".lore.new", ".gnaw-row"]) {
+    const loops = order(sel)
+      .split(",")
+      .map((a) => (/infinite/.test(a) ? "paused" : "running"));
+    assert.deepEqual(
+      state2(sel)
+        .split(",")
+        .map((x) => x.trim()),
+      loops,
+      sel,
+    );
+  }
+  // a one-off in the scene plays out
+  for (const sel of [".ls-peek", ".ls-fish", ".ls-float"]) {
+    assert.ok(!/infinite/.test(order(sel)), sel);
+    assert.equal(state2(sel).trim(), "running", sel);
+  }
 });

@@ -11,9 +11,10 @@ export function stillWhileHidden() {
   return onVisibility(mark);
 }
 
-// ref={stillOffscreen}: what is inside, while it is scrolled out of view
+// ref={stillOffscreen}: what is inside, while it is scrolled out of view. It is also what rests (below): the scenery.
 export function stillOffscreen(el: HTMLElement | null) {
   if (!el || typeof IntersectionObserver === "undefined") return;
+  el.setAttribute("data-scenery", "");
   const io = new IntersectionObserver(
     (seen) => {
       // by how much shows, not isIntersecting: that is also true for the sky tucked exactly against the list's top edge
@@ -23,4 +24,44 @@ export function stillOffscreen(el: HTMLElement | null) {
   );
   io.observe(el);
   return () => io.disconnect();
+}
+
+// The scenery plays for a while after the reader opens the page or touches it, then holds still until the next touch:
+// drawn motion that loops forever costs the same in the tenth minute as in the first, and nobody watches it that long.
+// Only the loops hold (the rule in index.css, "the scenery rests"); something that arrives meanwhile still arrives.
+export const REST = 5000;
+export function restWhenQuiet(ms = REST) {
+  const root = document.documentElement;
+  let timer: ReturnType<typeof setTimeout> | undefined,
+    at = Date.now();
+  const arm = (wait: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const left = at + ms - Date.now();
+      if (left > 0) arm(left);
+      else root.setAttribute("data-rest", "");
+    }, wait);
+  };
+  const stir = () => {
+    at = Date.now();
+    if (!root.hasAttribute("data-rest")) return;
+    root.removeAttribute("data-rest");
+    arm(ms);
+  };
+  const EVENTS = ["pointerdown", "keydown", "wheel"];
+  for (const e of EVENTS) window.addEventListener(e, stir, { capture: true, passive: true });
+  // coming back into sight counts as opening it; out of sight nothing is armed, the page is held anyway
+  const off = onVisibility((visible) => {
+    clearTimeout(timer);
+    root.removeAttribute("data-rest");
+    at = Date.now();
+    if (visible) arm(ms);
+  });
+  if (isVisible()) arm(ms);
+  return () => {
+    clearTimeout(timer);
+    off();
+    for (const e of EVENTS) window.removeEventListener(e, stir, { capture: true });
+    root.removeAttribute("data-rest");
+  };
 }
