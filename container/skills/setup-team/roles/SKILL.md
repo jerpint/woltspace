@@ -1,6 +1,6 @@
 ---
 name: agent-team
-description: How this lodge's agent team works - a team lead, researchers, engineers and verifiers, who sends what to whom, and where the shared work lives. Read at the start of every session.
+description: How this lodge's agent team works - a team lead, researchers, engineers and verifiers, who sends what to whom, and where the shared work lives. Elsewhere this shape is called an agent ensemble: a coordinator (here the team lead) and subagents. Read at the start of every session.
 ---
 
 # The agent team

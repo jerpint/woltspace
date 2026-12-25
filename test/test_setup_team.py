@@ -39,6 +39,13 @@ def test_the_example_cast_is_accepted(tmp_path):
     assert [w["role"] for w in wolts] == ["lead", "researcher", "engineer", "verifier"]
 
 
+def test_other_names_for_a_role_are_accepted(tmp_path):
+    data = cast()
+    data["lead"]["role"] = "coordinator"
+    data["members"][-1]["role"] = "checker"
+    assert [w["role"] for w in setup.wolts_of(read(tmp_path, data))] == ["lead", "researcher", "engineer", "verifier"]
+
+
 def test_a_second_engineer_is_accepted(tmp_path):
     data = cast()
     data["members"].append({"name": "anvil", "role": "engineer", "harness": "claude", "model": "sonnet"})

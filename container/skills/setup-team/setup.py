@@ -20,6 +20,10 @@ import urllib.request
 from pathlib import Path
 
 ROLES_SKILL = Path(__file__).resolve().parent / "roles"
+# Other names people use for the same role. A cast may use them; the lodge stores the role on the left.
+ALIASES = {"coordinator": "lead", "orchestrator": "lead", "manager": "lead", "builder": "engineer",
+           "coder": "engineer", "developer": "engineer", "checker": "verifier", "reviewer": "verifier",
+           "tester": "verifier"}
 CREATURES = {"lead": "raccoon", "researcher": "otter", "engineer": "beaver", "verifier": "raccoon"}
 ROLES = {
     "lead": "You lead the {team} team. One person gives you a task; you split it, hand out the pieces, and report back once a verifier passes the work. You never do a piece yourself.",
@@ -78,6 +82,8 @@ def read_cast(path):
     seen = set()
     for wolt in wolts_of(cast):
         name, role = wolt.get("name"), wolt.get("role")
+        if isinstance(role, str) and role in ALIASES:
+            role = wolt["role"] = ALIASES[role]
         if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):
             bad.append(f"name {name!r}: use lowercase letters, digits and hyphens, starting with a letter or digit")
             continue

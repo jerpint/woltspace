@@ -1,6 +1,6 @@
 ---
 name: setup-team
-description: Set up a team of wolts in a woltspace lodge - a team lead the person talks to plus researcher, engineer and verifier wolts, each on the model the person chooses, closed or open. Use when someone wants their own team of agents on woltspace, or wants to change, grow or remove one.
+description: Set up a team of wolts in a woltspace lodge - a team lead the person talks to plus researcher, engineer and verifier wolts, each on the model the person chooses, closed or open. Use when someone wants their own team of agents on woltspace, or wants to change, grow or remove one. Also known as an agent team, agent ensemble, multi-agent team, crew or swarm, with a coordinator (orchestrator) and subagents.
 user_invocable: true
 ---
 
@@ -13,6 +13,22 @@ person <-> team lead <-> researchers, engineers, verifiers
 ```
 
 The person gives the team lead one task. The team lead splits it, the others do the pieces, a verifier checks, the team lead reports back.
+
+## Other names for the same things
+
+People arrive with words from elsewhere. They all map onto this skill:
+
+| They say | Here |
+|---|---|
+| agent ensemble, multi-agent system, crew, swarm, squad | an agent team |
+| coordinator, orchestrator, manager, main agent | the team lead (role `lead`) |
+| subagents, workers, teammates | the other wolts on the team |
+| builder, coder, developer | engineer |
+| checker, reviewer, tester, critic, QA | verifier |
+| agent | wolt |
+| model provider, harness, runtime | engine |
+
+In a cast, `coordinator`, `orchestrator` and `manager` are accepted for `lead`, `builder`, `coder` and `developer` for `engineer`, and `checker`, `reviewer` and `tester` for `verifier`.
 
 `setup.py` does the work. It starts no session and spends nothing. It only adds: it refuses to touch a wolt it did not make.
 
