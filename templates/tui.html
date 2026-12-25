@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>woltspace</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦫</text></svg>">
 <link rel="manifest" href="/static/manifest.json">
@@ -182,6 +182,24 @@
 
   #terminal { flex: 1; overflow: hidden; }
   .xterm { height: 100%; }
+  #copy-note { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 25; pointer-events: none;
+    white-space: nowrap; font: 12px 'JetBrains Mono', monospace; color: var(--ink); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+  #copy-line { position: fixed; z-index: 6; overflow: hidden; white-space: nowrap; pointer-events: none;
+    background: var(--copy-line-bg); color: var(--copy-line-ink); }
+  #copy-note[hidden], #copy-line[hidden] { display: none; }
+  /* Real text, unseen, lying exactly over the terminal: a phone selects it as it does any text. */
+  #terminal { position: relative; }
+  #touch-text { position: absolute; z-index: 4; margin: 0; padding: 0; overflow: hidden; white-space: pre; color: transparent;
+    touch-action: none; -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+  #touch-text::selection { background: rgba(74, 144, 226, 0.4); color: transparent; }
+  /* The phone offers Paste only over a text box: xterm's own, unseen, stretched along the line the cursor is on. */
+  @media (pointer: coarse) {
+    .xterm .xterm-helper-textarea { left: 0 !important; width: 100vw !important; min-height: 32px; z-index: 1 !important;
+      opacity: 1; color: transparent; caret-color: transparent; background: transparent; font-size: 16px;
+      outline: none !important; border: 0; box-shadow: none; -webkit-appearance: none;
+      -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }  /* xterm turns these off */
+  }
 
   #drag-handle {
     width: 4px;
@@ -532,7 +550,8 @@
   }
 
   // ── Copy ──
-  // Text selected in the terminal is copied by the program there (Claude Code, tmux), which sends it along as OSC 52.
+  // Selected text is copied. A program that takes the mouse (Claude Code in full screen) copies it itself and sends it along
+  // as OSC 52.
   // Only writes: a program that asks what is on the clipboard gets no answer.
   const copyNote = document.getElementById('copy-note');
   let noteTimer = 0, pressed = null, claimed = null;
@@ -549,7 +568,12 @@
     const from = pressed;
     pressed = null;
     const selected = from && (e.detail > 1 || Math.hypot(e.clientX - from.clientX, e.clientY - from.clientY) > 4);
-    if (!selected || !window.ClipboardItem || !navigator.clipboard?.write) return;
+    if (!selected) return;
+    // A program that leaves the mouse alone (a shell, Claude Code outside full screen) sends nothing: the selection is the
+    // terminal's own, and is here already.
+    const own = term.getSelection();
+    if (own) { claimed = null; if (own.trim()) copyText(own); return; }  // blank space is nothing to copy
+    if (!window.ClipboardItem || !navigator.clipboard?.write) return;
     const mine = {};
     const blob = new Promise((give, none) => { mine.give = give; setTimeout(none, 2000); })
       .then(text => new Blob([text], { type: 'text/plain' }));
@@ -599,6 +623,53 @@
   }
   term.onRender(coverTmuxWords);
 
+  let holdStill = () => false;  // while a finger is selecting, the terminal keeps its size and its text stays put
+  // On a phone, xterm's own rows cannot be selected. The same text is laid over them as ordinary text, so that press and
+  // hold gives the phone's handles and its Copy menu, in place. It holds still while a finger is down or text is selected.
+  if (window.matchMedia?.('(pointer: coarse)').matches) {
+    const area = document.getElementById('terminal');
+    const layer = document.createElement('pre');
+    layer.id = 'touch-text';
+    area.append(layer);
+    const ruler = document.createElement('canvas').getContext('2d');
+    let down = false, shown = '';
+    const picking = () => { const s = window.getSelection(); return !!s && !s.isCollapsed && layer.contains(s.anchorNode); };
+    holdStill = () => down || picking();
+    function lay() {
+      const screen = area.querySelector('.xterm-screen');
+      if (down || picking() || !screen) return;
+      const box = screen.getBoundingClientRect(), outer = area.getBoundingClientRect();
+      const wide = box.width / term.cols, high = box.height / term.rows;
+      ruler.font = `${term.options.fontSize}px ${term.options.fontFamily}`;
+      Object.assign(layer.style, {
+        left: `${box.left - outer.left}px`, top: `${box.top - outer.top}px`, width: `${box.width}px`, height: `${box.height}px`,
+        fontFamily: term.options.fontFamily, fontSize: `${term.options.fontSize}px`, lineHeight: `${high}px`,
+        letterSpacing: `${wide - ruler.measureText('W').width}px`,
+      });
+      const rows = [];
+      for (let y = 0; y < term.rows; y++)
+        rows.push(term.buffer.active.getLine(term.buffer.active.viewportY + y)?.translateToString(true) ?? '');
+      const text = rows.join('\n');
+      if (text !== shown) layer.textContent = shown = text;  // left alone when nothing changed
+    }
+    term.onRender(lay);
+    document.addEventListener('selectionchange', () => { if (!picking()) lay(); });
+    layer.addEventListener('touchstart', () => { down = true; }, { passive: true });
+    for (const end of ['touchend', 'touchcancel']) layer.addEventListener(end, () => { down = false; }, { passive: true });
+    layer.addEventListener('contextmenu', e => e.stopPropagation());  // xterm's right-click handling would take the selection
+    // A tap still reaches the terminal underneath, for a program that takes clicks, and opens the keyboard.
+    layer.addEventListener('mousedown', e => e.stopPropagation());
+    layer.addEventListener('click', e => {
+      if (picking()) return;
+      layer.style.pointerEvents = 'none';
+      const under = document.elementFromPoint(e.clientX, e.clientY);
+      layer.style.pointerEvents = '';
+      for (const type of ['mousedown', 'mouseup'])
+        under?.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: e.clientX, clientY: e.clientY }));
+      term.focus();
+    });
+  }
+
   // ── Paste ──
   // Ctrl+V pastes, as everywhere else: left to the browser, whose paste xterm.js passes on. On a Mac that is Cmd+V already,
   // and Ctrl+V stays a key for the program in the terminal.
@@ -631,20 +702,44 @@
       ws.send(JSON.stringify({ type: 'resize', cols, rows }));
   });
 
-  window.addEventListener('resize', () => fitAddon.fit());
-  new ResizeObserver(() => fitAddon.fit()).observe(document.getElementById('terminal'));
-  setTimeout(() => fitAddon.fit(), 100);
+  // Selecting closes the keyboard, and fitting then would redraw the terminal under the selection.
+  const refit = () => { if (!holdStill()) fitAddon.fit(); };
+  window.addEventListener('resize', refit);
+  new ResizeObserver(refit).observe(document.getElementById('terminal'));
+  setTimeout(refit, 100);
+  document.addEventListener('selectionchange', refit);
+  document.addEventListener('touchend', () => setTimeout(refit, 100), { passive: true });
+
+  // iPhone Safari doesn't shrink the page for the keyboard: size it to the part of the screen still in sight, as the lodge does.
+  if (window.visualViewport && window.matchMedia('(pointer: coarse)').matches) {
+    const inSight = () => {
+      if (holdStill()) return;
+      const typing = document.activeElement?.matches('textarea, input');
+      document.documentElement.style.height = document.body.style.height = typing ? `${Math.round(visualViewport.height)}px` : '';
+      window.scrollTo(0, 0);
+      refit();  // again each time: the first fit can still use the old row height
+    };
+    const settle = () => { inSight(); for (const ms of [100, 350, 700]) setTimeout(inSight, ms); };  // as the keyboard moves
+    visualViewport.addEventListener('resize', inSight);
+    visualViewport.addEventListener('scroll', () => window.scrollTo(0, 0));
+    document.addEventListener('focusin', settle);
+    document.addEventListener('focusout', settle);
+    document.addEventListener('selectionchange', inSight);  // caught up once the selecting is over
+    document.addEventListener('touchend', () => setTimeout(inSight, 100), { passive: true });
+  }
 
   // Touch scroll → mouse wheel escape sequences for tmux, at the place under the finger
   if ('ontouchstart' in window) {
     const STEP = 25;  // px of swipe per wheel step
     const SLOW = 0.998;  // speed kept per ms of glide, as a phone's own scrolling does
+    let startY = 0, startAt = 0, held;  // held: the finger rested before it moved, so it is selecting
     let lastTouchY = 0, lastX = 0, lastAt = 0, swiped = 0, speed = 0, glide = 0;
     const termEl = document.getElementById('terminal');
     termEl.addEventListener('touchstart', e => {
       cancelAnimationFrame(glide);  // a finger down stops a glide
-      lastTouchY = e.touches[0].clientY;
-      lastAt = e.timeStamp;
+      lastTouchY = startY = e.touches[0].clientY;
+      lastAt = startAt = e.timeStamp;
+      held = undefined;
       swiped = 0;
       speed = 0;
       // On the touched line itself: each scroll redraws it, and once it is off the page its events reach nothing else.
@@ -665,6 +760,9 @@
     }
     function onSwipe(e) {
       const { clientX, clientY } = e.touches[0];
+      if (held === undefined && Math.abs(clientY - startY) > 8) held = e.timeStamp - startAt > 450;
+      if (held) return;
+      if (Math.abs(clientY - startY) > 8) window.getSelection?.().removeAllRanges();  // scrolling lets go of a selection
       const moved = lastTouchY - clientY, ms = Math.max(1, e.timeStamp - lastAt);
       speed = 0.7 * (moved / ms) + 0.3 * speed;  // px per ms, evened out over the last few moves
       lastTouchY = clientY;
