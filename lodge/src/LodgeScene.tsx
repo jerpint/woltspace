@@ -2,6 +2,7 @@
 // the lodge's own home page draws them, with its critters walking the bank. Nothing here can be tapped or read aloud.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CLOUD_PAL, CLOUDS, MAPS, PAL } from "./lodgeArt";
+import { stillOffscreen } from "./still";
 
 const uri = (w: number, h: number, rects: string) =>
   `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges">${rects}</svg>`)}`;
@@ -194,7 +195,7 @@ export function LodgeScene() {
     </div>
   );
   return (
-    <div className="ls-scene" aria-hidden>
+    <div ref={stillOffscreen} className="ls-scene" aria-hidden>
       <div className="absolute bottom-0 left-0">{img(art.land)}</div>
       <div className="ls-shimmer" />
       {art.clouds.map((c, i) => (

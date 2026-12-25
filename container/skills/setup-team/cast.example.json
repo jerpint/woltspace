@@ -1,0 +1,20 @@
+{
+  "team": "Crew",
+  "lead": {"name": "maestro", "role": "lead", "harness": "claude", "model": "opus"},
+  "members": [
+    {"name": "scout", "role": "researcher", "harness": "opencode", "model": "featherless/Qwen/Qwen4-35B-A3B"},
+    {"name": "forge", "role": "engineer", "harness": "codex", "model": ""},
+    {"name": "hawk", "role": "verifier", "harness": "opencode", "model": "featherless/zai-org/GLM-5.3"}
+  ],
+  "providers": {
+    "featherless": {
+      "name": "Featherless",
+      "baseURL": "https://api.featherless.ai/v1",
+      "key_env": "FEATHERLESS_API_KEY",
+      "models": {
+        "Qwen/Qwen4-35B-A3B": {"context": 1048576, "output": 32768},
+        "zai-org/GLM-5.3": {"context": 262144, "output": 32768}
+      }
+    }
+  }
+}

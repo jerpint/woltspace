@@ -3,6 +3,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { call, needsName, onRelayNews, relayRoom } from "./relay";
 import { incomingMotionEligible, markSentMotion } from "./sentMotion";
 import { applyPatch } from "./patch";
+import { answers } from "./roomChanges";
+import { remember, snapshot } from "./roomSnapshot";
+import { isVisible, onVisibility } from "./visible.js";
 import type { ContinuationRef, SessionMeta } from "./sessionsApi";
 
 export type Person = { email: string; name: string; color: string; guest?: boolean }; // guest: came in with the invite link, name not checked
@@ -244,19 +247,7 @@ export const postChatVoice = (
     onUp,
   );
 
-// A lodge phone remembers its last screen locally so it shows immediately while polling.
-const SNAP = "lodge-snapshot",
-  SNAP_MSGS = 150;
 const FULL = 500; // the most messages the room puts in one answer
-function snapshot(): { state: State; msgs: Msg[] } | null {
-  if (relayRoom) return null;
-  try {
-    const d = JSON.parse(localStorage.getItem(SNAP) || "null");
-    return d?.state?.lodge ? d : null;
-  } catch {
-    return null;
-  }
-}
 
 export function useRoom() {
   const [snap] = useState(snapshot);
@@ -267,26 +258,13 @@ export function useRoom() {
   );
   const [msgs, setMsgs] = useState<Msg[]>(() => snap?.msgs || []);
   useEffect(() => {
-    // remembered a moment after each answer (the room answers every 2 s at most)
+    // remembered a moment after each answer that changed something
     if (relayRoom || !state.lodge || state.cached) return;
-    const t = window.setTimeout(() => {
-      // the last messages, and of every chat its first message and its latest: a chat is listed from its first message,
-      // so with only the last ones remembered, a busy chat pushed every other chat off the list until the room answered
-      const real = msgs.filter((m) => !m.pending && !m.failed && m.kind !== "activity"),
-        latest = new Map<string, Msg>();
-      for (const m of real) if (m.thread) latest.set(m.thread, m);
-      const ends = new Set<Msg>([...real.filter((m) => !m.thread), ...latest.values(), ...real.slice(-SNAP_MSGS)]);
-      const keep = real.filter((m) => ends.has(m)).map(({ localUrl: _, to: _t, ...m }) => m);
-      const { reactions: _r, cached: _c, more: _m, ...rest } = state;
-      try {
-        localStorage.setItem(SNAP, JSON.stringify({ state: rest, msgs: keep }));
-      } catch {
-        /* full or private: just slower next time */
-      }
-    }, 800);
+    const t = window.setTimeout(() => remember(state, msgs), 800);
     return () => clearTimeout(t);
   }, [state, msgs]);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(""),
+    [, redraw] = useState(0);
   const [link, setLink] = useState<"live" | "retry" | "down">("retry"); // the page's line to the room, for the dot in the top bar
   const after = useRef(0),
     version = useRef<string | undefined>(undefined),
@@ -308,7 +286,7 @@ export function useRoom() {
     const gone = () => setLink("down"),
       back = () => {
         setLink("retry");
-        kick();
+        nudge();
       };
     window.addEventListener("offline", gone);
     window.addEventListener("online", back);
@@ -319,31 +297,38 @@ export function useRoom() {
         poll();
       }
     };
+    const nudge = () => {
+      if (isVisible()) kick();
+    }; // hidden, nothing is asked: coming back asks at once
+    const news = answers();
     let waiting: (() => void)[] = [];
     ask.current = () =>
       new Promise<void>((res) => {
         waiting.push(res);
         kick();
       });
-    const off0 = relayRoom ? onRelayNews(kick) : () => {};
+    const off0 = relayRoom ? onRelayNews(nudge) : () => {};
     // a change made from this page (a hat, say) asks the room right away instead of waiting for the next slow poll
     window.addEventListener("room:refresh", kick);
     const off = () => {
       off0();
       window.removeEventListener("room:refresh", kick);
     };
-    const shown = () => {
-      if (document.visibilityState === "visible") kick();
+    // hidden: no next poll. Back on screen: ask now
+    const unwatch = onVisibility((on) => (on ? kick() : clearTimeout(timer)));
+    const next = (ms: number) => {
+      const on = isVisible(); // may itself start a poll
+      clearTimeout(timer);
+      if (on && !busy) timer = window.setTimeout(poll, ms);
     };
-    document.addEventListener("visibilitychange", shown); // back on screen: ask now, not at the next poll
     async function poll() {
       if (needsName()) {
-        timer = window.setTimeout(poll, 500);
+        next(500);
         return;
       }
       busy = true; // a guest picks a name first; until then the room has nothing for them
       try {
-        const url = `/api/state?after=${after.current}&rx=${rx.current}${document.visibilityState === "visible" ? "&here=1" : ""}`;
+        const url = `/api/state?after=${after.current}&rx=${rx.current}${isVisible() ? "&here=1" : ""}`;
         const r = await (relayRoom
           ? call(url)
           : fetch(url, {
@@ -369,14 +354,17 @@ export function useRoom() {
           for (const [id, l] of Object.entries(s.reactions)) if (!l.length) delete reacted.current[id];
         }
         if (typeof nextRx === "number") rx.current = nextRx;
-        setState({ ...rest, reactions: reacted.current, more: messages.length >= FULL });
+        const said = { ...rest, more: messages.length >= FULL }; // more pages are waiting: part of what is new
+        const what = news(said);
+        if (what === "new") setState({ ...said, reactions: reacted.current });
+        else if (what) redraw((n) => n + 1);
         const patches = messages.filter((m) => m.kind === "patch");
         const added = messages.filter(
           (m) => m.kind === "human" || m.kind === "wolt" || (m.kind === "activity" && !!m.activity),
         );
         const motionOptions = {
           initialized: motionInitialized.current,
-          visible: document.visibilityState === "visible",
+          visible: isVisible(),
           after: after.current,
           me: s.me,
           now: Date.now() / 1000,
@@ -430,14 +418,14 @@ export function useRoom() {
         again = false;
         return kick();
       } // news while asking: what came back may already be old
-      timer = window.setTimeout(poll, pushes && !failed ? 30000 : 2000); // after a failed fetch, try again soon
+      next(pushes && !failed ? 30000 : 2000); // after a failed fetch, try again soon
     }
     poll();
     return () => {
       stop = true;
       clearTimeout(timer);
       off();
-      document.removeEventListener("visibilitychange", shown);
+      unwatch();
       window.removeEventListener("offline", gone);
       window.removeEventListener("online", back);
     };

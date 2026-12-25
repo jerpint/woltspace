@@ -1,11 +1,13 @@
 // Everyone in the room at a glance, at the top of the chats: the people, and every wolt: who is gnawing on something, who is idle,
 // who is paused or out of reach, and which one is the room's main agent.
 import { mix, woltColor } from "./Message";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { State, Wolt } from "./room";
 import { personAvatar, verbs, woltAvatar } from "./sprites";
 import { Backdrop, GROUND, Mushroom, ROWS, UpperSky, useSky } from "./Sky";
 import { worn } from "./hats";
+import { stillOffscreen } from "./still";
+import { useTick } from "./useTick";
 
 type Person = (email: string) => { name: string; color: string };
 
@@ -46,13 +48,8 @@ export function WoltStrip({
   const people = only ? [] : state.members.people;
   const [sky, flip] = useSky();
   // a busy wolt chews through its lines of lore, a new one every few seconds, like it does in the chats
-  const [tick, setTick] = useState(0);
   const anyBusy = wolts.some((w) => mood(w, state).busy);
-  useEffect(() => {
-    if (!open || !anyBusy) return;
-    const t = setInterval(() => setTick((x) => x + 1), 2400);
-    return () => clearInterval(t);
-  }, [open, anyBusy]);
+  const tick = useTick(open && anyBusy);
   // when everyone doesn't fit, the row opens scrolled to its middle, so it still sits centered on the screen
   const row = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -134,6 +131,7 @@ export function WoltStrip({
     <>
       <UpperSky sky={sky} />
       <div
+        ref={stillOffscreen}
         aria-hidden={!open}
         className={`relative flex-none overflow-hidden ${open ? "border-b border-line" : ""}`}
         style={{ height: STRIP, background: "var(--color-strip)", ["--p" as string]: 1 }}

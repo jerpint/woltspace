@@ -3,6 +3,7 @@
 // It follows this phone's clock (and its dark mode); the little sun or moon switches it by hand, and that choice stays
 // on this phone until it agrees with the clock again.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { stillOffscreen } from "./still";
 
 const art = import.meta.glob("./scene/*.png", { eager: true, query: "?inline", import: "default" }) as Record<
   string,
@@ -302,6 +303,7 @@ export function UpperSky({ sky }: { sky: Sky }) {
   );
   return (
     <div
+      ref={stillOffscreen}
       aria-hidden
       className="relative overflow-hidden"
       style={{ height: UPPER, background: `linear-gradient(${top}, ${low})` }}

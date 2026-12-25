@@ -73,6 +73,7 @@ import { buildSessionStream, replyCount, SessionContextBar } from "./SessionStre
 import { pickPreferredWoltChat } from "./sessionsListModel";
 import { place as placeOf, terminalFor, type From, type Surface } from "./opener";
 import { setSide, sideOf, useSide } from "./side";
+import { everyVisible } from "./visible.js";
 
 type Data = {
   state: State;
@@ -250,10 +251,10 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
         if (!gone && rows) setGroupRows(rows);
       });
     ask();
-    const timer = window.setInterval(ask, 10_000);
+    const stop = everyVisible(ask, 10_000, ask);
     return () => {
       gone = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, [groupId]);
   const seats = (groupId && d.termHere ? d.state.groups?.[groupId]?.members || [] : []).flatMap((w) => {
