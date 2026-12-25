@@ -450,6 +450,8 @@ test("1. Real Dock closes reloaded temporary-id tabs (unsent draft or unarrived 
   assert.ok(app.host.querySelector(".lodge-dock"), "mounted real Dock");
 
   // Open chat 3 (gamma, 32-hex roomId(3)) so it is saved in dock layout; we will remove it from server before reload.
+  // On #840, non-live chats sit in the Recent fold, which starts closed.
+  await click(app.host.querySelector('section[aria-label="Recent"] button[aria-expanded="false"]'));
   const gammaRow = [...app.host.querySelectorAll("button,[role='button']")].find((el) =>
     el.textContent?.includes("Chat with gamma"),
   );
@@ -541,7 +543,8 @@ test("2. Real Dock updates `recent` when a temporary tab id settles, so the 6-ta
   });
   assert.ok(app.host.querySelector(".lodge-dock"), "mounted real Dock");
 
-  // Open chats 1..5 in order from DeskList so `recent` records [c1, c2, c3, c4, c5].
+  // Open chats 1..5 in order from DeskList (inside the Recent fold, which starts closed on #840) so `recent` records [c1, c2, c3, c4, c5].
+  await click(app.host.querySelector('section[aria-label="Recent"] button[aria-expanded="false"]'));
   const openFromList = async (wolt) => {
     const row = [...app.host.querySelectorAll("button,[role='button']")].find((el) =>
       el.textContent?.includes(`Chat with ${wolt}`),
@@ -683,6 +686,53 @@ test("3. App settle() moves half-typed draft words and files when upload answer 
   assert.ok(
     app.host.querySelector('[aria-label="Remove second.txt"]'),
     "attached file moved to settled id on failed upload answer",
+  );
+
+  // Also verify #840 parent-chat rule on a polled reply: when a new-chat send lands as a reply (`thread: roomId(1)`)
+  // and its upload answer fails, settle() moves the draft and active thread to `home = landed.thread || landed.id`.
+  await click(app.host.querySelector('[aria-label="Back to the chats"]'));
+  let releaseAlphaReply;
+  uploadGate = new Promise((res) => {
+    releaseAlphaReply = res;
+  });
+  nextUploadStatus = 502;
+  await click(app.host.querySelector('[aria-label="New chat"]'));
+  await click(pickInDialog("alpha"));
+  await attachFiles(document.querySelector('[role="dialog"] [data-composer] input[type="file"]'), [
+    new File(["reply"], "reply.txt", { type: "text/plain" }),
+  ]);
+  await click(document.querySelector('[role="dialog"] [aria-label="Send"]'));
+  const alphaReplyCid = uploads.at(-1).cid;
+  await typeTextarea(app.host.querySelector("[data-composer] textarea"), "follow-up for parent chat");
+
+  const replyMsgId = roomId(78);
+  mockState.messages = [
+    ...mockState.messages,
+    {
+      id: replyMsgId,
+      cid: alphaReplyCid,
+      thread: roomId(1),
+      n: 78,
+      at: 778,
+      kind: "human",
+      email: me,
+      text: "",
+      files: [{ name: "reply.txt", type: "txt", size: 5, url: "files/reply.txt" }],
+    },
+  ];
+  await act(async () => {
+    window.dispatchEvent(new Event("room:refresh"));
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  await act(async () => {
+    releaseAlphaReply();
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  assert.equal(location.hash, `#c=${roomId(1)}`, "polled reply moves active thread to parent chat (landed.thread)");
+  assert.equal(
+    app.host.querySelector("[data-composer] textarea")?.value,
+    "follow-up for parent chat",
+    "polled reply moves half-typed words to parent chat (landed.thread)",
   );
 });
 

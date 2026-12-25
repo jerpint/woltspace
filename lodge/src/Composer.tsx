@@ -27,7 +27,13 @@ import type { Person, Wolt } from "./room";
 import { personAvatar, woltAvatar } from "./sprites";
 import { worn } from "./hats";
 import { handle as handleOf, mentionNames } from "./mentions.js";
-import { matchingLodgeCommands, type LodgeCommand, type LodgeCommandAction } from "./lodgeCommands";
+import {
+  groupLodgeCommands,
+  lodgeCommands,
+  matchingLodgeCommands,
+  type LodgeCommand,
+  type LodgeCommandAction,
+} from "./lodgeCommands";
 
 // What you were typing, kept per box (the main chat, each thread) while you go back and forth.
 const drafts = new Map<string, string>();
@@ -63,6 +69,7 @@ export function Composer({
   placeholder,
   lodgeCommandsAllowed,
   onLodgeCommand,
+  groupCommands,
   actions,
   terminalAvailable,
   canSend = true,
@@ -79,7 +86,8 @@ export function Composer({
   onFiles: (f: File[], text: string) => void;
   onMic: () => void;
   placeholder?: string;
-  lodgeCommandsAllowed?: boolean; // slash commands are only dispatched in a one-wolt chat
+  lodgeCommandsAllowed?: boolean; // the lodge's shortcuts are run in this chat
+  groupCommands?: boolean; // a group chat: the shortcuts that fit several wolts, in place of one wolt's
   onLodgeCommand?: (action: Exclude<LodgeCommandAction, "help">) => void;
   terminalAvailable?: boolean;
   actions?: boolean; // a lodge phone: the ⚡ button, everything you can do with this chat's wolt
@@ -167,10 +175,13 @@ export function Composer({
     .map((w) => w.wolt);
   const canBrowseCommands = !!lodgeCommandsAllowed && !!onLodgeCommand && files.length === 0;
   const showSlashButton = false;
-  const typedSlash = matchingLodgeCommands(text);
+  const commandList = groupCommands ? groupLodgeCommands : lodgeCommands;
+  const typedSlash = matchingLodgeCommands(text, commandList);
   const lodgeSlash =
     canBrowseCommands && (slashOpen || (!slashDismissed && typedSlash !== null))
-      ? ((typedSlash ?? matchingLodgeCommands("/"))?.filter((s) => s.tag !== "terminal" || terminalAvailable) ?? [])
+      ? ((typedSlash ?? matchingLodgeCommands("/", commandList))?.filter(
+          (s) => s.tag !== "terminal" || terminalAvailable,
+        ) ?? [])
       : null;
 
   // grow only when the words need another line, and shrink back when the box empties: no size change on each key
@@ -317,13 +328,19 @@ export function Composer({
             <div className="px-3.5 pt-3 pb-2 border-b border-line">
               <div className="font-mono font-semibold text-ui text-ink">{commandHelp ? "Command help" : "Actions"}</div>
               <div className="text-xs text-dim mt-0.5">
-                {commandHelp ? "Shortcuts for this wolt" : "Tap a shortcut to run it"}
+                {commandHelp
+                  ? groupCommands
+                    ? "Shortcuts for this chat"
+                    : "Shortcuts for this wolt"
+                  : "Tap a shortcut to run it"}
               </div>
             </div>
             {commandHelp ? (
               <div className="px-3.5 py-3 text-sm text-ink">
                 <p className="m-0">
-                  Start a session, choose or stop a session, or open apps. Stopping asks for confirmation.
+                  {groupCommands
+                    ? "Pause a wolt in this chat, open a wolt's terminal, or open apps."
+                    : "Start a session, choose or stop a session, or open apps. Stopping asks for confirmation."}
                 </p>
                 <p className="my-2 text-xs text-dim">You can still type other slash commands into the message box.</p>
                 <button
@@ -336,31 +353,33 @@ export function Composer({
               </div>
             ) : lodgeSlash.length ? (
               <>
-                <div className="grid grid-cols-3 gap-2 px-3.5 pt-3">
-                  {lodgeSlash
-                    .filter((s) => ["new", "sessions", "site"].includes(s.tag))
-                    .map((s) => {
-                      const Icon = s.tag === "new" ? Plus : s.tag === "sessions" ? MessagesSquare : Globe;
-                      return (
-                        <GentleButton
-                          key={s.tag}
-                          type="button"
-                          onMouseDown={keep}
-                          onClick={() => runCommand(s)}
-                          className="flex flex-col items-center justify-center gap-1 h-[72px] rounded-xl border border-line bg-paper text-ink cursor-pointer"
-                        >
-                          <Icon size={21} className="text-acc" />
-                          <span className="text-xs font-semibold">{s.label}</span>
-                        </GentleButton>
-                      );
-                    })}
-                </div>
-                <div className="px-3.5 pt-2 font-mono text-tag text-dim uppercase">More</div>
+                {!groupCommands && (
+                  <div className="grid grid-cols-3 gap-2 px-3.5 pt-3">
+                    {lodgeSlash
+                      .filter((s) => ["new", "sessions", "site"].includes(s.tag))
+                      .map((s) => {
+                        const Icon = s.tag === "new" ? Plus : s.tag === "sessions" ? MessagesSquare : Globe;
+                        return (
+                          <GentleButton
+                            key={s.tag}
+                            type="button"
+                            onMouseDown={keep}
+                            onClick={() => runCommand(s)}
+                            className="flex flex-col items-center justify-center gap-1 h-[72px] rounded-xl border border-line bg-paper text-ink cursor-pointer"
+                          >
+                            <Icon size={21} className="text-acc" />
+                            <span className="text-xs font-semibold">{s.label}</span>
+                          </GentleButton>
+                        );
+                      })}
+                  </div>
+                )}
+                {!groupCommands && <div className="px-3.5 pt-2 font-mono text-tag text-dim uppercase">More</div>}
                 {lodgeSlash
                   .filter((s) => !["new", "sessions", "site"].includes(s.tag))
                   .map((s) => {
                     const Icon =
-                      s.tag === "terminal"
+                      s.tag === "terminal" || s.tag === "wolts"
                         ? SquareTerminal
                         : s.tag === "apps"
                           ? LayoutGrid

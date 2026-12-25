@@ -2090,11 +2090,17 @@ def _last_keys() -> dict[str, int]:
 
 
 @app.get("/sessions")
-async def list_sessions(view: str = ""):
+async def list_sessions(view: str = "", include: str = ""):
     from sessions import SessionRegistry
     reg = SessionRegistry(WOLTS_DIR)
     if view == "lodge":
-        payload = await asyncio.to_thread(reg.list_lodge_view)
+        include_names = (
+            {s.strip() for s in include.split(",") if s.strip() and len(s.strip()) <= 128}
+            if include else None
+        )
+        if include_names is not None and len(include_names) > 500:
+            include_names = set(sorted(include_names)[:500])
+        payload = await asyncio.to_thread(reg.list_lodge_view, include_names=include_names)
         sessions = payload["sessions"]
     else:
         # Liveness asks tmux and ps: off the event loop, or every other request waits.

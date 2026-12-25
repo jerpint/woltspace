@@ -4,6 +4,9 @@
 // none of that is written here. A lodge on a screen 1100px or wider opens with it.
 import { Switch } from "./ui/Switch";
 import { IconButton } from "./ui/Button";
+import { GroupSeatsBar } from "./GroupSeatsBar";
+import { fetchSessions, type LodgeSession } from "./sessionsApi";
+import { LIVE_STATUSES } from "./sessionsListModel";
 import {
   createContext,
   useContext,
@@ -13,12 +16,14 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MutableRefObject,
   type ReactNode,
+  type CSSProperties,
 } from "react";
 import {
   Map as MapIcon,
   Bell,
   BellOff,
   BellRing,
+  ChevronDown,
   Columns2,
   FileText,
   Home as HomeIcon,
@@ -50,6 +55,8 @@ import {
 } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
 import { ChatView, LinkPill, type TermLink } from "./App";
+import { ChatContinuationFooter, ChatSessionBar } from "./ChatSessionBar";
+import { GentleButton } from "./GentleButton";
 import { InstallCommand } from "./InstallSuggestion";
 import { DeskList, LodgeHome, Members, Rail, TrayRail, TrayTabs, WoltsPage, titled, waits } from "./Lodge";
 import { LiveGroup, LiveWolt } from "./LiveWolt";
@@ -63,6 +70,7 @@ import { woltName } from "./room";
 import { starterWolt } from "./Welcome";
 import type { Msg, State } from "./room";
 import { buildSessionStream, replyCount, SessionContextBar } from "./SessionStream";
+import { pickPreferredWoltChat } from "./sessionsListModel";
 import { place as placeOf, terminalFor, type From, type Surface } from "./opener";
 import { setSide, sideOf, useSide } from "./side";
 
@@ -79,6 +87,8 @@ type Data = {
   lodgeLink?: TermLink; // how this page's own line to the lodge stands: the pill in a chat's bar, while the chat shows
   termHere?: string; // this page's own address, when the lodge's terminal page is here and may be framed (opener.ts terminalFor)
   toWolt: (wolt: string) => void; // a wolt picked on the Wolts page: its chat, or a new one with it
+  openSession?: (wolt: string, session: string) => void;
+  newSession?: (opts: { wolt: string; fromThread?: string; fromSession?: string }) => void;
   hello?: (wolt: string) => Promise<unknown>; // a new lodge's welcome card: say hi to the starter wolt
   newWith?: (wolt: string) => void;
   draftHere?: (wolt: string) => void; // a new chat with this wolt, shown where it was asked for (the map's popup), no tab  // a new chat with this wolt, even when there is one already (the wolt card's New chat)
@@ -95,6 +105,13 @@ const Live = createContext<
     })
   | null
 >(null); // what the tabs draw from: the same state the rest of the page has
+const LIST_PIN = "lodge-sidebar"; // "0" once you hide it
+const RAIL_W = "lodge-rail-width",
+  RAIL_MIN = 300,
+  RAIL_MAX = 520,
+  RAIL_DEFAULT = 320, // how wide the bar is: yours to drag, remembered on this computer
+  RAIL_HIDE = 240; // dragged narrower than this, the bar closes: no need to drag it all the way to the edge
+const railWidth = (n: number) => Math.min(RAIL_MAX, Math.max(RAIL_MIN, Math.round(n) || RAIL_DEFAULT));
 const SAVED = "lodge-dock-layout",
   LIST_W = "lodge-dock-list"; // remembered on this computer: the tabs' layout, and how wide you set the chat list
 // The chat list and the tabs sit in a split (dockview's Splitview): the line between them drags, like the lines between
@@ -217,7 +234,48 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   const pages = chat ? [chat.root, ...(d.replies.get(chat.id) || [])].flatMap((m) => (m.page ? [m.page] : [])) : [];
   // pages you closed in this chat's side: remembered on this computer. A page the wolt sends afterwards is a new one and shows.
   // the terminal of the session this chat talks to: the chat's other face, framed when the lodge allows it
-  const term = chat && wolt ? terminalFor(chatList(d, chat), wolt, d.lodgeBase, d.termHere) : { link: "", frame: "" };
+  // In a group each wolt has its own session, so there is no one terminal: the one picked in the wolts' card shows.
+  // Its terminal face shows the one you pick from the running ones, or all of them side by side.
+  const groupId = chat?.group && d.state.lodge ? chat.id : "";
+  const [groupRows, setGroupRows] = useState<LodgeSession[]>([]);
+  useEffect(() => {
+    if (!groupId) return;
+    let gone = false;
+    const ask = () =>
+      void fetchSessions().then((rows) => {
+        if (!gone && rows) setGroupRows(rows);
+      });
+    ask();
+    const timer = window.setInterval(ask, 10_000);
+    return () => {
+      gone = true;
+      window.clearInterval(timer);
+    };
+  }, [groupId]);
+  const seats = (groupId && d.termHere ? d.state.groups?.[groupId]?.members || [] : []).flatMap((w) => {
+    const ses = groupRows.find(
+      (x) =>
+        x.wolt === w &&
+        (x.group === groupId || x.groups?.includes(groupId)) &&
+        LIVE_STATUSES.has((x.status || "").toLowerCase()),
+    );
+    if (!ses) return [];
+    const url = new URL("/tui", d.termHere);
+    url.searchParams.set("session", ses.name);
+    url.searchParams.set("view", "terminal");
+    return [{ wolt: w, link: ses.terminal || url.href, frame: url.href }];
+  });
+  const ALL = "*";
+  const [pick, setPick] = useState<string>(ALL); // the wolt whose terminal shows; ALL, the start, for every running one
+  const tiles =
+    pick === ALL
+      ? seats
+      : seats
+          .filter((x) => x.wolt === pick)
+          .concat(seats)
+          .slice(0, 1);
+  const term =
+    chat && wolt ? terminalFor(chatList(d, chat), wolt, d.lodgeBase, d.termHere) : seats[0] || { link: "", frame: "" };
   // what this chat's side is on and the pages you closed in it: the one memory the tray shares (side.ts), kept on this
   // device. A page the wolt sends afterwards is a new one and shows.
   const mem = useSide(params.thread),
@@ -329,13 +387,51 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   }, [!!chat, wolt]);
   if (!chat)
     return <div className="h-full grid place-items-center bg-paper font-mono text-xs text-dim">This chat is gone.</div>;
-  const toggle = term.link ? (
-    <div className="flex-none h-9 flex items-center justify-between gap-2 px-3 border-b border-line bg-pane-head">
-      {/* one pill for both faces, on the left: the terminal's own connection while it shows, else this page's line to the lodge */}
-      <LinkPill link={(showTerm && link) || d.lodgeLink || null} />
-      <FaceSwitch view={view} set={setView} term={term} />
-    </div>
-  ) : null;
+  const toggle =
+    chat.group && d.state.lodge ? (
+      <div className="flex-none h-9 flex items-center gap-2 px-3 border-b border-line bg-pane-head">
+        <GroupSeatsBar
+          thread={chat.id}
+          state={d.state}
+          sessions={groupRows}
+          controls
+          onTerminal={(w, ses) => {
+            // each wolt's terminal is its own session's: framed in this tab where the lodge's page may, else a browser tab
+            if (d.termHere) {
+              setPick(w);
+              setView("term");
+            } else if (ses.terminal) window.open(ses.terminal, "_blank", "noopener");
+          }}
+        />
+        <span className="flex-1" />
+        {/* whose terminal: asked only once the terminal's face is on, where it means something */}
+        {showTerm && seats.length > 0 && (
+          <span className="relative inline-flex flex-none items-center">
+            <select
+              aria-label="Whose terminal"
+              value={pick === ALL && seats.length > 1 ? ALL : tiles[0]?.wolt || ""}
+              onChange={(e) => setPick(e.target.value)}
+              className="h-7 max-w-40 appearance-none pl-3 pr-8 rounded-full border border-line bg-white font-mono text-small text-ink cursor-pointer"
+            >
+              {seats.map((x) => (
+                <option key={x.wolt} value={x.wolt}>
+                  {x.wolt}
+                </option>
+              ))}
+              {seats.length > 1 && <option value={ALL}>show all</option>}
+            </select>
+            <ChevronDown aria-hidden="true" size={14} className="pointer-events-none absolute right-2.5 text-ink" />
+          </span>
+        )}
+        {seats.length > 0 && <FaceSwitch view={view} set={setView} term={term} />}
+      </div>
+    ) : term.link ? (
+      <div className="flex-none h-9 flex items-center justify-between gap-2 px-3 border-b border-line bg-pane-head">
+        {/* one pill for both faces, on the left: the terminal's own connection while it shows, else this page's line to the lodge */}
+        <LinkPill link={(showTerm && link) || d.lodgeLink || null} />
+        <FaceSwitch view={view} set={setView} term={term} />
+      </div>
+    ) : null;
   const stream = d.state.lodge
     ? buildSessionStream(
         chat.id,
@@ -345,9 +441,36 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
         d.seen,
       )
     : null;
+  const boundSession =
+    (chat &&
+      (d.state.sessions?.[chat.id] ||
+        chat.root.session ||
+        chatList(d, chat)
+          .filter((m) => m.meta?.session)
+          .at(-1)?.meta?.session)) ||
+    "";
+  const oneLine = !!(d.state.lodge && wolt && !chat.group);
+  const shownLink = (showTerm && link) || d.lodgeLink || null;
+  const lineDown = shownLink && shownLink.state !== "connected" ? shownLink : null;
   const talk = (
-    <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
-      {toggle}
+    <div className="relative flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
+      {/* one line at the head of a chat: who and what is on the other end, the switch to its terminal, a menu. A group,
+          which has no one session, keeps the plain switch line. */}
+      {!oneLine && toggle}
+      {oneLine && (
+        <ChatSessionBar
+          right={term.link ? <FaceSwitch view={view} set={setView} term={term} /> : undefined}
+          link={lineDown ? <LinkPill link={lineDown} /> : undefined}
+          thread={chat.id}
+          wolt={wolt}
+          session={boundSession}
+          state={d.state}
+          terminal={term.link || undefined}
+          onTerminal={term.frame ? () => setView(view === "term" ? "chat" : "term") : undefined}
+          onNewSession={() => d.newSession?.({ wolt, fromThread: chat.id, fromSession: boundSession })}
+          onOpenThread={(id) => to.chat(id)}
+        />
+      )}
       {/* a page tapped in this chat opens where opener.ts says: this tab's own side (in a group, which has none, a tab) */}
       <ChatView
         list={stream ? stream.list : [chat.root, ...(d.replies.get(chat.id) || [])]}
@@ -372,9 +495,43 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
         stick={stick}
         place={chat.id}
         terminal={
-          term.frame && (termOn || showTerm) ? { url: term.frame, wolt, shown: showTerm, onLink: setLink } : undefined
+          wolt && term.frame && (termOn || showTerm)
+            ? { url: term.frame, wolt, shown: showTerm, onLink: setLink }
+            : undefined
         }
       />
+      {/* a group's terminals lie over its chat: one, or every running one in tiles. Once asked for they stay connected */}
+      {groupId && (termOn || showTerm) && tiles.length > 0 && (
+        <div
+          data-group-terminals
+          aria-hidden={!showTerm || undefined}
+          className={`absolute inset-x-0 bottom-0 top-9 grid gap-px bg-line-strong transition-[opacity,visibility] duration-200 ease-out motion-reduce:transition-none ${tiles.length > 1 ? "grid-cols-2" : "grid-cols-1"} ${showTerm ? "opacity-100" : "opacity-0 invisible"}`}
+        >
+          {tiles.map((x, i) => (
+            <div
+              key={x.wolt}
+              className={`relative min-w-0 min-h-0 bg-terminal ${tiles.length % 2 === 1 && tiles.length > 1 && i === tiles.length - 1 ? "col-span-2" : ""}`}
+            >
+              <iframe
+                src={x.frame}
+                title={`${x.wolt}'s terminal`}
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+                referrerPolicy="no-referrer"
+                allow="clipboard-read; clipboard-write"
+                className="absolute inset-0 w-full h-full border-0 bg-terminal"
+              />
+              {tiles.length > 1 && (
+                <span className="absolute top-1 right-2 px-1.5 rounded bg-black/60 font-mono text-label text-white pointer-events-none">
+                  {x.wolt}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {d.state.lodge && wolt && !chat.group && (
+        <ChatContinuationFooter thread={chat.id} wolt={wolt} state={d.state} onOpenThread={(id) => to.chat(id)} />
+      )}
     </div>
   );
   const box2 = showTerm ? null : <div className="flex-none relative border-t border-line">{d.composer(chat)}</div>; // in the terminal you type into the terminal itself  // the message box, the whole width of the tab: under the chat and under its side
@@ -1100,7 +1257,44 @@ export default function Dock({
     live = useRef(data);
   live.current = data;
   const [current, setCurrent] = useState("");
-  const [list, setList] = useState(true);
+  // the bar with the chat list: shown beside the tabs, or hidden. Its button, ⌘B, or dragging its edge to nothing hides it
+  const [railW, setRailW] = useState(() => {
+    try {
+      return railWidth(Number(localStorage.getItem(RAIL_W)));
+    } catch {
+      return RAIL_DEFAULT;
+    }
+  });
+  const railKept = useRef(RAIL_DEFAULT);
+  const [railDrag, setRailDrag] = useState(0); // while its edge is dragged: how wide the pointer asks for, before the limits
+  const keepRailW = (w: number) => {
+    const next = railWidth(w);
+    setRailW(next);
+    try {
+      localStorage.setItem(RAIL_W, String(next));
+    } catch {
+      // not remembered: the width still holds until the page is closed
+    }
+  };
+  const [list, setListNow] = useState(() => {
+    try {
+      return localStorage.getItem(LIST_PIN) !== "0"; // shown until you hide it
+    } catch {
+      return true;
+    }
+  });
+  const setList = (v: boolean | ((on: boolean) => boolean)) =>
+    setListNow((on) => {
+      const next = typeof v === "function" ? v(on) : v;
+      try {
+        localStorage.setItem(LIST_PIN, next ? "1" : "0");
+      } catch {
+        /* not remembered */
+      }
+      return next;
+    });
+  const toggleBar = useRef(() => {});
+  toggleBar.current = () => setList((on) => !on);
   const [palette, setPalette] = useState(false);
   const [spot, setSpot] = useState<"home" | "messages" | "wolts" | "map">("messages"); // what the rail lights up: the tab in use
   // The rail's places (Home, Wolts, the map) are not tabs: one shows over the whole desk, and the tabs wait under it
@@ -1176,7 +1370,7 @@ export default function Dock({
     });
   };
   useEffect(() => {
-    split.current?.getPanel("list")?.api.setVisible(list);
+    split.current?.getPanel("list")?.api.setVisible(false); // the list lives in the rail now
   }, [list]); // folded: the tabs take the whole width
   // the page's open chat changed from outside the tabs (a new chat started, a notification followed): it gets a tab.
   // A chat still being sent has a passing name; once the room names it, the tab under the passing name goes.
@@ -1224,6 +1418,10 @@ export default function Dock({
         e.preventDefault();
         e.stopPropagation();
         setPalette((on) => !on);
+      } else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault(); // ⌘B (Ctrl+B): the sidebar, shown or hidden
+        e.stopPropagation();
+        toggleBar.current();
       }
     };
     window.addEventListener("keydown", down, true);
@@ -1377,21 +1575,18 @@ export default function Dock({
     }
     for (const old of e.api.panels.filter((x) => x.id.startsWith("view:"))) old.api.close(); // tabs of the viewport pane that was tried and dropped
   };
-  // a wolt picked on the Wolts page: the tab of your chat with it, or the new-chat sheet when there is none yet
+  // a wolt picked on the Wolts page: its latest live or writable 1:1 chat, else start fresh
   const toWolt = (w: string) => {
-    const dm = data.chats.find((c) => c.wolt === w && !c.group);
+    const dm = pickPreferredWoltChat(w, data.chats, data.state);
     if (dm) openChat(dm.id);
     else data.toWolt(w);
   };
   // a wolt tapped on Home, Wolts or the map: its card (Profile.tsx, the same card the phone shows), and the card leads on
   const [who, setWho] = useState("");
   const card = (w: string) => setWho("w:" + w);
-  const talk = (w: string, name: string) => {
-    const dm = data.chats.find((c) => c.wolt === w && !c.group);
-    if (dm) {
-      openChat(dm.id);
-      data.ctx.talkTo?.(dm.id, name);
-    } else data.toWolt(w);
+  const openSession = (w: string, name: string) => {
+    if (data.openSession) data.openSession(w, name);
+    else toWolt(w);
   };
   return (
     <Live.Provider
@@ -1406,22 +1601,105 @@ export default function Dock({
       }}
     >
       <Open.Provider value={opens}>
-        <div className="lodge-dock relative h-full w-full flex bg-paper text-ink">
+        <div
+          data-bar={list ? undefined : "hidden"}
+          className="lodge-dock relative h-full w-full flex bg-paper text-ink"
+        >
           {/* the rail is the desk's own: Home and Wolts open as tabs here, Messages folds the chat list, the last button opens the command menu */}
-          <Rail
-            at={over || "messages"}
-            waiting={data.chats.filter(waits).length}
-            onHome={() => setOver("home")}
-            onMessages={() => {
-              if (over) setOver("");
-              else setList(!list);
-            }}
-            onWolts={() => setOver("wolts")}
-            onMap={() => setOver("map")}
-            onApps={apps}
-            onWolves={wolves}
-            onMenu={() => setPalette(true)}
-          />
+          <div
+            data-rail-zone
+            data-pinned={list ? "" : undefined}
+            data-resizing={railDrag ? "" : undefined}
+            data-letting-go={railDrag && railDrag < RAIL_HIDE ? "" : undefined}
+            className="lodge-rail-slot"
+            style={{ "--rail-w": `${railW}px` } as CSSProperties}
+          >
+            {/* the bar's edge drags whether the bar is shown or hidden: pulled out from the strip, it opens */}
+            {
+              <GentleButton
+                type="button"
+                aria-label={`Width of the bar: ${railW} pixels. Drag, or use the left and right arrow keys`}
+                className="lodge-rail-grip"
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  railKept.current = railW;
+                  setRailDrag(list ? railW : 1);
+                }}
+                onPointerMove={(e) => {
+                  if (!railDrag) return;
+                  const left = e.currentTarget.parentElement?.getBoundingClientRect().left || 0;
+                  const asked = Math.max(1, e.clientX - left);
+                  setRailDrag(asked);
+                  if (asked >= RAIL_HIDE) {
+                    setRailW(railWidth(asked));
+                    if (!list) setList(true);
+                  }
+                }}
+                onPointerUp={() => {
+                  if (railDrag && railDrag < RAIL_HIDE) {
+                    setList(false);
+                    setRailW(railKept.current); // shown again, it is as wide as before this drag
+                  } else keepRailW(railW);
+                  setRailDrag(0);
+                }}
+                onPointerCancel={() => setRailDrag(0)}
+                onDoubleClick={() => {
+                  keepRailW(RAIL_DEFAULT);
+                  setList(true);
+                }}
+                onKeyDown={(e) => {
+                  if (!list) {
+                    if (e.key === "ArrowRight") setList(true);
+                  } else if (e.key === "ArrowLeft") keepRailW(railW - 16);
+                  else if (e.key === "ArrowRight") keepRailW(railW + 16);
+                }}
+              />
+            }
+            <Rail
+              at={over || "messages"}
+              waiting={data.chats.filter(waits).length}
+              onHome={() => setOver("home")}
+              onMessages={() => {
+                if (over) setOver("");
+                else setList(!list);
+              }}
+              onWolts={() => setOver("wolts")}
+              onMap={() => setOver("map")}
+              onApps={apps}
+              onWolves={wolves}
+              pinned={list}
+              list={
+                <DeskList
+                  state={data.state}
+                  ctx={data.ctx}
+                  chats={data.chats}
+                  current={current}
+                  onOpen={away(openChat)}
+                  onOpenSession={(w, name) => {
+                    setHomeOn(false);
+                    openSession(w, name);
+                  }}
+                  onNew={newChat}
+                  onWolt={openSite}
+                  onHello={data.hello}
+                  helloCompact
+                  noSearch
+                  onSearch={() => setPalette(true)}
+                  fill
+                />
+              }
+            />
+          </div>
+          {/* one button, always in the same place: over the bar's corner while it is shown, at the page's corner once it is hidden */}
+          <span className="lodge-bar-show">
+            <IconButton
+              size="sm"
+              press="none"
+              label={list ? "Hide sidebar (⌘B)" : "Show sidebar (⌘B)"}
+              icon={<PanelLeft size={16} aria-hidden />}
+              onClick={() => setList(!list)}
+            />
+          </span>
           {overlays}
           {who && (
             <Profile
@@ -1434,7 +1712,7 @@ export default function Dock({
               onSession={(w, name) => {
                 setWho("");
                 setHomeOn(false);
-                talk(w, name);
+                openSession(w, name);
               }}
               onMessage={(w) => {
                 setWho("");
@@ -1477,9 +1755,9 @@ export default function Dock({
                   current={current}
                   onCollapse={() => setList(false)}
                   onOpen={openChat}
-                  onAttachSession={(w, name) => {
+                  onOpenSession={(w, name) => {
                     setHomeOn(false);
-                    talk(w, name);
+                    openSession(w, name);
                   }}
                   onNew={newChat}
                   onWolt={openSite}

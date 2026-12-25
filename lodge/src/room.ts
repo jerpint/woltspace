@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { call, needsName, onRelayNews, relayRoom } from "./relay";
 import { incomingMotionEligible, markSentMotion } from "./sentMotion";
 import { applyPatch } from "./patch";
+import type { ContinuationRef, SessionMeta } from "./sessionsApi";
 
 export type Person = { email: string; name: string; color: string; guest?: boolean }; // guest: came in with the invite link, name not checked
 export type Wolt = {
@@ -67,7 +68,8 @@ export type Msg = {
   thread?: string;
   origin?: PageOrigin;
   session?: string;
-  progress?: string; // progress: a note on its way ("sending 40%")
+  continued_from?: string;
+  progress?: string;
 };
 export type Tab = { slug: string; title: string; v: number };
 export type State = {
@@ -101,9 +103,15 @@ export type State = {
   layout?: import("./Home").Block[];
   active?: string[];
   sessions?: Record<string, string>;
+  session_info?: Record<string, SessionMeta>;
+  frozen?: Record<string, string>;
+  ended?: Record<string, string>;
+  unconfirmed?: Record<string, boolean>;
+  continued_from?: Record<string, ContinuationRef>;
+  continued_in?: Record<string, ContinuationRef[]>;
   origins?: Record<string, OriginPreview>;
-  status?: Record<string, { now?: string }>; // a lodge phone: the wolts with a live session now, and what each says it is on  // a lodge phone: its home screen's blocks (Home.tsx)
-  main?: string | null; // the room's main agent: in every thread, and may flip anyone's switch when a person asks it to  // where each agent is working: thread ids, "" for the main chat  // an agent with no switch in a thread: in it (like before threads had switches) or out of it
+  status?: Record<string, { now?: string }>;
+  main?: string | null;
 };
 
 // How many sends are on their way. The page doesn't reload itself for a new version while one is.
@@ -175,12 +183,17 @@ export type ChatTarget = {
   group?: string[];
   session?: string;
   origin?: PageOrigin;
+  continued_from?: string;
 };
 const enc = encodeURIComponent;
 function targetQuery(t: ChatTarget): string {
   if (t.thread) return `&thread=${enc(t.thread)}`;
   if (t.group?.length) return `&group=1${t.group.map((w) => `&wolt=${enc(w)}`).join("")}`;
-  const p = [t.wolt && `&wolt=${enc(t.wolt)}`, t.session && `&session=${enc(t.session)}`].filter(Boolean);
+  const p = [
+    t.wolt && `&wolt=${enc(t.wolt)}`,
+    t.session && `&session=${enc(t.session)}`,
+    t.continued_from && `&continued_from=${enc(t.continued_from)}`,
+  ].filter(Boolean);
   if (t.origin?.page) p.push(`&page=${enc(t.origin.page)}&quote=${enc(t.origin.quote || "")}`);
   return p.join("");
 }
@@ -205,6 +218,7 @@ export const postChatMessage = (body: {
   group?: boolean;
   session?: string;
   origin?: PageOrigin;
+  continued_from?: string;
 }) =>
   send("/api/messages", {
     method: "POST",
@@ -230,9 +244,7 @@ export const postChatVoice = (
     onUp,
   );
 
-// A lodge phone (one owner, their own wolts) remembers its last screen on the phone: opened again, it shows that at once
-// (faces, chats, the last messages) while it asks the room for what's new. A shared room never does: whoever opens
-// it next on this browser could be someone else.
+// A lodge phone remembers its last screen locally so it shows immediately while polling.
 const SNAP = "lodge-snapshot",
   SNAP_MSGS = 150;
 const FULL = 500; // the most messages the room puts in one answer
