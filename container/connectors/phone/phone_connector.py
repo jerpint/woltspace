@@ -29,6 +29,7 @@ import hashlib
 import base64
 import html.parser
 import http.client
+import select
 import socket
 import http.server
 import json
@@ -51,7 +52,11 @@ _LIB_DIR = str(Path(__file__).resolve().parents[2] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
+import chat_mirror
 import page_origin
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mirror import Mirror, TmuxTerminal
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 log = logging.getLogger("phone_connector")
@@ -2671,12 +2676,28 @@ async def watch_opener(thread: str, event: str) -> None:
     expire_opener(thread, event)
 
 
+def lodge_root() -> Path:
+    return DATA.resolve().parents[1]  # <wolts>/.space/phone
+
+
+def mirror() -> Mirror | None:
+    """The terminal's side of the chats, when the lodge has it switched on."""
+    if not chat_mirror.active(lodge_root()):
+        return None
+    return Mirror(sys.modules[__name__], TmuxTerminal(lodge_root()), everything=chat_mirror.enabled(lodge_root()))
+
+
 async def hand_in(c: dict, m: dict) -> None:
     if c.get("members"):
         await group_delivery(c, m, m.get("wolt", "") if m.get("kind") == "wolt" else "")
         return
     if not member_now(c):  # left or removed since this was queued: dropped, not sent
         return
+    session = c.get("session")
+    text = str(m.get("text") or "").strip()
+    if session and text and not c.get("parent") and not m.get("audio") and not m.get("files") and (side := mirror()):
+        if await asyncio.to_thread(side.answer, c, session, text):  # it answered the terminal's open dialog
+            return
     lock = CHAT_LOCKS.setdefault(c["thread"], asyncio.Lock())
     async with lock:
         now = time.time()
@@ -3253,6 +3274,8 @@ async def on_send(frame: dict) -> dict:
     action = plain(body, wolt or (c or {}).get("wolt", "")).split(maxsplit=1)[:1] if frame.get("method") == "message" else []
     if action in (["/group-open"], ["/rename"], ["/group-add"], ["/group-leave"], ["/hat"]) and (not session or not wolt):
         return {"status": "refused", "error": f"{action[0]} works only from a wolt's named session"}
+    if session and (side := mirror()):
+        side.remember(session, notified=True)  # it spoke here itself: its final words are not repeated
     if action == ["/group-open"]:
         open_text = plain(body, wolt)
         found = GROUP_OPEN.fullmatch(open_text)
@@ -3687,11 +3710,40 @@ class Page(http.server.BaseHTTPRequestHandler):
                 page = page.replace(locked, b"content=\"frame-src 'self'\"")
         return self.answer(200, page, mimetypes.guess_type(file.name)[0] or "application/octet-stream")
 
+    def hooked(self):
+        """A session's hook (chat_mirror_hook.py). The lodge never forwards this path, so only a program that can
+        open the owner-only socket reaches it; a browser's request is refused all the same."""
+        if self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site"):
+            return self.answer(403, {"error": "not for a browser"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 < length <= 1_000_000:
+                raise ValueError
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError
+        except ValueError:
+            return self.answer(400, {"error": "invalid event"})
+        decision = side.event(data, self.hung_up) if (side := mirror()) else None
+        try:
+            return self.answer(200, {"ok": True, **({"decision": decision} if decision else {})})
+        except OSError:  # the hook is gone: nobody to tell
+            pass
+
+    def hung_up(self) -> bool:
+        """The caller closed its end: a hook the engine stopped because the terminal said no."""
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
+
     def do_POST(self):
         try:
             self.rfile = Unread(self.rfile, max(0, int(self.headers.get("Content-Length") or 0)))
         except ValueError:
             return self.answer(400, {"error": "invalid length"})
+        if urllib.parse.urlsplit(self.path).path == "/hook/mirror":
+            return self.hooked()
         if not (self.known() and self.ours()):
             return self.answer(403, {"error": "only the phone's own page may change things"})
         if self.headers.get("Sec-Fetch-Site") != "same-origin":

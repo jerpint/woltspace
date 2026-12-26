@@ -70,7 +70,11 @@ export type Ctx = {
 
 const IMAGE = /^(png|jpe?g|gif|webp|avif|heic|bmp)$/i,
   VIDEO = /^(mp4|mov|m4v|webm)$/i;
-const time = (at: number) => new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const time = (at: number) =>
+  new Date(at * 1000).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 
 function Words({ text, ctx }: { text: string; ctx: Ctx }) {
   const names = useMemo(() => mentionNames(ctx.wolts, ctx.people), [ctx.wolts, ctx.people]); // same rule as the @ picker (mentions.js)
@@ -456,11 +460,13 @@ function Asks({
     .map((x) => x.text || "");
   const { open, picked } = askState(options, later),
     live = open && !!ctx.sayIn;
+  // Allow and Deny (mirror.py, each with its unseen code) are drawn alike: neither is a recommendation
+  const permission = options.some((o) => /^(allow|deny)(\u200b|\u200c|\u200d|\u2060){8}$/i.test(o));
   return (
     <div className="mt-2 mb-1 flex flex-col gap-1.5" role="group" aria-label="Choices">
       {options.map((o, i) => {
         const on = picked === o,
-          first = i === 0 && live;
+          first = i === 0 && live && !permission;
         return (
           <button
             key={o}
@@ -476,10 +482,22 @@ function Asks({
               first
                 ? { background: color, borderColor: color, color: "#fff" }
                 : live
-                  ? { background: "var(--color-bubble-glass)", borderColor: tint(color, 0.55), color: voiceInk(color) }
+                  ? {
+                      background: "var(--color-bubble-glass)",
+                      borderColor: tint(color, 0.55),
+                      color: voiceInk(color),
+                    }
                   : on
-                    ? { background: "var(--color-bubble-glass)", borderColor: color, color: "var(--color-ink-bubble)" }
-                    : { background: "transparent", borderColor: "var(--color-bubble-line)", color: "var(--color-dim)" }
+                    ? {
+                        background: "var(--color-bubble-glass)",
+                        borderColor: color,
+                        color: "var(--color-ink-bubble)",
+                      }
+                    : {
+                        background: "transparent",
+                        borderColor: "var(--color-bubble-line)",
+                        color: "var(--color-dim)",
+                      }
             }
           >
             <span className="min-w-0 break-words">
