@@ -4,7 +4,9 @@
 import { useMemo, useRef, useState, type ReactNode } from "react"; // home: a lodge phone's home (Home.tsx), in place of the room's lists
 import { Menu as MenuIcon, Plus, Search } from "lucide-react";
 import { GentleButton } from "./GentleButton";
-import { mix, woltColor, woltFace, type Ctx } from "./Message";
+import { woltColor, woltFace, type Ctx, tint, voiceInk, plate, ring } from "./Message";
+import { useLook } from "./look";
+import { LookButton } from "./LookButton";
 import { Button } from "./ui/Button";
 import type { Msg, State } from "./room";
 import { personAvatar, verbs, woltAvatar } from "./sprites";
@@ -62,6 +64,7 @@ export function Sidebar({
   onPick: (who: Who) => void;
   onAgent: () => void;
 }) {
+  useLook(); // the discs behind the faces are drawn for the look
   const [q, setQ] = useState("");
   const [crowd, setCrowd] = useState<"humans" | "agents">(() => {
     try {
@@ -152,11 +155,11 @@ export function Sidebar({
         aria-current={here || undefined}
         title={`${name(i.last)}: ${preview(i.last)}`}
         className={`flex w-[calc(100%-12px)] mx-1.5 items-start gap-2.5 py-3 px-2.5 my-0.5 rounded-xl border-0 text-left cursor-pointer ${here ? "" : "bg-transparent hover:bg-sidebar-row-hover"}`}
-        style={here ? { background: mix(color, "#ffffff", 0.82) } : undefined}
+        style={here ? { background: tint(color, 0.82) } : undefined}
       >
         <i className="flex-none w-2.5 h-2.5 mt-[6px] rounded-full" style={{ background: color }} />
         <span className="flex-1 min-w-0">
-          <span className={`block truncate text-body leading-[22px] ${i.n ? "font-bold text-ink" : "text-[#5a5047]"}`}>
+          <span className={`block truncate text-body leading-[22px] ${i.n ? "font-bold text-ink" : "text-ink-soft"}`}>
             {threadTitle(i.r)}
           </span>
           <span className={`block truncate mt-0.5 text-ui leading-[18px] ${i.n ? "text-ink-mid" : "text-dim"}`}>
@@ -219,13 +222,14 @@ export function Sidebar({
           <span className="text-dim">~/</span>
           {title}
         </div>
+        <LookButton />
       </div>
       {home ? (
         <PullHome onRefresh={onRefresh}>{home}</PullHome>
       ) : (
         <>
           {/* the sky above the faces stays tucked until you pull down for it */}
-          <label className="flex-none mx-3 mb-2.5 flex items-center gap-2 px-2.5 py-1.5 rounded-tile bg-white border border-line text-dim focus-within:border-acc">
+          <label className="flex-none mx-3 mb-2.5 flex items-center gap-2 px-2.5 py-1.5 rounded-tile bg-surface border border-line text-dim focus-within:border-acc">
             <Search size={14} />
             <input
               ref={box}
@@ -251,7 +255,7 @@ export function Sidebar({
           <div className="flex-none pb-2 border-b border-line overflow-hidden">
             <div className="relative mx-3 mb-1.5 grid grid-cols-2 p-[3px] rounded-field bg-well">
               <i
-                className="absolute top-[3px] bottom-[3px] left-[3px] w-[calc(50%-3px)] rounded-control bg-white shadow-[0_1px_3px_#18100a26] transition-transform duration-300 ease-[cubic-bezier(.2,.8,.2,1)]"
+                className="absolute top-[3px] bottom-[3px] left-[3px] w-[calc(50%-3px)] rounded-control bg-surface shadow-[0_1px_3px_#18100a26] transition-transform duration-300 ease-[cubic-bezier(.2,.8,.2,1)]"
                 style={{ transform: crowd === "agents" ? "translateX(100%)" : "none" }}
               />
               {(["humans", "agents"] as const).map((c) => (
@@ -305,7 +309,7 @@ export function Sidebar({
                       </span>
                       <span
                         className="max-w-full truncate font-mono text-label font-semibold"
-                        style={{ color: p.color }}
+                        style={{ color: voiceInk(p.color) }}
                       >
                         {p.name}
                       </span>
@@ -357,7 +361,7 @@ export function Sidebar({
                           style={{ animationDelay: `${(i % 5) * -0.6}s` }}
                         >
                           <img
-                            src={woltAvatar(w.creature, color, worn.wolts[w.wolt], mix(color, "#ffffff", 0.78))}
+                            src={woltAvatar(w.creature, ring(color), worn.wolts[w.wolt], plate(color))}
                             alt=""
                             className={`pixel block w-11 h-11 ${m.busy ? "gnaw-img" : ""}`}
                           />
@@ -365,7 +369,10 @@ export function Sidebar({
                             className={`absolute right-0.5 bottom-0.5 w-2.5 h-2.5 rounded-full border-2 border-sidebar ${m.busy ? "bg-acc" : m.awake ? "bg-go" : "bg-resting"}`}
                           />
                         </span>
-                        <span className="max-w-full truncate font-mono text-label font-semibold" style={{ color }}>
+                        <span
+                          className="max-w-full truncate font-mono text-label font-semibold"
+                          style={{ color: voiceInk(color) }}
+                        >
                           {w.display_name || w.wolt}
                           {state.main === w.wolt && <span className="text-acc">★</span>}
                         </span>

@@ -371,6 +371,8 @@ FLAGS = (
          "server environment (an on/off value), else on", _flag("WOLTSPACE_SITE_SHELL", True)),
     Flag("chat_mirror.enabled", "Terminal in the Lodge chat", "config", "each use",
          "woltspace.json, else off", _exactly_true("chat_mirror", "enabled")),
+    Flag("chat_mirror.permissions", "Permission requests in the Lodge chat", "config", "each use",
+         "woltspace.json, else off (always on with the terminal in the chat)", _exactly_true("chat_mirror", "permissions")),
     Flag("page_lodge_chat.enabled", "Ask in thread on site pages", "config", "each use",
          "woltspace.json, else off (needs the Lodge page running)", _exactly_true("page_lodge_chat", "enabled")),
     Flag("WOLTSPACE_PAGE_LODGE_CHAT", "Ask in thread kill switch", "env", "each use",

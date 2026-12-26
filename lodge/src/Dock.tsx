@@ -65,7 +65,7 @@ import { PageViewer } from "./Page";
 import { LodgeMap } from "./LodgeMap";
 import { Profile } from "./Profile";
 import type { Chat } from "./Home";
-import { woltColor, woltFace, type Ctx } from "./Message";
+import { woltColor, woltFace, type Ctx, voiceInk } from "./Message";
 import { woltName } from "./room";
 import { starterWolt } from "./Welcome";
 import type { Msg, State } from "./room";
@@ -181,7 +181,7 @@ function FaceSwitch({
       </button>
     );
     return (
-      <span className="inline-flex p-0.5 rounded-full border border-line bg-white">
+      <span className="inline-flex p-0.5 rounded-full border border-line bg-surface">
         {seg("chat", "chat")}
         <a
           href={term.link}
@@ -218,7 +218,7 @@ function FaceSwitch({
       role="radiogroup"
       aria-label="View"
       onKeyDown={key}
-      className="relative inline-grid grid-cols-2 p-0.5 rounded-full border border-line bg-white"
+      className="relative inline-grid grid-cols-2 p-0.5 rounded-full border border-line bg-surface"
     >
       <span
         aria-hidden
@@ -415,7 +415,7 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
               aria-label="Whose terminal"
               value={pick === ALL && seats.length > 1 ? ALL : tiles[0]?.wolt || ""}
               onChange={(e) => setPick(e.target.value)}
-              className="h-7 max-w-40 appearance-none pl-3 pr-8 rounded-full border border-line bg-white font-mono text-small text-ink cursor-pointer"
+              className="h-7 max-w-40 appearance-none pl-3 pr-8 rounded-full border border-line bg-surface font-mono text-small text-ink cursor-pointer"
             >
               {seats.map((x) => (
                 <option key={x.wolt} value={x.wolt}>
@@ -936,7 +936,7 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
                 wolts={c.group.map((w) => ({
                   wolt: w,
                   creature: creatureOf(w),
-                  color: woltColor(w, d.ctx.wolts),
+                  color: voiceInk(woltColor(w, d.ctx.wolts)),
                   working: !!d.state.working?.[w],
                 }))}
               />
@@ -953,7 +953,7 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
           </span>
           <span
             className={`min-w-0 truncate font-mono text-small ${on ? "font-semibold" : c?.fresh ? "font-semibold text-ink" : "text-ink-soft"}`}
-            style={on && !c?.group ? { color: woltColor(wolt, d.ctx.wolts) } : undefined}
+            style={on && !c?.group ? { color: voiceInk(woltColor(wolt, d.ctx.wolts)) } : undefined}
           >
             {c ? (
               <>
@@ -1001,7 +1001,7 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
             className={`flex-none w-5 h-5 place-items-center rounded-md border-0 text-dim cursor-pointer hover:text-ink ${
               on
                 ? "grid bg-transparent hover:bg-wash-strong"
-                : "hidden [.dv-tab:hover_&]:grid focus:grid absolute right-1 bg-chrome shadow-[-8px_0_8px_#d9d0c0]"
+                : "hidden [.dv-tab:hover_&]:grid focus:grid absolute right-1 bg-chrome shadow-[-8px_0_8px_var(--color-chrome)]"
             }`}
           >
             <X size={13} />
@@ -1019,7 +1019,7 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
           >
             <div
               className="font-mono text-ui font-bold"
-              style={!c.group ? { color: woltColor(c.wolt, d.ctx.wolts) } : undefined}
+              style={!c.group ? { color: voiceInk(woltColor(c.wolt, d.ctx.wolts)) } : undefined}
             >
               {c.group ? c.group.join(", ") : woltName(c.wolt, d.ctx.wolts)}
               {!c.group && creatureOf(c.wolt) && (

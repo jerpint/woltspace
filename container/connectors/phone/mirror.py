@@ -64,8 +64,9 @@ def hidden(code: str) -> str:
 class Mirror:
     """`chats` is the connector (its storage functions); `terminal` reads and types into a session."""
 
-    def __init__(self, chats, terminal, sleep=time.sleep):
+    def __init__(self, chats, terminal, sleep=time.sleep, everything=True):
         self.chats, self.terminal, self.sleep = chats, terminal, sleep
+        self.everything = everything  # False: only permission requests show in the chat
 
     # -- state kept per session, so a restart of the connector forgets nothing ------------
 
@@ -104,6 +105,9 @@ class Mirror:
             self.remember(session, pending=None)
         c = self.chat_of(session)
         if not c:
+            return
+        # A session launched with the whole mirror keeps reporting it after the switch is turned down to permissions.
+        if not self.everything and name != "PermissionRequest":
             return
         if name == "UserPromptSubmit":
             self.typed(c, str(data.get("prompt") or "").strip())

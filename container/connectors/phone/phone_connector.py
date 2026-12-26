@@ -2671,9 +2671,9 @@ def lodge_root() -> Path:
 
 def mirror() -> Mirror | None:
     """The terminal's side of the chats, when the lodge has it switched on."""
-    if not chat_mirror.enabled(lodge_root()):
+    if not chat_mirror.active(lodge_root()):
         return None
-    return Mirror(sys.modules[__name__], TmuxTerminal(lodge_root()))
+    return Mirror(sys.modules[__name__], TmuxTerminal(lodge_root()), everything=chat_mirror.enabled(lodge_root()))
 
 
 async def hand_in(c: dict, m: dict) -> None:

@@ -501,6 +501,7 @@ test("real Dock map popup: tapping the working line turns the popup to its termi
                 },
                 lodge() {},
                 fit() {},
+                night() {},
                 destroy() { el.innerHTML = ''; },
               };
             }`;

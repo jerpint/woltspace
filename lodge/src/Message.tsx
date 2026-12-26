@@ -1,4 +1,5 @@
 // One bubble: who said it, the words (with @tags), a voice note with its words, a file or picture, a card.
+import { look } from "./look";
 import { splitAsk, askState } from "./asks.js";
 import { relayRoom } from "./relay";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -69,7 +70,11 @@ export type Ctx = {
 
 const IMAGE = /^(png|jpe?g|gif|webp|avif|heic|bmp)$/i,
   VIDEO = /^(mp4|mov|m4v|webm)$/i;
-const time = (at: number) => new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const time = (at: number) =>
+  new Date(at * 1000).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 
 function Words({ text, ctx }: { text: string; ctx: Ctx }) {
   const names = useMemo(() => mentionNames(ctx.wolts, ctx.people), [ctx.wolts, ctx.people]); // same rule as the @ picker (mentions.js)
@@ -414,7 +419,7 @@ function SessionNote({ m, ctx }: { m: Msg; ctx: Ctx }) {
         <span className="flex-1 border-t border-line" />
       </button>
       {open && (
-        <div className="mx-auto mt-1.5 max-w-[min(340px,82%)] rounded-xl border border-line bg-white px-3 py-2 text-center">
+        <div className="mx-auto mt-1.5 max-w-[min(340px,82%)] rounded-xl border border-line bg-surface px-3 py-2 text-center">
           <p className="m-0 text-note leading-snug text-ink">{said}</p>
           {ctx.openSessions && (
             <button
@@ -434,7 +439,7 @@ function SessionNote({ m, ctx }: { m: Msg; ctx: Ctx }) {
 
 // a lodge phone: this line came from another session of the wolt than the one this chat talks to. Said on the line,
 // because an answer typed under it goes to the chat's session, not to the one that wrote this
-// The choices a wolt offers under its words (asks.js): rows inside its bubble, in its own colour, all drawn alike.
+// The choices a wolt offers under its words (asks.js): rows inside its bubble, in its own colour, the first one (its pick) filled in.
 // A tap says those words for you in that chat. Once you have answered, by a tap or in your own words, they are spent.
 function Asks({
   m,
@@ -455,10 +460,13 @@ function Asks({
     .map((x) => x.text || "");
   const { open, picked } = askState(options, later),
     live = open && !!ctx.sayIn;
+  // Allow and Deny (mirror.py, each with its unseen code) are drawn alike: neither is a recommendation
+  const permission = options.some((o) => /^(allow|deny)(\u200b|\u200c|\u200d|\u2060){8}$/i.test(o));
   return (
     <div className="mt-2 mb-1 flex flex-col gap-1.5" role="group" aria-label="Choices">
       {options.map((o, i) => {
-        const on = picked === o;
+        const on = picked === o,
+          first = i === 0 && live && !permission;
         return (
           <button
             key={o}
@@ -471,11 +479,25 @@ function Asks({
             }}
             className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-bubble-sm border-[1.5px] font-mono font-semibold text-body text-left ${live ? "cursor-pointer active:scale-[.99] transition-transform" : "cursor-default"}`}
             style={
-              live
-                ? { background: "var(--color-bubble-glass)", borderColor: mix(color, "#ffffff", 0.55), color }
-                : on
-                  ? { background: "var(--color-bubble-glass)", borderColor: color, color: "var(--color-ink-bubble)" }
-                  : { background: "transparent", borderColor: "var(--color-bubble-line)", color: "#8a7b6a" }
+              first
+                ? { background: color, borderColor: color, color: "#fff" }
+                : live
+                  ? {
+                      background: "var(--color-bubble-glass)",
+                      borderColor: tint(color, 0.55),
+                      color: voiceInk(color),
+                    }
+                  : on
+                    ? {
+                        background: "var(--color-bubble-glass)",
+                        borderColor: color,
+                        color: "var(--color-ink-bubble)",
+                      }
+                    : {
+                        background: "transparent",
+                        borderColor: "var(--color-bubble-line)",
+                        color: "var(--color-dim)",
+                      }
             }
           >
             <span className="min-w-0 break-words">
@@ -485,8 +507,8 @@ function Asks({
                 <span
                   className="block mt-0.5 font-sans font-normal text-note leading-snug"
                   style={{
-                    opacity: 0.75,
-                    color: live || on ? "var(--color-ink-bubble)" : undefined,
+                    opacity: first ? 0.9 : 0.75,
+                    color: first ? "#fff" : live || on ? "var(--color-ink-bubble)" : undefined,
                   }}
                 >
                   {notes[i]}
@@ -583,11 +605,11 @@ export function Message({
   const avatar = human ? personAvatar(who.name, who.color, worn.people[m.email!]) : woltFace(m.wolt, m.creature);
   const readers = mine ? ctx.seen[m.id] || [] : [];
   const solid: CSSProperties = mine
-    ? { backgroundColor: mix(ctx.person(ctx.me).color, "#ffffff", 0.82) }
+    ? { backgroundColor: tint(ctx.person(ctx.me).color, 0.82) }
     : !human
       ? {
-          backgroundColor: mix(woltColor(m.wolt, ctx.wolts), "#ffffff", WASH),
-          borderColor: mix(woltColor(m.wolt, ctx.wolts), "#ffffff", 0.6),
+          backgroundColor: tint(woltColor(m.wolt, ctx.wolts), WASH),
+          borderColor: tint(woltColor(m.wolt, ctx.wolts), 0.6),
         }
       : {};
   // on a computer screen: bubbles like WhatsApp or Instagram. Yours on the right in the chat's own colour; everyone else on
@@ -627,13 +649,13 @@ export function Message({
                 mine ? (firstOfRun ? "rounded-tr-chip" : "") : firstOfRun ? "rounded-tl-chip" : ""
               }`}
               style={{
-                background: mix(voice, "#ffffff", mine ? 0.8 : human ? 0.86 : WASH),
-                borderColor: mix(voice, "#ffffff", 0.6),
+                background: tint(voice, mine ? 0.8 : human ? 0.86 : WASH),
+                borderColor: tint(voice, 0.6),
               }}
             >
               {!mine && firstOfRun && (
                 <div className="flex items-baseline gap-1.5 mb-0.5">
-                  <b className="text-ui" style={{ color: voice }}>
+                  <b className="text-ui" style={{ color: voiceInk(voice) }}>
                     {human ? who.name : woltName(m.wolt, ctx.wolts)}
                   </b>
                   {!human && owner && (
@@ -755,7 +777,7 @@ export function Message({
               {!mine && firstOfRun && (
                 <div
                   className="font-mono text-meta text-dim lowercase mb-0.5"
-                  style={!human ? { color: woltColor(m.wolt, ctx.wolts) } : undefined}
+                  style={!human ? { color: voiceInk(woltColor(m.wolt, ctx.wolts)) } : undefined}
                 >
                   [{name}]
                   {human && who.guest && (
@@ -837,7 +859,7 @@ export const roomWolts: Wolt[] = [];
 export const woltFace = (name = "", creature?: string) =>
   woltAvatar(
     creature || roomWolts.find((w) => w.wolt === name)?.creature || "raccoon",
-    woltColor(name, roomWolts),
+    ring(woltColor(name, roomWolts)),
     worn.wolts[name],
   );
 
@@ -847,6 +869,38 @@ export function woltColor(name = "", _wolts: Wolt[] = []) {
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return HUES[h % HUES.length];
 }
+
+// A colour as a light fill (dark: a deep one), and as words on the page: both follow the look (light or dark) by
+// themselves, as the browser picks by the page's color-scheme. A browser that can't mix colours gets them worked out here.
+const mixes =
+  typeof CSS !== "undefined" &&
+  !!CSS.supports?.("color", "color-mix(in srgb, red, red)") &&
+  !!CSS.supports("color", "light-dark(red, red)");
+// each of HUES as it is in the dark: the same hue, lit up. Any other colour (a person's) is only lightened
+const LIT: Record<string, string> = {
+  "#2f6fa3": "#3fb8ff",
+  "#7a4fb0": "#c07bff",
+  "#2f7d6d": "#1ff0c8",
+  "#b0427a": "#ff5fae",
+  "#1f8fa0": "#22e0ff",
+  "#5b5bb5": "#8f8bff",
+  "#3f8a3a": "#6dfa5c",
+  "#c4531e": "#ff7a45",
+};
+const lit = (hex: string) => LIT[hex.toLowerCase()] || mix(hex, "#ffffff", 0.42);
+// in the dark a bubble's fill stays calm and only its edge is lit
+const inDark = (hex: string, t: number) => (t > 0.7 ? hex : lit(hex));
+export const tint = (hex: string, t: number) =>
+  mixes
+    ? `color-mix(in srgb, var(--color-tint) ${+(t * 100).toFixed(1)}%, light-dark(${hex}, ${inDark(hex, t)}))`
+    : look() === "dark"
+      ? mix(inDark(hex, t), "#1f1711", t)
+      : mix(hex, "#ffffff", t);
+export const voiceInk = (hex: string) => (mixes ? `light-dark(${hex}, ${lit(hex)})` : ring(hex));
+// a wolt's own colour inside a drawn picture (the ring round its face)
+export const ring = (hex: string) => (look() === "dark" ? lit(hex) : hex);
+// the disc behind a wolt's face is inside a drawn picture, where tokens don't reach: whoever draws one calls useLook()
+export const plate = (hex: string) => (look() === "dark" ? mix(lit(hex), "#1f1711", 0.84) : mix(hex, "#ffffff", 0.78));
 
 export function mix(hex: string, to: string, t: number) {
   // blend a colour toward white, so text stays readable on it

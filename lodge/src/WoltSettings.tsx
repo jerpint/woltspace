@@ -18,7 +18,7 @@ import {
 
 const NO_NAMES = new Set<string>();
 const field =
-  "min-w-0 h-9 px-3 rounded-field border border-line bg-white text-note text-ink outline-none focus:border-acc";
+  "min-w-0 h-9 px-3 rounded-field border border-line bg-surface text-note text-ink outline-none focus:border-acc";
 const label = "block text-small text-dim mb-1";
 const TIERS = ["raccoon", "beaver", "otter"] as const;
 

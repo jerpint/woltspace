@@ -101,6 +101,13 @@ def test_with_no_hook_waiting_the_chat_says_only_the_terminal_can_answer(tmp_pat
     assert side.answer(chat, "s", "go on") and side.chats.lines[-1].startswith("Your message was not sent.")
 
 
+def test_with_permissions_alone_the_terminal_is_not_copied_into_the_chat(tmp_path):
+    side = Mirror(Chats(tmp_path), Terminal(), everything=False)
+    side.event({"session": "s", "hook_event_name": "Stop", "last_assistant_message": "done"})
+    side.event({"session": "s", "hook_event_name": "UserPromptSubmit", "prompt": "typed there"})
+    assert side.chats.lines == []
+
+
 def test_a_question_is_answered_on_a_narrow_terminal(tmp_path):
     """At a phone's width the line under a question reads "enter to select", with no "to navigate"."""
     pressed = []

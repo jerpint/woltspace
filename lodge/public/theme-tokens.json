@@ -53,6 +53,15 @@
    "default": "#2e9d57",
    "opaque": true
   },
+  "color-surface": {
+   "kind": "color",
+   "default": "#ffffff",
+   "opaque": true
+  },
+  "color-tint": {
+   "kind": "color",
+   "default": "#ffffff"
+  },
   "color-chrome": {
    "kind": "color",
    "default": "#d9d0c0",

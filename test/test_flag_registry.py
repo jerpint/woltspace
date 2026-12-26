@@ -87,6 +87,7 @@ READERS = [
     ("teams.discovery", team_roster.discovery_enabled),
     ("conversation_log.enabled", conversation_log.enabled),
     ("chat_mirror.enabled", chat_mirror.enabled),
+    ("chat_mirror.permissions", chat_mirror.permissions),
     ("sessions.archive", session_archive.enabled),
     ("page_lodge_chat.enabled", lambda d: __import__("site_shell").lodge_chat_configured(d)),
 ]

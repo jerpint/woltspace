@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Composer, clearDraft } from "./Composer";
-import { woltColor, type Ctx, woltFace } from "./Message";
+import { woltColor, type Ctx, woltFace, voiceInk } from "./Message";
 import type { ChatTarget, Wolt } from "./room";
 import { IconButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
@@ -126,7 +126,7 @@ export function ToSheet({
         <span className="flex-1 min-w-0">
           <span
             className="block truncate font-mono font-semibold text-sm"
-            style={{ color: woltColor(w.wolt, ctx.wolts) }}
+            style={{ color: voiceInk(woltColor(w.wolt, ctx.wolts)) }}
           >
             {mark(w.display_name || w.wolt)}
           </span>
@@ -180,7 +180,7 @@ export function ToSheet({
             </div>
           </div>
           <label
-            className={`flex-none flex flex-wrap items-center gap-1.5 mx-4 mt-1 px-3 py-1.5 min-h-[44px] rounded-xl border bg-white ${needTarget ? "border-acc" : "border-line"}`}
+            className={`flex-none flex flex-wrap items-center gap-1.5 mx-4 mt-1 px-3 py-1.5 min-h-[44px] rounded-xl border bg-surface ${needTarget ? "border-acc" : "border-line"}`}
           >
             <span className="text-dim text-sm">To:</span>
             {group &&
@@ -192,7 +192,7 @@ export function ToSheet({
                     className="inline-flex items-center gap-1 rounded-full bg-person-chip pl-0.5 pr-1 py-0.5"
                   >
                     <img src={woltFace(w, x?.creature)} alt="" className="pixel w-6 h-6" />
-                    <b className="font-mono text-ui" style={{ color: woltColor(w, ctx.wolts) }}>
+                    <b className="font-mono text-ui" style={{ color: voiceInk(woltColor(w, ctx.wolts)) }}>
                       {x?.display_name || w}
                     </b>
                     {i === 0 && <small className="text-dim text-tag">leads</small>}
@@ -210,7 +210,7 @@ export function ToSheet({
             {!group && toWolt ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-person-chip pl-0.5 pr-1 py-0.5">
                 <img src={woltFace(toWolt.wolt, toWolt.creature)} alt="" className="pixel w-6 h-6" />
-                <b className="font-mono text-ui" style={{ color: woltColor(toWolt.wolt, ctx.wolts) }}>
+                <b className="font-mono text-ui" style={{ color: voiceInk(woltColor(toWolt.wolt, ctx.wolts)) }}>
                   {toWolt.display_name || toWolt.wolt}
                 </b>
                 <IconButton

@@ -84,6 +84,7 @@ import {
   useSeen,
 } from "./Threads";
 import { Menu } from "./Menu";
+import { useLook } from "./look";
 import { elsewhere, framesOwn, wrapper } from "./Sealed";
 import { PageViewer } from "./Page";
 import { roomPages } from "./roomPages";
@@ -1184,9 +1185,11 @@ function ThreadSheet({
   close,
   link,
   under,
+  nameInLine,
   children,
 }: {
-  under?: (rename: () => void) => React.ReactNode; // on a phone, a one-wolt chat's session line and its buttons: cells of this head, so there is one bar
+  under?: (rename: () => void, name?: string) => React.ReactNode; // on a phone, a one-wolt chat's session line and its buttons: cells of this head, so there is one bar
+  nameInLine?: boolean; // the line under draws the chat's name itself, so that the name and the line are one thing to tap
   link?: TermLink;
   back?: boolean;
   side?: { on: boolean; flip: () => void; label?: string };
@@ -1229,7 +1232,10 @@ function ThreadSheet({
         ) : (
           <i className="flex-none w-2.5 h-2.5 rounded-full" style={{ background: color }} />
         )}
-        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+        <div
+          hidden={!!under && !!nameInLine && !editing}
+          className={`min-w-0 flex-1 flex items-center gap-1.5 ${under ? "col-start-2 row-start-1" : ""}`}
+        >
           {editing ? (
             <input
               autoFocus
@@ -1248,7 +1254,7 @@ function ThreadSheet({
                 const v = e.currentTarget.value.trim();
                 if (v !== (name || "")) onRename?.(v);
               }}
-              className="w-full max-w-[520px] -ml-1.5 font-semibold text-reading text-ink rounded-md border border-acc bg-white px-1.5 py-0.5 outline-none"
+              className="w-full max-w-[520px] -ml-1.5 font-semibold text-reading text-ink rounded-md border border-acc bg-surface px-1.5 py-0.5 outline-none"
             />
           ) : (
             <>
@@ -1259,7 +1265,7 @@ function ThreadSheet({
                 disabled={!onRename}
                 title={onRename ? "Click to rename" : undefined}
                 onClick={() => setEditing(true)}
-                className="min-w-0 truncate -ml-1.5 px-1.5 py-0.5 rounded-md border border-transparent bg-transparent text-left font-semibold text-reading text-ink cursor-text enabled:hover:bg-white enabled:hover:border-line disabled:cursor-default transition-colors"
+                className="min-w-0 truncate -ml-1.5 px-1.5 py-0.5 rounded-md border border-transparent bg-transparent text-left font-semibold text-reading text-ink cursor-text enabled:hover:bg-surface enabled:hover:border-line disabled:cursor-default transition-colors"
               >
                 {name}
               </button>
@@ -1269,7 +1275,7 @@ function ThreadSheet({
             </>
           )}
         </div>
-        {under?.(() => setEditing(true))}
+        {under?.(() => setEditing(true), nameInLine && !editing ? name || "" : undefined)}
         {!under && link && link.state !== "connected" && <LinkPill link={link} bare />}{" "}
         {/* trouble also says its word, not colour alone */}
         {side && !under && (
@@ -1563,6 +1569,7 @@ export function App() {
     watch: (thread: string) => void;
   } | null>(null); // set while the dock is up: what opens in its tabs, sides and faces
   useFit();
+  useLook(); // the drawn faces are redone when the page turns light or dark
   const { state: told, msgs, setMsgs, error, setError, person, after, refresh, link: line } = useRoom();
   const state = useMemo(() => withNewChats(told, msgs), [told, msgs]);
   // the page's own line to the lodge, said the way a terminal says its connection: the pill in a chat's bar shows it
@@ -3147,7 +3154,7 @@ export function App() {
         onClick={tray.flip}
       />
     ) : undefined;
-    const sessionBar = (bare: boolean, rename?: () => void) => (
+    const sessionBar = (bare: boolean, rename?: () => void, name?: string) => (
       <ChatSessionBar
         thread={thread}
         wolt={activeNow.w}
@@ -3162,6 +3169,7 @@ export function App() {
         onNewSession={() => setNewSessionModal({ wolt: activeNow.w, fromThread: thread, fromSession: activeNow.ses })}
         onOpenThread={open}
         bare={bare}
+        name={name}
         onRename={rename}
         link={bare && lodgeLink && lodgeLink.state !== "connected" ? <LinkPill link={lodgeLink} bare /> : undefined}
         extra={bare ? trayButton : undefined}
@@ -3181,9 +3189,10 @@ export function App() {
           setThread((t) => (t === was ? "" : t));
         }}
         side={tray}
+        nameInLine={oneBar}
         under={
           oneBar
-            ? (rename) => sessionBar(true, guestMe ? undefined : rename)
+            ? (rename, name) => sessionBar(true, guestMe ? undefined : rename, name)
             : groupBar
               ? (rename) => (
                   <GroupSeatsBar
