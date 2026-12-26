@@ -1185,9 +1185,11 @@ function ThreadSheet({
   close,
   link,
   under,
+  nameInLine,
   children,
 }: {
-  under?: (rename: () => void) => React.ReactNode; // on a phone, a one-wolt chat's session line and its buttons: cells of this head, so there is one bar
+  under?: (rename: () => void, name?: string) => React.ReactNode; // on a phone, a one-wolt chat's session line and its buttons: cells of this head, so there is one bar
+  nameInLine?: boolean; // the line under draws the chat's name itself, so that the name and the line are one thing to tap
   link?: TermLink;
   back?: boolean;
   side?: { on: boolean; flip: () => void; label?: string };
@@ -1230,7 +1232,10 @@ function ThreadSheet({
         ) : (
           <i className="flex-none w-2.5 h-2.5 rounded-full" style={{ background: color }} />
         )}
-        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+        <div
+          hidden={!!under && !!nameInLine && !editing}
+          className={`min-w-0 flex-1 flex items-center gap-1.5 ${under ? "col-start-2 row-start-1" : ""}`}
+        >
           {editing ? (
             <input
               autoFocus
@@ -1270,7 +1275,7 @@ function ThreadSheet({
             </>
           )}
         </div>
-        {under?.(() => setEditing(true))}
+        {under?.(() => setEditing(true), nameInLine && !editing ? name || "" : undefined)}
         {!under && link && link.state !== "connected" && <LinkPill link={link} bare />}{" "}
         {/* trouble also says its word, not colour alone */}
         {side && !under && (
@@ -3149,7 +3154,7 @@ export function App() {
         onClick={tray.flip}
       />
     ) : undefined;
-    const sessionBar = (bare: boolean, rename?: () => void) => (
+    const sessionBar = (bare: boolean, rename?: () => void, name?: string) => (
       <ChatSessionBar
         thread={thread}
         wolt={activeNow.w}
@@ -3164,6 +3169,7 @@ export function App() {
         onNewSession={() => setNewSessionModal({ wolt: activeNow.w, fromThread: thread, fromSession: activeNow.ses })}
         onOpenThread={open}
         bare={bare}
+        name={name}
         onRename={rename}
         link={bare && lodgeLink && lodgeLink.state !== "connected" ? <LinkPill link={lodgeLink} bare /> : undefined}
         extra={bare ? trayButton : undefined}
@@ -3183,9 +3189,10 @@ export function App() {
           setThread((t) => (t === was ? "" : t));
         }}
         side={tray}
+        nameInLine={oneBar}
         under={
           oneBar
-            ? (rename) => sessionBar(true, guestMe ? undefined : rename)
+            ? (rename, name) => sessionBar(true, guestMe ? undefined : rename, name)
             : groupBar
               ? (rename) => (
                   <GroupSeatsBar
