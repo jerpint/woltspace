@@ -86,7 +86,7 @@ export function AddAgentSheet({ me, onClose }: { me: string; onClose: () => void
             <p className="m-0 text-chat text-ink">
               Copy this message to your agent. It checks with you once, then joins.
             </p>
-            <div className="relative mt-4 rounded-xl border border-line bg-white">
+            <div className="relative mt-4 rounded-xl border border-line bg-surface">
               <pre
                 className={`m-0 whitespace-pre-wrap break-all p-3 font-mono text-caption leading-[1.5] text-ink-mid select-all ${show ? "" : "max-h-[96px] overflow-hidden"}`}
               >
@@ -96,7 +96,7 @@ export function AddAgentSheet({ me, onClose }: { me: string; onClose: () => void
                 <button
                   type="button"
                   onClick={() => setShow(true)}
-                  style={{ background: "linear-gradient(#ffffff00, #fff 70%)" }}
+                  style={{ background: "linear-gradient(transparent, var(--color-surface) 70%)" }}
                   className="absolute inset-x-0 bottom-0 h-14 flex items-end justify-center pb-1.5 border-0 rounded-b-xl font-mono text-meta text-dim cursor-pointer hover:text-ink"
                 >
                   show all
@@ -121,7 +121,7 @@ export function AddAgentSheet({ me, onClose }: { me: string; onClose: () => void
                   onClick={share}
                   title="Share"
                   aria-label="Share"
-                  className="flex-none w-11 h-11 grid place-items-center rounded-xl border border-line bg-white text-ink cursor-pointer disabled:opacity-50 hover:border-acc"
+                  className="flex-none w-11 h-11 grid place-items-center rounded-xl border border-line bg-surface text-ink cursor-pointer disabled:opacity-50 hover:border-acc"
                 >
                   <Share size={18} />
                 </button>

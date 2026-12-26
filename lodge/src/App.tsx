@@ -84,6 +84,7 @@ import {
   useSeen,
 } from "./Threads";
 import { Menu } from "./Menu";
+import { useLook } from "./look";
 import { elsewhere, framesOwn, wrapper } from "./Sealed";
 import { PageViewer } from "./Page";
 import { roomPages } from "./roomPages";
@@ -1253,7 +1254,7 @@ function ThreadSheet({
                 const v = e.currentTarget.value.trim();
                 if (v !== (name || "")) onRename?.(v);
               }}
-              className="w-full max-w-[520px] -ml-1.5 font-semibold text-reading text-ink rounded-md border border-acc bg-white px-1.5 py-0.5 outline-none"
+              className="w-full max-w-[520px] -ml-1.5 font-semibold text-reading text-ink rounded-md border border-acc bg-surface px-1.5 py-0.5 outline-none"
             />
           ) : (
             <>
@@ -1264,7 +1265,7 @@ function ThreadSheet({
                 disabled={!onRename}
                 title={onRename ? "Click to rename" : undefined}
                 onClick={() => setEditing(true)}
-                className="min-w-0 truncate -ml-1.5 px-1.5 py-0.5 rounded-md border border-transparent bg-transparent text-left font-semibold text-reading text-ink cursor-text enabled:hover:bg-white enabled:hover:border-line disabled:cursor-default transition-colors"
+                className="min-w-0 truncate -ml-1.5 px-1.5 py-0.5 rounded-md border border-transparent bg-transparent text-left font-semibold text-reading text-ink cursor-text enabled:hover:bg-surface enabled:hover:border-line disabled:cursor-default transition-colors"
               >
                 {name}
               </button>
@@ -1568,6 +1569,7 @@ export function App() {
     watch: (thread: string) => void;
   } | null>(null); // set while the dock is up: what opens in its tabs, sides and faces
   useFit();
+  useLook(); // the drawn faces are redone when the page turns light or dark
   const { state: told, msgs, setMsgs, error, setError, person, after, refresh, link: line } = useRoom();
   const state = useMemo(() => withNewChats(told, msgs), [told, msgs]);
   // the page's own line to the lodge, said the way a terminal says its connection: the pill in a chat's bar shows it
@@ -2358,15 +2360,18 @@ export function App() {
   // loaded). If it failed but a poll already brought the room's copy, it did get there: nothing to retry.
   async function settle(cid: string, r: Response | null): Promise<boolean> {
     const real = r?.ok ? ((await r.json().catch(() => null)) as Msg | null) : null;
-    if (real?.id || msgsNow.current.some((x) => x.cid === cid && x.id !== cid)) {
+    const polled = real?.id ? undefined : msgsNow.current.find((x) => x.cid === cid && x.id !== cid);
+    const landed = real?.id ? real : polled;
+    if (landed) {
+      const inThread = outgoing.current.get(cid)?.thread || msgsNow.current.find((x) => x.id === cid)?.thread;
       outgoing.current.delete(cid);
       drop(cid);
+      const home = landed.thread || landed.id; // a reply's chat is its parent
+      if (cid !== home && !inThread) {
+        settledSlot.current.set(home, settledSlot.current.get(cid) || cid);
+        moveDraft(cid, home);
+      }
       if (real?.id) {
-        const home = real.thread || real.id; // a reply's chat is its parent
-        if (cid !== home && !msgsNow.current.find((x) => x.id === cid)?.thread) {
-          settledSlot.current.set(home, settledSlot.current.get(cid) || cid);
-          moveDraft(cid, home);
-        }
         for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
         setMsgs((m) => {
           const local = m.find((x) => x.id === cid);
@@ -2376,9 +2381,9 @@ export function App() {
             m.some((x) => x.id === real.id) ? m.filter((x) => x.id !== cid) : m.map((x) => (x.id === cid ? real : x))
           ).sort((a, b) => a.n - b.n);
         });
-        setThread((cur) => (cur === cid ? home : cur));
         if (!real.thread) window.dispatchEvent(new Event("room:refresh"));
       }
+      setThread((cur) => (cur === cid ? home : cur));
       return true;
     }
     if (r?.status === 409) {
@@ -2428,9 +2433,11 @@ export function App() {
     );
     return false;
   }
+  const [outboxFor, setOutboxFor] = useState("");
   // after a reload or a closed app: notes the room never got come back, ready to send again
   useEffect(() => {
     if (!state.me) return;
+    const who = state.me;
     waiting().then((list) => {
       const have = new Set(msgs.map((m) => m.cid).filter(Boolean));
       // only what you recorded: someone else signed in on this phone never sees or sends it
@@ -2468,6 +2475,7 @@ export function App() {
             };
           }),
         ]);
+      setOutboxFor(who);
     });
   }, [state.me]);
   retryRef.current = (cid) => retry(cid);
@@ -3822,6 +3830,7 @@ export function App() {
               hello={hello}
               newWith={(w) => draftChat(w, true)}
               draftHere={(w) => draftChat(w, false, true)}
+              restoring={!!state.me && outboxFor !== state.me}
               lodgeBase={lodgeBase}
               termHere={termHere}
               lodgeLink={lodgeLink}

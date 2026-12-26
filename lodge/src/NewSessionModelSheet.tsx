@@ -165,7 +165,7 @@ export function NewSessionModelSheet({
                       onChange={(e) => setFreeform(e.target.value)}
                       placeholder={defaultModel || "provider/model-id"}
                       disabled={busy}
-                      className="mt-1 block w-full h-9 px-3 rounded-field border border-line bg-white text-note text-ink outline-none focus:border-acc"
+                      className="mt-1 block w-full h-9 px-3 rounded-field border border-line bg-surface text-note text-ink outline-none focus:border-acc"
                     />
                   </label>
                 </div>

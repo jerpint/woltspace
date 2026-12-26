@@ -14,6 +14,7 @@ export const KINDS = {
 export const OPAQUE = [
   "color-paper",
   "color-panel",
+  "color-surface",
   "color-chrome",
   "color-chrome-raised",
   "color-pane-head",

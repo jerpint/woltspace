@@ -2,7 +2,7 @@
 // Each thread gets a short title and its own color, so with many of them you can still tell them apart at a glance.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { type Ctx, woltFace } from "./Message";
+import { type Ctx, woltFace, voiceInk } from "./Message";
 import type { Msg, Wolt } from "./room";
 import { personAvatar, woltAvatar } from "./sprites";
 import { HATS, hatSize, hatSrc, worn } from "./hats";
@@ -255,7 +255,7 @@ export function ThreadFooter({
           />
         ))}
       </span>
-      <b className="text-ui-lg" style={{ color: threadColor(id) }}>
+      <b className="text-ui-lg" style={{ color: voiceInk(threadColor(id)) }}>
         {real.length ? `${real.length} ${real.length === 1 ? "reply" : "replies"}` : "Open thread"}
       </b>
       {fresh && <i className="flex-none w-[7px] h-[7px] rounded-full bg-acc" aria-label="new replies" />}

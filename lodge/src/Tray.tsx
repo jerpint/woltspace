@@ -338,7 +338,7 @@ function AppDetail({
         />
       )}
       {lines && (
-        <pre className="mt-3 mb-0 max-h-64 overflow-auto rounded-xl border border-line bg-white p-2.5 font-mono text-label leading-snug whitespace-pre-wrap break-all">
+        <pre className="mt-3 mb-0 max-h-64 overflow-auto rounded-xl border border-line bg-surface p-2.5 font-mono text-label leading-snug whitespace-pre-wrap break-all">
           {lines.length ? lines.join("\n") : "Nothing written yet."}
         </pre>
       )}
@@ -388,7 +388,7 @@ export function AppsSheet({ onOpen, onClose }: { onOpen: (a: LodgeApp) => void; 
               <button
                 type="button"
                 onClick={() => (canOpenApp(a) ? onOpen(a) : setMore(a.name))}
-                className={`flex flex-col items-start gap-1 p-3 w-full h-full rounded-2xl border border-line bg-white text-left cursor-pointer active:scale-[.97] transition-transform ${a.running ? "" : "opacity-60"}`}
+                className={`flex flex-col items-start gap-1 p-3 w-full h-full rounded-2xl border border-line bg-surface text-left cursor-pointer active:scale-[.97] transition-transform ${a.running ? "" : "opacity-60"}`}
               >
                 <span className="flex items-center gap-1.5 w-full pr-8">
                   <span className="text-[22px] leading-none">{a.emoji || "🧩"}</span>
