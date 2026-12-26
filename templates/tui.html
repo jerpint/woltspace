@@ -180,7 +180,20 @@
   body.bare #topbar, body.bare #right, body.bare #drag-handle { display: none; }
   body.bare #split #left { width: 100%; }
 
-  #terminal { flex: 1; overflow: hidden; }
+  #term-row { flex: 1; min-height: 0; display: flex; position: relative; }
+  #terminal { flex: 1; min-width: 0; overflow: hidden; }
+  #scrollbar { width: 12px; flex-shrink: 0; position: relative; touch-action: none; }
+  #scrollbar-thumb {
+    position: absolute; left: 3px; right: 3px; top: 0;
+    border-radius: 6px; background: #5C4D3C; cursor: grab;
+  }
+  #scrollbar:hover #scrollbar-thumb, #scrollbar.dragging #scrollbar-thumb { background: #9A8878; }
+  #scrollbar-thumb[hidden] { display: none; }
+  /* With a mouse: the browser's own scrollbar, lying exactly over the terminal's, which tmux leaves with nothing to do. */
+  #nativebar { display: none; position: absolute; top: 0; bottom: 0; right: 0; overflow: hidden scroll; z-index: 5; }
+  #nativebar div { width: 1px; }  /* the browser makes the bar as wide as its own scrollbar, at any zoom */
+  @media (pointer: fine) { #scrollbar { display: none; } #nativebar { display: block; } }
+  @media (pointer: coarse) { #scrollbar { width: 24px; } #scrollbar-thumb { left: 7px; right: 7px; } }
   .xterm { height: 100%; }
 
   #drag-handle {
@@ -393,7 +406,11 @@
 
 <div id="split">
   <div id="left">
-    <div id="terminal"></div>
+    <div id="term-row">
+      <div id="terminal"></div>
+      <div id="scrollbar" aria-hidden="true"><div id="scrollbar-thumb" hidden></div></div>
+      <div id="nativebar" aria-hidden="true"><div></div></div>
+    </div>
   </div>
   <div id="drag-handle"></div>
   <div id="right">
@@ -516,11 +533,12 @@
   function connectTUI() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/tui?session=' + encodeURIComponent(session));
+    ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
       setStatus('connected', 'connected');
       ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
     };
-    ws.onmessage = (e) => term.write(e.data);
+    ws.onmessage = (e) => typeof e.data === 'string' ? term.write(e.data) : showScroll(e.data);
     ws.onclose = () => {
       setStatus('disconnected', 'reconnecting');
       setTimeout(connectTUI, 2000);
@@ -528,7 +546,80 @@
     ws.onerror = () => ws.close();
   }
 
-  term.onData(d => ws?.readyState === WebSocket.OPEN && ws.send(d));
+  // ── Scrollbar ──
+  // tmux keeps the scrollback, so the page asks it where the view stands and tells it where to go.
+  const bar = document.getElementById('scrollbar');
+  const thumb = document.getElementById('scrollbar-thumb');
+  let view = { history: 0, up: 0, rows: 1 }, grab = null, wanted = null;
+  const sendWs = d => ws?.readyState === WebSocket.OPEN && ws.send(d);
+  const native = document.getElementById('nativebar');
+  let moved = 0;  // when the native bar was last moved by hand
+  const lineHeight = () => native.clientHeight / view.rows;
+  function drawNative() {
+    native.firstElementChild.style.height = native.clientHeight + view.history * lineHeight() + 'px';
+    if (Date.now() - moved > 400) native.scrollTop = (view.history - view.up) * lineHeight();
+  }
+  native.addEventListener('scroll', () => {
+    const up = Math.max(0, Math.min(view.history, view.history - Math.round(native.scrollTop / lineHeight())));
+    if (up === view.up) return;  // the page put it there itself
+    moved = Date.now();
+    view.up = wanted = up;
+  });
+  native.addEventListener('mouseup', () => term.focus());
+  function drawScroll() {
+    drawNative();
+    const { history, up, rows } = view;
+    thumb.hidden = history === 0;
+    if (thumb.hidden) return;
+    const height = Math.max(32, bar.clientHeight * rows / (history + rows));
+    thumb.style.height = height + 'px';
+    thumb.style.top = (bar.clientHeight - height) * (history - Math.min(up, history)) / history + 'px';
+  }
+  function showScroll(data) {
+    const state = JSON.parse(new TextDecoder().decode(data));
+    if (grab !== null || Date.now() - moved < 400) state.up = view.up;  // the hand is ahead of the answer
+    view = state;
+    drawScroll();
+  }
+  function drag(e) {
+    const room = bar.clientHeight - thumb.offsetHeight;
+    if (room <= 0) return;
+    const at = Math.max(0, Math.min(1, (e.clientY - bar.getBoundingClientRect().top - grab) / room));
+    view.up = wanted = Math.round(view.history * (1 - at));
+    drawScroll();
+  }
+  bar.addEventListener('pointerdown', e => {
+    if (thumb.hidden) return;
+    e.preventDefault();  // the terminal keeps the keyboard
+    const box = thumb.getBoundingClientRect();
+    // on the thumb it stays where it was taken; on the track its middle comes to the pointer
+    grab = e.clientY >= box.top && e.clientY <= box.bottom ? e.clientY - box.top : box.height / 2;
+    bar.setPointerCapture(e.pointerId);
+    bar.classList.add('dragging');
+    drag(e);
+  });
+  bar.addEventListener('pointermove', e => { if (grab !== null) drag(e); });
+  for (const name of ['pointerup', 'pointercancel']) bar.addEventListener(name, () => {
+    grab = null;
+    bar.classList.remove('dragging');
+  });
+  setInterval(() => {  // a drag sends only its newest place
+    if (wanted === null) return;
+    sendWs(JSON.stringify({ type: 'scroll', up: wanted }));
+    wanted = null;
+  }, 60);
+  setInterval(() => { if (!document.hidden && grab === null) sendWs('{"type":"scroll"}'); }, 500);
+
+  term.onData(d => {
+    // Typing while scrolled up goes back to the live screen first, or tmux would read the keys itself.
+    // Mouse and focus reports are not typing.
+    if (view.up > 0 && !/^\x1b\[(<|I|O)/.test(d)) {
+      view.up = 0;
+      wanted = null;
+      sendWs('{"type":"scroll","up":0}');
+    }
+    sendWs(d);
+  });
   term.onResize(({ cols, rows }) => {
     if (ws?.readyState === WebSocket.OPEN)
       ws.send(JSON.stringify({ type: 'resize', cols, rows }));
