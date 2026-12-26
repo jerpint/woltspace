@@ -83,3 +83,25 @@ export async function sayHello(wolt: string): Promise<{ session: string; thread:
   const d = r?.ok ? ((await r.json().catch(() => ({}))) as { session?: string; thread?: string }) : {};
   return { session: d.session || "", thread: d.thread || "" };
 }
+
+// Makes a wolt and starts its first session. A harness or model left "" is not sent: the wolt follows the lodge's own.
+export async function makeWolt(
+  name: string,
+  creature: string,
+  engine: { harness: string; model: string },
+): Promise<{ wolt: string; session: string; thread: string } | { error: string }> {
+  const r = await send("/api/wolts/new", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name,
+      creature,
+      ...(engine.harness ? { harness: engine.harness } : {}),
+      ...(engine.model ? { model: engine.model } : {}),
+    }),
+  });
+  if (!r) return { error: "Couldn't reach the lodge. Try again." };
+  const d = await r.json().catch(() => null);
+  if (!r.ok || !d) return { error: d?.error || "The lodge couldn't make it." };
+  return { wolt: d.wolt || name, session: d.session || "", thread: d.thread || "" };
+}

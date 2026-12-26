@@ -3,7 +3,7 @@
   "hand-built dialogs": 4,
   "one-off sizes": 264,
   "raw colours": 64,
-  "calls outside the data files": 24,
+  "calls outside the data files": 23,
   "files over 20 KB": 7,
   "files not formatted": 0,
   "lint": {

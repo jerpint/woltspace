@@ -4,14 +4,16 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useReducedMotion } from "motion/react";
 import { HATS } from "./hats";
+import { EnginePick, LODGE_ENGINE } from "./EnginePick";
 import { HatRow, putLook } from "./HatShop";
+import { makeWolt } from "./tend";
 import { eggHalf, SPRITES, woltIcon, woltSprite } from "./sprites";
 import { X } from "lucide-react";
 import { Button, IconButton, LinkButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
 import { Dialog } from "./ui/Dialog";
 
-type Kind = { id: string; emoji: string };
+type Kind = { id: string; emoji: string; size?: string }; // size: the one a custom creature behaves like
 
 // An egg with a wolt in it. `open` parts the shell and the wolt stands up out of it; shut, it rocks now and then
 // (index.css, "the egg").
@@ -216,6 +218,7 @@ function NewWoltForm({ firstHat, onClose, onMade }: Making) {
     [kind, setKind] = useState(""),
     [name, setName] = useState(""),
     [hat, setHat] = useState(firstHat); // it stays on while you type; only a tap on a hat changes it
+  const [engine, setEngine] = useState(LODGE_ENGINE);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [cracked, setCracked] = useState(false),
@@ -243,44 +246,31 @@ function NewWoltForm({ firstHat, onClose, onMade }: Making) {
         setError("The lodge isn't answering. Try again in a moment.");
       });
   }, []);
+  const picked = kinds?.find((k) => k.id === kind);
   const ready = !!name.trim() && !!kind && !busy;
   async function make() {
     if (!ready) return;
     setBusy(true);
     setError("");
-    try {
-      const r = await fetch("/api/wolts/new", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), creature: kind }),
-      });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        setError(d.error || "The lodge couldn't make it.");
-        setBusy(false);
-        return;
-      }
-      const made = d.wolt || name.trim();
-      const bare = await putLook(made, undefined, hat);
-      if (bare) setError("It's made, but its hat fell off. You can pick one on its card.");
-      // it is made: it jumps for joy and says hello, then its first session opens
-      (document.activeElement as HTMLElement | null)?.blur();
-      setHatched(true);
-      setTimeout(
-        () => {
-          onClose();
-          if (d.session)
-            window.dispatchEvent(
-              new CustomEvent("lodge:watch", { detail: { wolt: made, session: d.session, thread: d.thread || "" } }),
-            );
-          else onMade?.(made);
-        },
-        bare ? 4000 : 1500,
-      );
-    } catch {
-      setError("Couldn't reach the lodge. Try again.");
+    const d = await makeWolt(name.trim(), kind, engine);
+    if ("error" in d) {
+      setError(d.error);
       setBusy(false);
+      return;
     }
+    const bare = await putLook(d.wolt, undefined, hat);
+    if (bare) setError("It's made, but its hat fell off. You can pick one on its card.");
+    // it is made: it jumps for joy and says hello, then its first session opens
+    (document.activeElement as HTMLElement | null)?.blur();
+    setHatched(true);
+    setTimeout(
+      () => {
+        onClose();
+        if (d.session) window.dispatchEvent(new CustomEvent("lodge:watch", { detail: d }));
+        else onMade?.(d.wolt);
+      },
+      bare ? 4000 : 1500,
+    );
   }
   return (
     <form
@@ -299,7 +289,7 @@ function NewWoltForm({ firstHat, onClose, onMade }: Making) {
       <Egg
         open={cracked}
         creature={kind}
-        emoji={kinds?.find((k) => k.id === kind)?.emoji}
+        emoji={picked?.emoji}
         hat={hat}
         className={`left-1/2 -translate-x-1/2 w-20 h-20 mt-2 ${hatched ? "egg-hello" : ""}`}
       />
@@ -342,6 +332,7 @@ function NewWoltForm({ firstHat, onClose, onMade }: Making) {
       </div>
       <span className="block text-small text-dim mt-2 mb-1">Hat</span>
       <HatRow hat={hat} pick={setHat} />
+      <EnginePick size={picked?.size || kind} engine={engine} pick={setEngine} />
       {error && (
         <p role="alert" className="mt-3 mb-0 text-small text-[color:var(--color-danger,#b4442c)]">
           {error}
