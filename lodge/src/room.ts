@@ -4,6 +4,7 @@ import { call, needsName, onRelayNews, relayRoom } from "./relay";
 import { incomingMotionEligible, markSentMotion } from "./sentMotion";
 import { applyPatch } from "./patch";
 import { answers } from "./roomChanges";
+import { remember, snapshot } from "./roomSnapshot";
 import { isVisible, onVisibility } from "./visible.js";
 import type { ContinuationRef, SessionMeta } from "./sessionsApi";
 
@@ -76,6 +77,7 @@ export type Msg = {
 export type Tab = { slug: string; title: string; v: number };
 export type State = {
   cached?: boolean; // a lodge phone: what this phone remembered from last time, shown until the room answers
+  more?: boolean;
   version?: string;
   title: string;
   me: string;
@@ -245,19 +247,7 @@ export const postChatVoice = (
     onUp,
   );
 
-// A lodge phone remembers its last screen locally so it shows immediately while polling.
-const SNAP = "lodge-snapshot",
-  SNAP_MSGS = 150;
 const FULL = 500; // the most messages the room puts in one answer
-function snapshot(): { state: State; msgs: Msg[] } | null {
-  if (relayRoom) return null;
-  try {
-    const d = JSON.parse(localStorage.getItem(SNAP) || "null");
-    return d?.state?.lodge ? d : null;
-  } catch {
-    return null;
-  }
-}
 
 export function useRoom() {
   const [snap] = useState(snapshot);
@@ -270,21 +260,7 @@ export function useRoom() {
   useEffect(() => {
     // remembered a moment after each answer that changed something
     if (relayRoom || !state.lodge || state.cached) return;
-    const t = window.setTimeout(() => {
-      // the last messages, and of every chat its first message and its latest: a chat is listed from its first message,
-      // so with only the last ones remembered, a busy chat pushed every other chat off the list until the room answered
-      const real = msgs.filter((m) => !m.pending && !m.failed && m.kind !== "activity"),
-        latest = new Map<string, Msg>();
-      for (const m of real) if (m.thread) latest.set(m.thread, m);
-      const ends = new Set<Msg>([...real.filter((m) => !m.thread), ...latest.values(), ...real.slice(-SNAP_MSGS)]);
-      const keep = real.filter((m) => ends.has(m)).map(({ localUrl: _, to: _t, ...m }) => m);
-      const { reactions: _r, cached: _c, ...rest } = state;
-      try {
-        localStorage.setItem(SNAP, JSON.stringify({ state: rest, msgs: keep }));
-      } catch {
-        /* full or private: just slower next time */
-      }
-    }, 800);
+    const t = window.setTimeout(() => remember(state, msgs), 800);
     return () => clearTimeout(t);
   }, [state, msgs]);
   const [error, setError] = useState(""),
@@ -378,8 +354,9 @@ export function useRoom() {
           for (const [id, l] of Object.entries(s.reactions)) if (!l.length) delete reacted.current[id];
         }
         if (typeof nextRx === "number") rx.current = nextRx;
-        const what = news(rest);
-        if (what === "new") setState({ ...rest, reactions: reacted.current });
+        const said = { ...rest, more: messages.length >= FULL }; // more pages are waiting: part of what is new
+        const what = news(said);
+        if (what === "new") setState({ ...said, reactions: reacted.current });
         else if (what) redraw((n) => n + 1);
         const patches = messages.filter((m) => m.kind === "patch");
         const added = messages.filter(

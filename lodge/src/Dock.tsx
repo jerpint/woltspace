@@ -93,6 +93,7 @@ type Data = {
   hello?: (wolt: string) => Promise<unknown>; // a new lodge's welcome card: say hi to the starter wolt
   newWith?: (wolt: string) => void;
   draftHere?: (wolt: string) => void; // a new chat with this wolt, shown where it was asked for (the map's popup), no tab  // a new chat with this wolt, even when there is one already (the wolt card's New chat)
+  restoring?: boolean; // waiting on this device's saved voice outbox after a reload before pruning unsent tabs
   onActive: (thread: string) => void;
 }; // onActive: the chat in use (it is read, and the sheets and the recorder act on it)
 type Face = "chat" | "term";
@@ -122,6 +123,7 @@ const Slot = ({ params }: ISplitviewPanelProps<{ slot: "list" | "tabs" }>) => (
 );
 const SIDES = { slot: Slot };
 const CHAT_TABS = 6,
+  ROOM_ID = /^[0-9a-f]{32}$/,
   SIDE_ON = "lodge-dock-side",
   SIDE_W = "lodge-dock-side-w";
 type Push = { state: "ask" | "on" | "off" | "none"; turnOn: () => void }; // this device's notifications (push.ts)
@@ -1389,10 +1391,24 @@ export default function Dock({
   const shownFor = useRef("");
   useEffect(() => {
     if (!api.current) return;
-    for (const p of api.current.panels) {
+    for (const p of [...api.current.panels]) {
       const t = (p.params as { thread?: string } | undefined)?.thread;
       const settled = t ? data.chats.find((c) => c.id !== t && c.root.cid === t) : undefined;
-      if (settled) p.api.updateParameters({ thread: settled.id });
+      if (settled) {
+        p.api.updateParameters({ thread: settled.id });
+        recent.current = recent.current.map((x) => (x === t ? settled.id : x)).filter((x, i, a) => a.indexOf(x) === i);
+        if (current === t) setCurrent(settled.id);
+        if (chatNow === t) setChatNow(settled.id);
+      } else if (
+        t &&
+        !data.state.cached &&
+        !data.state.more &&
+        !data.restoring &&
+        !ROOM_ID.test(t) &&
+        !data.chats.some((c) => c.id === t || c.root.cid === t)
+      ) {
+        p.api.close();
+      }
     }
     if (!thread || thread === shownFor.current || !data.chats.some((c) => c.id === thread)) return;
     shownFor.current = thread;

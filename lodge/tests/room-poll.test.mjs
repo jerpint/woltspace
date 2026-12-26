@@ -21,10 +21,10 @@ function Screen({ room }) {
 }
 
 // a room that answers at once with what `room.state` and `room.messages` say, and a screen that counts its draws
-async function open(t) {
+async function open(t, messages = []) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_700_000_000_000 });
   localStorage.clear();
-  const room = { state: STATE, messages: [], asked: [], states: new Set(), draws: 0, saves: 0, now: null };
+  const room = { state: STATE, messages, asked: [], states: new Set(), draws: 0, saves: 0, now: null };
   const real = Storage.prototype.setItem;
   t.mock.method(Storage.prototype, "setItem", function (...a) {
     room.saves++;
@@ -35,7 +35,12 @@ async function open(t) {
     if (room.down) throw new Error("no network");
     const after = Number(new URL(url, "https://lodge.example").searchParams.get("after"));
     return new Response(
-      JSON.stringify({ ...room.state, reactions: {}, rx: 0, messages: room.messages.filter((m) => m.n > after) }),
+      JSON.stringify({
+        ...room.state,
+        reactions: {},
+        rx: 0,
+        messages: room.messages.filter((m) => m.n > after).slice(0, 500),
+      }),
     );
   };
   const root = createRoot(document.createElement("div"));
@@ -208,4 +213,19 @@ test("a change in the state, a message and a reaction each show at the next answ
   };
   await room.pass(4000);
   assert.equal(room.now.state.reactions.m1[0].emoji, "🐚", "and it stays when the next answer has no reactions");
+});
+
+test("after the last page of a long history nothing more is waiting, also when the answer changed nothing else", async (t) => {
+  const messages = Array.from({ length: 501 }, (_, i) => ({
+    n: i + 1,
+    id: `m${i + 1}`,
+    at: 1,
+    kind: "wolt",
+    wolt: "rocky",
+    text: "hi",
+  }));
+  const room = await open(t, messages);
+  await room.pass(4000);
+  assert.equal(room.now.msgs.length, 501);
+  assert.equal(room.now.state.more, false);
 });
