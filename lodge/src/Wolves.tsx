@@ -8,7 +8,7 @@ import { Button, IconButton, LinkButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { Section } from "./ui/parts";
 import type { Wolt } from "./room";
-import { woltColor, voiceInk } from "./Message";
+import { woltColor, voiceInk, ring } from "./Message";
 import { woltAvatar } from "./sprites";
 import { worn } from "./hats";
 import { NightSliver } from "./Sky";
@@ -369,7 +369,11 @@ function WolfRow({
   return (
     <div className="rounded-2xl border border-line bg-surface p-3 mb-2">
       <div className="flex items-center gap-2">
-        <img src={woltAvatar(creature, color, worn.wolts[e.wolt])} alt="" className="pixel block w-7 h-7 flex-none" />
+        <img
+          src={woltAvatar(creature, ring(color), worn.wolts[e.wolt])}
+          alt=""
+          className="pixel block w-7 h-7 flex-none"
+        />
         <div className="min-w-0 truncate font-mono text-ui-lg font-semibold">{scheduleWords(e, tz)}</div>
       </div>
       {e.prompt && (

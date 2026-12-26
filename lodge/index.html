@@ -14,7 +14,7 @@
 <meta name="apple-mobile-web-app-title" content="shellphone">
 <meta name="theme-color" content="#f5f1e8">
 <!-- light or dark before the first paint, by the same rule as src/look.ts -->
-<script>try{var l=localStorage.getItem("look")}catch(e){}if(!/^\/lodge-embed/.test(location.pathname)&&(l==="dark"||l!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches))document.documentElement.dataset.look="dark"</script>
+<script>try{var l=localStorage.getItem("look")}catch(e){}if(!/^\/lodge-embed/.test(location.pathname)&&(l==="dark"||l!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches)){document.documentElement.dataset.look="dark";document.querySelector('meta[name="theme-color"]').content="#17120d"}</script>
 <style>:root[data-look="dark"]{--splash:#17120d;color-scheme:dark}</style>
 </head>
 <body>

@@ -104,12 +104,12 @@ export function LodgeMap({
   const key = JSON.stringify(wolts);
   // night on the map: in the dark look always, else by the clock, as before
   const dark = useLook() === "dark",
-    air = dark ? "bg-[#080720]" : "bg-[#cfe3ee]";
+    hour = new Date().getHours(),
+    night = dark || hour >= 19 || hour < 6,
+    air = night ? "bg-[#080720]" : "bg-[#cfe3ee]";
   useEffect(() => {
-    if (!ready) return;
-    const h = new Date().getHours();
-    world.current?.night(dark || h >= 19 || h < 6);
-  }, [dark, ready]);
+    if (ready) world.current?.night(night);
+  }, [night, ready]);
 
   // load Pixi only once the map comes near the screen
   useEffect(() => {
@@ -129,7 +129,7 @@ export function LodgeMap({
     let gone = false,
       w: World | null = null;
     import("./map/world")
-      .then((m) => m.mountWorld(box.current!, (name) => pick.current(name)))
+      .then((m) => m.mountWorld(box.current!, (name) => pick.current(name), night))
       .then((made) => {
         if (gone) {
           made.destroy();
@@ -223,7 +223,7 @@ export function LodgeMap({
         <div ref={box} className="absolute inset-0" />
         {!ready && (
           <div
-            className={`absolute inset-0 grid place-items-center font-mono text-ui ${dark ? "text-dim" : "text-[#5c6f7d]"} ${air}`}
+            className={`absolute inset-0 grid place-items-center font-mono text-ui ${night ? "text-[#a9a6cf]" : "text-[#5c6f7d]"} ${air}`}
           >
             {failed ? "the map didn't load" : "walking to the lodge…"}
           </div>

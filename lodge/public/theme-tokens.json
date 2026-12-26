@@ -55,7 +55,8 @@
   },
   "color-surface": {
    "kind": "color",
-   "default": "#ffffff"
+   "default": "#ffffff",
+   "opaque": true
   },
   "color-tint": {
    "kind": "color",

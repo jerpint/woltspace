@@ -326,13 +326,13 @@ type W = MapWolt & {
   hover?: boolean;
 };
 
-export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void): Promise<World> {
+export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void, startsNight = false): Promise<World> {
   const size = () => ({ w: Math.max(1, el.clientWidth), h: Math.max(1, el.clientHeight) });
   const app = new Application();
   await app.init({
     width: size().w,
     height: size().h,
-    background: 0xcfe3ee,
+    background: startsNight ? 0x080720 : 0xcfe3ee,
     antialias: true,
     resolution: Math.min(2, devicePixelRatio || 1),
     autoDensity: true,
@@ -824,7 +824,7 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
       height: "34px",
       imageRendering: "pixelated",
       borderRadius: "50%",
-      border: `2px solid ${w.color}`,
+      border: `2px solid ${w.ink || w.color}`,
       background: "var(--color-pane-head)",
       objectFit: "contain",
     });
@@ -1110,6 +1110,7 @@ export async function mountWorld(el: HTMLElement, onWolt: (name: string) => void
     fireG?.scale.set(on ? 5 : 3.4);
     app.renderer.background.color = on ? 0x080720 : 0xcfe3ee;
   };
+  setNight(startsNight); // before the first frame, so an evening never opens on daylight
   app.ticker.add((tk) => {
     const dt = Math.min(0.05, tk.deltaMS / 1000);
     clock += dt;

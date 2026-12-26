@@ -38,7 +38,10 @@ function wearLook() {
   const root = document.documentElement,
     turned = !!root.dataset.look && root.dataset.look !== look();
   root.dataset.look = look();
-  if (turned) repaintBar();
+  if (turned) {
+    repaintBar();
+    window.dispatchEvent(new Event("sky")); // the sky goes with the look, whoever turned it: a tap, the device, another tab
+  }
   if (typeof getComputedStyle === "undefined") return; // a test page without styles
   const paper = getComputedStyle(root).getPropertyValue("--color-paper").trim();
   if (paper) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", paper); // the phone's status bar
@@ -47,15 +50,15 @@ function wearLook() {
 export function setLook(to: Look) {
   here = to === device() ? null : to;
   try {
-    if (here) localStorage.setItem(KEY, here);
-    else localStorage.removeItem(KEY);
     localStorage.removeItem("sky"); // the sky goes with the look; its own sun and moon can still change it after
+    if (here)
+      localStorage.setItem(KEY, here); // last: it is what tells the other tabs
+    else localStorage.removeItem(KEY);
   } catch {
     /* private mode: until reload */
   }
   wearLook();
   window.dispatchEvent(new Event(CHANGED));
-  window.dispatchEvent(new Event("sky"));
 }
 
 function watch(changed: () => void) {
@@ -64,12 +67,15 @@ function watch(changed: () => void) {
     wearLook();
     changed();
   };
+  const elsewhere = (e: StorageEvent) => {
+    if (!e.key || e.key === KEY) sync(); // no key: everything was cleared
+  };
   window.addEventListener(CHANGED, sync);
-  window.addEventListener("storage", sync); // another tab picked
+  window.addEventListener("storage", elsewhere); // another tab picked
   device?.addEventListener?.("change", sync);
   return () => {
     window.removeEventListener(CHANGED, sync);
-    window.removeEventListener("storage", sync);
+    window.removeEventListener("storage", elsewhere);
     device?.removeEventListener?.("change", sync);
   };
 }
