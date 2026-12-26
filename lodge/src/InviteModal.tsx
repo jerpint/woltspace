@@ -96,7 +96,7 @@ export function LinkModal({
           <p className="m-0 text-ui-lg text-acc">{got.why}</p>
         ) : (
           <>
-            <div className="rounded-xl border border-line bg-white px-3 py-2.5 font-mono text-small text-ink-mid break-all select-all">
+            <div className="rounded-xl border border-line bg-surface px-3 py-2.5 font-mono text-small text-ink-mid break-all select-all">
               {url}
             </div>
             <div className="flex gap-2 mt-3">

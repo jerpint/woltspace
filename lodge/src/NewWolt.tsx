@@ -65,7 +65,7 @@ function Archived() {
               type="button"
               disabled={!!busy}
               onClick={() => back(x.wolt)}
-              className="h-9 px-3 rounded-lg border border-line bg-white text-small font-semibold text-ink cursor-pointer disabled:opacity-50"
+              className="h-9 px-3 rounded-lg border border-line bg-surface text-small font-semibold text-ink cursor-pointer disabled:opacity-50"
             >
               {busy === x.wolt ? "Bringing back…" : "Bring back"}
             </button>
@@ -146,7 +146,7 @@ export function NewWoltSheet({ onClose, onMade }: { onClose: () => void; onMade?
             maxLength={20}
             onChange={(e) => setName(e.target.value)}
             placeholder="maple"
-            className="w-full h-11 px-3 rounded-field border border-line bg-white text-chat text-ink outline-none focus:border-acc"
+            className="w-full h-11 px-3 rounded-field border border-line bg-surface text-chat text-ink outline-none focus:border-acc"
           />
           <span className="block text-small text-dim mt-2 mb-1">Creature</span>
           <div className="flex flex-wrap gap-2">

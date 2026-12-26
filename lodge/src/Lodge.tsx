@@ -21,7 +21,8 @@ import {
   X,
   Map as MapIcon,
 } from "lucide-react";
-import { woltColor, woltFace, type Ctx } from "./Message";
+import { woltColor, woltFace, type Ctx, voiceInk } from "./Message";
+import { LookButton } from "./LookButton";
 import { GentleButton } from "./GentleButton";
 import { mood } from "./WoltStrip";
 import { threadTitle } from "./Threads";
@@ -224,7 +225,7 @@ export function Members({
       {names.slice(0, most).map((w, i) => (
         <span key={w}>
           {i > 0 && <span className="text-dim font-normal">, </span>}
-          <span style={plain ? undefined : { color: woltColor(w, ctx.wolts) }}>{w}</span>
+          <span style={plain ? undefined : { color: voiceInk(woltColor(w, ctx.wolts)) }}>{w}</span>
         </span>
       ))}
       {names.length > most && <span className="text-dim font-normal"> +{names.length - most}</span>}
@@ -430,7 +431,7 @@ function LegacyDeskList({
                 <span className="flex items-baseline gap-2">
                   <b
                     className={`flex-none max-w-[70%] truncate font-mono text-ui ${c.fresh ? "" : "font-semibold"}`}
-                    style={c.group ? undefined : { color: woltColor(c.wolt, ctx.wolts) }}
+                    style={c.group ? undefined : { color: voiceInk(woltColor(c.wolt, ctx.wolts)) }}
                   >
                     {c.group ? <Members names={c.group} ctx={ctx} /> : woltName(c.wolt, ctx.wolts)}
                   </b>
@@ -466,7 +467,7 @@ function LegacyDeskList({
           >
             <img src={woltFace(w.wolt, w.creature)} alt="" className="pixel flex-none w-8 h-8" />
             <span className="flex-1 min-w-0">
-              <b className="block truncate font-mono text-ui" style={{ color: woltColor(w.wolt, ctx.wolts) }}>
+              <b className="block truncate font-mono text-ui" style={{ color: voiceInk(woltColor(w.wolt, ctx.wolts)) }}>
                 {w.display_name || w.wolt}
               </b>
               <span className="block text-note text-dim">Start a chat</span>
@@ -552,7 +553,7 @@ export function ChatTabs({
             </span>
             <span
               className={`min-w-0 flex-1 truncate font-mono text-small ${on ? "font-semibold" : c.fresh ? "font-semibold text-ink" : "text-ink-soft"}`}
-              style={on && !c.group ? { color: woltColor(c.wolt, ctx.wolts) } : undefined}
+              style={on && !c.group ? { color: voiceInk(woltColor(c.wolt, ctx.wolts)) } : undefined}
             >
               {c.group ? <Members names={c.group} ctx={ctx} plain={!on} /> : woltName(c.wolt, ctx.wolts)}
               {titled(c) && <span className="font-normal text-dim"> · {titled(c)}</span>}
@@ -1063,7 +1064,7 @@ export function WoltsPage({
                   alt=""
                   className={`pixel w-16 h-16 mx-auto ${m.busy ? "gnaw-img" : m.awake ? "idle-bob" : ""}`}
                 />
-                <b className="block mt-2 truncate font-mono text-ui" style={{ color }}>
+                <b className="block mt-2 truncate font-mono text-ui" style={{ color: voiceInk(color) }}>
                   {w.display_name || w.wolt}
                 </b>
                 <span
@@ -1168,6 +1169,7 @@ export function LodgeHome({
         }
       >
         <LodgeScene />
+        <LookButton className="absolute top-3 right-3 z-10" />
         <h1
           className={`lodge-title relative z-[1] ${narrow ? "mt-8 text-[34px]" : "mt-[11vh] text-[44px]"} mb-1.5 leading-[1.1] text-ink text-center`}
         >

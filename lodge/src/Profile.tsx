@@ -10,7 +10,7 @@ import { appLink, canOpenApp, type LodgeApp } from "./apps";
 import type { Wolt } from "./room";
 import { Play, Plus, Square, SquareTerminal, X } from "lucide-react";
 import { HatGrid, putFace, putLook } from "./HatShop";
-import { mix, woltColor, woltFace } from "./Message";
+import { woltColor, woltFace, tint, voiceInk } from "./Message";
 import type { Msg, State } from "./room";
 import { personAvatar, verbs } from "./sprites";
 import { NO_HAT, woltHat, worn } from "./hats";
@@ -93,7 +93,7 @@ export function Profile({
         <>
           <div
             className="flex-none px-4 pt-2 pb-3"
-            style={{ background: `linear-gradient(${mix(color, "#ffffff", 0.78)}, transparent)` }}
+            style={{ background: `linear-gradient(${tint(color, 0.78)}, transparent)` }}
           >
             <Grabber />
             <div className="flex items-center gap-3">
@@ -102,7 +102,7 @@ export function Profile({
                 <img src={face} alt="" className={`pixel block w-[72px] h-[72px] ${m?.busy ? "gnaw-img" : ""}`} />
               </span>
               <div className="min-w-0 flex-1">
-                <div className="font-mono font-bold text-lg truncate" style={{ color }}>
+                <div className="font-mono font-bold text-lg truncate" style={{ color: voiceInk(color) }}>
                   {name}
                   {w && state.main === w.wolt && (
                     <span className="ml-1 text-acc text-base" title="main agent">
@@ -211,12 +211,12 @@ export function Profile({
                       type="button"
                       key={x.wolt}
                       onClick={() => onPick("w:" + x.wolt)}
-                      className="flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full border border-line bg-white cursor-pointer"
+                      className="flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full border border-line bg-surface cursor-pointer"
                     >
                       <Face src={woltFace(x.wolt, x.creature)} size="sm" busy={xm.busy} />
                       <span
                         className="font-mono text-note font-semibold"
-                        style={{ color: woltColor(x.wolt, state.members.wolts) }}
+                        style={{ color: voiceInk(woltColor(x.wolt, state.members.wolts)) }}
                       >
                         {x.display_name || x.wolt}
                       </span>
@@ -242,8 +242,8 @@ export function Profile({
                 "first said hi",
               ],
             ].map(([n, l]) => (
-              <div key={l} className="rounded-xl border border-line bg-white px-2 py-2 text-center">
-                <div className="font-mono font-bold text-title" style={{ color }}>
+              <div key={l} className="rounded-xl border border-line bg-surface px-2 py-2 text-center">
+                <div className="font-mono font-bold text-title" style={{ color: voiceInk(color) }}>
                   {n}
                 </div>
                 <div className="font-mono text-label text-dim">{l}</div>
@@ -376,7 +376,7 @@ function Sessions({ wolt, pick, current }: { wolt: string; pick: (name: string) 
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={`${s.name}: terminal`}
-                className="flex-none w-9 h-9 grid place-items-center rounded-lg border border-line bg-white text-acc no-underline"
+                className="flex-none w-9 h-9 grid place-items-center rounded-lg border border-line bg-surface text-acc no-underline"
               >
                 <SquareTerminal size={17} />
               </a>
@@ -596,7 +596,7 @@ export function SessionSheet({
             </div>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-[calc(16px+env(safe-area-inset-bottom))]">
-            <div className="rounded-xl border border-line bg-white px-3 py-2.5">
+            <div className="rounded-xl border border-line bg-surface px-3 py-2.5">
               <div className="text-small text-dim">This chat talks to</div>
               <div className="flex items-center gap-2">
                 <b className="flex-1 min-w-0 truncate font-mono text-chat text-acc" title={current}>

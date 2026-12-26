@@ -9,6 +9,8 @@
   --color-dim: #8a7a68;
   --color-acc: #c4531e;
   --color-go: #2e9d57;
+  --color-surface: #ffffff; /* boxes you type in or press, menus: a step up from panel */
+  --color-tint: #ffffff; /* what a wolt's or a person's colour is mixed into for its bubble */
 
   /* Surfaces */
   --color-chrome: #d9d0c0; /* tab strips and the dock's tab bar */
@@ -175,6 +177,91 @@
     --color-acc-drop: color-mix(in srgb, var(--color-acc) 18.0392%, transparent);
     --color-acc-edge: color-mix(in srgb, var(--color-acc) 20%, transparent);
   }
+}
+
+/* The dark look: the same tokens, other values (look.ts sets data-look; tests/look.test.mjs holds the contrast).
+   Washes and accent tints follow ink and acc above by themselves. Terminals, pictures and the drawn art keep theirs. */
+:root[data-look="dark"] {
+  color-scheme: dark;
+  --color-paper: #17120d;
+  --color-panel: #211a13;
+  --color-surface: #2a2119;
+  --color-tint: #1f1711;
+  --color-line: #3b3026;
+  --color-ink: #f2e9dc;
+  --color-dim: #a39280;
+  --color-acc: #ff5a2b;
+  --color-go: #2df598;
+
+  --color-chrome: #0f0b08;
+  --color-chrome-raised: #1b150f;
+  --color-pane-head: #1d1711;
+  --color-home: #17120d;
+  --color-sidebar: #1a140f;
+  --color-strip: #1a140f;
+  --color-well: #0f0b08;
+  --color-pdf: #0f0b08;
+  --color-stripe: #1d1711;
+  --color-highlight: #30261c;
+  --color-paper-hover: #2a211966;
+  --color-paper-glass: #17120dcc;
+  --color-paper-glass-strong: #17120d99;
+  --color-panel-glass: #211a13ee;
+  --color-map-chip: #211a13e6;
+  --color-map-button: #211a13f0;
+  --color-map-label: #211a13f2;
+  --color-bubble-glass: #ffffff12;
+  --color-sidebar-row-hover: #ffffff0f;
+  --color-sidebar-button-hover: #ffffff14;
+
+  --color-ink-soft: #c9b9a4;
+  --color-ink-mid: #d8cab7;
+  --color-ink-bubble: #f2e9dc;
+  --color-ink-tinted-code: #eadfce;
+
+  --color-line-strong: #4a3d30;
+  --color-line-deep: #64543f;
+
+  --color-acc-soft: #43190d;
+  --color-acc-selected: #481c0f;
+  --color-acc-tab: #5a2212;
+  --color-acc-mine: #43190d;
+
+  --color-working: #2df598;
+  --color-online: #1fd67f;
+  --color-waiting: #ffb920;
+  --color-state-waiting: #ffb920;
+  --color-working-ink: #5dffb0;
+  --color-waiting-ink: #ffc52e;
+  --color-waiting-label: #ffc52e;
+  --color-waiting-line: #5c4820;
+  --color-resting: #75685a;
+  --color-state-resting: #8f9dff;
+  --color-state-off: #6a5d4e;
+  --color-person-chip: #372b45;
+
+  --color-rail: #0f0b08;
+
+  --color-scrim-light: #00000073;
+  --color-scrim: #0000008c;
+  --color-scrim-deep: #0000008c;
+}
+/* lit up a little in the dark: what you press glows in the accent, and a wolt's name in its own colour */
+:root[data-look="dark"] :is(button, a).bg-acc:not(:disabled) {
+  box-shadow: 0 0 16px color-mix(in srgb, var(--color-acc) 42%, transparent);
+}
+/* look.ts puts this up for a moment when the look turns, so an iPhone recolours the strip behind its clock */
+.look-bar {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 12px;
+  z-index: var(--z-index-context);
+  background: var(--color-paper);
+  pointer-events: none;
+}
+/* the landscape behind the home is a daytime one: at night it is the same hills with the light gone */
+:root[data-look="dark"] .ls-scene {
+  filter: brightness(0.42) saturate(0.75);
 }
 
 html,
@@ -769,6 +856,7 @@ body {
 
 /* The dock trial: dockview's light theme, with the lodge's colours put on its own variables (nothing of its layout is touched). */
 .lodge-dock .dockview-theme-light {
+  color-scheme: inherit; /* the page's own, light or dark (look.ts): dockview's theme says light */
   --dv-group-view-background-color: var(--color-paper);
   --dv-tabs-and-actions-container-background-color: var(--color-chrome);
   --dv-tabs-and-actions-container-height: 40px;

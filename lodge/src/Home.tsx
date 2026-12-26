@@ -5,7 +5,7 @@ import { WorkingGlyph } from "./WorkingGlyph";
 import { splitAsk } from "./asks.js";
 import { useMemo, useState, type ReactNode } from "react";
 import { Search, X } from "lucide-react";
-import { woltColor, woltFace, type Ctx } from "./Message";
+import { woltColor, woltFace, type Ctx, voiceInk } from "./Message";
 import { woltName } from "./room";
 import type { Msg, State } from "./room";
 import { rootFresh } from "./Threads";
@@ -169,7 +169,7 @@ export function Home({
           {c.group ? (
             <b className="font-mono text-reading truncate">{c.group.join(", ")}</b>
           ) : (
-            <b className="font-mono text-reading truncate" style={{ color: woltColor(c.wolt, ctx.wolts) }}>
+            <b className="font-mono text-reading truncate" style={{ color: voiceInk(woltColor(c.wolt, ctx.wolts)) }}>
               {woltName(c.wolt, ctx.wolts)}
             </b>
           )}
@@ -202,7 +202,7 @@ export function Home({
     if (b.type === "search")
       return (
         <div key={i} className="px-3 pt-3 pb-1">
-          <label className="flex items-center gap-2 h-11 px-3 rounded-xl bg-white border border-line">
+          <label className="flex items-center gap-2 h-11 px-3 rounded-xl bg-surface border border-line">
             <Search size={17} className="text-dim flex-none" />
             <input
               data-chat-search
@@ -300,7 +300,7 @@ export function Home({
               >
                 {face(w)}
                 <span className="flex-1 min-w-0">
-                  <b className="font-mono text-reading" style={{ color: woltColor(w, ctx.wolts) }}>
+                  <b className="font-mono text-reading" style={{ color: voiceInk(woltColor(w, ctx.wolts)) }}>
                     {w}
                   </b>
                   <span className="block text-body text-dim">Start a chat</span>
