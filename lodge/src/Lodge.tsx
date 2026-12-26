@@ -1,5 +1,6 @@
 // A lodge phone on a wide screen: the lodge's dark rail down the left, and a home to land on when no chat is open.
 // The same panes as on a phone (chats, a chat, a page), only more of them side by side.
+import { NewWoltButton } from "./NewWolt";
 import { Face } from "./ui/Face";
 import { Button, IconButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
@@ -1026,12 +1027,14 @@ export function WoltsPage({
   chats,
   strip,
   onWolt,
+  onMade,
 }: {
   state: State;
   ctx: Ctx;
   chats: Chat[];
   strip: ReactNode;
   onWolt: (wolt: string) => void;
+  onMade: (wolt: string) => void; // a new one was just made here: its chat
 }) {
   const wolts = [...state.members.wolts].sort(
     (a, b) =>
@@ -1043,7 +1046,10 @@ export function WoltsPage({
     <div className="flex-1 min-w-0 h-full overflow-y-auto bg-home">
       <div className="[&_*]:max-w-none">{strip}</div>
       <div className="max-w-[1100px] mx-auto px-8 py-6">
-        <h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">your wolts</h1>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">your wolts</h1>
+          {state.lodge && <NewWoltButton onMade={onMade} />}
+        </div>
         <p className="m-0 mt-1 mb-5 text-body text-ink-soft">
           {wolts.length} in the lodge · {wolts.filter((w) => mood(w, state).busy).length} working now
         </p>
