@@ -538,3 +538,160 @@ async def test_gemini_deeply_nested_json_and_caps_and_av_error(monkeypatch, tmp_
     with pytest.raises(SpeechError) as err:
         speech._encode_pcm_to_ogg_opus(pcm, 24000, tmp_path / ("p" * 32), max_bytes=None)
     assert err.value.reason == "speech_failed"
+
+
+@pytest.mark.parametrize("finish_reason", ["MAX_TOKENS", "SAFETY"])
+@pytest.mark.asyncio
+async def test_gemini_tts_rejects_cutoff_finish_reasons(monkeypatch, tmp_path, finish_reason):
+    import base64
+
+    pcm = _make_pcm(0.2, 24000)
+    body = json.dumps({
+        "candidates": [{
+            "finishReason": finish_reason,
+            "content": {"parts": [{"inlineData": {
+                "mimeType": "audio/L16;rate=24000",
+                "data": base64.b64encode(pcm).decode("ascii"),
+            }}]},
+        }],
+    }).encode()
+    service = _Service(monkeypatch, httpx.Response(200, content=body))
+    target = tmp_path / (f"cutoff-{finish_reason}-" + "a" * 16)
+    with pytest.raises(SpeechError, match="cut off") as err:
+        await synthesize("hi", "opus", target, api_key="k", model="m", voice="Kore", api="gemini")
+    assert err.value.reason == "speech_failed" and not err.value.transient
+    assert len(service.requests) == 1
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("finish_reason", ["STOP", None])
+@pytest.mark.asyncio
+async def test_gemini_tts_allows_stop_and_omitted_finish_reason(monkeypatch, tmp_path, finish_reason):
+    import base64
+
+    pcm = _make_pcm(0.2, 24000)
+    cand = {"content": {"parts": [{"inlineData": {
+        "mimeType": "audio/L16;rate=24000",
+        "data": base64.b64encode(pcm).decode("ascii"),
+    }}]}}
+    if finish_reason is not None:
+        cand["finishReason"] = finish_reason
+    body = json.dumps({"candidates": [cand]}).encode()
+    _Service(monkeypatch, httpx.Response(200, content=body))
+    target = tmp_path / (f"ok-{finish_reason}-" + "b" * 16)
+    size = await synthesize("hi", "opus", target, api_key="k", model="m", voice="Kore", api="gemini")
+    assert size > 0 and target.read_bytes().startswith(b"OggS")
+
+
+@pytest.mark.asyncio
+async def test_gemini_tts_joins_multiple_audio_parts_and_validates_all_parts(monkeypatch, tmp_path):
+    import base64
+
+    import av
+
+    pcm_2s = _make_pcm(2.0, 24000)
+    b64_2s = base64.b64encode(pcm_2s).decode("ascii")
+    body = json.dumps({
+        "candidates": [{
+            "finishReason": "STOP",
+            "content": {"parts": [
+                {"text": "internal", "thought": True},
+                {"text": "non-audio note"},
+                {"inlineData": {"mimeType": "audio/L16;rate=24000", "data": b64_2s}},
+                {"inlineData": {"mimeType": "audio/L16;rate=24000", "data": b64_2s}},
+            ]},
+        }],
+    }).encode()
+    _Service(monkeypatch, httpx.Response(200, content=body))
+    target = tmp_path / ("multi-" + "c" * 24)
+    await synthesize("long message", "opus", target, api_key="k", model="m", voice="Kore", api="gemini")
+    with av.open(str(target)) as container:
+        stream = container.streams.audio[0]
+        total_samples = sum(frame.samples for frame in container.decode(stream))
+        duration_s = total_samples / stream.sample_rate
+    assert abs(duration_s - 4.0) < 0.1
+
+    # Mismatched sample rates across parts -> SpeechError("speech_failed")
+    pcm_16k = _make_pcm(0.2, 16000)
+    mismatch_body = json.dumps({
+        "candidates": [{"content": {"parts": [
+            {"inlineData": {"mimeType": "audio/L16;rate=24000", "data": base64.b64encode(_make_pcm(0.2, 24000)).decode("ascii")}},
+            {"inlineData": {"mimeType": "audio/L16;rate=16000", "data": base64.b64encode(pcm_16k).decode("ascii")}},
+        ]}}],
+    }).encode()
+    with pytest.raises(SpeechError) as err:
+        speech._parse_gemini_audio(mismatch_body)
+    assert err.value.reason == "speech_failed"
+
+    # Malformed second part -> SpeechError("speech_failed")
+    bad_second_body = json.dumps({
+        "candidates": [{"content": {"parts": [
+            {"inlineData": {"mimeType": "audio/L16;rate=24000", "data": base64.b64encode(_make_pcm(0.2, 24000)).decode("ascii")}},
+            {"inlineData": {"mimeType": "audio/L16;rate=24000", "data": "!!!not-base64!!!"}},
+        ]}}],
+    }).encode()
+    with pytest.raises(SpeechError) as err:
+        speech._parse_gemini_audio(bad_second_body)
+    assert err.value.reason == "speech_failed"
+
+
+@pytest.mark.asyncio
+async def test_gemini_5xx_retry_respects_timeout_budget(monkeypatch, tmp_path):
+    import base64
+
+    pcm = _make_pcm(0.2, 24000)
+    ok_body = json.dumps({
+        "candidates": [{"finishReason": "STOP", "content": {"parts": [{"inlineData": {
+            "mimeType": "audio/L16;rate=24000",
+            "data": base64.b64encode(pcm).decode("ascii"),
+        }}]}}],
+    }).encode()
+
+    now = [1000.0]
+    monkeypatch.setattr(speech.time, "monotonic", lambda: now[0])
+    step_fn = [None]
+    service = _Service(monkeypatch, lambda: step_fn[0]())
+
+    # 1. Fast 503 -> attempt 2 runs with read <= 90.0 and succeeds
+    answers1 = [httpx.Response(503, content=b""), httpx.Response(200, content=ok_body)]
+    step_fn[0] = lambda: answers1.pop(0)
+    target1 = tmp_path / ("budget-fast-" + "a" * 16)
+    await synthesize("hi", "opus", target1, api_key="k", model="m", voice="Kore", api="gemini")
+    assert len(service.requests) == 2
+    assert service.stream_kwargs[0]["timeout"].read == 90.0
+    assert service.stream_kwargs[1]["timeout"].read <= 90.0
+
+    # 2. Slow attempt 1 (80 s elapsed) -> attempt 2 read timeout capped <= 30.0
+    service.requests.clear()
+    service.stream_kwargs.clear()
+    now[0] = 2000.0
+    answers2 = [httpx.Response(503, content=b""), httpx.Response(200, content=ok_body)]
+
+    def slow_then_ok():
+        resp = answers2.pop(0)
+        if resp.status_code == 503:
+            now[0] += 80.0
+        return resp
+
+    step_fn[0] = slow_then_ok
+    target2 = tmp_path / ("budget-slow-" + "b" * 16)
+    await synthesize("hi", "opus", target2, api_key="k", model="m", voice="Kore", api="gemini")
+    assert len(service.requests) == 2
+    assert service.stream_kwargs[1]["timeout"].read <= 30.0
+    assert service.stream_kwargs[0]["timeout"].read + service.stream_kwargs[1]["timeout"].read <= 120.0
+
+    # 3. Exhausted budget (110 s elapsed) -> attempt 2 skipped, 503 raised
+    service.requests.clear()
+    service.stream_kwargs.clear()
+    now[0] = 3000.0
+
+    def exhaust_budget():
+        now[0] += 110.0
+        return httpx.Response(503, content=b"")
+
+    step_fn[0] = exhaust_budget
+    target3 = tmp_path / ("budget-none-" + "c" * 16)
+    with pytest.raises(SpeechError, match="HTTP 503"):
+        await synthesize("hi", "opus", target3, api_key="k", model="m", voice="Kore", api="gemini")
+    assert len(service.requests) == 1
+    assert not target3.exists()

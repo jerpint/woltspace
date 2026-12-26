@@ -216,7 +216,10 @@ def _parse_gemini_transcript(body: bytes) -> str:
         if not isinstance(candidates, list) or not candidates:
             raise KeyError("candidates")
         cand = candidates[0]
-        if not isinstance(cand, dict) or cand.get("finishReason") not in ("STOP", None):
+        if not isinstance(cand, dict):
+            raise TypeError("candidate")
+        finish = cand.get("finishReason")
+        if finish not in ("STOP", "MAX_TOKENS", None):
             raise ValueError("finishReason")
         content = cand.get("content")
         if not isinstance(content, dict):
@@ -230,10 +233,10 @@ def _parse_gemini_transcript(body: bytes) -> str:
         ]
     except (ValueError, KeyError, TypeError):
         raise TranscriptionFailed("the transcription service sent no transcript") from None
-    text = " ".join(" ".join(chunks).split())[:TRANSCRIPT_MAX_CHARS]
-    if not text:
+    full_text = " ".join(" ".join(chunks).split())
+    if not full_text or (finish == "MAX_TOKENS" and len(full_text) < TRANSCRIPT_MAX_CHARS):
         raise TranscriptionFailed("the transcription service sent no transcript")
-    return text
+    return full_text[:TRANSCRIPT_MAX_CHARS]
 
 
 def _parse_openai_transcript(body: bytes) -> str:

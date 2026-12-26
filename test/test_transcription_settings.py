@@ -286,6 +286,13 @@ def test_gemini_transcribe_request_response_and_guards(tmp_path, monkeypatch):
         with pytest.raises(stt.TranscriptionFailed):
             stt.transcribe(audio, settings, "gem-key")
 
+    # MAX_TOKENS with >= TRANSCRIPT_MAX_CHARS keeps the first TRANSCRIPT_MAX_CHARS cleanly
+    long_text = "word " * 900  # 4500 chars
+    responses.append({"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": long_text}]}}]})
+    got = stt.transcribe(audio, settings, "gem-key")
+    assert len(got) == stt.TRANSCRIPT_MAX_CHARS
+    assert got == " ".join(long_text.split())[:stt.TRANSCRIPT_MAX_CHARS]
+
     # Unsupported suffix and oversized file fail before HTTP call
     bad_file = tmp_path / "note.bin"
     bad_file.write_bytes(b"123")

@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import time
 import wave
 from pathlib import Path
 
@@ -25,6 +26,9 @@ SPEECH_TIMEOUT = httpx.Timeout(30.0, read=50.0)
 # Gemini TTS is unary generateContent: give long messages more read time so we
 # do not time out and double-bill on retry, while staying bounded.
 GEMINI_SPEECH_TIMEOUT = httpx.Timeout(30.0, read=90.0)
+# Attempt 1 keeps 90 s read time for long unary messages; a 5xx/network retry
+# uses only the remaining budget so two slow tries stay under a caller's two minutes.
+GEMINI_SPEECH_BUDGET_SECONDS = 110.0
 GEMINI_RESPONSE_MAX_BYTES = 32 * 1024 * 1024
 _OPUS_SAMPLE_RATES = frozenset({8000, 12000, 16000, 24000, 48000})
 _RATE_PARAM_RE = re.compile(r"(?:^|;\s*)rate=(\d+)(?:\s*;|$)", re.IGNORECASE)
@@ -138,28 +142,44 @@ def _parse_gemini_audio(body: bytes) -> tuple[bytes, int]:
     """Extract (pcm, sample_rate) from a Gemini generateContent JSON response."""
     try:
         payload = json.loads(body)
-        parts = payload["candidates"][0]["content"]["parts"]
-        if not isinstance(parts, list):
-            raise TypeError("parts")
+        candidates = payload["candidates"]
+        if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+            raise TypeError("candidates")
+        cand = candidates[0]
     except (ValueError, KeyError, IndexError, TypeError, RecursionError):
         raise SpeechError("speech_failed", "the speech service returned no audio") from None
-    inline = None
+    if cand.get("finishReason") not in ("STOP", None):
+        raise SpeechError("speech_failed", "the speech service cut off the audio")
+    content = cand.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list):
+        raise SpeechError("speech_failed", "the speech service returned no audio")
+    pcm_chunks: list[bytes] = []
+    sample_rate: int | None = None
     for part in parts:
-        if isinstance(part, dict):
-            inline = part.get("inlineData") or part.get("inline_data")
-            if isinstance(inline, dict) and isinstance(inline.get("data"), str):
-                break
-            inline = None
-    if inline is None:
+        if not isinstance(part, dict) or part.get("thought"):
+            continue
+        inline = part.get("inlineData") if part.get("inlineData") is not None else part.get("inline_data")
+        if inline is None:
+            continue
+        if not isinstance(inline, dict) or not isinstance(inline.get("data"), str):
+            raise SpeechError("speech_failed", "the speech service returned no audio")
+        mime_type = inline.get("mimeType") if inline.get("mimeType") is not None else inline.get("mime_type")
+        if not isinstance(mime_type, str):
+            raise SpeechError("speech_failed", "the speech service returned no audio")
+        try:
+            raw = base64.b64decode(inline["data"], validate=True)
+        except (ValueError, TypeError):
+            raise SpeechError("speech_failed", "the speech service returned no audio") from None
+        chunk_pcm, rate = _extract_pcm(raw, mime_type)
+        if sample_rate is None:
+            sample_rate = rate
+        elif rate != sample_rate:
+            raise SpeechError("speech_failed", "the speech service returned unsupported audio")
+        pcm_chunks.append(chunk_pcm)
+    if not pcm_chunks or sample_rate is None:
         raise SpeechError("speech_failed", "the speech service returned no audio")
-    mime_type = inline.get("mimeType") or inline.get("mime_type") or ""
-    if not isinstance(mime_type, str):
-        raise SpeechError("speech_failed", "the speech service returned no audio")
-    try:
-        raw = base64.b64decode(inline["data"], validate=True)
-    except (ValueError, TypeError):
-        raise SpeechError("speech_failed", "the speech service returned no audio") from None
-    return _extract_pcm(raw, mime_type)
+    return b"".join(pcm_chunks), sample_rate
 
 
 def _decode_and_encode_gemini(raw_body: bytes, target: Path, max_bytes: int | None, created_ref: list[bool]) -> int:
@@ -254,16 +274,25 @@ async def synthesize(
     a `local` server (on this machine) is reached directly, never through a proxy.
     `instructions`, a hint on how to speak, goes in the request only when set.
     """
+    deadline = time.monotonic() + GEMINI_SPEECH_BUDGET_SECONDS if api == "gemini" else None
+    timeout_override: httpx.Timeout | None = None
     for attempt in range(1, SPEECH_ATTEMPTS + 1):
         try:
             return await _synthesize_once(
                 text, speech_format, target, api_key=api_key, model=model, voice=voice,
                 max_bytes=max_bytes, url=url, key_env=key_env, local=local,
-                instructions=instructions, api=api,
+                instructions=instructions, api=api, timeout_override=timeout_override,
             )
         except SpeechError as exc:
             if not exc.transient or attempt == SPEECH_ATTEMPTS:
                 raise
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 1.0:
+                    raise
+                timeout_override = httpx.Timeout(
+                    min(30.0, remaining), read=min(GEMINI_SPEECH_TIMEOUT.read, remaining),
+                )
     raise AssertionError("unreachable")
 
 
@@ -271,6 +300,7 @@ async def _synthesize_once(
     text: str, speech_format: str, target: Path, *, api_key: str, model: str, voice: str,
     max_bytes: int | None = None, url: str = SPEECH_URL, key_env: str = "OPENAI_API_KEY",
     local: bool = False, instructions: str | None = None, api: str = "speech",
+    timeout_override: httpx.Timeout | None = None,
 ) -> int:
     if speech_format not in SPEECH_FILES:
         raise SpeechError("speech_failed", f"unknown speech format: {speech_format}")
@@ -288,7 +318,7 @@ async def _synthesize_once(
         headers = {"Accept-Encoding": "identity"}
         if api_key:
             headers["x-goog-api-key"] = api_key
-        timeout = GEMINI_SPEECH_TIMEOUT
+        timeout = timeout_override or GEMINI_SPEECH_TIMEOUT
     else:
         payload = {
             "model": model, "voice": voice,
