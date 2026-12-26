@@ -867,7 +867,7 @@ function WoltsTab() {
   const d = useContext(Live)!;
   return (
     <div className="h-full min-h-0 flex overflow-hidden bg-paper">
-      <WoltsPage state={d.state} ctx={d.ctx} chats={d.chats} strip={null} onWolt={d.card} />
+      <WoltsPage state={d.state} ctx={d.ctx} chats={d.chats} strip={null} onWolt={d.card} onMade={d.toWolt} />
     </div>
   );
 }

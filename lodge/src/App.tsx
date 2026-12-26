@@ -1999,6 +1999,7 @@ export function App() {
           ctx={ctx}
           chats={chatsByWolt(roots, replies, state, seen)}
           onWolt={card}
+          onMade={toWolt}
           strip={null}
         />
       </div>
@@ -3623,6 +3624,7 @@ export function App() {
                 ctx={ctx}
                 chats={chatsByWolt(roots, replies, state, seen)}
                 onWolt={card}
+                onMade={toWolt}
                 strip={
                   <WoltStrip
                     left
