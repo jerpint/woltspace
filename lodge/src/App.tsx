@@ -44,6 +44,7 @@ import { WolvesSheet } from "./Wolves";
 import { AddAgentSheet } from "./AddAgent";
 import { ToSheet } from "./NewChat";
 import { chatsByWolt, type Chat } from "./Home";
+import { UpdateOffer } from "./UpdateOffer";
 import { SessionsList } from "./SessionsList";
 import {
   ChatContinuationFooter,
@@ -2013,6 +2014,7 @@ export function App() {
         }}
         onStartWolt={toWolt}
         onHello={hello}
+        footer={<UpdateOffer update={state.update} />}
       />
     </div>
   ) : null;
