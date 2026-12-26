@@ -40,3 +40,17 @@ def test_speech_limit_is_the_speech_service_limit():
 
 def test_registered_senders_declare_their_speech_format():
     assert notify.SENDERS["telegram"].speech_format == "opus"
+
+
+@pytest.mark.parametrize("name, content_type", [
+    ("note.ogg", "audio/ogg"),
+    ("note.m4a", "audio/mp4"),
+    ("note.mp4", "audio/mp4"),
+    ("note.webm", "audio/webm"),
+    ("note.wav", "audio/wav"),
+    ("note.flac", "audio/flac"),
+    ("note.aac", "audio/aac"),
+    ("note.txt", None),
+])
+def test_audio_content_type_covers_inbound_formats(name, content_type):
+    assert voice_notes.audio_content_type(name) == content_type

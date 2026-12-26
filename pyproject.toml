@@ -27,6 +27,8 @@ dependencies = [
     "pyjwt[crypto]>=2.15.1",
     # Notifications from the Lodge page to a phone's home screen.
     "pywebpush>=2,<3",
+    # Opus encoding for native Gemini TTS voice notes (cp311-abi3 wheels).
+    "av==18.1.1",
 ]
 
 [project.scripts]
