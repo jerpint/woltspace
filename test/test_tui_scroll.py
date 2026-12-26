@@ -59,7 +59,9 @@ async def test_scroll_through_history_and_back(tmp_path):
         await scroll_to(name, 10, tmp_path)
         assert (await scroll_state(name, tmp_path))["up"] == 10
         await scroll_to(name, history + 500, tmp_path)
-        assert (await scroll_state(name, tmp_path))["up"] == history
+        # past the top stops at the top. The history can have grown by a line since it was read: the pane settles to the browser's size.
+        top = await scroll_state(name, tmp_path)
+        assert top["up"] == top["history"] >= history
         await scroll_to(name, 0, tmp_path)
         assert _tmux("display-message", "-p", "-t", f"={name}:", "#{pane_in_mode}") == "0"
     finally:
