@@ -33,7 +33,7 @@ def settings_with_hooks(wolts_dir: str | Path, settings: dict) -> dict:
     command = shlex.join([sys.executable, str(HOOK), str(socket_path)])
     hooks = dict(settings.get("hooks") or {})
     for event in EVENTS:
-        seconds = 600 if event == "PermissionRequest" else 10  # a permission waits for the owner's tap
+        seconds = 86400 if event == "PermissionRequest" else 10  # a permission waits up to a day for the owner's tap
         entry = {"hooks": [{"type": "command", "timeout": seconds, "command": command}]}
         if event in TOOL_EVENTS:
             entry["matcher"] = TOOL_EVENTS[event]

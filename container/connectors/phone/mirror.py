@@ -23,7 +23,8 @@ PLATFORM = ("You have lodge inbox mail", "New inbox mail", "[From the Lodge app"
 VIA_PUSH = "notify (terminal)"  # a line that starts with "notify" also sends a push: it waits for the owner
 SETTLE = 0.6  # seconds for the terminal to redraw after a key
 RULE = re.compile(r"^\s*─{20,}\s*$")  # a plain rule: the one naming the session is below the dialog
-WAIT = 590  # seconds a permission request is held; the hook itself is given a little longer
+WAIT = 86340  # seconds a permission request is held, about a day; the hook itself is given a little longer
+TERMINAL_ONLY = "The chat can't answer this request any more: answer it in the terminal."
 WAITING: dict = {}  # a button's hidden code -> the Request its hook is waiting on
 
 
@@ -189,8 +190,12 @@ class Mirror:
         waiting = any(r.session == session for r in list(WAITING.values()))
         # Typed text ends in Enter, which an open dialog reads as yes. The screen is looked at only when no hook is
         # waiting any more (a restarted connector, or a request held too long) and the dialog may still be up.
-        if waiting or (pending.get("kind") == "permission" and shows(self.dialog(session), "do you want to")):
-            self.say(c, session, "The terminal is waiting for a permission: tap Allow or Deny first, or answer there.")
+        if waiting:
+            self.say(c, session, "Your message was not sent: a permission is waiting. Tap Allow or Deny first, "
+                                 "or answer in the terminal, then send it again.")
+            return True
+        if self.only_the_terminal(session, pending):
+            self.say(c, session, f"Your message was not sent. {TERMINAL_ONLY} Then send it again.")
             return True
         if pending.get("kind") == "ask":
             return self.answer_question(c, session, pending, text.strip(), self.dialog(session))
@@ -198,10 +203,16 @@ class Mirror:
             self.remember(session, pending=None)
         return False
 
+    def only_the_terminal(self, session: str, pending: dict) -> bool:
+        """A permission dialog still on screen with no hook waiting on it: a restarted connector, or a day gone by."""
+        return pending.get("kind") == "permission" and shows(self.dialog(session), "do you want to")
+
     def decide(self, c: dict, session: str, behavior: str, code: str) -> None:
         request = WAITING.get(code)
         if not request or request.session != session or not WAITING.pop(code, None):
-            self.say(c, session, "That request is no longer open.")
+            stuck = (not any(r.session == session for r in list(WAITING.values()))
+                     and self.only_the_terminal(session, self.state(session).get("pending") or {}))
+            self.say(c, session, TERMINAL_ONLY if stuck else "That request is no longer open.")
             return
         # A terminal that already said yes leaves the hook waiting until the tool ends, and the tap changes nothing.
         if not shows(self.dialog(session), "do you want to"):

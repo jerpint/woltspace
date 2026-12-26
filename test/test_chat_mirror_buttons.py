@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone"))
-from mirror import HIDDEN, PERMISSION_REPLY, WAITING, Mirror, hidden  # noqa: E402
+from mirror import HIDDEN, PERMISSION_REPLY, TERMINAL_ONLY, WAITING, Mirror, hidden  # noqa: E402
 
 
 def test_the_code_does_not_show_and_comes_back_with_the_tap():
@@ -89,6 +89,16 @@ def test_a_request_the_terminal_ended_takes_no_tap(tmp_path):
     side, thread, got, _, _ = _ask(tmp_path / "no", gone=lambda: True)  # refused in the terminal: the hook was stopped
     thread.join(5)
     assert got == [None] and not WAITING
+
+
+def test_with_no_hook_waiting_the_chat_says_only_the_terminal_can_answer(tmp_path):
+    """A restarted connector: the dialog is still up, and no tap or message can reach it."""
+    side, thread, got, allow, _ = _ask(tmp_path, gone=lambda: True)
+    thread.join(5)
+    side.terminal.screen = lambda session: "\u2500" * 30 + "\n Do you want to proceed?\n \u276f 1. Yes"
+    chat = side.chats.chat_for_session("s")
+    assert side.answer(chat, "s", allow) and side.chats.lines[-1] == TERMINAL_ONLY
+    assert side.answer(chat, "s", "go on") and side.chats.lines[-1].startswith("Your message was not sent.")
 
 
 def test_a_question_is_answered_on_a_narrow_terminal(tmp_path):
