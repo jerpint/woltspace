@@ -87,6 +87,7 @@ import { Menu } from "./Menu";
 import { useLook } from "./look";
 import { elsewhere, framesOwn, wrapper } from "./Sealed";
 import { PageViewer } from "./Page";
+import opening from "./opening.png";
 import { roomPages } from "./roomPages";
 import { ShareButton } from "./Share";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, PanelRight } from "lucide-react";
@@ -1484,16 +1485,16 @@ function Offline({ missing, state }: { missing: boolean; state: PipeState }) {
 
 // Until the room's first answer: say so, instead of an empty chat. A failed fetch keeps retrying by itself and says so, with a button.
 // (index.html shows the same words before the script has even loaded.)
-const WAVES = `<style>.w1{animation:sp-in 0.8s steps(1) infinite}.w2{animation:sp-out 0.8s steps(1) infinite}@media (prefers-reduced-motion:reduce){.w1,.w2{animation:none}}@keyframes sp-in{0%{opacity:.15}20%{opacity:1}85%{opacity:.15}}@keyframes sp-out{0%{opacity:.15}45%{opacity:1}85%{opacity:.15}}</style><rect x="58" y="78" width="74" height="46" fill="#f5f1e8"/><g class="w1" fill="#c4531e"><rect x="87" y="106" width="16" height="8"/><rect x="79" y="114" width="8" height="8"/><rect x="103" y="114" width="8" height="8"/></g><g class="w2" fill="#c4531e"><rect x="79" y="82" width="32" height="8"/><rect x="71" y="90" width="8" height="8"/><rect x="111" y="90" width="8" height="8"/><rect x="63" y="98" width="8" height="8"/><rect x="119" y="98" width="8" height="8"/></g>`; // the icon's signal arcs, pulsing (same as index.html)
+const WAVES = `<style>.w1{animation:sp-in 0.8s steps(1) infinite}.w2{animation:sp-out 0.8s steps(1) infinite}@media (prefers-reduced-motion:reduce){.w1,.w2{animation:none}}@keyframes sp-in{0%{opacity:.15}20%{opacity:1}85%{opacity:.15}}@keyframes sp-out{0%{opacity:.15}45%{opacity:1}85%{opacity:.15}}</style><g class="w1" fill="currentColor"><rect x="87" y="106" width="16" height="8"/><rect x="79" y="114" width="8" height="8"/><rect x="103" y="114" width="8" height="8"/></g><g class="w2" fill="currentColor"><rect x="79" y="82" width="32" height="8"/><rect x="71" y="90" width="8" height="8"/><rect x="111" y="90" width="8" height="8"/><rect x="63" y="98" width="8" height="8"/><rect x="119" y="98" width="8" height="8"/></g>`; // the icon's signal arcs, pulsing (same as index.html)
 function Opening({ problem }: { problem: string }) {
   return (
     <div className="absolute inset-0 z-sheet bg-paper grid place-items-center px-8 text-center">
       <div>
         <div className="relative w-[120px] h-[120px] mx-auto mb-3">
-          <img src="/icon-512.png" alt="" className="w-full h-full [image-rendering:pixelated]" />
+          <img src={opening} alt="" className="w-full h-full [image-rendering:pixelated]" />
           <svg
             viewBox="0 0 512 512"
-            className="absolute inset-0 w-full h-full"
+            className="absolute inset-0 w-full h-full text-acc"
             dangerouslySetInnerHTML={{ __html: WAVES }}
           />
         </div>
