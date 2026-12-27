@@ -97,7 +97,7 @@ and ordinary CI success do not prove registry trust or approval configuration.
 
 `main` carries the next minor line (including its release candidates). The
 contributor view of this model, with diagrams, is in
-[CONTRIBUTING.md](../CONTRIBUTING.md). To keep
+[CONTRIBUTING.md](https://github.com/jerpint/woltspace/blob/main/CONTRIBUTING.md). To keep
 shipping patches for the previous line, cut `release/X.Y` from its last tag
 (for example `git branch release/0.5 v0.5.12`; the tag must already contain
 this workflow), land fixes on `main` first, cherry-pick them

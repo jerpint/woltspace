@@ -30,7 +30,7 @@ echo "API_TOKEN=${CLOUDFLARE_API_TOKEN:+SET}"
 echo "ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-NOT SET}"
 ```
 
-- All four set → the tunnel is configured, and runs if `WOLTSPACE_PUBLIC_TUNNEL` is `true` (Step 7 of `setup.md`); user is probably here for `add-access.md` or `remove-access.md`.
+- All four set → the tunnel was created, but its login may be missing: do the check in Step 0 of `setup.md`. If the login works and the tunnel runs, the user is probably here for `add-access.md` or `remove-access.md`.
 - `TUNNEL_TOKEN` unset but `API_TOKEN` set → setup was started but tunnel never landed; resume `setup.md` from Step 4.
 - All unset → fresh install; start at `setup.md` Step 1.
 

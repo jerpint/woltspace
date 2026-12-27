@@ -13,20 +13,24 @@ A new lodge has no tunnel unless its owner asked for one at setup. With `WOLTSPA
 
 ## Step 0: Check existing config
 
-Check if a named tunnel is already configured:
-
 ```bash
+source "$WOLTSPACE_WOLTS_DIR/.env"
 echo "CLOUDFLARE_TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:+SET}"
 echo "CLOUDFLARE_TUNNEL_URL=${CLOUDFLARE_TUNNEL_URL:-NOT SET}"
+echo "WOLTSPACE_PUBLIC_TUNNEL=${WOLTSPACE_PUBLIC_TUNNEL:-NOT SET}"
 ```
 
-**If both are set:** The named tunnel is already configured. Verify it's running:
+**If both `CLOUDFLARE_` values are set**, a tunnel was created (Step 4). That does not mean it has a login. Test that first:
 
 ```bash
-ps aux | grep "cloudflared tunnel run" | grep -v grep
+curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" "$CLOUDFLARE_TUNNEL_URL"
 ```
 
-If running, tell the human and stop. If not running, it will start on next server boot.
+Only a `302` to an address on `cloudflareaccess.com` proves the login.
+
+- **Anything else:** there is no working login. If `WOLTSPACE_PUBLIC_TUNNEL` is not `false`, the lodge may be open to anyone: tell the human, set it to `false` and have the lodge restarted. Then go to Step 5.
+- **The login works, `WOLTSPACE_PUBLIC_TUNNEL` is not `true`:** go to Step 7.
+- **The login works and it is `true`:** check that the tunnel runs with `ps aux | grep "cloudflared tunnel run" | grep -v grep`. If it does, tell the human and stop. If not, it starts with the lodge's next restart.
 
 ## Step 1: Domain on Cloudflare
 
@@ -287,14 +291,16 @@ source "$WOLTSPACE_WOLTS_DIR/.env"
 # to every user on the machine (ps).
 TUNNEL_TOKEN="$CLOUDFLARE_TUNNEL_TOKEN" cloudflared tunnel run &
 sleep 3
-curl -s -o /dev/null -w "%{http_code}" "https://<subdomain>.<domain>"
+curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" "https://<subdomain>.<domain>"
 ```
 
-A `403` or `302` (Access redirect) means the tunnel and auth are working. A `200` means the address is open to anyone: stop the test tunnel at once, do Step 5, then test again.
+Only a `302` to an address on `cloudflareaccess.com` proves the login. A `403` proves nothing: while `WOLTSPACE_PUBLIC_TUNNEL` is `false`, the lodge does not know its public address and gives everyone a `403`, login or not. On any other answer stop the test tunnel at once, redo Step 5, then test again.
 
-Tell the human to visit the URL in their browser. They'll see a login page — enter their email, check for the OTP code, and they're in.
+Tell the human to visit the URL in their browser. They'll see a login page: enter their email, then the OTP code. After it they get `untrusted request host`. That is right for now: the lodge lets them in after the restart below.
 
-Then stop the test tunnel. Only if Step 5 is done and the test gave `403` or `302`, set `WOLTSPACE_PUBLIC_TUNNEL=true` in `$WOLTSPACE_WOLTS_DIR/.env` (many lodges have `false` there). Until then it stays `false`. The lodge uses the named tunnel from its next restart. A value exported in the shell that starts the lodge wins over the file.
+Then stop the test tunnel. Only if the test gave that `302`, set `WOLTSPACE_PUBLIC_TUNNEL=true` in `$WOLTSPACE_WOLTS_DIR/.env` (many lodges have `false` there). Until then it stays `false`. The lodge uses the named tunnel from its next restart. A value exported in the shell that starts the lodge wins over the file.
+
+After that restart, run the same `curl` again. It must give the same `302`. If it does not, set `WOLTSPACE_PUBLIC_TUNNEL=false` and restart at once: the lodge may be open to anyone. If it does, the human can log in and see the lodge.
 
 ## Step 8: Verify rollback works
 
