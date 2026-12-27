@@ -3,6 +3,7 @@
 Off unless woltspace.json has `"chat_mirror": {"enabled": true}`. Then a Claude Code session is launched with hooks
 that report its prompts and replies to the Lodge page's connector, over that connector's owner-only socket. Every
 line the lodge types into a session is noted here first, so the connector can tell it from the owner's own.
+An engine without such hooks reports the same two events through report(), from whatever watches its turns.
 Stdlib only.
 """
 
@@ -10,9 +11,11 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import shlex
+import socket
 import sys
 import time
 import re
@@ -95,10 +98,44 @@ def lodge_typed(wolts_dir: str | Path, session: str, prompt: str) -> bool:
     return True
 
 
+def _socket(wolts_dir: str | Path) -> Path:
+    return Path(wolts_dir) / ".space" / "run" / "connectors" / "phone.page.sock"
+
+
+class _Local(http.client.HTTPConnection):
+    def __init__(self, path: str, timeout: float):
+        super().__init__("lodge", timeout=timeout)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def report(wolts_dir: str | Path, session: str, event: str, text: str, timeout: float = 5) -> bool:
+    """Hand one event of `session` to the Lodge page's connector, in the shape chat_mirror_hook.py sends:
+    "UserPromptSubmit" with the prompt, or "Stop" with the turn's last words. For an engine that has no hooks
+    of Claude's kind. True when the connector took it. Never raises, and a lodge that is down is ignored."""
+    field = {"UserPromptSubmit": "prompt", "Stop": "last_assistant_message"}.get(event)
+    if not field or not session or not enabled(wolts_dir):
+        return False
+    try:
+        connection = _Local(str(_socket(wolts_dir)), timeout)
+        try:
+            connection.request("POST", "/hook/mirror", json.dumps({"session": session, "hook_event_name": event,
+                                                                   field: text}),
+                               {"Content-Type": "application/json"})
+            return connection.getresponse().status < 300
+        finally:
+            connection.close()
+    except Exception:
+        return False
+
+
 def settings_with_hooks(wolts_dir: str | Path, settings: dict) -> dict:
     """`settings` with the mirror's hooks added after whatever hooks it already has."""
-    socket_path = Path(wolts_dir) / ".space" / "run" / "connectors" / "phone.page.sock"
-    command = shlex.join([sys.executable, str(HOOK), str(socket_path)])
+    command = shlex.join([sys.executable, str(HOOK), str(_socket(wolts_dir))])
     hooks = dict(settings.get("hooks") or {})
     for event in EVENTS:
         entry = {"hooks": [{"type": "command", "timeout": 10, "command": command}]}

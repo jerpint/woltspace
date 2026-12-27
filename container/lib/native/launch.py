@@ -24,6 +24,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import chat_mirror
 from harnesses import POLICY_FLAGS
 from native_adapters import (
     ASSETS,
@@ -187,6 +188,54 @@ def codex_thread(plan: dict, cwd: str, deadline: float | None = None) -> str | N
     return main[0] if len(main) == 1 else None
 
 
+class CodexMirror:
+    """A codex thread's turns, for chat_mirror: what the owner typed there and the turn's last words.
+
+    Codex has no hook that hands these over, so each change of busy/idle reads the thread's newest turn:
+    its user messages when it starts or ends, its last answer when it ends. The first look after a
+    connection only notes what is there (quiet), so a watch that came back never repeats a turn; one that
+    ended while the watch was down is not shown. Never raises: the watch comes first."""
+
+    def __init__(self, sock: str, thread: str, session: str | None = None, wolts_dir: str | None = None):
+        self.sock, self.thread = sock, thread
+        self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
+        self.wolts_dir = wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
+        self.seen: set[str] = set()   # ids of user messages already handed over
+        self.ended: str | None = None  # the turn whose end was handed over
+
+    def newest(self) -> dict:
+        [turns] = _codex_rpc(self.sock, [("thread/turns/list", {"threadId": self.thread, "limit": 1,
+                                                                "itemsView": "full"})],
+                             strict=True, deadline=time.monotonic() + 5)
+        return (turns.get("data") or [{}])[0]
+
+    def look(self, active: bool, quiet: bool = False) -> None:
+        if not self.session or not self.sock or not chat_mirror.enabled(self.wolts_dir):
+            return
+        try:
+            self.take(self.newest(), active, quiet)
+        except Exception:
+            log.debug("codex mirror: look failed", exc_info=True)
+
+    def take(self, turn: dict, active: bool, quiet: bool = False) -> None:
+        items = turn.get("items") or []
+        for item in items:
+            if item.get("type") != "userMessage" or item.get("id") in self.seen:
+                continue
+            self.seen.add(item.get("id"))
+            text = "\n".join(part.get("text") or "" for part in item.get("content") or []
+                             if part.get("type") == "text").strip()
+            if text and not quiet:
+                chat_mirror.report(self.wolts_dir, self.session, "UserPromptSubmit", text)
+        if active or not turn.get("id") or turn.get("id") == self.ended:
+            return
+        self.ended = turn["id"]
+        answers = [i for i in items if i.get("type") == "agentMessage" and (i.get("text") or "").strip()]
+        final = [i for i in answers if i.get("phase") != "commentary"] or answers
+        if not quiet:  # an empty Stop still ends the chat's "working" sign
+            chat_mirror.report(self.wolts_dir, self.session, "Stop", final[-1]["text"].strip() if final else "")
+
+
 def watch_codex(sock: str, thread: str, directory: Path, attempt: str, on_known=None) -> bool:
     """Busy/idle from the app-server's thread/status/changed for this thread; announce each turn's end.
     on_known runs once the first status is written; when the watch ends the state is unknown again.
@@ -194,12 +243,13 @@ def watch_codex(sock: str, thread: str, directory: Path, attempt: str, on_known=
     True when this connection saw a usable status."""
     from websockets.sync.client import unix_connect
     try:
-        return _watch_codex(unix_connect(sock, "ws://localhost/", open_timeout=5), thread, directory, attempt, on_known)
+        return _watch_codex(unix_connect(sock, "ws://localhost/", open_timeout=5), thread, directory, attempt, on_known,
+                            CodexMirror(sock, thread))
     finally:
         clear_state(directory)
 
 
-def _watch_codex(conn, thread, directory, attempt, on_known):
+def _watch_codex(conn, thread, directory, attempt, on_known, mirror=None):
     from websockets.exceptions import ConnectionClosed
     with conn:
         conn.send(json.dumps({"id": 1, "method": "initialize",
@@ -207,6 +257,7 @@ def _watch_codex(conn, thread, directory, attempt, on_known):
         conn.send(json.dumps({"method": "initialized"}))
         conn.send(json.dumps({"id": 2, "method": "thread/read", "params": {"threadId": thread}}))
         first, active, deadline = True, False, time.monotonic() + FIRST_STATE
+        mirror = mirror or CodexMirror("", thread)
         while True:
             left = deadline - time.monotonic() if first else None  # one deadline: other frames never extend it
             try:
@@ -226,6 +277,8 @@ def _watch_codex(conn, thread, directory, attempt, on_known):
             now = status.get("type") == "active"
             if not write_state(directory, now, os.getpid()):
                 return not first  # retired
+            if first or now != active:
+                mirror.look(now, quiet=first)
             if on_known:
                 on_known()
                 on_known = None

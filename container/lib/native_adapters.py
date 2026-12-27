@@ -319,6 +319,7 @@ def deliver(record: dict, hint: str) -> tuple[str, str]:
         if status != "ready":  # unavailable, launching, not ready or a listener gone: nothing placed
             return status, code
         engine = engine_state(native["addr"]) if native["kind"] in (KINDS["claude"], KINDS["codex"]) else "idle"
+        _note(record, native, hint)
         if engine == "busy":  # inside the running turn where the engine allows it; never typed into its input
             if native["kind"] == KINDS["claude"]:
                 return _drop(Path(native["addr"]), hint, deadline)  # its next tool step's hook shows it
@@ -336,6 +337,19 @@ def deliver(record: dict, hint: str) -> tuple[str, str]:
         return _drop(Path(native["addr"]), hint, deadline)
     except Exception as exc:  # a transport fact, never an exception for the wake thread
         return "failed", type(exc).__name__
+
+
+def _note(record: dict, native: dict, hint: str) -> None:
+    """The hint reaches the engine as a prompt of its own. It is the lodge's line, not the owner's, so it is
+    noted for chat_mirror before it is placed, as a pasted line is. Claude is left out: its hook wraps the hint,
+    and the mirror knows that wrapping. Never raises: delivery comes first."""
+    if native.get("kind") == KINDS["claude"] or not record.get("name"):
+        return
+    try:
+        import chat_mirror
+        chat_mirror.typed(Path(native["addr"]).parents[2], record["name"], hint)
+    except Exception:
+        pass
 
 
 def _drop(directory: Path, hint: str, deadline: float) -> tuple[str, str]:

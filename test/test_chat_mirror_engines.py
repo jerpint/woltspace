@@ -1,0 +1,121 @@
+"""The chat mirror for engines without Claude's hooks: the shared report, the lodge's own hints, and codex."""
+
+import json
+import socketserver
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+import chat_mirror
+import native_adapters as na
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "lib" / "native"))
+import launch  # noqa: E402
+
+
+def _on(wolts):
+    (wolts / "woltspace.json").write_text('{"chat_mirror": {"enabled": true}}')
+
+
+def _connector(wolts, got):
+    """A stand-in for the Lodge page's connector on its socket; `got` collects each body."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+    path = chat_mirror._socket(wolts)
+    path.parent.mkdir(parents=True)
+    server = socketserver.UnixStreamServer(str(path), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_report_sends_what_the_claude_hook_sends(tmp_path):
+    got = []
+    server = _connector(tmp_path, got)
+    try:
+        assert chat_mirror.report(tmp_path, "pal-x", "Stop", "done") is False  # the switch is off
+        _on(tmp_path)
+        assert chat_mirror.report(tmp_path, "pal-x", "UserPromptSubmit", "hello") is True
+        assert chat_mirror.report(tmp_path, "pal-x", "Stop", "done") is True
+        assert chat_mirror.report(tmp_path, "pal-x", "PreToolUse", "x") is False  # not one of the two
+        assert chat_mirror.report(tmp_path, "", "Stop", "x") is False
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert got == [
+        ("/hook/mirror", {"session": "pal-x", "hook_event_name": "UserPromptSubmit", "prompt": "hello"}),
+        ("/hook/mirror", {"session": "pal-x", "hook_event_name": "Stop", "last_assistant_message": "done"}),
+    ]
+
+
+def test_report_ignores_a_lodge_that_is_down(tmp_path):
+    _on(tmp_path)
+    assert chat_mirror.report(tmp_path, "pal-x", "Stop", "done", timeout=1) is False
+
+
+def test_a_hint_handed_to_an_engine_is_the_lodges_line(tmp_path):
+    _on(tmp_path)
+    native = {"kind": na.KINDS["codex"], "addr": str(na.attempt_dir(tmp_path, "pal-x", "a1"))}
+    na._note({"name": "pal-x"}, native, "You have mail.\nFetch your inbox.")
+    assert chat_mirror.lodge_typed(tmp_path, "pal-x", "You have mail. Fetch your inbox.") is True
+    assert chat_mirror.lodge_typed(tmp_path, "pal-x", "You have mail. Fetch your inbox.") is False  # forgotten
+    claude = {"kind": na.KINDS["claude"], "addr": str(na.attempt_dir(tmp_path, "pal-y", "a1"))}
+    na._note({"name": "pal-y"}, claude, "You have mail.")  # its hook wraps the hint: nothing to note
+    assert chat_mirror.lodge_typed(tmp_path, "pal-y", "You have mail.") is False
+    na._note({}, native, "x")  # a record without a name is left alone
+
+
+def _user(ident, text):
+    return {"type": "userMessage", "id": ident, "content": [{"type": "text", "text": text}, {"type": "localImage"}]}
+
+
+def _agent(text, phase=None):
+    return {"type": "agentMessage", "id": text, "text": text, "phase": phase}
+
+
+def _mirror(tmp_path, monkeypatch):
+    _on(tmp_path)
+    sent = []
+    monkeypatch.setattr(chat_mirror, "report", lambda wolts, session, event, text: sent.append((session, event, text)))
+    return launch.CodexMirror("sock", "t1", session="pal-x", wolts_dir=str(tmp_path)), sent
+
+
+def test_codex_turns_become_the_two_events(tmp_path, monkeypatch):
+    mirror, sent = _mirror(tmp_path, monkeypatch)
+    old = {"id": "turn-1", "items": [_user("u1", "before the watch"), _agent("old answer")]}
+    mirror.take(old, active=False, quiet=True)  # the first look only notes what is there
+    assert sent == []
+    turn = {"id": "turn-2", "items": [_user("u2", "what is up")]}
+    mirror.take(turn, active=True)
+    mirror.take(turn, active=True)  # looked at twice: said once
+    assert sent == [("pal-x", "UserPromptSubmit", "what is up")]
+    turn["items"] += [_agent("thinking aloud", "commentary"), _user("u3", "and hurry"),
+                      _agent("the answer", "final_answer"), _agent("a footnote", "commentary")]
+    mirror.take(turn, active=False)
+    mirror.take(turn, active=False)  # the same end is not said twice
+    assert sent[1:] == [("pal-x", "UserPromptSubmit", "and hurry"), ("pal-x", "Stop", "the answer")]
+
+
+def test_a_codex_turn_with_no_answer_still_ends(tmp_path, monkeypatch):
+    mirror, sent = _mirror(tmp_path, monkeypatch)
+    mirror.take({"id": "turn-1", "items": [_user("u1", "hi")]}, active=False)
+    assert sent == [("pal-x", "UserPromptSubmit", "hi"), ("pal-x", "Stop", "")]
+    mirror.take({}, active=False)  # a thread with no turn yet
+    assert len(sent) == 2
+
+
+def test_codex_mirror_never_breaks_the_watch(tmp_path, monkeypatch):
+    mirror, sent = _mirror(tmp_path, monkeypatch)
+    monkeypatch.setattr(mirror, "newest", lambda: (_ for _ in ()).throw(RuntimeError("gone")))
+    mirror.look(active=False)
+    assert sent == []
+    (tmp_path / "woltspace.json").write_text("{}")  # switched off: the thread is not even read
+    monkeypatch.setattr(mirror, "newest", lambda: sent.append("read"))
+    mirror.look(active=True)
+    assert sent == []
