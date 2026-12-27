@@ -1382,6 +1382,33 @@ def resolve_model(harness: str | None, creature: str | None,
     return creature_model(harness, creature)
 
 
+def spawn_model(harness: str | None, creature: str | None, pinned: str | None = None) -> str | None:
+    """resolve_model, for a launch: None where that would be a built-in name nobody has confirmed.
+
+    A harness that reports its own models (codex) changes them over time, and an account may be refused
+    one that another is offered. Its built-in seed is only a guess from when this table was written. So
+    when the choice comes down to that seed and the harness's own list does not carry it (not read yet,
+    its discovery failed or timed out), the launch names no model and the engine starts on its own
+    default. What somebody chose is kept as it is: a valid pin, a custom creature's model, a saved tier,
+    or anything inside the lodge's own catalog.
+    """
+    from creature_types import base_type, custom_model
+
+    model = resolve_model(harness, creature, pinned)
+    resolved = resolve_harness(harness)
+    entry = get_harness(resolved)
+    if not model or not entry.get("discover_models") or entry.get("freeform_model"):
+        return model
+    overlay = _model_overlay(harness)
+    tiers = overlay.get("tiers") if isinstance(overlay.get("tiers"), dict) else {}
+    chosen = (model == pinned or model == custom_model(resolved, creature)
+              or model == tiers.get(base_type(creature)) or overlay.get("catalog") is not None)
+    if chosen or model != entry["models"].get(base_type(creature)):
+        return model
+    discovered, _ = _read_model_cache(resolved)
+    return model if model in {m["id"] for m in discovered} else None
+
+
 # Tier order + labels for pickers (raccoon/beaver/otter are the user-facing
 # tiers; rodent/wolf are internal aliases and stay out of the UI list).
 PICKER_TIERS = [
