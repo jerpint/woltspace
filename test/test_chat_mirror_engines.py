@@ -233,3 +233,73 @@ setTimeout(() => process.exit(0), 600);
         {"session": "pal-x", "hook_event_name": "Stop", "last_assistant_message": "the answer"},
         {"session": "pal-x", "hook_event_name": "Stop", "last_assistant_message": ""},
     ]
+
+
+def _agy(tmp_path, event, env=None):
+    return subprocess.run([sys.executable, str(na.ASSETS / "antigravity_mirror.py"), str(tmp_path)],
+                          input=json.dumps(event), capture_output=True, text=True, timeout=20,
+                          env={**os.environ, "WOLTSPACE_WOLT_SESSION": "pal-x", **(env or {})})
+
+
+def test_the_antigravity_hook_hands_over_a_turns_start_and_end(tmp_path):
+    got = []
+    server = _connector(tmp_path, got)
+    _on(tmp_path)
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("\n".join(json.dumps(step) for step in [
+        {"step_index": 0, "type": "USER_INPUT", "content": "earlier"},
+        {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "an earlier answer"},
+        {"step_index": 2, "type": "USER_INPUT", "content": "what is up"},
+        {"step_index": 3, "type": "PLANNER_RESPONSE", "tool_calls": [{}]},
+        {"step_index": 4, "type": "GENERIC", "content": "tool output"},
+        {"step_index": 5, "type": "PLANNER_RESPONSE", "content": " the answer "},
+        {"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "a note"}]) + "\nnot json\n")
+    common = {"conversationId": "ABC", "transcriptPath": str(transcript), "lastUserInput": " what is up "}
+    try:
+        for event in [
+            {**common, "hookEventName": "PreInvocation", "invocationNum": 0},
+            {**common, "hookEventName": "PreInvocation", "invocationNum": 1},  # a later model call of the same turn
+            {**common, "hookEventName": "PreToolUse"},
+            {**common, "hookEventName": "Stop", "continuationActive": True},  # a Stop hook kept the agent going
+            {**common, "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"},
+            # a turn a message from outside started: lastUserInput still holds the last typed prompt
+            {**common, "hookEventName": "PreInvocation", "invocationNum": 0},
+        ]:
+            out = _agy(tmp_path, event, {"ANTIGRAVITY_CONVERSATION_ID": "abc"})
+            assert out.returncode == 0 and out.stdout.strip() == "{}"
+        other = _agy(tmp_path, {**common, "hookEventName": "Stop"}, {"ANTIGRAVITY_CONVERSATION_ID": "another"})
+        broken = subprocess.run([sys.executable, str(na.ASSETS / "antigravity_mirror.py"), str(tmp_path)],
+                                input="not json", capture_output=True, text=True, timeout=20)
+        assert other.stdout.strip() == broken.stdout.strip() == "{}" and broken.returncode == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert [body for _, body in got] == [
+        {"session": "pal-x", "hook_event_name": "UserPromptSubmit", "prompt": "what is up"},
+        {"session": "pal-x", "hook_event_name": "Stop", "last_assistant_message": "the answer"},
+    ]
+
+
+def test_the_antigravity_hooks_follow_the_switch_and_leave_the_owners_alone(tmp_path):
+    work = tmp_path / "pal"
+    (work / ".agents").mkdir(parents=True)
+    hooks = work / ".agents" / "hooks.json"
+    na._antigravity_mirror_hooks(work, tmp_path)  # off, nothing there: nothing is written
+    assert not hooks.exists()
+    hooks.write_text(json.dumps({"mine": {"Stop": [{"command": "./mine.sh"}]}}))
+    _on(tmp_path)
+    na._antigravity_mirror_hooks(work, tmp_path)
+    data = json.loads(hooks.read_text())
+    assert data["mine"] == {"Stop": [{"command": "./mine.sh"}]}
+    entry = data[na.MIRROR_HOOKS]
+    assert set(entry) == {"PreInvocation", "Stop"} and "antigravity_mirror.py" in entry["Stop"][0]["command"]
+    before = hooks.stat().st_mtime_ns
+    na._antigravity_mirror_hooks(work, tmp_path)  # already right: not rewritten
+    assert hooks.stat().st_mtime_ns == before
+    (tmp_path / "woltspace.json").write_text("{}")
+    na._antigravity_mirror_hooks(work, tmp_path)
+    assert json.loads(hooks.read_text()) == {"mine": {"Stop": [{"command": "./mine.sh"}]}}
+    hooks.write_text("[1, 2]")  # not an object: left exactly as it is
+    _on(tmp_path)
+    na._antigravity_mirror_hooks(work, tmp_path)
+    assert hooks.read_text() == "[1, 2]"
