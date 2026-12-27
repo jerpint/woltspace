@@ -137,8 +137,8 @@ Some settings are not variables but keys in a file. `woltspace flags` shows what
 | `teams.discovery` | the Teams page, and wolts knowing their teams | off |
 | `conversation_log.enabled` | keep a history of messages (`docs/conversation-history.md`) | off |
 | `page_lodge_chat.enabled` | "Ask in thread" on site pages (`docs/lodge-app.md`) | off |
-| `sessions.idle_timeout_seconds` | when an idle session rests, in whole hours; `null` is never | one day |
-| `sessions.default_execution_policy` | what new sessions may do without asking: `prompt`, `auto` or `bypass` | the runtime's own |
+| `sessions.idle_timeout_seconds` | when an idle session rests, in whole hours; `null` is never | one day; a new Docker lodge is set to 8 hours |
+| `sessions.default_execution_policy` | what new sessions may do without asking: `prompt`, `auto` or `bypass` | the runtime's own; a new Docker lodge is set to `auto` |
 | `sessions.archive` | keep every session's transcript (`docs/backup.md`) | off |
 | `transcription`, `speech` | who hears and who speaks (`docs/voice.md`) | OpenAI |
 
