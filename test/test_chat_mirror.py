@@ -41,6 +41,16 @@ def test_only_a_lodge_with_the_switch_on_gets_them(tmp_path, monkeypatch):
     assert harnesses._with_chat_mirror("codex", None) == "codex"
 
 
+def test_permissions_alone_launch_the_same_hooks(tmp_path, monkeypatch):
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
+    assert harnesses._with_chat_mirror("claude --model x", None).startswith("claude --settings ")
+    own = tmp_path / "settings.json"
+    own.write_text("{}")
+    chat_mirror.settings_file(tmp_path, own)
+    assert set(_hooks(own)) == set(chat_mirror.EVENTS)
+
+
 def _run_hook(sock, event):
     return subprocess.run([sys.executable, str(chat_mirror.HOOK), str(sock)], input=json.dumps(event), text=True, timeout=20,
                           capture_output=True, env={**os.environ, "WOLTSPACE_WOLT_SESSION": "w-a-b-1"})

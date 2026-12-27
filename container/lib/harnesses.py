@@ -1552,7 +1552,7 @@ def _with_chat_mirror(command: str, native: dict | None, session: str = "", prom
     Claude takes one --settings file, so they join the native attempt's own where there is one.
     """
     wolts_dir = get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
-    if not chat_mirror.enabled(wolts_dir):
+    if not chat_mirror.active(wolts_dir):
         return command
     if session and prompt:  # the opening prompt is the lodge's words, not the owner's
         chat_mirror.typed(wolts_dir, session, prompt)
