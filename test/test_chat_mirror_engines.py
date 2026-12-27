@@ -142,3 +142,50 @@ def test_the_opening_prompt_of_any_engine_is_the_lodges_line(tmp_path, monkeypat
     monkeypatch.setattr(harnesses, "_with_native", lambda harness, command, native: command)
     harnesses.build_command("codex", "spawn", native, session_name="pal-x", prompt="[boot]\nhello pal")
     assert chat_mirror.lodge_typed(tmp_path, "pal-x", "[boot] hello pal") is True
+
+
+def _event(kind, session="ses_1", **data):
+    return {"type": kind, "data": {"sessionID": session, **data}}
+
+
+def test_opencode_events_become_the_two_events(tmp_path, monkeypatch):
+    _on(tmp_path)
+    sent = []
+    monkeypatch.setattr(chat_mirror, "report", lambda wolts, session, event, text: sent.append((event, text)))
+    mirror = launch.OpencodeMirror("ses_1", session="pal-x", wolts_dir=str(tmp_path))
+    for event in [
+        {"type": "server.connected", "data": {"stream": "x"}},
+        _event("session.inbox.enqueued", item={"type": "user", "payload": {"text": " what is up "}}),
+        _event("session.inbox.enqueued", session="ses_other", item={"type": "user", "payload": {"text": "not ours"}}),
+        _event("session.inbox.enqueued", item={"type": "synthetic", "payload": {"text": "not a prompt"}}),
+        _event("session.execution.started"),
+        _event("session.text.ended", text="let me look"),
+        _event("session.text.ended", session="ses_other", text="another session"),
+        _event("session.text.ended", text="the answer"),
+        _event("session.execution.succeeded"),
+        _event("session.execution.started"),
+        _event("session.execution.interrupted"),  # a run with no text still ends
+        {"type": "session.text.ended"}, {}, {"type": "session.inbox.enqueued", "data": None},  # malformed
+    ]:
+        mirror.take(event)
+    assert sent == [("UserPromptSubmit", "what is up"), ("Stop", "the answer"), ("Stop", "")]
+
+
+def test_the_opencode_observer_reads_the_stream_only_while_the_mirror_is_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+    monkeypatch.setenv("WOLTSPACE_WOLT_SESSION", "pal-x")
+    sent, opened, turns = [], [], iter([True, True, False])
+    monkeypatch.setattr(chat_mirror, "report", lambda wolts, session, event, text: sent.append((session, event, text)))
+    monkeypatch.setattr(launch.time, "sleep", lambda seconds: None)
+
+    def stream(plan):
+        opened.append(plan)
+        yield _event("session.inbox.enqueued", item={"type": "user", "payload": {"text": "hi"}})
+        raise OSError("the stream dropped")
+    monkeypatch.setattr(launch, "_opencode_events", stream)
+    launch.observe_opencode({"port": 1}, "ses_1", lambda: next(turns))  # off for the first pass
+    assert opened == [] and sent == []
+    _on(tmp_path)
+    turns = iter([True, False])
+    launch.observe_opencode({"port": 1}, "ses_1", lambda: next(turns))
+    assert opened == [{"port": 1}] and sent == [("pal-x", "UserPromptSubmit", "hi")]
