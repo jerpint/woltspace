@@ -1627,6 +1627,23 @@ def test_a_missing_engine_is_named_on_a_native_lodge(monkeypatch):
     assert harness_install_problem("pi", isolation="host") == ""
 
 
+def test_an_engine_left_out_of_the_image_is_named(monkeypatch):
+    from harnesses import HARNESSES, harness_install_problem
+
+    # No list (every image so far) and "all" carry everything.
+    for full in (None, "", "all"):
+        if full is None:
+            monkeypatch.delenv("WOLTSPACE_ENGINES", raising=False)
+        else:
+            monkeypatch.setenv("WOLTSPACE_ENGINES", full)
+        assert not any(harness_install_problem(h, isolation="external") for h in HARNESSES)
+    monkeypatch.setenv("WOLTSPACE_ENGINES", "codex")
+    assert {h for h in HARNESSES if not harness_install_problem(h, isolation="external")} == {"claude", "codex"}
+    assert harness_install_problem("pi", isolation="external") == (
+        f"{HARNESSES['pi']['label']} is not in this lodge's image. "
+        "Rebuild it with WOLTSPACE_ENGINES=all to add it.")
+
+
 # --- permission levels: one table, enforced or refused ---------------------
 
 def _policy(mode, isolation):

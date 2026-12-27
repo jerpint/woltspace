@@ -1096,12 +1096,18 @@ def harness_install_problem(name: str | None, *, isolation: str) -> str:
     """Why `name` cannot start here, or "" when it can.
 
     A native lodge resolves the binary on the owner's PATH. A container
-    bundles its engines, so only engines marked native-only are refused there.
+    bundles its engines, so only engines marked native-only are refused there,
+    and those an image built with a WOLTSPACE_ENGINES list left out.
     """
     entry = get_harness(name)
     if isolation != "host":
         if entry.get("native_only"):
             return f'{entry["label"]} requires a native Woltspace lodge.'
+        carried = [e for e in os.environ.get("WOLTSPACE_ENGINES", "").split(",") if e]
+        # Claude Code is in every image; no list, or "all", is a full one.
+        if carried and not {"all", resolve_harness(name)} & {*carried, "claude"}:
+            return (f'{entry["label"]} is not in this lodge\'s image. '
+                    "Rebuild it with WOLTSPACE_ENGINES=all to add it.")
         return ""
     binary = entry.get("binary") or resolve_harness(name)
     if _engine_on_path(binary):

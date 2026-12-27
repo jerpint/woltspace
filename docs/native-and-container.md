@@ -163,7 +163,7 @@ is the half that knows which lodges it can talk to. Pass an explicit version to
 build another one.
 
 Everything else in the Dockerfile is environment and isolation: the OS, the
-harness CLIs (claude, codex, opencode), tmux, `cloudflared`, worktui, a non-root
+harness CLIs (all of them, or the ones `WOLTSPACE_ENGINES` names), tmux, `cloudflared`, worktui, a non-root
 `node` user, and one mount point. There is no git clone of the platform, no
 `npm install` of the repo, no per-project `uv sync`. The wheel carries the whole
 runtime in its bundle — `server/`, `container/lib`, `container/bin`, the

@@ -18,6 +18,11 @@
 # Dev builds: --build-arg USE_LOCAL=true installs a wheel BUILT FROM THE COPIED
 # TREE (and the local tui/), never runs from the raw checkout — one code path.
 
+# Which engines the image carries: "all" (the default), or a comma-separated
+# list of codex, opencode, pi, hermes, antigravity. Claude Code is always in.
+# A stage left out hands over an empty folder, so the COPY lines never change.
+ARG WOLTSPACE_ENGINES=all
+
 # --- Stage: claude ---
 # Isolated stage so the download is cached independently of app source.
 # Normal build: uses cache. Update Claude: docker build --no-cache-filter=claude ...
@@ -29,7 +34,11 @@ RUN curl -fsSL https://claude.ai/install.sh | bash
 # --- Stage: codex ---
 # Same pattern. Update Codex: docker build --no-cache-filter=codex ...
 FROM node:22-slim AS codex
-RUN npm install -g @openai/codex
+ARG WOLTSPACE_ENGINES
+RUN case ",${WOLTSPACE_ENGINES:-all}," in \
+      *,all,*|*,codex,*) npm install -g @openai/codex ;; \
+      *) mkdir -p /usr/local/lib/node_modules/@openai/codex ;; \
+    esac
 
 # --- Stage: opencode ---
 # OpenCode 2 ships on npm as `@opencode/cli` (`opencode-ai` only carries 1.x).
@@ -40,23 +49,35 @@ RUN npm install -g @openai/codex
 # installed into its own --prefix and the whole tree is copied.
 # Update: docker build --no-cache-filter=opencode ...
 FROM node:22-slim AS opencode
-RUN npm install -g --prefix /opt/opencode @opencode/cli@2.4.5
+ARG WOLTSPACE_ENGINES
+RUN case ",${WOLTSPACE_ENGINES:-all}," in \
+      *,all,*|*,opencode,*) npm install -g --prefix /opt/opencode @opencode/cli@2.4.5 ;; \
+      *) mkdir -p /opt/opencode ;; \
+    esac
 
 # --- Stage: pi ---
 # Pinned for the same reason as opencode: core drives its CLI flags and its
 # extension API (wpi, harnesses.py, native/pi_hint.js). Benched on 1.8.0.
 # Update: bump the pin and run test/e2e/harness_iwcl.
 FROM node:22-slim AS pi
-RUN npm install -g --prefix /opt/pi @earendil-works/pi-coding-agent@1.8.0
+ARG WOLTSPACE_ENGINES
+RUN case ",${WOLTSPACE_ENGINES:-all}," in \
+      *,all,*|*,pi,*) npm install -g --prefix /opt/pi @earendil-works/pi-coding-agent@1.8.0 ;; \
+      *) mkdir -p /opt/pi ;; \
+    esac
 
 # --- Stage: antigravity ---
 # Google's installer verifies the SHA-512 of the native build. Only the binary
 # is copied out; its shell-profile edits stay in this stage.
 # Update agy: docker build --no-cache-filter=antigravity ...
 FROM node:22-slim AS antigravity
+ARG WOLTSPACE_ENGINES
 RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
 USER node
-RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
+RUN case ",${WOLTSPACE_ENGINES:-all}," in \
+      *,all,*|*,antigravity,*) curl -fsSL https://antigravity.google/cli/install.sh | bash ;; \
+      *) mkdir -p /home/node/.local/bin ;; \
+    esac
 
 # --- Stage: main ---
 FROM node:22-slim
@@ -115,9 +136,21 @@ RUN mkdir -p /workspace/wolts /home/node/.ssh \
 COPY --from=claude /home/node/ /home/node/
 ENV PATH="/home/node/.local/bin:${PATH}"
 
+# An unknown name stops the build here. The label is what the launcher reads to
+# keep a lodge's choice on rebuild; the env is what the lodge reads to say an
+# engine is not in this image. Declared this late so images with different
+# engines still share every layer above.
+ARG WOLTSPACE_ENGINES
+RUN for e in $(echo "$WOLTSPACE_ENGINES" | tr ',' ' '); do \
+      case "$e" in all|claude|codex|opencode|pi|hermes|antigravity) ;; \
+        *) echo "WOLTSPACE_ENGINES: unknown engine '$e'" >&2; exit 1 ;; esac; \
+    done
+LABEL woltspace.engines="${WOLTSPACE_ENGINES:-all}"
+ENV WOLTSPACE_ENGINES="${WOLTSPACE_ENGINES:-all}"
+
 # Antigravity CLI. Its state — including the OAuth token file
 # (no keyring in the container) — lives in the mount so it survives rebuilds.
-COPY --from=antigravity --chown=node /home/node/.local/bin/agy /home/node/.local/bin/agy
+COPY --from=antigravity --chown=node /home/node/.local/bin/ /home/node/.local/bin/
 RUN ln -s /workspace/wolts/.gemini /home/node/.gemini \
     && mkdir -p /home/node/.config \
     && ln -s /workspace/wolts/.gemini/antigravity-config /home/node/.config/antigravity \
@@ -150,6 +183,23 @@ RUN git clone https://github.com/jerpint/worktui.git /home/node/worktui \
     && cd /home/node/worktui && bun install
 ENV WORKTUI_DIR="/workspace/wolts/.worktui"
 
+# uv's tool store lives somewhere predictable and node-owned, and the console
+# scripts land straight on PATH.
+# UV_NO_CACHE: an installed-once image has nothing to reinstall, and the wheel
+# cache would otherwise be a second copy of every dependency in the layer.
+ENV UV_TOOL_DIR=/opt/woltspace/tools \
+    UV_TOOL_BIN_DIR=/usr/local/bin \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1
+
+# Hermes Agent, pinned (benched on 0.19.0). A uv tool like woltspace itself.
+# Above the version args on purpose: a RUN below an ARG is rebuilt whenever that
+# arg changes, so down there every release would reinstall it. whermes and
+# native/launch.py find it on PATH and read its interpreter from the shebang.
+RUN case ",${WOLTSPACE_ENGINES:-all}," in \
+      *,all,*|*,hermes,*) uv tool install --python "$(command -v python3)" hermes-agent==0.19.0 ;; \
+    esac
+
 # --- The woltspace runtime, from the registries ---
 ARG WOLTSPACE_PYPI_VERSION=0.6.9
 # Both pins match this checkout's release (scripts/verify-packages.py). The two
@@ -166,20 +216,6 @@ ARG CACHE_BUST=
 # managed settings, root-owned 0644: they outrank every user and project
 # settings file, and node cannot edit them. Unset: no managed settings.
 ARG WOLTSPACE_CLAUDE_MANAGED_SETTINGS=
-
-# uv's tool store lives somewhere predictable and node-owned, and the console
-# scripts land straight on PATH.
-# UV_NO_CACHE: an installed-once image has nothing to reinstall, and the wheel
-# cache would otherwise be a second copy of every dependency in the layer.
-ENV UV_TOOL_DIR=/opt/woltspace/tools \
-    UV_TOOL_BIN_DIR=/usr/local/bin \
-    UV_LINK_MODE=copy \
-    UV_NO_CACHE=1
-
-# Hermes Agent, pinned (benched on 0.19.0). A uv tool like woltspace itself,
-# installed before the local-source COPY so it stays cached. whermes and
-# native/launch.py find it on PATH and read its interpreter from the shebang.
-RUN uv tool install --python "$(command -v python3)" hermes-agent==0.19.0
 
 # Boot is a long-lived python process writing to docker's pipe, which is not a
 # tty: block buffering would hold "scaffolded new wolt", "setup complete" and
