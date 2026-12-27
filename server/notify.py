@@ -25,6 +25,7 @@ from .speech import (
     DEFAULT_SPEECH_MODEL, DEFAULT_SPEECH_VOICE, SPEECH_FILES, SpeechError, synthesize,
     write_failure,
 )
+import chat_mirror
 import chat_state
 import conversation_log
 import outbox
@@ -677,11 +678,29 @@ async def send_notification(
             outbox.discard(OUTBOX_DIR, speech.entry_id)
 
 
+LODGE_CHAT = "phone"  # the Lodge page's connector
+
+
+def _lodge_chat(session: str, routing: dict | None) -> str:
+    """The route (its own wolt's name) for a lodge-started session's chat in the Lodge, or "" when
+    that is not where its words go: the switch is off, the Lodge is not running, or the session is
+    not such a one."""
+    wolt = str((routing or {}).get("wolt") or "")
+    if not session or not wolt or (routing or {}).get("adapter") != "lodge" or routing.get("name") != session:
+        return ""
+    if not chat_mirror.enabled(WOLTS_DIR):
+        return ""
+    outbound = _outbound(LODGE_CHAT)
+    if outbound is None or not outbound.sender_wolt_route or not _connector_up(LODGE_CHAT):
+        return ""
+    return wolt
+
+
 async def _route(
     session: str, message: str, explicit: dict | None, attachments: tuple[Attachment, ...],
     speech: _Speech | None = None,
 ) -> dict:
-    """Pick the destination: explicit route, then the session's, then the Telegram default."""
+    """Pick the destination: explicit route, then the session's, then its own Lodge chat, then the Telegram default."""
     routing = read_session_registry(session) if session else None
 
     # 1. Explicit routing — caller knows exactly where to send.
@@ -708,7 +727,17 @@ async def _route(
                 attachments=attachments, speech=speech, session_record=routing,
             )
 
-    # 3. A connector's default chat — today Telegram's first allowed user
+    # 3. A session with no chat of its own, started from the lodge (a wolt, the command line, a schedule):
+    # its own chat in the Lodge, when the lodge keeps chat and terminal in step. The Lodge opens that
+    # chat on the session's first message, as it does for any session that writes to the owner first.
+    wolt = _lodge_chat(session, routing)
+    if wolt:
+        return await _send(
+            LODGE_CHAT, session, message, wolt, attachments=attachments,
+            speech=speech, session_record=routing,
+        )
+
+    # 4. A connector's default chat — today Telegram's first allowed user
     for adapter, outbound in OUTBOUND.items():
         chat_id = outbound.default_chat() if outbound.default_chat else None
         if chat_id:
