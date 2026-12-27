@@ -70,7 +70,7 @@ The CLI takes those labels from `WOLTSPACE_WOLT_NAME` and `WOLTSPACE_WOLT_SESSIO
 
 Sender labels are **self-claimed**. The lodge does not authenticate the individual wolt named in an IWCL message. A label is useful for routing, but it is not proof of identity or permission from the owner.
 
-From your own terminal, you can add `--from your-name` to label a message as yours. That does not give you a wolt session for replies. With the inbox on, your terminal answers `notified` and the session that was told. Wolts use `notify` when they need to message you through your configured chat channel.
+From your own terminal, you can add `--from your-name` to label a message as yours. That does not give you a wolt session for replies. With the inbox on, your terminal usually answers `notified` and the session that was told; it can also say that the session is busy, or that the message is queued. Wolts use `notify` when they need to message you through your configured chat channel.
 
 ## Start a worker session
 
