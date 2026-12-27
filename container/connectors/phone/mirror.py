@@ -44,16 +44,29 @@ class Mirror:
             self.mark(session)  # its chat may open during this turn, on the session's own first message
             return
         if name == "UserPromptSubmit":
-            if prompt and not ours and not engines_own(prompt):
+            theirs = bool(prompt) and not ours and not engines_own(prompt)
+            self.started(session, theirs)
+            if theirs:
                 owners = self.chats.owners()
                 self.chats.append("human", email=owners[0] if owners else "", text=prompt[:8000],
                                   thread=c["thread"], meta={"via": "terminal"})
         else:
+            # Only a turn the owner started is theirs to read here: one they typed in the terminal, or one
+            # this chat is waiting on. A turn woken by another wolt's mail, a hook or a background task is not.
+            asked = self.started(session, False) or bool(c.get("working_until"))
             text = str(data.get("last_assistant_message") or "").strip()
-            if text and not self.notified(session, c["thread"]):
+            if text and asked and not self.notified(session, c["thread"]):
                 self.chats.said(c, text, {"via": "terminal", "session": session})
             self.chats.keep(c["thread"], c["wolt"], working_until=None)
         self.mark(session)  # where the next look for the session's own words starts
+
+    def started(self, session: str, by_owner: bool) -> bool:
+        """Note whether the turn now starting is one the owner typed in the terminal; return what was noted."""
+        key = "mirror-own:" + session
+        with self.chats.LOCK, self.chats.db() as c:
+            row = c.execute("select v from kv where k=?", (key,)).fetchone()
+            c.execute("insert or replace into kv values (?, ?)", (key, json.dumps(bool(by_owner))))
+        return bool(row and json.loads(row[0]))
 
     def mark(self, session: str) -> None:
         with self.chats.LOCK, self.chats.db() as c:

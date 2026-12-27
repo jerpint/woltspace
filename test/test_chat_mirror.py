@@ -182,6 +182,30 @@ def test_a_word_of_the_owners_beside_the_engines_is_still_shown(tmp_path):
     assert [text for _, text in side.chats.lines] == said
 
 
+def test_an_answer_is_copied_only_for_a_turn_the_owner_started(tmp_path):
+    side, prompt, stop = _side(tmp_path)
+    chat_mirror.typed(tmp_path, "s", "New inbox mail from another wolt.")
+    prompt("New inbox mail from another wolt.")  # the lodge's hint wakes the session
+    stop("done, I answered the other wolt")
+    prompt(WAKE)  # the engine's own wake note
+    stop("nothing to do")
+    stop("a background task ended")  # no prompt at all
+    assert side.chats.lines == []
+    prompt("what is up")  # typed in the terminal
+    stop("the answer")
+    stop("a later turn of its own")
+    assert side.chats.lines == [("human", "what is up"), ("wolt", "the answer")]
+
+
+def test_an_answer_is_copied_while_the_chat_waits_on_the_session(tmp_path):
+    side, prompt, stop = _side(tmp_path)
+    side.chats.chat_for_session = lambda session: {"session": "s", "thread": "t", "wolt": "w", "working_until": 9e9}
+    chat_mirror.typed(tmp_path, "s", "New inbox mail from your human.")
+    prompt("New inbox mail from your human.")  # the owner wrote in the chat; the lodge's hint wakes the session
+    stop("answered in the terminal, not by notify")
+    assert side.chats.lines == [("wolt", "answered in the terminal, not by notify")]
+
+
 def test_a_session_with_no_chat_yet_still_moves_its_mark(tmp_path):
     side, _, _ = _side(tmp_path)
     side.chats.append("wolt", thread="t", text="an older line", meta={"via": "notify (message)"})
@@ -201,8 +225,11 @@ def test_the_answer_is_copied_unless_the_session_wrote_to_this_chat_itself(tmp_p
     side.chats.append("wolt", thread="t", text="sent by hand", meta={"via": "notify (message)"})
     stop("second answer")
     assert side.chats.lines[-1] == ("wolt", "sent by hand")
-    stop("third answer")  # a turn that began with no prompt, after mail woke the session
-    assert side.chats.lines[-1] == ("wolt", "third answer")
+    stop("third answer")  # a turn that began with no prompt, after mail from elsewhere woke the session
+    assert side.chats.lines[-1] == ("wolt", "sent by hand")
+    side.chats.chat_for_session = lambda session: {"session": "s", "thread": "t", "wolt": "w", "working_until": 9e9}
+    stop("fourth answer")  # the same, while this chat waits on the session: the owner wrote here
+    assert side.chats.lines[-1] == ("wolt", "fourth answer")
 
 
 def test_the_lines_are_kept_without_their_words(tmp_path):
