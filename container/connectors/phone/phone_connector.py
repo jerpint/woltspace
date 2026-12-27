@@ -51,7 +51,11 @@ _LIB_DIR = str(Path(__file__).resolve().parents[2] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
+import chat_mirror
 import page_origin
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mirror import Mirror
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 log = logging.getLogger("phone_connector")
@@ -2671,6 +2675,15 @@ async def watch_opener(thread: str, event: str) -> None:
     expire_opener(thread, event)
 
 
+def lodge_root() -> Path:
+    return DATA.resolve().parents[1]  # <wolts>/.space/phone
+
+
+def mirror() -> Mirror | None:
+    """The terminal's side of the chats, when the lodge has it switched on."""
+    return Mirror(sys.modules[__name__], lodge_root()) if chat_mirror.enabled(lodge_root()) else None
+
+
 async def hand_in(c: dict, m: dict) -> None:
     if c.get("members"):
         await group_delivery(c, m, m.get("wolt", "") if m.get("kind") == "wolt" else "")
@@ -3687,11 +3700,31 @@ class Page(http.server.BaseHTTPRequestHandler):
                 page = page.replace(locked, b"content=\"frame-src 'self'\"")
         return self.answer(200, page, mimetypes.guess_type(file.name)[0] or "application/octet-stream")
 
+    def hooked(self):
+        """A session's hook (chat_mirror_hook.py). The lodge never forwards this path, so only a program that can
+        open the owner-only socket reaches it; a browser's request is refused all the same."""
+        if self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site"):
+            return self.answer(403, {"error": "not for a browser"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 < length <= 1_000_000:
+                raise ValueError
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError
+        except ValueError:
+            return self.answer(400, {"error": "invalid event"})
+        if side := mirror():
+            side.event(data)
+        return self.answer(200, {"ok": True})
+
     def do_POST(self):
         try:
             self.rfile = Unread(self.rfile, max(0, int(self.headers.get("Content-Length") or 0)))
         except ValueError:
             return self.answer(400, {"error": "invalid length"})
+        if urllib.parse.urlsplit(self.path).path == "/hook/mirror":
+            return self.hooked()
         if not (self.known() and self.ours()):
             return self.answer(403, {"error": "only the phone's own page may change things"})
         if self.headers.get("Sec-Fetch-Site") != "same-origin":

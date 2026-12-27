@@ -1,0 +1,119 @@
+"""Keeping a Lodge chat and its terminal in step: the switch, the hooks, and what the lodge typed itself.
+
+Off unless woltspace.json has `"chat_mirror": {"enabled": true}`. Then a Claude Code session is launched with hooks
+that report its prompts and replies to the Lodge page's connector, over that connector's owner-only socket. Every
+line the lodge types into a session is noted here first, so the connector can tell it from the owner's own.
+Stdlib only.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import shlex
+import sys
+import time
+import re
+from contextlib import contextmanager
+from pathlib import Path
+
+HOOK = Path(__file__).resolve().parent / "native" / "chat_mirror_hook.py"
+EVENTS = ("UserPromptSubmit", "Stop")
+KEPT = 3600  # seconds a typed line is remembered: it may sit queued behind a long turn
+UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+def enabled(wolts_dir: str | Path) -> bool:
+    """woltspace.json `chat_mirror.enabled`, off when unreadable."""
+    try:
+        config = json.loads((Path(wolts_dir) / "woltspace.json").read_text())
+        return config.get("chat_mirror", {}).get("enabled") is True
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return False
+
+
+def _folder(wolts_dir: str | Path) -> Path:
+    path = Path(wolts_dir) / ".space" / "run" / "chat-mirror"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def _squash(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _mark(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+@contextmanager
+def _lines(wolts_dir: str | Path, session: str):
+    """The session's typed lines, each [time, length, hash] and never the words, under a lock."""
+    path = _folder(wolts_dir) / f"typed-{UNSAFE.sub('-', session)}.json"
+    with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        try:
+            lines = [x for x in json.loads(file.read() or "[]") if x[0] > time.time() - KEPT]
+        except (ValueError, TypeError, IndexError):
+            lines = []
+        yield lines
+        file.seek(0)
+        file.truncate()
+        file.write(json.dumps(lines))
+
+
+def typed(wolts_dir: str | Path, session: str, text: str) -> None:
+    """The lodge is about to type `text` into `session`. Never raises: delivery comes first."""
+    text = _squash(text)
+    if not text or not enabled(wolts_dir):
+        return
+    try:
+        with _lines(wolts_dir, session) as lines:
+            lines.append([time.time(), len(text), _mark(text)])
+    except OSError:
+        pass
+
+
+def lodge_typed(wolts_dir: str | Path, session: str, prompt: str) -> bool:
+    """True when the whole prompt is lines the lodge typed (one, or several the engine took together);
+    they are then forgotten. A prompt with anything else in it is left alone, so no words of the owner's are lost."""
+    rest = _squash(prompt)
+    if not rest:
+        return False
+    with _lines(wolts_dir, session) as lines:
+        left = list(lines)
+        while rest:
+            found = next((x for x in left if (len(rest) == x[1] or rest[x[1]:x[1] + 1] == " ")
+                          and _mark(rest[:x[1]]) == x[2]), None)
+            if not found:
+                return False
+            left.remove(found)
+            rest = rest[found[1] + 1:]
+        lines[:] = left
+    return True
+
+
+def settings_with_hooks(wolts_dir: str | Path, settings: dict) -> dict:
+    """`settings` with the mirror's hooks added after whatever hooks it already has."""
+    socket_path = Path(wolts_dir) / ".space" / "run" / "connectors" / "phone.page.sock"
+    command = shlex.join([sys.executable, str(HOOK), str(socket_path)])
+    hooks = dict(settings.get("hooks") or {})
+    for event in EVENTS:
+        entry = {"hooks": [{"type": "command", "timeout": 10, "command": command}]}
+        if entry not in hooks.get(event, []):  # a command built twice for one attempt adds them once
+            hooks[event] = [*hooks.get(event, []), entry]
+    return {**settings, "hooks": hooks}
+
+
+def settings_file(wolts_dir: str | Path, native_settings: Path | None = None) -> Path:
+    """The `--settings` file a launch should carry: the attempt's own, with the hooks added, or a shared one."""
+    path = native_settings or _folder(wolts_dir) / "settings.json"
+    base = json.loads(native_settings.read_text()) if native_settings else {}
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    temporary.write_text(json.dumps(settings_with_hooks(wolts_dir, base)))
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+    return path
