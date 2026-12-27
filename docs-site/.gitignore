@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.astro/
+.vercel/
+# Written by sync.mjs from ../docs at every build.
+src/content/docs/

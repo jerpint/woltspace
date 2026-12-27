@@ -1,0 +1,15 @@
+---
+// Starlight's footer plus one line: these pages follow main, not the latest release.
+import Default from '@astrojs/starlight/components/Footer.astro';
+---
+<Default />
+<p class="ws-ahead">These docs follow the main branch, so a page can be ahead of the <a href="/release-notes/">latest release</a>.</p>
+
+<style>
+  .ws-ahead {
+    margin-top: 1.5rem;
+    font-size: var(--sl-text-xs);
+    color: var(--sl-color-gray-3);
+  }
+  .ws-ahead a { color: inherit; }
+</style>
