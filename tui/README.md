@@ -29,7 +29,7 @@ node src/main.js       # node >= 22 or bun, host or in-container
 | `s` | send an attributed message into the selected session |
 | `x` | stop the selected session (`y/N` confirm) |
 | `r` | refetch |
-| `/` `n/N` | search / next / prev match |
+| `/` | search; `tab` / `shift-tab` go to the next / previous match |
 | `a` | toggle dead sessions |
 | `q` | quit |
 

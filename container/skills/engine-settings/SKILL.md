@@ -8,6 +8,9 @@ description: Change your own engine settings, such as effort (low, medium, high,
 When the user asks to change your effort, use the settings or model pin for
 your engine below. Write only inside your wolt folder.
 
+To change the engine or the model itself, see
+`$WOLTSPACE_DIR/docs/switching-models.md`.
+
 ## Keep settings per wolt
 
 Native sessions share the owner's engine homes, including `~/.claude/`,
@@ -69,10 +72,11 @@ Interactive `/effort` saves a default in the owner's shared Antigravity
 settings. The standalone `agy --effort` flag applies to one invocation.
 Use the model pin for Woltspace sessions. [Google's effort reference](https://antigravity.google/docs/cli/commands/effort/)
 
-## Other engines
+## OpenCode, Pi and Hermes
 
-Look for the engine's own per-project config file. If it has none, report
-that the skill has no per-wolt setting for this engine.
+Woltspace has no tested effort setting for these three. Look for the engine's
+own per-project config file. If it has none, say so. A different model is
+often the simpler answer.
 
 ## Tell the user
 

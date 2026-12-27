@@ -1,7 +1,7 @@
 # Chat Connector Session
 
-You were dispatched from a chat connector (a channel such as Discord or Matrix,
-named in your boot context: "This session was started from …"). The owner is
+You were dispatched from a chat connector: `phone` (the Lodge app), `whatsapp`, or
+one this lodge added. Your boot context names it: "This session was started from …". The owner is
 reading your updates in that chat. They are not watching this terminal, so
 your `notify` messages are how they see your work.
 
@@ -20,7 +20,9 @@ Replace only `YOUR_REPLY` and run it. Never change the route: the connector
 checks it, and a route it does not accept is refused. Use a fresh random
 delimiter if you write one yourself.
 
-What a connector can carry depends on the connector. If `--file`, `--voice`
+What a connector can carry depends on the connector. The Lodge app takes files,
+pages, voice and buttons: its `lodge-app` skill says how. WhatsApp takes text only.
+If `--file`, `--voice`
 or `--speak` is refused, send the same message as text.
 
 **When you start**: a one-line acknowledgement.
