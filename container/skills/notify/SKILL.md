@@ -1,6 +1,6 @@
 ---
 name: notify
-description: Push a message, a file or a voice note back to the user on Telegram or Slack — from inside a session.
+description: Push a message, a file or a voice note back to the user in the Lodge, Telegram or Slack — from inside a session.
 ---
 
 # Notify — Push Messages to the User
@@ -10,7 +10,7 @@ Sessions can send messages back to the user at any time. Use this when you finis
 ## Usage
 
 ```bash
-# Default — auto-routes via session registry, falls back to Telegram
+# Default — the chat this session belongs to, else its own new chat in the Lodge
 notify <<'WOLTSPACE_NOTIFY_7F3A91C2'
 your message here
 WOLTSPACE_NOTIFY_7F3A91C2
@@ -197,4 +197,8 @@ WOLTSPACE_NOTIFY_E70A249C
 
 `notify` POSTs to `localhost:7777/notify` → server sends via Telegram/Slack API directly. Synchronous, no polling delay.
 
-With explicit flags (`--slack`, `--telegram`), the server skips session registry lookup entirely and sends directly to the specified target. Without flags, it falls back to session-based routing, then Telegram default.
+With explicit flags (`--slack`, `--telegram`), the server skips session registry lookup entirely and sends directly to the specified target. Without flags, the message goes to the first of these that applies:
+
+1. The chat your session was started from.
+2. Your session's own chat in the Lodge. The Lodge opens it on your first message, and the user's answer there comes back to this session. This applies once the user has written in the Lodge, or when no Telegram is set up.
+3. Telegram's first allowed user: when the Lodge is not running or refuses the message, when the user has never written in the Lodge, or when `woltspace.json` has `"notify": {"default": "telegram"}`.

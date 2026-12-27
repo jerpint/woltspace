@@ -1413,8 +1413,8 @@ async def post_notify(request: Request):
             "ok": False,
             "error": str(e),
             "reason": "no_notification_target",
-            "remedy": "Set TELEGRAM_BOT_TOKEN + TELEGRAM_ALLOWED_USERS in the data "
-                      "root's .env, or run the /telegram skill to connect a chat.",
+            "remedy": "Check that the Lodge is running (woltspace doctor), or connect "
+                      "Telegram with the setup-telegram skill.",
         }, status_code=409)
     except AttachmentError as e:
         # The file cannot go, and `reason` tells the caller which rule it met.

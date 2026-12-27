@@ -79,6 +79,15 @@ def forget_session(wolts_dir, adapter: str, session: str) -> int:
         ).rowcount
 
 
+def used(wolts_dir, adapter: str) -> bool:
+    """Whether the owner has ever written in a chat of `adapter`: a chat's row is first saved when a
+    message of theirs is taken, never for what a wolt sends. Read-only."""
+    if not lodge_db.path(wolts_dir).exists():
+        return False
+    with closing(lodge_db.connect(wolts_dir, readonly=True)) as conn:
+        return conn.execute("SELECT 1 FROM chat_state WHERE adapter=? LIMIT 1", (adapter,)).fetchone() is not None
+
+
 def chats_of(wolts_dir, adapter: str, session: str) -> set[str]:
     """The chats of `adapter` that talk to `session` now: the owner routed them there.
 

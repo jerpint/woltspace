@@ -276,6 +276,10 @@ wolt may send a file, a voice note or a spoken message to, beside the chat
 its session was started from (`server/notify.py`). With no
 `SLACK_NOTIFY_CHANNEL`, a file reaches Slack only from a session started in
 Slack. Text is not held to these lists.
+A session that was not started from a chat writes to its own chat in the Lodge
+once the owner has written there, or when no Telegram is set up; otherwise to
+the first of `TELEGRAM_ALLOWED_USERS`. `"notify": {"default": "telegram"}` in
+`woltspace.json` keeps Telegram first; it is read on each message.
 `BOT_ADAPTER` names which adapter a bot process is.
 
 **Models** — `LLM_MODEL` picks the bot brain's model;
