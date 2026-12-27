@@ -61,7 +61,7 @@ is chosen in [the Lodge app](lodge-app.md#apps-and-scheduled-jobs), not here.
 
 Each job on `/wolves` is a sentence you edit in place, and a change is saved at once. "Schedule a wolf" adds one. Each has
 Run now and Remove, with Undo, and the last runs are at the bottom with links to their sessions. How schedules work:
-[scheduled jobs, for people](../container/skills/wolf/HUMANS.md).
+[Scheduling](scheduling.md).
 
 ## Connectors
 

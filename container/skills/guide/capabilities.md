@@ -6,6 +6,7 @@ they live in the file named, or in the command's own help.
 
 ## 1. Install, start and update
 
+- From install to a first wolt, told for people: `docs/getting-started.md`
 - What Woltspace is, how to install and remove it: `README.md` on [GitHub](https://github.com/jerpint/woltspace/blob/main/README.md)
 - First run on your own machine, step by step, with fixes for common trouble: `docs/native-first-run.md`
 - Native or Docker, and what differs: `docs/native-and-container.md`
@@ -82,7 +83,7 @@ they live in the file named, or in the command's own help.
 
 ## 10. Teams and wolt-to-wolt messages
 
-- Wolts message each other: `container/skills/iwcl/SKILL.md`
+- Wolts message each other: `container/skills/iwcl/SKILL.md`; told for people: `docs/orchestration.md`
 - Set up a team with a lead (`teams.discovery`): `container/skills/setup-team/SKILL.md`
 - A team's room in the browser, and who a post wakes: `docs/web-pages.md`, "Teams"
 - A team's shared folder: `container/skills/teams/SKILL.md`
@@ -94,7 +95,7 @@ they live in the file named, or in the command's own help.
 ## 11. Scheduled jobs
 
 - Run something on a schedule or once later (`woltspace wolf`, `channels.wolf.enabled`), get a ping after it (`notify`), run a missed one (`catch_up`): `container/skills/wolf/SKILL.md`
-- The same, told for people: `container/skills/wolf/HUMANS.md`
+- The same, told for people: `docs/scheduling.md`
 - The clock schedules use: `docs/environment.md`, "Time zone"
 
 ## 12. Apps

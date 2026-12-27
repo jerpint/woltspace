@@ -122,7 +122,7 @@ list, reply with the number. `/new` does not work here, as each chat keeps its o
   can open it: only this computer, your Tailscale network, or Cloudflare. "Share" makes a link that opens it for
   anyone who has it, until "Stop sharing". What each choice means: [the apps skill](../container/skills/apps/SKILL.md).
 - **Wolves** are scheduled jobs. "Schedule a wolf" asks which wolt, when, and what to do. Each job has Run now, Edit,
-  Remove (with Undo) and its recent runs. More: [scheduled jobs, for people](../container/skills/wolf/HUMANS.md).
+  Remove (with Undo) and its recent runs. More: [Scheduling](scheduling.md).
 
 ## On your phone
 
