@@ -258,7 +258,7 @@ _STATE_STYLES = {
 
 
 def _delegate(args) -> int:
-    """Delegate a whole noun (session, wolt) to the bundled control client."""
+    """Delegate a whole noun (session, wolt, app, inbox) to the bundled control client."""
     layout = RuntimeLayout.from_env()
     client = layout.install_root / "container" / "bin" / "woltspace"
     if not client.is_file():
@@ -1623,6 +1623,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command")
     for noun, what in (("session", "sessions"), ("wolt", "configure, archive or delete a wolt"),
+                       ("app", "run, share or read the log of an app"),
                        ("inbox", "a session's lodge inbox: fetch, ack, send")):
         delegated = sub.add_parser(noun, help=f"{what} (delegated to the bundled control client)",
                                    add_help=False)
