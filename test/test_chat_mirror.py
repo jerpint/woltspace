@@ -160,6 +160,37 @@ def test_the_engines_own_messages_are_not_the_owners(tmp_path):
     assert side.chats.lines == []
 
 
+WAKE = ("<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n"
+        "<system-reminder>\nStop hook blocking error from command \"Stop\": New inbox mail from your human."
+        " Fetch your inbox (`woltspace inbox fetch`).\n\n&lt;/system-reminder&gt;\n</system-reminder>")
+
+
+def test_a_wake_note_in_two_parts_is_the_engines(tmp_path):
+    side, prompt, _ = _side(tmp_path)
+    prompt(WAKE)
+    prompt("<system-reminder>one</system-reminder>\n\n<system-reminder>two</system-reminder>\n")
+    assert side.chats.lines == []
+
+
+def test_a_word_of_the_owners_beside_the_engines_is_still_shown(tmp_path):
+    side, prompt, _ = _side(tmp_path)
+    said = ["what does <task-notification>x</task-notification> mean?",
+            "<system-reminder>a</system-reminder> and then? <system-reminder>b</system-reminder>",
+            "<task-notification>never closed", WAKE + "\nalso do this"]
+    for text in said:
+        prompt(text)
+    assert [text for _, text in side.chats.lines] == said
+
+
+def test_a_session_with_no_chat_yet_still_moves_its_mark(tmp_path):
+    side, _, _ = _side(tmp_path)
+    side.chats.append("wolt", thread="t", text="an older line", meta={"via": "notify (message)"})
+    side.event({"session": "new", "hook_event_name": "UserPromptSubmit", "prompt": "hello"})
+    with side.chats.db() as c:
+        assert c.execute("select v from kv where k='mirror:new'").fetchone() == ("1",)
+    assert not side.notified("new", "t")  # the older line is not taken for this turn's own
+
+
 def test_the_answer_is_copied_unless_the_session_wrote_to_this_chat_itself(tmp_path):
     side, prompt, stop = _side(tmp_path)
     prompt("one")

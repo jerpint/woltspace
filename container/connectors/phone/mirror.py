@@ -10,8 +10,20 @@ import re
 
 import chat_mirror
 
-# What the engine itself hands a session as a prompt: the whole of it, in the engine's own wrapping.
-ENGINE = re.compile(r"\s*<(task-notification|system-reminder)>.*</\1>\s*", re.S)
+# What the engine itself hands a session as a prompt, in the engine's own wrapping.
+ENGINE = re.compile(r"\s*<(task-notification|system-reminder)>.*?</\1>\s*", re.S)
+
+
+def engines_own(prompt: str) -> bool:
+    """The whole prompt is the engine's: one wrapped block, or several in a row (a hook's wake note is a
+    task-notification followed by a system-reminder). A word of the owner's beside a block keeps it theirs."""
+    at = 0
+    while at < len(prompt):
+        block = ENGINE.match(prompt, at)
+        if not block:
+            return False
+        at = block.end()
+    return bool(prompt.strip())
 
 
 class Mirror:
@@ -29,9 +41,10 @@ class Mirror:
         ours = name == "UserPromptSubmit" and chat_mirror.lodge_typed(self.wolts_dir, session, prompt)
         c = self.chats.chat_for_session(session)  # the owner's one-wolt chat; never a group or a page thread
         if not c:
+            self.mark(session)  # its chat may open during this turn, on the session's own first message
             return
         if name == "UserPromptSubmit":
-            if prompt and not ours and not ENGINE.fullmatch(prompt):
+            if prompt and not ours and not engines_own(prompt):
                 owners = self.chats.owners()
                 self.chats.append("human", email=owners[0] if owners else "", text=prompt[:8000],
                                   thread=c["thread"], meta={"via": "terminal"})
