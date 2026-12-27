@@ -237,9 +237,9 @@ terminal cockpit with its own release cadence.
 > (`WOLTSPACE_ISOLATION`, else the image's fixed `/workspace` mount points) and
 > execs the console script sitting at `<venv>/bin/woltspace` for every verb it
 > does not serve: the whole lifecycle set plus `doctor`, `paths`, `serve`,
-> `restore`, `--version`. It keeps `session`, `status`, `auto` and `tui` for
-> itself, because the native CLI has no `session` noun and wolts message each
-> other through it. In the container nothing changed: lifecycle verbs still get
+> `restore`, `--version`. It keeps `session`, `status`, `auto`, `app`, `wolt`,
+> `inbox` and `tui` for itself, because they act on the lodge that is running.
+> What each command does, and where: `docs/cli.md`. In the container nothing changed: lifecycle verbs still get
 > the "run it on the host where docker lives" refusal.
 >
 > The bash launcher has the matching guard from the other side. Before its first

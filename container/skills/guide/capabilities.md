@@ -60,8 +60,8 @@ they live in the file named, or in the command's own help.
 
 ## 7. Voice
 
-- Voice notes in, written down for the wolt (`woltspace transcription`): OpenAI or any server like it (`transcriptions`), Google Gemini (`gemini`), or a model on your own machine: `docs/environment.md`, "Variables we consume but do not own"
-- Wolts that speak (`woltspace speech`): the same choice, OpenAI-style (`speech`) or `gemini`, and a voice per wolt: `docs/environment.md`, "Variables we consume but do not own"
+- Voice notes in, written down for the wolt (`woltspace transcription`): OpenAI or any server like it (`transcriptions`), Google Gemini (`gemini`), or a model on your own machine: `docs/voice.md`
+- Wolts that speak (`woltspace speech`): the same choice, OpenAI-style (`speech`) or `gemini`, and a voice per wolt: `docs/voice.md`
 - Send a voice note from a session: `container/skills/notify/SKILL.md`, "Send a voice note"
 
 ## 8. Messages, files, pages and sites
@@ -74,7 +74,8 @@ they live in the file named, or in the command's own help.
 
 ## 9. Chat apps
 
-- Telegram (`telegram`, `channels.telegram.enabled`), its commands and the dog: `container/skills/setup-telegram/SKILL.md`
+- Commands you can type (`/wolt`, `/new`, `/sessions` and more), and the dog: `docs/chat-commands.md`
+- Telegram (`telegram`, `channels.telegram.enabled`): `container/skills/setup-telegram/SKILL.md`
 - Slack (`slack`, `channels.slack.enabled`): `container/skills/setup-slack/SKILL.md` and `docs/slack-dm-agent-mvp.md`
 - WhatsApp (`whatsapp`, `channels.whatsapp.enabled`, `woltspace whatsapp`): `container/skills/setup-whatsapp/SKILL.md` and `docs/whatsapp-agent-platform.md`
 - Restart one connector (`woltspace connector`), write your own, reload it as you edit (`DEV_MODE`): `docs/connectors.md`
@@ -114,11 +115,13 @@ they live in the file named, or in the command's own help.
 - Keep every session's transcript (`sessions.archive`, `woltspace restore-sessions`): `docs/backup.md`, "The session archive"
 - Nightly copies off the machine: `container/skills/setup-backup/SKILL.md`
 
-## 15. Settings
+## 15. Settings and commands
 
+- Every `woltspace` command, and which copy of it you have: `docs/cli.md`
 - Settings for the whole lodge, in the browser: `docs/web-pages.md`, "Settings"
 - Which switches are on, and what set them: run `woltspace flags`
 - Environment variables: `docs/environment.md`
+- The settings files and their keys: `docs/environment.md`, "The two settings files"
 - Two lodges on one data folder (`WOLTSPACE_ALLOW_SHARED_DATA_ROOT`): `docs/native-and-container.md`, "Sharing a data root"
 - Read the lodge's own records (`woltspace db`): ask the command for help
 - Skills every wolt shares: `container/skills/lodge-skills/SKILL.md` and `docs/shared-skills.md`
