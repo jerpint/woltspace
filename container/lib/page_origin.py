@@ -83,7 +83,8 @@ def validate_screen(screen: object) -> dict[str, str]:
     """What the owner had in front of them in an app when they sent a message.
 
     `{"app", "title", "path", "note", "quote"}`: plain text the app's page wrote, capped, on every
-    message it came with. Only `app` is required; empty parts are left out."""
+    message it came with. Only `app` is required; empty parts are left out.
+    `app` is a label, not proof: only the owner's own Lodge page can post a message at all."""
     if not isinstance(screen, dict):
         raise TypeError("invalid screen")
     app = screen.get("app")

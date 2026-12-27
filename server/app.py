@@ -1063,6 +1063,8 @@ def _app_frame(name: str, host_header: str, headers) -> _AppFrame | None:
     app_obj = get_app(name) if _APP_HOST_RE.fullmatch(name) and name == name.lower() else None
     if app_obj is None or app_obj.name != name or not app_obj.wolt_button or app_obj.public:
         return None
+    if not (WOLTS_DIR / app_obj.keeper / "wolt" / "wolt.json").is_file():
+        return None  # its wolt was archived or removed: a chat with nobody
     state = apps.running_app(name)
     if app_sharing.shares(WOLTS_DIR, name) or is_state_sharing(state, app_obj) or has_live_quick_tunnel(state):
         return None
@@ -1101,8 +1103,9 @@ async def _app_button_script(name: str, host: str, headers) -> Response:
 
 @app.get("/api/embed-app")
 async def embed_app(request: Request):
-    """What the framed chat may trust about the app around it: its address and its wolt. Asked when the
-    chat opens and again before each message, so an app that was shared meanwhile is cut off."""
+    """What the framed chat may trust about the app around it: its address and its wolt. The chat
+    asks when it opens and again before each message, and stops itself when the answer is 404. That check is
+    the chat's own (it is the lodge's page): /api/messages does not know which app a message came from."""
     frame = await _embed_app_frame(request)
     if frame is None:
         return JSONResponse({"error": "this app can't open the chat"}, status_code=404)

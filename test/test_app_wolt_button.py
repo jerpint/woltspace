@@ -20,6 +20,8 @@ def button(lodge, manifest, monkeypatch, tmp_path):  # noqa: F811
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(lodge_page, "running", lambda socket=None: True)
     (tmp_path / "woltspace.json").write_text(json.dumps({"page_lodge_chat": {"enabled": True}}))
+    (tmp_path / "wolt-a" / "wolt").mkdir(parents=True)
+    (tmp_path / "wolt-a" / "wolt" / "wolt.json").write_text(json.dumps({"name": "wolt-a", "type": "raccoon"}))
     manifest("private", wolt_button=True)
     return lodge
 
@@ -64,7 +66,8 @@ def test_an_app_that_did_not_opt_in_has_no_button(button):
     assert button == []  # and the reserved path never reaches it
 
 
-@pytest.mark.parametrize("change", ["public", "guest", "quick_tunnel", "opted_out", "chat_off", "kill_switch", "no_page"])
+@pytest.mark.parametrize("change", ["public", "guest", "quick_tunnel", "opted_out", "chat_off", "kill_switch", "no_page",
+                                    "no_keeper"])
 def test_the_button_is_gone_at_once_when(button, manifest, monkeypatch, tmp_path, change):  # noqa: F811
     assert _allowed()
     if change == "public":
@@ -81,6 +84,8 @@ def test_the_button_is_gone_at_once_when(button, manifest, monkeypatch, tmp_path
         monkeypatch.setenv("WOLTSPACE_PAGE_LODGE_CHAT", "off")
     elif change == "no_page":
         monkeypatch.setattr(lodge_page, "running", lambda socket=None: False)
+    elif change == "no_keeper":
+        (tmp_path / "wolt-a" / "wolt" / "wolt.json").unlink()
     assert not _allowed()
 
 

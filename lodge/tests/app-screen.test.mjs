@@ -7,7 +7,7 @@ import { createServer } from "vite";
 
 const APP = "https://lessons.example";
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
-  url: "https://lodge.example/lodge-embed?app=lessons&wolt=beta",
+  url: "https://lodge.example/lodge-embed?app=lessons&wolt=beta&thread=c9",
 });
 for (const key of ["window", "document", "navigator", "location", "history", "localStorage", "HTMLElement"].concat(
   ["HTMLTextAreaElement", "Element", "Node", "NodeList", "HTMLCollection", "Event", "MouseEvent", "KeyboardEvent"],
@@ -44,9 +44,9 @@ const state = {
   working: {},
   seen: {},
   tabs: [],
-  sessions: {},
-  who: {},
-  messages: [],
+  sessions: { c9: "beta-old-oak-a1b2c3" },
+  who: { c9: { beta: "in" } },
+  messages: [{ id: "c9", n: 0.5, at: 1, kind: "human", email: me, text: "a private chat with beta" }],
 };
 const json = (d, status = 200) =>
   new Response(JSON.stringify(d), { status, headers: { "Content-Type": "application/json" } });
@@ -78,6 +78,7 @@ test.after(async () => {
   await vite.close();
   dom.window.close();
 });
+const { readEmbedQuery } = await vite.ssrLoadModule("/src/sessionModel.ts");
 const wait = (ms = 60) => act(async () => new Promise((r) => setTimeout(r, ms)));
 
 test("an app's note is capped plain text and nothing else gets through", () => {
@@ -93,6 +94,16 @@ test("an app's note is capped plain text and nothing else gets through", () => {
     assert.equal(parseAppScreen(bad, "lessons"), null);
   assert.equal(appOf("?wolt=a"), "");
   assert.equal(appOf("?app=a&app=b"), "?");
+});
+
+test("an address the app's page wrote itself picks no chat, wolt, page or quote", () => {
+  const nothing = { wolt: "", page: "", quote: "", hasQuote: false, thread: "" };
+  const draft = "wolt=beta&page=%2Fwolt%2Fbeta%2Fsite%2Fx.html&quote=made%20up";
+  for (const more of ["thread=c9", draft]) {
+    assert.deepEqual(readEmbedQuery(`?app=lessons&${more}`), nothing);
+    assert.deepEqual(readEmbedQuery(`?${more}&app=`), nothing);
+    assert.notDeepEqual(readEmbedQuery(`?${more}`), nothing, "a site page still says them");
+  }
 });
 
 test("the framed chat trusts the lodge's record of the app, not the app", async () => {
@@ -129,6 +140,8 @@ test("the framed chat trusts the lodge's record of the app, not the app", async 
     await wait();
   };
 
+  assert.notEqual(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "thread");
+  assert.doesNotMatch(host.textContent, /a private chat with beta/);
   assert.equal(host.querySelector('[aria-label="Talk"]'), null, "no microphone inside an app");
   assert.equal(host.querySelector('[aria-label="Close chat"]'), null, "the app's drawer has the close button");
 
@@ -141,6 +154,8 @@ test("the framed chat trusts the lodge's record of the app, not the app", async 
   assert.match(host.textContent, /lessons · Lesson 11/);
   await send("why?");
   assert.deepEqual(posts[0].who, { alpha: "in" }, "the app's keeper, whatever the address says");
+  assert.equal(posts[0].thread, undefined, "not a reply in the chat its address named");
+  assert.equal(posts[0].origin, undefined);
   assert.deepEqual(posts[0].screen, { app: "lessons", title: "Lesson 11", note: "Question 1", quote: "the mask" });
 
   await send("and?");
