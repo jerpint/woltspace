@@ -142,7 +142,8 @@ import inbox
 import team_roster
 import wolfcore
 import wolt_archive
-from site_shell import (inject_lodge_selection, inject_shell, load_site_config, lodge_chat_wanted, memory_payload,
+from site_shell import (inject_lodge_selection, inject_shell, load_site_config, lodge_chat_configured,
+                        lodge_chat_switched_off, lodge_chat_wanted, memory_payload,
                         shell_manifest, shell_tags, shell_wanted)
 from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
@@ -893,6 +894,9 @@ async def subdomain_proxy(request: Request, call_next):
                         and request.method.upper() not in _READ_ONLY_HTTP_METHODS
                         and request.headers.get("sec-fetch-site", "").lower() == "same-site"):
                     return JSONResponse({"error": "same-site cross-origin request rejected"}, status_code=403)
+            if request.url.path == APP_BUTTON_PATH and request.method in {"GET", "HEAD"}:
+                # The lodge's own script on the app's address, after every check above.
+                return await _app_button_script(app_name, host, request.headers)
             # Build the upstream URL preserving path and query string
             path = request.url.path
             qs = f"?{request.url.query}" if request.url.query else ""
@@ -1029,18 +1033,99 @@ async def request_origin_guard(request: Request, call_next):
 _DEVICES_SELF = "microphone=(self), camera=(self)"
 _DEVICES_NONE = "microphone=(), camera=()"
 _FRAMED_BY_SELF = re.compile(r"/wolt/[^/]+/site(?:/.*)?|/lodge-embed/?")
+_EMBED = re.compile(r"/lodge-embed/?")
 
 
-def device_policy(path: str, csp: str | None) -> dict[str, str]:
-    """The Permissions-Policy (and frame-ancestors, added to any CSP the answer has) for one path."""
+# --- The wolt button in an app ---
+#
+# An app is on its own address, so it can neither read the Lodge nor frame it. One that opts in
+# (`"wolt_button": true` in its woltspace.json) loads APP_BUTTON_PATH from its own address, and the
+# button opens /lodge-embed?app=NAME in a frame. Who may frame that chat is worked out here, from the
+# lodge's own records, on every request: never from an Origin or Referer header.
+APP_BUTTON_PATH = "/__woltspace/button.js"
+
+
+class _AppFrame(NamedTuple):
+    app: WoltspaceApp
+    app_origin: str
+    lodge_origin: str
+
+
+def _app_frame(name: str, host_header: str, headers) -> _AppFrame | None:
+    """The app and both addresses, when this app may open the Lodge chat on the way this request came; else None.
+
+    Only while it is the owner's alone: public, shared with a guest, or still open through a quick
+    tunnel is a no. An opted-in name (Tailscale) is a no too: apps there differ from the lodge only by port."""
+    import apps
+
+    if lodge_chat_switched_off() or not lodge_chat_configured(WOLTS_DIR) or not lodge_page.running():
+        return None
+    app_obj = get_app(name) if _APP_HOST_RE.fullmatch(name) and name == name.lower() else None
+    if app_obj is None or app_obj.name != name or not app_obj.wolt_button or app_obj.public:
+        return None
+    state = apps.running_app(name)
+    if app_sharing.shares(WOLTS_DIR, name) or is_state_sharing(state, app_obj) or has_live_quick_tunnel(state):
+        return None
+    channel = _request_channel(host_header, headers)
+    if channel == "local":
+        port = _split_host(host_header)[1]
+        at = f":{port}" if port else ""
+        return _AppFrame(app_obj, f"http://{name}.localhost{at}", f"http://localhost{at}")
+    domain, hostname = tunnel_mgr.get_tunnel_domain(), tunnel_mgr.get_tunnel_hostname()
+    if channel == "cloudflare" and domain and hostname and app_cloudflare_enabled(app_obj):
+        return _AppFrame(app_obj, f"https://{name}.{domain}".lower(), f"https://{hostname}".lower())
+    return None
+
+
+async def _embed_app_frame(request: Request) -> _AppFrame | None:
+    """The app named by ?app= on one of the lodge's own addresses, if it may open the chat."""
+    names = request.query_params.getlist("app")
+    if len(names) != 1:
+        return None
+    host = request.headers.get("host") or ""
+    frame = await asyncio.to_thread(_app_frame, names[0], host, request.headers)
+    asked = f"//{host}".lower()
+    return frame if frame and urlsplit(asked).netloc == urlsplit(frame.lodge_origin).netloc else None
+
+
+async def _app_button_script(name: str, host: str, headers) -> Response:
+    """app-button.js with this app's settings, or 404: the page then simply has no button."""
+    frame = await asyncio.to_thread(_app_frame, name, host, headers)
+    if frame is None:
+        return PlainTextResponse("no wolt button here", status_code=404, headers={"Cache-Control": "no-store"})
+    source = (STATIC_DIR / "wolt-shell" / "app-button.js").read_text(encoding="utf-8")
+    settings = json.dumps({"app": name, "lodge": frame.lodge_origin, "wolt": frame.app.keeper})
+    return Response(f"{source}\nwoltButton({settings});\n", media_type="text/javascript",
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/embed-app")
+async def embed_app(request: Request):
+    """What the framed chat may trust about the app around it: its address and its wolt. Asked when the
+    chat opens and again before each message, so an app that was shared meanwhile is cut off."""
+    frame = await _embed_app_frame(request)
+    if frame is None:
+        return JSONResponse({"error": "this app can't open the chat"}, status_code=404)
+    return JSONResponse({"app": frame.app.name, "origin": frame.app_origin, "wolt": frame.app.keeper},
+                        headers={"Cache-Control": "no-store"})
+
+
+def device_policy(path: str, csp: str | None, app_origin: str | None = None) -> dict[str, str]:
+    """The Permissions-Policy (and frame-ancestors, added to any CSP the answer has) for one path.
+
+    `app_origin` is for the chat asked for by an app's wolt button (/lodge-embed?app=NAME): the one
+    address that may frame it, or "" when that app may not. An app's frame gets no microphone or camera."""
+    devices = _DEVICES_SELF
     if path == "/":
         ancestors = "'none'"
+    elif app_origin is not None and _EMBED.fullmatch(path):
+        ancestors, devices = app_origin or "'none'", _DEVICES_NONE
     elif _FRAMED_BY_SELF.fullmatch(path):
         ancestors = "'self'"
     else:
         return {"Permissions-Policy": _DEVICES_NONE}
     kept = [d.strip() for d in (csp or "").split(";") if d.strip() and d.split()[0].lower() != "frame-ancestors"]
-    return {"Permissions-Policy": _DEVICES_SELF,
+    return {"Permissions-Policy": devices,
             "Content-Security-Policy": "; ".join([*kept, f"frame-ancestors {ancestors}"])}
 
 
@@ -1049,7 +1134,12 @@ async def device_policy_headers(request: Request, call_next):
     response = await call_next(request)
     if _extract_app_subdomain(request.headers.get("host") or ""):
         return response
-    for name, value in device_policy(request.url.path, response.headers.get("content-security-policy")).items():
+    app_origin = None
+    if "app" in request.query_params and _EMBED.fullmatch(request.url.path):
+        frame = await _embed_app_frame(request)
+        app_origin = frame.app_origin if frame else ""
+    csp = response.headers.get("content-security-policy")
+    for name, value in device_policy(request.url.path, csp, app_origin).items():
         response.headers[name] = value
     return response
 

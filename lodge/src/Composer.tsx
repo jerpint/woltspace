@@ -84,7 +84,7 @@ export function Composer({
   me: string;
   onText: (t: string) => void;
   onFiles: (f: File[], text: string) => void;
-  onMic: () => void;
+  onMic?: () => void; // without it there is no Talk button (the chat inside an app has no microphone)
   placeholder?: string;
   lodgeCommandsAllowed?: boolean; // the lodge's shortcuts are run in this chat
   groupCommands?: boolean; // a group chat: the shortcuts that fit several wolts, in place of one wolt's
@@ -635,7 +635,7 @@ export function Composer({
             </GentleButton>
           )}
         </div>
-        {text.trim() || files.length || relayRoom ? (
+        {text.trim() || files.length || relayRoom || !onMic ? (
           // pressing send doesn't take focus from the box: otherwise the keyboard starts closing, the button moves away
           // under the finger, and the tap only closes the keyboard
           <GentleButton

@@ -11,6 +11,7 @@ import { type Ctx, roomWolts, woltFace } from "./Message";
 import { SessionSheet } from "./Profile";
 import { send } from "./room";
 import { roomPages } from "./roomPages";
+import { ScreenCard } from "./ScreenCard";
 import { replyCount, SessionThreadsSheet, shortSession } from "./SessionStream";
 import { nameChats } from "./Threads";
 import { IconButton } from "./ui/Button";
@@ -91,6 +92,12 @@ export function EmbedChat() {
   const shortThread = shortSession(c.wName, c.threadSes);
   const realReplyCount = useMemo(() => replyCount(c.activeReplies), [c.activeReplies]);
 
+  if (c.onApp.refused)
+    return (
+      <p className="m-0 p-4 text-small text-ink">
+        This app can’t open the chat. The wolt button works only in a private app that has it turned on.
+      </p>
+    );
   return (
     <div data-lodge-embed={c.view} className="h-full flex flex-col overflow-hidden bg-paper text-ink">
       <EmbedHeader
@@ -107,7 +114,7 @@ export function EmbedChat() {
         freshThreads={freshThreads}
         threadsOpen={threadsOpen}
         fullId={fullId}
-        framed={c.framed}
+        framed={c.framed && !c.inApp}
         expanded={expanded}
         onToggleExpand={() => {
           const next = !expanded;
@@ -157,8 +164,9 @@ export function EmbedChat() {
             />
           ) : null}
           <p className="m-0 text-small text-dim leading-snug">
-            Starts a page-linked Slack thread on <b className="font-mono text-ink">{c.draftLabel}</b>. Text, voice
-            notes, photos, and files all work as your first message; nothing spawns until you send.
+            Starts a {c.inApp ? "chat" : "page-linked Slack thread"} on{" "}
+            <b className="font-mono text-ink">{c.draftLabel}</b>. {c.inApp ? "Text" : "Text, voice notes"}, photos, and
+            files all work as your first message; nothing spawns until you send.
           </p>
         </div>
       ) : c.view === "thread" ? (
@@ -197,6 +205,9 @@ export function EmbedChat() {
         </div>
       )}
 
+      {c.onApp.screen && (
+        <ScreenCard screen={c.onApp.screen} onDismiss={c.onApp.drop} className="flex-none mx-3 mb-1.5" />
+      )}
       <div className="flex-none relative">
         <Composer
           key={`c:${compId}`}
@@ -208,10 +219,13 @@ export function EmbedChat() {
           me={c.state.me}
           onText={c.onText}
           onFiles={c.onFiles}
-          onMic={() =>
-            !navigator.mediaDevices || !window.MediaRecorder
-              ? c.setError("This browser can't record here.")
-              : setListening(null)
+          onMic={
+            c.inApp
+              ? undefined
+              : () =>
+                  !navigator.mediaDevices || !window.MediaRecorder
+                    ? c.setError("This browser can't record here.")
+                    : setListening(null)
           }
           placeholder={
             c.view === "draft"

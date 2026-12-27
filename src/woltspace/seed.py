@@ -349,6 +349,7 @@ def install_seed(
                     next_port += 1
                 app_manifest["port"] = next_port
                 app_manifest["public"] = False
+                app_manifest["wolt_button"] = False  # the owner of this lodge turns it on
                 if distribution == "git":
                     app_manifest["source"] = f"{reference['url']}@{reference['revision']}"
                 else:
@@ -480,6 +481,7 @@ def _export_app(source: Path, target: Path, selected_wolts: list[str]) -> dict:
         raise SeedError(f"app {source.name} keeper {keeper!r} is not selected")
     manifest.pop("port", None)
     manifest["public"] = False
+    manifest.pop("wolt_button", None)
     manifest["source"] = None
 
     remote = subprocess.run(

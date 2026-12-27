@@ -95,9 +95,10 @@ class WoltspaceApp(BaseModel):
     emoji: str = Field(default_factory=random_emoji, description="App emoji for display")
     public: bool = Field(default=False, description="Whether this app should be publicly shared via tunnel")
     tailnet: bool = Field(default=False, description="Whether this app answers on the lodge's opted-in names, at its own port")
+    wolt_button: bool = Field(default=False, description="Whether the app's pages may show the wolt button, which opens the Lodge chat (private apps only)")
     cloudflare: bool | None = Field(default=None, description="Whether this app answers on the lodge's Cloudflare tunnel domain (null/absent = legacy rule)")
 
-    @field_validator("public", "tailnet", mode="before")
+    @field_validator("public", "tailnet", "wolt_button", mode="before")
     @classmethod
     def _public_flag(cls, value):
         """The lodge's one on/off rule; anything else is the default, off."""

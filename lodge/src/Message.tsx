@@ -34,6 +34,7 @@ import { mentionNames } from "./mentions.js";
 import { useVoicePeaks } from "./voicePeaks";
 import { Markdown } from "./Markdown";
 import { Reactable, Reactions, type Reaction } from "./React";
+import { ScreenCard } from "./ScreenCard";
 import { QuoteCard } from "./ui/QuoteCard";
 
 // How a page reaches its room. Components never call a server themselves: the app hands them this door.
@@ -664,6 +665,7 @@ export function Message({
                   className={ctx.compact ? "mb-1" : "mb-1.5"}
                 />
               )}
+              {m.screen && <ScreenCard screen={m.screen} compact={ctx.compact} className="mb-1" />}
               {m.files?.length ? (
                 relayRoom ? (
                   <div className="font-mono text-xs opacity-80 mb-1">
@@ -781,6 +783,7 @@ export function Message({
                   className="mb-1"
                 />
               )}
+              {m.screen && <ScreenCard screen={m.screen} compact className="mb-1" />}
               {m.files?.length ? (
                 relayRoom ? (
                   <div className="font-mono text-xs text-dim mb-1">

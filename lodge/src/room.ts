@@ -31,6 +31,8 @@ export type FileInfo = { name: string; type: string; url: string; size: number }
 export type CardNode = { type: string; props?: Record<string, any>; children?: CardNode[] };
 export type PageRef = { id: string; title: string; line?: string; v: number }; // a page an agent posted (Page.tsx)
 export type PageOrigin = { page: string; quote: string };
+export type Screen = { app: string; title?: string; path?: string; note?: string; quote?: string }; // what was in front of the owner in an app (appScreen.ts)
+export type EmbedApp = { app: string; origin: string; wolt: string };
 export type OriginPreview = { page: string; preview: string };
 export type SessionItem = { name: string; title: string; summary: string; at: number; terminal: string };
 export type Activity = {
@@ -70,6 +72,7 @@ export type Msg = {
   failed?: boolean;
   thread?: string;
   origin?: PageOrigin;
+  screen?: Screen;
   session?: string;
   continued_from?: string;
   progress?: string;
@@ -186,6 +189,7 @@ export type ChatTarget = {
   group?: string[];
   session?: string;
   origin?: PageOrigin;
+  screen?: Screen;
   continued_from?: string;
 };
 const enc = encodeURIComponent;
@@ -212,6 +216,12 @@ export async function fetchWoltSessions(wolt: string, earlier = false): Promise<
     return null;
   }
 }
+/** The app around the framed chat, as the lodge knows it: null when it may not open the chat, undefined with no answer. */
+export async function embedApp(name: string): Promise<EmbedApp | null | undefined> {
+  const r = await fetch(`/api/embed-app?app=${enc(name)}`, { cache: "no-store" }).catch(() => null);
+  if (r?.status === 404) return null;
+  return r?.ok ? ((await r.json().catch(() => undefined)) as EmbedApp | undefined) : undefined;
+}
 export const postChatMessage = (body: {
   text: string;
   cid: string;
@@ -221,6 +231,7 @@ export const postChatMessage = (body: {
   group?: boolean;
   session?: string;
   origin?: PageOrigin;
+  screen?: Screen;
   continued_from?: string;
 }) =>
   send("/api/messages", {
@@ -233,7 +244,7 @@ export const postChatFiles = (
   onUp: (p: number) => void,
 ) =>
   sendWithProgress(
-    `/api/files?${o.files.map((f) => `name=${enc(f.name)}&size=${f.size}`).join("&")}&cid=${enc(o.cid)}&text=${enc(o.text)}${targetQuery(o)}`,
+    `/api/files?${o.files.map((f) => `name=${enc(f.name)}&size=${f.size}`).join("&")}&cid=${enc(o.cid)}&text=${enc(o.text)}${o.screen ? `&screen=${enc(JSON.stringify(o.screen))}` : ""}${targetQuery(o)}`,
     { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Blob(o.files) },
     onUp,
   );
