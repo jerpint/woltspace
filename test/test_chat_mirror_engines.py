@@ -1,11 +1,16 @@
 """The chat mirror for engines without Claude's hooks: the shared report, the lodge's own hints, and codex."""
 
 import json
+import os
+import shutil
 import socketserver
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+
+import pytest
 
 import chat_mirror
 import native_adapters as na
@@ -189,3 +194,42 @@ def test_the_opencode_observer_reads_the_stream_only_while_the_mirror_is_on(tmp_
     turns = iter([True, False])
     launch.observe_opencode({"port": 1}, "ses_1", lambda: next(turns))
     assert opened == [{"port": 1}] and sent == [("pal-x", "UserPromptSubmit", "hi")]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_the_pi_extension_hands_over_what_is_typed_and_the_last_words(tmp_path):
+    got = []
+    server = _connector(tmp_path, got)
+    directory = na.attempt_dir(tmp_path, "pal-x", "a1")
+    directory.mkdir(parents=True)
+    driver = tmp_path / "drive.mjs"
+    driver.write_text(f"""import ext from {json.dumps(str(na.ASSETS / 'pi_hint.js'))};
+const on = {{}};
+ext({{ on: (name, fn) => (on[name] = fn), sendMessage: () => {{}} }});
+on.input({{ text: " what is up ", source: "interactive" }});
+on.input({{ text: "from another extension", source: "extension" }});
+on.agent_start();
+on.agent_end({{ messages: [{{ role: "user", content: "what is up" }},
+  {{ role: "assistant", content: [{{ type: "thinking", thinking: "hm" }}, {{ type: "text", text: "the answer" }}] }},
+  {{ role: "assistant", content: [{{ type: "toolCall" }}] }}] }});
+on.agent_settled({{ aborted: false }});
+on.agent_start();
+on.agent_settled({{ aborted: true }});
+setTimeout(() => process.exit(0), 600);
+""")
+    env = {**os.environ, "WOLTSPACE_NATIVE_DIR": str(directory), "WOLTSPACE_NATIVE_ATTEMPT": "a1",
+           "WOLTSPACE_WOLT_SESSION": "pal-x"}
+    try:
+        subprocess.run(["node", str(driver)], capture_output=True, text=True, timeout=20, env=env)
+        assert got == []  # the switch is off
+        _on(tmp_path)
+        out = subprocess.run(["node", str(driver)], capture_output=True, text=True, timeout=20, env=env)
+        assert out.returncode == 0, out.stderr
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert [body for _, body in got] == [
+        {"session": "pal-x", "hook_event_name": "UserPromptSubmit", "prompt": "what is up"},
+        {"session": "pal-x", "hook_event_name": "Stop", "last_assistant_message": "the answer"},
+        {"session": "pal-x", "hook_event_name": "Stop", "last_assistant_message": ""},
+    ]
