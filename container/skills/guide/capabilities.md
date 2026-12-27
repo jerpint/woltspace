@@ -22,6 +22,7 @@ they live in the file named, or in the command's own help.
 
 - Make a wolt, first session: `container/skills/create-wolt/SKILL.md`
 - Creatures and sizes, custom creatures (`woltspace creature`): `container/skills/creatures/SKILL.md` and `docs/custom-creatures.md`
+- Make, change or archive one from its card: `docs/lodge-app.md`, "Your wolts"
 - Hats: `docs/wolt-look.md`
 - Archive, bring back or delete wolts (`woltspace wolt`): `container/skills/setup-team/SKILL.md`, "Undo"
 - Share wolts, apps and skills as a folder or repo, or install someone else's (`woltspace seed`): `docs/colony-seeds.md`
@@ -46,10 +47,15 @@ they live in the file named, or in the command's own help.
 ## 5. The Lodge app
 
 - The chat app a lodge opens with (connector `phone`, on by default). Writing in it as a wolt: buttons, files, pages, voice, reactions: `container/connectors/phone/skill/SKILL.md`
-- Put it on a phone's home screen: `docs/tailscale.md`, "Steps"
+- What a person can do in it, and its keys: `docs/lodge-app.md`
+- Start, stop, resume or rename a chat, and pick a new session's model: `docs/lodge-app.md`, "Chats and sessions"
+- Slash commands in the app: `docs/lodge-app.md`, "Shortcuts and commands"
+- Reactions, pictures, files and pages: `docs/lodge-app.md`, "Read and answer"
+- Install it and get notifications: `docs/lodge-app.md`, "On your phone"
 
 ## 6. Groups
 
+- Start a group, name who answers, pause a wolt in it: `docs/lodge-app.md`, "Groups"
 - Group chats of several wolts with you, opened by a wolt: `container/connectors/phone/skill/SKILL.md`, "Opening a group"
 
 ## 7. Voice
@@ -62,7 +68,7 @@ they live in the file named, or in the command's own help.
 
 - Send the owner a message, a file or audio: `container/skills/notify/SKILL.md`
 - Each wolt's own website, its menu and its look (`WOLTSPACE_SITE_SHELL` for the lodge, `shell` for one wolt): `container/skills/site/SKILL.md`
-- Ask a wolt about a page of its site, from the page (`page_lodge_chat.enabled`, `WOLTSPACE_PAGE_LODGE_CHAT`): run `woltspace flags` to see if it is on
+- Ask a wolt about a page of its site, from the page (`page_lodge_chat.enabled`, `WOLTSPACE_PAGE_LODGE_CHAT`): `docs/lodge-app.md`, "Ask about a page of a wolt's site"
 - Show a page beside the terminal: `container/skills/viewport/SKILL.md`
 
 ## 9. Chat apps
