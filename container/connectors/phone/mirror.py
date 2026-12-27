@@ -29,6 +29,7 @@ class Mirror:
         ours = name == "UserPromptSubmit" and chat_mirror.lodge_typed(self.wolts_dir, session, prompt)
         c = self.chats.chat_for_session(session)  # the owner's one-wolt chat; never a group or a page thread
         if not c:
+            self.mark(session)  # its chat may open during this turn, on the session's own first message
             return
         if name == "UserPromptSubmit":
             if prompt and not ours and not ENGINE.fullmatch(prompt):

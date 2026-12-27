@@ -179,3 +179,14 @@ def test_the_lines_are_kept_without_their_words(tmp_path):
     chat_mirror.typed(tmp_path, "s", "private words")
     kept = tmp_path / ".space" / "run" / "chat-mirror" / "typed-s.json"
     assert "private" not in kept.read_text() and kept.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_first_message_that_opens_the_chat_is_not_repeated(tmp_path):
+    """A session with no chat yet: its own notify opens one during the turn, and the turn's last words stay out."""
+    side, prompt, stop = _side(tmp_path)
+    found, side.chats.chat_for_session = side.chats.chat_for_session, lambda session: None
+    prompt("the opening prompt")
+    side.chats.chat_for_session = found
+    side.chats.append("wolt", thread="t", text="hello", meta={"via": "notify (message)"})
+    stop("I sent hello")
+    assert side.chats.lines == [("wolt", "hello")]
