@@ -1543,6 +1543,10 @@ def build_command(harness: str | None, mode: str, native: dict | None = None, **
         command = _with_native(resolve_harness(harness), command, native)
     if resolve_harness(harness) == "claude":
         command = _with_chat_mirror(command, native, kwargs.get("session_name", ""), kwargs.get("prompt", ""))
+    elif native and kwargs.get("session_name") and kwargs.get("prompt"):
+        # No hooks to add, but the opening prompt is still the lodge's words: whatever watches this engine's
+        # turns (chat_mirror.report) must not show it as the owner's.
+        chat_mirror.typed(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"), kwargs["session_name"], kwargs["prompt"])
     return command
 
 

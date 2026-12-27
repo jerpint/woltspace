@@ -196,6 +196,8 @@ class CodexMirror:
     connection only notes what is there (quiet), so a watch that came back never repeats a turn; one that
     ended while the watch was down is not shown. Never raises: the watch comes first."""
 
+    PROMPT_WAIT = 2.0  # seconds a new turn's prompt is waited for
+
     def __init__(self, sock: str, thread: str, session: str | None = None, wolts_dir: str | None = None):
         self.sock, self.thread = sock, thread
         self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
@@ -213,15 +215,23 @@ class CodexMirror:
         if not self.session or not self.sock or not chat_mirror.enabled(self.wolts_dir):
             return
         try:
-            self.take(self.newest(), active, quiet)
+            turn = self.newest()
+            # A turn that just began may not list its prompt yet. It is waited for briefly, so the prompt is
+            # handed over before the turn's own words and not after them.
+            until = time.monotonic() + self.PROMPT_WAIT
+            while active and not quiet and not self.unseen(turn) and time.monotonic() < until:
+                time.sleep(0.25)
+                turn = self.newest()
+            self.take(turn, active, quiet)
         except Exception:
             log.debug("codex mirror: look failed", exc_info=True)
 
+    def unseen(self, turn: dict) -> list[dict]:
+        return [i for i in turn.get("items") or [] if i.get("type") == "userMessage" and i.get("id") not in self.seen]
+
     def take(self, turn: dict, active: bool, quiet: bool = False) -> None:
         items = turn.get("items") or []
-        for item in items:
-            if item.get("type") != "userMessage" or item.get("id") in self.seen:
-                continue
+        for item in self.unseen(turn):
             self.seen.add(item.get("id"))
             text = "\n".join(part.get("text") or "" for part in item.get("content") or []
                              if part.get("type") == "text").strip()

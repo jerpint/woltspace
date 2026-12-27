@@ -119,3 +119,26 @@ def test_codex_mirror_never_breaks_the_watch(tmp_path, monkeypatch):
     monkeypatch.setattr(mirror, "newest", lambda: sent.append("read"))
     mirror.look(active=True)
     assert sent == []
+
+
+def test_a_new_codex_turn_waits_briefly_for_its_prompt(tmp_path, monkeypatch):
+    mirror, sent = _mirror(tmp_path, monkeypatch)
+    looks = [{"id": "turn-1", "items": []}, {"id": "turn-1", "items": []}, {"id": "turn-1", "items": [_user("u1", "hi")]}]
+    monkeypatch.setattr(mirror, "newest", lambda: looks.pop(0))
+    monkeypatch.setattr(launch.time, "sleep", lambda seconds: None)
+    mirror.look(active=True)  # the prompt is listed a moment after the turn began
+    assert sent == [("pal-x", "UserPromptSubmit", "hi")] and not looks
+    monkeypatch.setattr(mirror, "PROMPT_WAIT", 0)
+    monkeypatch.setattr(mirror, "newest", lambda: {"id": "turn-2", "items": []})
+    mirror.look(active=True)  # never listed: the look ends, the watch goes on
+    assert len(sent) == 1
+
+
+def test_the_opening_prompt_of_any_engine_is_the_lodges_line(tmp_path, monkeypatch):
+    import harnesses
+    _on(tmp_path)
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+    native = {"kind": na.KINDS["codex"], "addr": str(na.attempt_dir(tmp_path, "pal-x", "a1")), "attempt": "a1"}
+    monkeypatch.setattr(harnesses, "_with_native", lambda harness, command, native: command)
+    harnesses.build_command("codex", "spawn", native, session_name="pal-x", prompt="[boot]\nhello pal")
+    assert chat_mirror.lodge_typed(tmp_path, "pal-x", "[boot] hello pal") is True
