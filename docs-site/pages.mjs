@@ -10,7 +10,10 @@ export const menu = [
     items: [
       { label: 'Getting started', page: 'getting-started' },
       { label: 'Wolts', page: 'wolts' },
+      { label: 'The Lodge app', page: 'lodge-app' },
       { label: 'Telegram', page: 'telegram' },
+      { label: 'Chat commands', page: 'chat-commands' },
+      { label: 'Voice', page: 'voice' },
       { label: 'External access', page: 'external-access' },
       { label: 'Tailscale', page: 'tailscale' },
       { label: 'Scheduling', page: 'scheduling' },
@@ -23,6 +26,8 @@ export const menu = [
   {
     label: 'run your lodge',
     items: [
+      { label: 'Web pages', page: 'web-pages' },
+      { label: 'Command line', page: 'cli' },
       { label: 'Updates', page: 'updates' },
       { label: 'Release notes', page: 'release-notes' },
       { label: 'Backup and restore', page: 'backup' },
