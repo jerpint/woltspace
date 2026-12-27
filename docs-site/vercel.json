@@ -1,6 +1,6 @@
 {
   "framework": "astro",
-  "ignoreCommand": "git diff --quiet ${VERCEL_GIT_PREVIOUS_SHA:-HEAD^} HEAD -- . ../docs",
+  "ignoreCommand": "[ -n \"$VERCEL_GIT_PREVIOUS_SHA\" ] && git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- . ../docs",
   "redirects": [
     { "source": "/", "destination": "/getting-started/", "permanent": false }
   ]
