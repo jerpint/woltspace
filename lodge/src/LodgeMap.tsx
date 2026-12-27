@@ -2,8 +2,7 @@
 // its hall. A tap on a wolt opens its card (or its chat, without onCard). ⤢ makes it fill the window; Esc or ⤡ brings it back. Pixi only loads
 // when the map is first scrolled near, so the home opens as fast as before.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, Maximize2, Minimize2, Home as HomeIcon, Plus, Scan } from "lucide-react";
-import { NewWoltSheet } from "./NewWolt";
+import { ChevronLeft, Maximize2, Minimize2, Home as HomeIcon, Scan } from "lucide-react";
 import { useLook } from "./look";
 import { voiceInk, woltColor } from "./Message";
 import { worn } from "./hats";
@@ -46,7 +45,6 @@ export function LodgeMap({
     [near, setNear] = useState(!!tab),
     [ready, setReady] = useState(false),
     [failed, setFailed] = useState(false);
-  const [making, setMaking] = useState(false); // a lodge phone: the new-wolt form, over the map
 
   // leaving the map: the button, Esc, the phone's own back (a history step), or a tap on a wolt (its chat opens)
   const leave = () => {
@@ -251,12 +249,6 @@ export function LodgeMap({
             <Scan size={14} />
             all
           </button>
-          {state.lodge && !compact && (
-            <button type="button" className={btn} title="Make a new wolt" onClick={() => setMaking(true)}>
-              <Plus size={14} />
-              new wolt
-            </button>
-          )}
           {!overlay && !tab && (
             <button
               type="button"
@@ -270,7 +262,6 @@ export function LodgeMap({
             </button>
           )}
         </div>
-        {making && <NewWoltSheet onClose={() => setMaking(false)} onMade={(w) => onWolt(w)} />}
       </div>
     </section>
   );

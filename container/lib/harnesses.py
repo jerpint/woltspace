@@ -1542,11 +1542,11 @@ def build_command(harness: str | None, mode: str, native: dict | None = None, **
     if native:
         command = _with_native(resolve_harness(harness), command, native)
     if resolve_harness(harness) == "claude":
-        command = _with_chat_mirror(command, native)
+        command = _with_chat_mirror(command, native, kwargs.get("session_name", ""), kwargs.get("prompt", ""))
     return command
 
 
-def _with_chat_mirror(command: str, native: dict | None) -> str:
+def _with_chat_mirror(command: str, native: dict | None, session: str = "", prompt: str = "") -> str:
     """Add the hooks that show the terminal in the Lodge chat (chat_mirror.py), when the lodge has them on.
 
     Claude takes one --settings file, so they join the native attempt's own where there is one.
@@ -1554,6 +1554,8 @@ def _with_chat_mirror(command: str, native: dict | None) -> str:
     wolts_dir = get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
     if not chat_mirror.active(wolts_dir):
         return command
+    if session and prompt:  # the opening prompt is the lodge's words, not the owner's
+        chat_mirror.typed(wolts_dir, session, prompt)
     parts = shlex.split(command)
     if native:
         chat_mirror.settings_file(wolts_dir, Path(native["addr"]) / "settings.json")

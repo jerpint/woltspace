@@ -814,7 +814,7 @@ def _transcription_show(args) -> int:
 
 
 def _transcription_set(args) -> int:
-    """Choose where voice notes are transcribed: any OpenAI-style endpoint.
+    """Choose where voice notes are transcribed: OpenAI-style or Gemini endpoint.
 
     Read on every voice note, so a change applies without a restart. Only the
     name of the key's environment variable is saved, never the key.
@@ -823,6 +823,8 @@ def _transcription_set(args) -> int:
     path = module.config_path(layout.wolts_dir)
     try:
         current = module.load_settings(path).as_config()
+        if args.api is not None and args.api != current["api"]:
+            current = {"api": args.api, **module.API_DEFAULTS[args.api]}
         if args.base_url is not None:
             from urllib.parse import urlsplit
 
@@ -896,14 +898,14 @@ def _speech_show(args) -> int:
         print(json.dumps({"speech": payload, "saved": saved}, indent=2))
         return 0
     for key, value in payload.items():
-        if key in ("model", "voice") and key not in saved:
+        if settings.api == "speech" and key in ("model", "voice") and key not in saved:
             value = f"{value} (unless OPENAI_TTS_{key.upper()} is set in the lodge's .env)"
         lore.field(key, value or "(none: the server needs no key)", value_style=lore.TEAL)
     return 0
 
 
 def _speech_set(args) -> int:
-    """Choose where spoken messages are made: any OpenAI-style /audio/speech endpoint.
+    """Choose where spoken messages are made: OpenAI-style or Gemini speech endpoint.
 
     Read on every spoken message, so a change applies without a restart. Only
     the name of the key's environment variable is saved, never the key.
@@ -912,9 +914,13 @@ def _speech_set(args) -> int:
     path = module.config_path(layout.wolts_dir)
     try:
         # Only what the owner names is saved: a model or voice left out keeps
-        # following OPENAI_TTS_MODEL / OPENAI_TTS_VOICE in the lodge's .env.
+        # following OPENAI_TTS_MODEL / OPENAI_TTS_VOICE in the lodge's .env
+        # when api == "speech".
         saved = module.read_section(path)
         current = module.SpeechSettings.parse(saved).as_config()
+        if args.api is not None and args.api != current["api"]:
+            saved = {"api": args.api}
+            current = {"api": args.api, **module.API_DEFAULTS[args.api]}
         if args.base_url is not None:
             from urllib.parse import urlsplit
 
@@ -1803,8 +1809,10 @@ def build_parser() -> argparse.ArgumentParser:
     transcription_show.add_argument("--json", action="store_true")
     transcription_show.set_defaults(func=_transcription_show)
     transcription_set = transcription_sub.add_parser(
-        "set", help="use any OpenAI-style /audio/transcriptions endpoint (a local server too)"
+        "set", help="use an OpenAI-style or Gemini transcription endpoint (a local server too)"
     )
+    transcription_set.add_argument("--api", choices=("transcriptions", "gemini"), default=None,
+                                   help="request style: transcriptions (OpenAI-style) or gemini")
     transcription_set.add_argument("--base-url", default=None,
                                    help="e.g. https://api.openai.com/v1, or http://127.0.0.1:8080/v1 "
                                         "for a server on this machine")
@@ -1828,8 +1836,10 @@ def build_parser() -> argparse.ArgumentParser:
     speech_show.add_argument("--json", action="store_true")
     speech_show.set_defaults(func=_speech_show)
     speech_set = speech_sub.add_parser(
-        "set", help="use any OpenAI-style /audio/speech endpoint (a local server too)"
+        "set", help="use an OpenAI-style or Gemini speech endpoint (a local server too)"
     )
+    speech_set.add_argument("--api", choices=("speech", "gemini"), default=None,
+                            help="request style: speech (OpenAI-style) or gemini")
     speech_set.add_argument("--base-url", default=None,
                             help="e.g. https://api.openai.com/v1, or http://127.0.0.1:8000/v1 "
                                  "for a server on this machine")

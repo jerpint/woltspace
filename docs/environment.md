@@ -284,24 +284,30 @@ to litellm and the image generator.
 
 **Voice** — `OPENAI_API_KEY` is also the key that transcribes a voice note the
 human sends (by default: `woltspace.json` `transcription`, set with
-`woltspace transcription set`, picks any OpenAI-style endpoint, its model and
-the variable holding its key) and speaks a message a wolt sends with
-`notify --speak`.
+`woltspace transcription set`, picks any OpenAI-style endpoint, native Google
+Gemini via `--api gemini`, its model and the variable holding its key) and
+speaks a message a wolt sends with `notify --speak`.
 The spoken message goes to `woltspace.json` `speech`, set with
 `woltspace speech set`: any OpenAI-style `/audio/speech` endpoint (OpenAI by
-default, or a speech model on this machine over `http://127.0.0.1`), its
-model, its voice and the variable holding its key (`--no-key` for a local
-server). `OPENAI_TTS_MODEL` (default `gpt-4o-mini-tts`) and `OPENAI_TTS_VOICE`
-(default `alloy`) still pick the model and the voice when `speech` leaves them
-out. Read by `server/notify.py` on every spoken message; with OpenAI, each one
-is an API request billed to that key.
+default, or a speech model on this machine over `http://127.0.0.1`), or native
+Google Gemini via `--api gemini`, its model, its voice and the variable holding
+its key (`--no-key` for a local server). With `--api gemini`, both default to
+`GEMINI_API_KEY` (`gemini-3-flash-preview` for transcription; `gemini-3.8-flash-tts`
+with voice `Kore` for speech; Gemini speech produces Opus only).
+`OPENAI_TTS_MODEL` (default `gpt-4o-mini-tts`) and `OPENAI_TTS_VOICE`
+(default `alloy`) still pick the model and the voice when OpenAI `speech` leaves
+them out. Read by `server/notify.py` on every spoken message; with OpenAI or
+Gemini, each one is an API request billed to that key.
 A wolt may speak in its own voice: `"speech": {"voice": "coral", "instructions":
 "Speak slowly."}` in its `wolt/wolt.json`, both keys optional. The wolt is the
 sending session's; its voice comes before the lodge's, and `instructions` (at
 most 500 characters, sent only when set) is a hint on how to speak. Server,
 model and key stay the lodge's. The voice must be one the lodge's speech server
-knows (`coral` is OpenAI's); one it refuses sends the message as text. The
-hint goes to OpenAI only.
+knows (`coral` is OpenAI's); one it refuses sends the message as text. Built-in
+OpenAI voice names automatically fall back to the lodge's Gemini voice under
+`--api gemini`; if you switch back to OpenAI later, revert or remove any Gemini
+voice names set in `wolt/wolt.json` (otherwise OpenAI rejects them and falls
+back to text). The hint goes to OpenAI only.
 For both on the lodge's own machine, [Wocal](https://github.com/woltspace/wocal)
 is one local server with both endpoints, added as an app (Apple Silicon Macs,
 native lodges); its readme walks a wolt through pointing `transcription` and

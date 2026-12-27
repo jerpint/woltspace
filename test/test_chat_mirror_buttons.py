@@ -6,8 +6,10 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone"))
-from mirror import HIDDEN, PERMISSION_REPLY, TERMINAL_ONLY, WAITING, Mirror, hidden  # noqa: E402
+from mirror import HIDDEN, PERMISSION_REPLY, TERMINAL_ONLY, WAITING, Mirror, hidden, shows_dialog  # noqa: E402
 
 
 def test_the_code_does_not_show_and_comes_back_with_the_tap():
@@ -41,21 +43,13 @@ class Chats:
         pass
 
 
-class Terminal:
-    text = "─" * 40 + "\n Do you want to proceed?"
-
-    def screen(self, session):
-        return self.text
-
-    def key(self, *args):
-        raise AssertionError("a permission is never answered by typing")
-
-    paste = key
+def screen(session):
+    return "─" * 40 + "\n Do you want to proceed?"
 
 
 def _ask(tmp_path, gone=lambda: False):
     """A permission request held open in its own thread, as the page server holds it."""
-    side, got = Mirror(Chats(tmp_path), Terminal()), []
+    side, got = Mirror(Chats(tmp_path), tmp_path, screen), []
     request = {"session": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}}
     thread = threading.Thread(target=lambda: got.append(side.event(request, gone)), daemon=True)
     thread.start()
@@ -95,31 +89,36 @@ def test_with_no_hook_waiting_the_chat_says_only_the_terminal_can_answer(tmp_pat
     """A restarted connector: the dialog is still up, and no tap or message can reach it."""
     side, thread, got, allow, _ = _ask(tmp_path, gone=lambda: True)
     thread.join(5)
-    side.terminal.screen = lambda session: "\u2500" * 30 + "\n Do you want to proceed?\n \u276f 1. Yes"
+    side.screen = lambda session: "\u2500" * 30 + "\n Do you want to proceed?\n \u276f 1. Yes"
     chat = side.chats.chat_for_session("s")
     assert side.answer(chat, "s", allow) and side.chats.lines[-1] == TERMINAL_ONLY
     assert side.answer(chat, "s", "go on") and side.chats.lines[-1].startswith("Your message was not sent.")
 
 
 def test_with_permissions_alone_the_terminal_is_not_copied_into_the_chat(tmp_path):
-    side = Mirror(Chats(tmp_path), Terminal(), everything=False)
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
+    side = Mirror(Chats(tmp_path), tmp_path, screen)
     side.event({"session": "s", "hook_event_name": "Stop", "last_assistant_message": "done"})
     side.event({"session": "s", "hook_event_name": "UserPromptSubmit", "prompt": "typed there"})
     assert side.chats.lines == []
 
 
-def test_a_question_is_answered_on_a_narrow_terminal(tmp_path):
-    """At a phone's width the line under a question reads "enter to select", with no "to navigate"."""
-    pressed = []
+# The bottom of a dialog whose command is longer than the screen: its rule and "Do you want to" are gone.
+SCROLLED = """   echo line 58 of a very long command
+   echo line 59 of a very long command
 
-    class Narrow(Terminal):
-        text = "─" * 40 + "\n │ Which stain for the new\n │ boards?\n ❯ 1. Honey oak\n   2. Walnut\n\n enter to select · esc to cancel"
+ ❯ 1. Yes
+   2. Yes, and don't ask again
+   3. No
 
-        def key(self, session, key):
-            pressed.append(key)
+ Esc to cancel · Tab to amend
+"""
 
-    side = Mirror(Chats(tmp_path), Narrow(), sleep=lambda seconds: None)
-    side.event({"session": "s", "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
-        {"question": "Which stain for the new boards?", "options": [{"label": "Honey oak"}, {"label": "Walnut"}]}]}})
-    assert side.answer(side.chats.chat_for_session("s"), "s", "Walnut")
-    assert pressed == ["2"]
+
+@pytest.mark.parametrize("screen_text", [SCROLLED, SCROLLED.replace("Esc to cancel", "Esc to\n cancel")])
+def test_a_dialog_is_known_by_its_choices_when_its_question_has_scrolled_away(screen_text):
+    assert shows_dialog(screen_text)
+
+
+def test_an_answered_dialog_is_not_seen():
+    assert not shows_dialog("● Done.\n" + "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ? for shortcuts")

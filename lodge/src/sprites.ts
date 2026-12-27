@@ -68,6 +68,32 @@ export const SPRITES: Record<string, { map: string[]; colors: Record<string, str
     ],
     colors: { A: "#3f190e", B: "#af6127", C: "#fce6b0", D: "#773c1f", E: "#050003", F: "#fffee7", G: "#dd7a2d" },
   },
+  otter: {
+    map: [
+      ".....AAAAAAAA......",
+      "..AAACCCCCCCCAAA...",
+      ".ACCCCCCCCCCCCCCA..",
+      ".ACACCCCCCCCCCACA..",
+      "..ACCBACCCCBACCA...",
+      "..ACCAACDDCAACCA...",
+      "AAACBBBBAABBBBCAAA.",
+      "..ABEBABAABABEBA...",
+      ".AAABBBABBABBBAAA..",
+      "...AABBBBBBBBAA....",
+      "...ACCCCCCCCCCA....",
+      "..ACCCCBBBBCCCCA...",
+      "..ACCABBBBBBACCA...",
+      "..ACCCABBBBACCCA...",
+      "..AACCABBBBACCAA.AA",
+      "..ACAABBBBBBAACAACA",
+      ".ACCCBBBBBBBBCCCACA",
+      ".ACAAABBBBBBAAACAA.",
+      ".ACCCCABBBBACCCCA..",
+      "..ACCCAAAAAACCCA...",
+      "...AAA......AAA....",
+    ],
+    colors: { A: "#402110", B: "#f2d79d", C: "#9f5332", D: "#ff6970", E: "#c47b4a" },
+  },
 };
 export const LORE: Record<string, string[]> = {
   beaver: [
@@ -112,7 +138,11 @@ export function personAvatar(name: string, color: string, hat = "") {
   );
 }
 // where a hat sits on each creature: its middle (x) and its brim (y), in the sprite's pixels (the Hat Shop's numbers)
-const HAT_AT: Record<string, { x: number; y: number }> = { raccoon: { x: 9.5, y: 5 }, beaver: { x: 8.5, y: 4 } };
+const HAT_AT: Record<string, { x: number; y: number }> = {
+  raccoon: { x: 9.5, y: 5 },
+  beaver: { x: 8.5, y: 4 },
+  otter: { x: 9, y: 4 },
+};
 function hatImage(hat: string, x: number, brim: number, scale = 1, tilt = 0) {
   const src = hatSrc(hat);
   if (!src) return "";
@@ -150,6 +180,70 @@ export function woltSprite(creature: string, hat = "") {
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-room / 2} ${-room} ${b} ${b}" shape-rendering="crispEdges">${rects}${top}</svg>`,
   );
 }
+
+// Just the creature, bare-headed and cut to its edges: small, beside a word (the creature pills). None for a creature the
+// lodge has no pixels for.
+export function woltIcon(creature: string) {
+  const sprite = SPRITES[creature];
+  if (!sprite) return undefined;
+  const h = sprite.map.length,
+    w = Math.max(...sprite.map.map((r) => r.replace(/\.+$/, "").length));
+  return svgUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges">${spriteRects(creature).rects}</svg>`,
+  );
+}
+
+// The egg a new wolt comes out of (NewWolt.tsx), in two halves that part along the crack. Both are drawn in the same box,
+// at the wolt sprite's scale, so a wolt can stand between them.
+const EGG = [
+  ".......................",
+  ".........BBBBB.........",
+  ".......BBAAAAABB.......",
+  "......BAAAAAPAPAB......",
+  ".....BWWAAAAPPPAAB.....",
+  "....BAWAAAAAAPAAACB....",
+  "...BAWAAAAAAAAAAAACB...",
+  "...BAAAAAAAAAAAAAACB...",
+  "..BAAGGAAAAAAAAAOOCCB..",
+  "..BAAGGAAAAAAAAAOOCCB..",
+  ".BAAAAAAAAAAAAAAAAACCB.",
+  ".BAAAAAAAAAAAAAAAAACCB.",
+  ".BAAAAAAAAAAAAAAAAACCB.",
+  "BAAAAAAAAAAAAAAAAACCCCB",
+  "BAAAAAWEAAAAAAAWEACCCCB",
+  "BAAAAAEEAAAAAAAEEACCCCB",
+  "BAAAAAEEAAEAEAAEEACCCCB",
+  ".BAAPPPAAAAEAAAAPPPCCB.",
+  ".BAAAAAAAAAAAAAAACCCCB.",
+  ".BAAAAAAAAAAAAAAACCCCB.",
+  "..BAAAAAAAAAAAAACCCCB..",
+  "..BAAAAAOOAAAAACCCCCB..",
+  "...BAAAAAAAAAAGGCCCB...",
+  "....BBAAAAAAACCCCBB....",
+  "......BBAACCCCCBB......",
+  "........BBBBBBB........",
+];
+const SHELL: Record<string, string> = {
+  B: "#5b3a22",
+  W: "#ffffff",
+  A: "#fdf1d6",
+  C: "#ecd3a6",
+  O: "#f6b27a",
+  G: "#a9d8a0",
+  P: "#f7a1ab",
+  E: "#3a2417",
+};
+const CRACK = [11, 10, 9, 10, 11, 12, 11, 10, 9, 10, 11, 12, 11, 10, 9, 10, 11, 12, 11, 10, 9, 10, 11]; // the first row of the lower half, column by column: above the face
+export const eggHalf = (half: "top" | "bottom") => {
+  let rects = "";
+  for (const [y, row] of EGG.entries())
+    for (const [x, c] of [...row].entries())
+      if (SHELL[c] && (half === "top") === y < CRACK[x])
+        rects += `<rect x="${x}" y="${y}" width="1.02" height="1.02" fill="${SHELL[c]}"/>`;
+  return svgUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-3 -3 29 29" shape-rendering="crispEdges">${rects}</svg>`,
+  );
+};
 
 // The lodge's landscape, pixel by pixel (the lodge home page's generator): snowy mountains, pine hills, a strip of grass,
 // earth and the river. Drawn once, a little wider than any phone, and reused.
