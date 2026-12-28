@@ -31,7 +31,8 @@ def main() -> None:
         return
     body = json.dumps({"session": session, **{k: event[k] for k in FIELDS if k in event}})
     asking = event.get("hook_event_name") == "PermissionRequest"
-    connection = Local(sys.argv[1], 86395 if asking else 5)
+    # A page that listens but does not answer must not hold up a turn: this runs on every tool the session uses.
+    connection = Local(sys.argv[1], 86395 if asking else 2)
     connection.request("POST", "/hook/mirror", body, {"Content-Type": "application/json"})
     decision = json.loads(connection.getresponse().read() or b"{}").get("decision")
     if asking and decision in ("allow", "deny"):
