@@ -609,3 +609,10 @@ def test_the_antigravity_hook_tells_of_a_tool_and_never_decides(tmp_path, monkey
     assert sent[1]["hook_event_name"] == "PostToolUse" and sent[2]["tool_name"] == "a tool"
     out = _agy(tmp_path, {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
     assert out.stdout.strip() == "{}" and out.returncode == 0  # no decision: Antigravity's own dialog decides
+
+
+def test_claudes_settings_get_only_hook_events_claude_knows(tmp_path):
+    """An event of ours in Claude's settings stops the session at a settings error before its first turn."""
+    hooks = chat_mirror.settings_with_hooks(tmp_path, {})["hooks"]
+    assert set(hooks) == {"UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop"}
+    assert "PermissionNotice" in chat_mirror.EVENTS
