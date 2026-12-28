@@ -3126,8 +3126,13 @@ def _app_entry(app_obj: WoltspaceApp, run_state: dict | None) -> dict:
     """An app's manifest, its running state, and where it answers. `cloudflare` and `tailnet` are
     the switches as written; `cloudflare_on` and `tailnet_on` are what holds now. A quick tunnel
     still running is listed as shared even when the switch is off: its link is open."""
+    import apps
+
     guests = app_sharing.shares(WOLTS_DIR, app_obj.name)
     sharing = is_state_sharing(run_state, app_obj) or has_live_quick_tunnel(run_state)
+    domain = tunnel_mgr.get_tunnel_domain()
+    access_path = access_settings.config_path(WOLTS_DIR)
+    access_status = access_settings.status(access_path)
     return {
         **app_obj.model_dump(),
         "configured_port": app_obj.port,
@@ -3139,6 +3144,12 @@ def _app_entry(app_obj: WoltspaceApp, run_state: dict | None) -> dict:
         "cloudflare_on": _answers_on_cloudflare(app_obj, run_state),
         "tailnet_on": _tailnet_app_port(app_obj.name) is not None,
         "guests": len(guests),
+        "tunnel_domain": domain,
+        "app_url": f"https://{app_obj.name}.{domain}" if domain else "",
+        "access_status": access_status,
+        # An app's own address can check a sign-in, so guests can be invited.
+        "access_ready": bool(domain and access_status == "ok" and access_settings.cached(access_path).apps_aud),
+        "sharing_enabled": apps.SHARING_ENABLED,
     }
 
 

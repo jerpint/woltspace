@@ -15,8 +15,9 @@ from pathlib import Path
 from settings_files import SettingsCorruptError, edit_json
 
 _AUD = r"[A-Za-z0-9_-]{8,256}"
+TEAM_DOMAIN = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com"
 _CHECKS = {  # field: (pattern, required)
-    "team_domain": (r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com", True),
+    "team_domain": (TEAM_DOMAIN, True),
     "lodge_aud": (_AUD, True),
     "owner_email": (r"[^@\s]+@[^@\s]+\.[^@\s]+", True),
     "apps_aud": (_AUD, False),
@@ -147,6 +148,19 @@ def _cached_blocks(path: Path) -> dict:
 def cached(path: Path) -> AccessSettings | None:
     """`load`, from the cache."""
     return _live(_cached_blocks(path))
+
+
+def status(path: Path) -> str:
+    """ok (in force), pending or expired (nothing in force, a trial running or run out), unset, or
+    invalid (it cannot be read, so every remote caller is refused)."""
+    try:
+        if cached(path):
+            return "ok"
+        otherwise = "unset"
+    except AccessInvalid:
+        otherwise = "invalid"
+    trial = staged(path)
+    return ("pending" if trial.seconds_left else "expired") if trial else otherwise
 
 
 def save(path: Path, settings: AccessSettings | None) -> None:
