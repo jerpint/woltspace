@@ -1,6 +1,6 @@
 // /lodge-embed state & optimistic text/file/voice sending.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAppScreen } from "./appScreen";
+import { useAppScreen, useToldOnce } from "./appScreen";
 import type { Recording } from "./Listening";
 import { type Msg, type PageOrigin, postChatFiles, postChatMessage, postChatVoice, type Screen, useRoom } from "./room";
 import { markSentMotion } from "./sentMotion";
@@ -243,12 +243,22 @@ export function useEmbedController() {
   const draftLabel = formatDraftSessionLabel(wName, sesTarget, recent);
   const previewSes = sesTarget === "recent" ? recent?.name || "" : sesTarget === "new" ? "" : sesTarget;
 
+  const goesTo = view === "draft" ? previewSes : view === "thread" ? threadSes : streamSes;
+  const { screen, tell } = useToldOnce(onApp.screen, goesTo, (chat) =>
+    chatSessionOf(
+      chat,
+      roots.find((r) => r.id === chat),
+      replies.get(chat) || [],
+      state,
+    ),
+  );
+
   const targetNow = (): SendTarget => ({
     replyTo: view === "thread" ? threadId : view === "stream" ? streamData.primaryChatId : "",
     ses: view === "draft" ? sesTarget : streamSes || "recent",
     previewSes: view === "draft" ? previewSes : streamSes,
     origin: view === "draft" && draftOrigin.page ? draftOrigin : undefined,
-    screen: onApp.screen,
+    screen,
   });
 
   const prog = (cid: string, tail: string) => (p: number) =>
@@ -290,6 +300,8 @@ export function useEmbedController() {
     if (real?.id) {
       for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
       if (real.session) setActiveSession(real.session);
+      const shown = retries.current.get(cid)?.tgt.screen;
+      if (shown) tell(real.thread || real.id, shown);
       if (!real.thread) {
         settledRoots.current.set(cid, real.id);
         for (const [k, spec] of retries.current.entries()) {
@@ -479,6 +491,7 @@ export function useEmbedController() {
 
   return {
     onApp,
+    screen,
     inApp,
     state,
     msgs,

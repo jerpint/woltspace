@@ -33,6 +33,7 @@ export function useAppScreen() {
   const [now, setNow] = useState<Screen | null>(null);
   const [off, setOff] = useState({ screen: "", quote: "" }); // the screen whose note the owner took off
   const [spent, setSpent] = useState(""); // a selection already sent: it goes with one message, not with all
+  const [big, setBig] = useState(false);
   const origin = useRef("");
 
   // Asked again before each message: an app that was shared meanwhile is cut off.
@@ -51,7 +52,9 @@ export function useAppScreen() {
     const up = () => window.parent.postMessage({ shellphone: 1, type: "embed-ready" }, origin.current);
     const hear = (e: MessageEvent) => {
       if (!origin.current || e.origin !== origin.current || e.source !== window.parent) return;
-      if ((e.data as { type?: string } | null)?.type === "embed-ping") return up();
+      const d = e.data as { type?: string; big?: unknown } | null;
+      if (d?.type === "embed-ping") return up();
+      if (d?.type === "embed-size") return setBig(d.big === true);
       const s = parseAppScreen(e.data, name);
       if (s) setNow(s);
     };
@@ -76,7 +79,21 @@ export function useAppScreen() {
     refused,
     screen,
     check,
+    big,
+    // the drawer around the chat is the app's: closing and resizing it are the only things ever asked of it
+    ask: (type: "embed-close" | "embed-expand", more = {}) => {
+      if (origin.current) window.parent.postMessage({ shellphone: 1, type, ...more }, origin.current);
+    },
     drop: () => setOff({ screen: at, quote: quote || "" }),
     sent: (s?: Screen) => s?.quote && setSpent(s.quote),
   };
+}
+
+/** A session is told once what is on screen, and again when that changed: it still has the last note. */
+export function useToldOnce(now: Screen | undefined, goesTo: string, sessionOf: (chat: string) => string) {
+  const [told, setTold] = useState({ chat: "", note: "" });
+  const noteOf = (s: Screen) => JSON.stringify([s.path, s.title, s.note]);
+  const known =
+    now && !now.quote && told.chat && told.note === noteOf(now) && goesTo && sessionOf(told.chat) === goesTo;
+  return { screen: known ? undefined : now, tell: (chat: string, s: Screen) => setTold({ chat, note: noteOf(s) }) };
 }

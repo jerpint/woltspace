@@ -7,9 +7,10 @@
  * Selected text is added by itself. While the drawer is open the note is read again every half second and shown
  * above the message box, in the chat's own frame, where the owner can take it off before sending.
  *
- * The app can't read the chat: the frame is another address (the lodge's), and says only that it is ready.
- * Messages: frame -> page {shellphone: 1, type: "embed-ready"};
- *           page -> frame {shellphone: 1, type: "embed-ping"}, {shellphone: 1, type: "app-screen", screen}.
+ * The app can't read the chat: the frame is another address (the lodge's), and says only that it is ready and which
+ * of its two window buttons was tapped. The bar here is for a chat that is not there yet, or can't be.
+ * Messages: frame -> page {shellphone: 1, type: "embed-ready" | "embed-close"}, {..., type: "embed-expand", expanded};
+ *           page -> frame {shellphone: 1, type: "embed-ping"}, {..., type: "embed-size", big}, {..., type: "app-screen", screen}.
  * Place the button with the CSS variables --wolt-button-bottom and --wolt-button-right on :root.
  */
 function woltButton(settings) {
@@ -20,7 +21,8 @@ function woltButton(settings) {
   window.__woltButton = true;
   var LODGE = settings.lodge, MAX = { title: 120, path: 512, note: 600, quote: 2048 };
   var EXCLUDED = 'input, textarea, select, button, [contenteditable]:not([contenteditable="false"])';
-  // The Lodge's beaver (lodge/src/sprites.ts), one letter a pixel.
+  // The button wears the app's wolt, hat and all, as the Lodge draws it (settings.face). Without a face, or when the
+  // app's own rules stop the hat's picture, it is the Lodge's plain beaver (lodge/src/sprites.ts), one letter a pixel.
   var BEAVER = [
     '..AAA........AAA.....',
     '.ABBBA......ABBBA....',
@@ -51,7 +53,7 @@ function woltButton(settings) {
     '.open{position:fixed;z-index:2147483000;right:calc(var(--wolt-button-right,16px) + env(safe-area-inset-right,0px));' +
     'bottom:calc(var(--wolt-button-bottom,16px) + env(safe-area-inset-bottom,0px));width:52px;height:52px;padding:0;' +
     'border-radius:50%;border:2px solid #af6127;background:#f3efe6;box-shadow:0 6px 20px rgba(0,0,0,.35);' +
-    'display:grid;place-items:center;cursor:pointer}.open svg{width:32px;height:33px}' +
+    'display:grid;place-items:center;cursor:pointer}.open svg{width:38px;height:38px}' +
     '.open:focus-visible,.bar button:focus-visible{outline:3px solid #7ab7ff;outline-offset:2px}' +
     '.drawer{position:fixed;z-index:2147483001;right:16px;bottom:16px;width:400px;height:min(620px,calc(100dvh - 32px));' +
     'display:flex;flex-direction:column;border-radius:14px;overflow:hidden;background:#faf6ee;' +
@@ -85,13 +87,23 @@ function woltButton(settings) {
     to.appendChild(n);
     return n;
   }
-  function beaver() {
-    var pic = svg('0 0 ' + BEAVER[0].length + ' ' + BEAVER.length), by = {};
+  function creature(map, colors, hat, at) {
+    var wide = Math.max.apply(null, map.map(function (row) { return row.replace(/\.+$/, '').length; }));
+    var over = hat ? Math.max(0, hat.h - at.y) : 0, tall = map.length + over, side = Math.max(wide, tall), by = {};
+    var pic = svg((wide - side) / 2 + ' ' + (-over - (side - tall) / 2) + ' ' + side + ' ' + side);
     pic.setAttribute('shape-rendering', 'crispEdges');
-    BEAVER.forEach(function (row, y) {
-      row.split('').forEach(function (c, x) { if (INK[c]) by[c] = (by[c] || '') + 'M' + x + ' ' + y + 'h1v1h-1z'; });
+    map.forEach(function (row, y) {
+      row.split('').forEach(function (c, x) { if (colors[c]) by[c] = (by[c] || '') + 'M' + x + ' ' + y + 'h1.02v1.02h-1.02z'; });
     });
-    Object.keys(by).forEach(function (c) { path(pic, by[c], { fill: INK[c] }); });
+    Object.keys(by).forEach(function (c) { path(pic, by[c], { fill: colors[c] }); });
+    if (hat) {
+      var img = document.createElementNS('http://www.w3.org/2000/svg', 'image');
+      var look = { x: at.x - hat.w / 2, y: at.y - hat.h, width: hat.w, height: hat.h, style: 'image-rendering:pixelated' };
+      Object.keys(look).forEach(function (k) { img.setAttribute(k, look[k]); });
+      img.addEventListener('error', function () { pic.replaceWith(creature(BEAVER, INK)); });
+      img.setAttribute('href', hat.src);
+      pic.appendChild(img);
+    }
     return pic;
   }
   var host = node('div'), root = host.attachShadow({ mode: 'closed' }), style = node('style');
@@ -100,7 +112,8 @@ function woltButton(settings) {
   var open = node('button', 'open'), drawer = node('div', 'drawer');
   var bar = node('div', 'bar'), size = node('button', 'size'), close = node('button', 'close', '\u2715'), say = node('div', 'say');
   open.type = size.type = close.type = 'button';
-  open.appendChild(beaver());
+  var face = settings.face;
+  open.appendChild(face ? creature(face.map, face.colors, face.hat, face.at) : creature(BEAVER, INK));
   var arrows = svg('0 0 16 16', 18);
   var arrow = path(arrows, BIGGER, { fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
   size.appendChild(arrows);
@@ -151,7 +164,7 @@ function woltButton(settings) {
     sent = now;
     frame.contentWindow.postMessage({ shellphone: 1, type: 'app-screen', screen: s }, LODGE);
   }
-  function trouble(words, link) {
+  function hint(words, link) {
     say.textContent = words;
     if (link) {
       var a = node('a', '', 'Open the Lodge');
@@ -159,14 +172,17 @@ function woltButton(settings) {
       say.appendChild(document.createTextNode(' ')); say.appendChild(a);
     }
     say.hidden = false;
+  }
+  function trouble(words, link) {
+    hint(words, link);
     if (frame) { frame.remove(); frame = null; }
-    ready = false;
+    ready = bar.hidden = false;
   }
   function start() {
     clearTimeout(wait);
     if (navigator.onLine === false) { trouble('You are offline. The chat needs a connection.'); return; }
     if (!frame) {
-      say.hidden = true; ready = false; sent = '';
+      say.hidden = true; ready = bar.hidden = false; sent = '';
       frame = node('iframe', 'frame');
       frame.title = 'Chat with ' + settings.wolt;
       frame.src = LODGE + '/lodge-embed?app=' + encodeURIComponent(settings.app);
@@ -176,13 +192,16 @@ function woltButton(settings) {
       drawer.appendChild(frame);
       // A login page can't be shown in a frame, and says nothing: then the way in is the Lodge itself.
       wait = setTimeout(function () {
-        if (!ready) trouble('The chat did not open. Open the Lodge, sign in there if it asks, then come back and try again.', true);
-      }, 10000);
+        hint('Still opening. You may be signed out of the Lodge: sign in there, then come back.', true);
+        wait = setTimeout(function () {
+          trouble('The chat did not open. Open the Lodge, sign in there if it asks, then come back and try again.', true);
+        }, 7000);
+      }, 3000);
     }
   }
   function show() {
     drawer.hidden = false; open.hidden = true; sent = '';
-    start(); tell(); close.focus();
+    start(); tell(); (bar.hidden ? frame : close).focus();
     clearInterval(beat); beat = setInterval(tell, 500);
   }
   function hide() { drawer.hidden = true; open.hidden = false; clearInterval(beat); clearTimeout(wait); if (!ready && frame) { frame.remove(); frame = null; } open.focus(); }
@@ -193,6 +212,7 @@ function woltButton(settings) {
     size.setAttribute('aria-label', big ? 'Make the chat smaller' : 'Make the chat bigger');
     try { localStorage.setItem(KEEP, big ? '1' : '0'); } catch (_e) { /* not remembered */ }
     fit();
+    if (ready) frame.contentWindow.postMessage({ shellphone: 1, type: 'embed-size', big: big }, LODGE);
   }
   function fit() {  // the keyboard on a phone covers the bottom of the page, not the page's own height
     var vv = window.visualViewport, zoomed = vv && Math.abs(vv.scale - 1) > 0.05;
@@ -203,7 +223,14 @@ function woltButton(settings) {
 
   window.addEventListener('message', function (e) {
     if (!frame || e.source !== frame.contentWindow || e.origin !== LODGE) return;
-    if (e.data && e.data.type === 'embed-ready') { ready = true; clearTimeout(wait); sent = ''; tell(); }
+    var type = e.data && e.data.type;
+    if (type === 'embed-close') hide();
+    if (type === 'embed-expand') resize(Boolean(e.data.expanded));
+    if (type !== 'embed-ready') return;
+    clearTimeout(wait);
+    if (root.activeElement) frame.focus();  // the bar's button had it, and the bar goes: the chat has its own
+    ready = say.hidden = bar.hidden = true;
+    sent = ''; resize(big); tell();
   });
   document.addEventListener('selectionchange', pick);
   document.addEventListener('pointerup', unpick, true);

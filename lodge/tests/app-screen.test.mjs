@@ -33,6 +33,7 @@ const me = "pal@example.com";
 const posts = [];
 let allowed = true;
 let broken = 0;
+let session;
 const state = {
   title: "lodge",
   me,
@@ -59,7 +60,17 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.startsWith("/api/messages")) {
     const body = JSON.parse(init.body);
     posts.push(body);
-    const m = { id: `s${posts.length}`, cid: body.cid, n: posts.length, at: 1, kind: "human", email: me, ...body };
+    const m = {
+      id: `s${posts.length}`,
+      cid: body.cid,
+      n: posts.length,
+      at: 1,
+      kind: "human",
+      email: me,
+      ...body,
+      session: undefined, // the lodge says it in the state, not here
+    };
+    if (session) state.sessions = { ...state.sessions, [m.thread || m.id]: session };
     state.messages = [...state.messages, m];
     return json(m);
   }
@@ -145,7 +156,6 @@ test("the framed chat trusts the lodge's record of the app, not the app", async 
   assert.notEqual(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "thread");
   assert.doesNotMatch(host.textContent, /a private chat with beta/);
   assert.equal(host.querySelector('[aria-label="Talk"]'), null, "no microphone inside an app");
-  assert.equal(host.querySelector('[aria-label="Close chat"]'), null, "the app's drawer has the close button");
 
   await tell({ title: "Not the app" }, { origin: "https://evil.example" });
   await tell({ title: "Not the parent" }, { source: { postMessage() {} } });
@@ -187,9 +197,46 @@ test("the framed chat trusts the lodge's record of the app, not the app", async 
     assert.match(host.textContent, /didn't confirm this app/);
   }
   broken = 0;
+
+  session = "alpha-new-elm-d4e5f6";
+  await tell({ title: "Lesson 12", note: "Question 3" });
+  await send("first in this session");
+  assert.equal(posts[5].screen.note, "Question 3");
+  assert.equal(
+    host.querySelector(`[aria-label="Don't send what's on screen"]`),
+    null,
+    "said once, it is not said again",
+  );
+  await send("same screen");
+  assert.equal(posts[6].screen, undefined);
+  await tell({ title: "Lesson 12", note: "Question 3, answered" });
+  await send("and now?");
+  assert.equal(posts[7].screen.note, "Question 3, answered", "a changed note goes along again");
+
+  const tap = (label) =>
+    act(async () =>
+      host.querySelector(`[aria-label="${label}"]`).dispatchEvent(new MouseEvent("click", { bubbles: true })),
+    );
+  const before = said.length;
+  await tap("Expand chat");
+  await act(async () => {
+    const data = { shellphone: 1, type: "embed-size", big: true };
+    window.dispatchEvent(new MessageEvent("message", { origin: APP, source: parent, data }));
+  });
+  await tap("Compact chat");
+  await tap("Close chat");
+  assert.deepEqual(
+    said.splice(before).map((s) => [s.origin, s.msg]),
+    [
+      [APP, { shellphone: 1, type: "embed-expand", expanded: true }],
+      [APP, { shellphone: 1, type: "embed-expand", expanded: false }],
+      [APP, { shellphone: 1, type: "embed-close" }],
+    ],
+  );
+
   allowed = false;
   await send("after it was shared");
-  assert.equal(posts.length, 5, "nothing leaves once the app may not open the chat");
+  assert.equal(posts.length, 8, "nothing leaves once the app may not open the chat");
   assert.match(host.textContent, /can’t open the chat/);
 
   assert.ok(said.length > 0);
