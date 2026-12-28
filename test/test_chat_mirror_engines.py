@@ -389,13 +389,17 @@ def _opencode_asks(tmp_path, monkeypatch, decision, hold=None):
     (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
     asked, settled, replies = [], [], []
 
-    def ask(wolts, session, tool, tool_input):
+    def ask(wolts, session, tool, tool_input, request="", whole=True):
         asked.append((tool, tool_input))
+        asks.append((request, whole))
         if hold:
             hold.wait(5)
         return decision
     monkeypatch.setattr(chat_mirror, "ask", ask)
-    monkeypatch.setattr(chat_mirror, "settled", lambda wolts, session, tool, tool_input: settled.append((tool, tool_input)))
+    monkeypatch.setattr(chat_mirror, "settled",
+                        lambda wolts, session, tool, tool_input, request="": (settled.append((tool, tool_input)),
+                                                                              ends.append(request)))
+    asks.clear(), ends.clear()
     mirror = launch.OpencodeMirror("ses_1", "pal-x", str(tmp_path), reply=lambda request, word: replies.append((request, word)))
     return mirror, asked, settled, replies
 
@@ -417,7 +421,8 @@ def test_an_opencode_permission_the_terminal_answered_leaves_the_chat(tmp_path, 
     mirror.take(_event("permission.asked", id="per_1", action="edit", resources=["a.py"]))  # told twice, asked once
     _until(lambda: asked)
     mirror.take(_event("permission.replied", requestID="per_1", reply="once"))
-    assert settled == [("edit", {"command": "a.py"})] and len(asked) == 1
+    _until(lambda: settled)
+    assert settled == [("edit", {"command": "a.py"})] and len(asked) == 1 and ends == ["0:per_1"]
     hold.set()
     time.sleep(0.2)
     assert not replies  # the tap that crossed it is not sent
@@ -433,8 +438,22 @@ def test_opencode_requests_open_before_the_stream_are_asked_and_a_dropped_stream
     _until(lambda: asked)
     assert asked == [("bash", {"command": "ls"})]
     mirror.close()
-    assert settled == [("bash", {"command": "ls"})]
+    _until(lambda: settled)
+    assert settled == [("bash", {"command": "ls"})] and ends == ["0:per_1"]
+    # the stream is back and lists it again: a new request for the chat, which the first waiter must not take
+    mirror.waiting([{"id": "per_1", "sessionID": "ses_1", "action": "bash", "resources": ["ls"]}])
+    _until(lambda: len(asked) == 2)
+    assert asks[-1] == ("1:per_1", True) and mirror.open["per_1"][2] == "1:per_1"
     hold.set()
+
+
+def test_an_opencode_request_with_nothing_to_read_is_left_to_the_terminal(tmp_path, monkeypatch):
+    mirror, asked, _, replies = _opencode_asks(tmp_path, monkeypatch, None)
+    mirror.take(_event("permission.asked", id="per_1", action="bash"))
+    mirror.take(_event("permission.asked", id="per_2", action="bash", resources=["x" * 9000]))
+    _until(lambda: len(asked) == 2)
+    assert sorted(asks) == [("0:per_1", False), ("0:per_2", True)]  # the long one whole: the chat decides on its size
+    assert ("bash", {"command": "x" * 9000}) in asked and not replies
 
 
 def test_opencode_permissions_are_off_without_the_switch(tmp_path, monkeypatch):

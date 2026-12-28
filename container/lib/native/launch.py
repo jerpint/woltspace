@@ -453,7 +453,8 @@ class OpencodeMirror:
         self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
         self.wolts_dir = wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
         self.last = ""  # the newest text of the run that is going on
-        self.open: dict = {}  # permission request id -> (tool, tool_input), until someone answered it
+        self.open: dict = {}  # permission request id -> (tool, tool_input, id for the chat), until someone answered it
+        self.round = 0  # how often the stream was lost: a request listed again after that is a new one for the chat
         self.lock = threading.Lock()
 
     def take(self, event: dict) -> None:
@@ -484,12 +485,15 @@ class OpencodeMirror:
         if not chat_mirror.active(self.wolts_dir):
             return
         what = "\n".join(str(r) for r in data.get("resources") or []) or str(data.get("message") or "")
-        tool, tool_input = str(data.get("action") or "a tool"), {"command": what or str(data.get("action") or "")}
+        tool = str(data.get("action") or "a tool")
+        # With the stream's round: the same request is listed again after the stream came back, as a new one.
+        entry = (tool, {"command": what or tool}, f"{self.round}:{data['id']}")
         with self.lock:
             if data["id"] in self.open:
-                return  # the stream came back and told it again
-            self.open[data["id"]] = (tool, tool_input)
-        threading.Thread(target=self.wait, args=(data["id"], tool, tool_input), daemon=True).start()
+                return  # the stream told it twice
+            self.open[data["id"]] = entry
+        # Nothing but the action's name to show: no Allow in the chat for what the owner cannot read.
+        threading.Thread(target=self.wait, args=(data["id"], entry, bool(what)), daemon=True).start()
 
     def waiting(self, listed) -> None:
         """Requests that were open before the stream was: asked now, as if they had just come."""
@@ -500,11 +504,12 @@ class OpencodeMirror:
         except Exception:
             log.debug("opencode mirror: open requests not read", exc_info=True)
 
-    def wait(self, request: str, tool: str, tool_input: dict) -> None:
+    def wait(self, request: str, entry: tuple, whole: bool = True) -> None:
         try:
-            decision = chat_mirror.ask(self.wolts_dir, self.session, tool, tool_input)
+            tool, tool_input, rid = entry
+            decision = chat_mirror.ask(self.wolts_dir, self.session, tool, tool_input, request=rid, whole=whole)
             with self.lock:
-                still = self.open.pop(request, None)
+                still = self.open.get(request) is entry and self.open.pop(request)  # not the one listed again
             if decision and still:  # once only, never "always"
                 self.reply(request, "once" if decision == "allow" else "reject")
         except Exception:
@@ -515,8 +520,11 @@ class OpencodeMirror:
         with self.lock:
             gone = [self.open.pop(r) for r in ([request] if request in self.open else [] if request is not None
                                                else list(self.open))]
-        for tool, tool_input in gone:
-            chat_mirror.settled(self.wolts_dir, self.session, tool, tool_input)
+            if request is None:
+                self.round += 1
+        for tool, tool_input, rid in gone:  # off this thread: the page may be slow, and this one reads the engine
+            threading.Thread(target=chat_mirror.settled, args=(self.wolts_dir, self.session, tool, tool_input, rid),
+                             daemon=True).start()
 
 
 def _opencode_events(plan: dict):
