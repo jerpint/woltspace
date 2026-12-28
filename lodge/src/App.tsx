@@ -203,7 +203,7 @@ function Gnaw({
               key={w.wolt}
               press="none"
               data-tap
-              onClick={open}
+              onClick={(e) => (peek ? peek(e.currentTarget) : go?.())}
               title={`${w.display_name || w.wolt}'s terminal`}
               aria-label={`${w.display_name || w.wolt} is working: ${peek ? "peek at" : "open"} its terminal`}
               className={`${cls} cursor-pointer hover:border-acc`}
@@ -710,6 +710,18 @@ export function LinkPill({ link, bare }: { link: TermLink | null; bare?: boolean
 }
 // A terminal over the whole page, where there is no tab to frame it in (a phone, a narrow window): a bar with the way
 // back, the session and how its connection stands, and the terminal under it, as tall as what the keyboard leaves.
+const TERM_HEAD = 49; // TerminalOver's top bar, in px
+// A dock chat shows its terminal where the chat is now, grown by the message box, which steps aside for it.
+function paneSize(row: Element) {
+  const talk = row.closest("[data-talk]");
+  const chat = talk && [...talk.children].find((c) => c.contains(row));
+  if (!chat) return undefined;
+  let tab = talk.parentElement;
+  while (tab && !tab.querySelector(":scope > [data-composer]")) tab = tab.parentElement;
+  const composer = tab?.querySelector(":scope > [data-composer]")?.getBoundingClientRect().height ?? 0;
+  const { width, height } = chat.getBoundingClientRect();
+  return width ? { w: width, h: height + composer } : undefined;
+}
 function TerminalOver({ url, wolt, onClose }: { url: string; wolt: string; onClose: () => void }) {
   const [link, setLink] = useState<TermLink | null>(null),
     [tall, setTall] = useState(0);
@@ -1722,7 +1734,14 @@ export function App() {
     },
     peek: (place, wolt, dive) => {
       if (!chatTerm(place, wolt).frame) return undefined;
-      return () => setPeeking({ place, wolt, dive });
+      return (row) => {
+        // the size "dive in" would draw the terminal at: a dock chat's own pane, else the whole page under its top bar
+        const size = (dockRef.current && paneSize(row)) || {
+          w: window.innerWidth,
+          h: (window.visualViewport?.height ?? window.innerHeight) - TERM_HEAD,
+        };
+        setPeeking({ place, wolt, dive, size });
+      };
     },
     // who's working where ("" the main chat, else a thread); a room that doesn't say where: everywhere, as before
     busy: (place: string) =>
@@ -1903,7 +1922,12 @@ export function App() {
   // person or a wolt: it starts one, and the answers go under it.
   const [starting, setStarting] = useState(false);
   const [termOver, setTermOver] = useState<{ url: string; wolt: string } | null>(null); // a terminal over the whole page (phone, narrow window)
-  const [peeking, setPeeking] = useState<{ place: string; wolt: string; dive: () => void } | null>(null); // a look at one first (PeekWindow)
+  const [peeking, setPeeking] = useState<{
+    place: string;
+    wolt: string;
+    dive: () => void;
+    size: { w: number; h: number };
+  } | null>(null); // a look at one first (PeekWindow)
   const [sessions, setSessions] = useState<{ wolt: string; current: string; terminal?: string } | null>(null); // draft page-quote session picker
   const [newSessionModal, setNewSessionModal] = useState<{
     wolt: string;
@@ -3297,6 +3321,7 @@ export function App() {
         <PeekWindow
           name={woltName(peeking.wolt, state.members.wolts)}
           frame={chatTerm(peeking.place, peeking.wolt).frame}
+          size={peeking.size}
           onClose={() => setPeeking(null)}
           onDive={() => {
             setPeeking(null);
