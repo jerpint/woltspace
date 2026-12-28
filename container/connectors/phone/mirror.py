@@ -33,8 +33,9 @@ WAITING: dict = {}  # a button's hidden code -> the Request its hook is waiting 
 
 
 class Request:
-    def __init__(self, session: str, tool: str, tool_input: dict):
+    def __init__(self, session: str, tool: str, tool_input: dict, settles: bool = False):
         self.session, self.tool, self.tool_input = session, tool, tool_input
+        self.settles = settles  # its engine says when the terminal answered: the screen is not read for it
         self.done, self.decision = threading.Event(), None
 
 
@@ -76,7 +77,7 @@ class Mirror:
         if name == "PermissionRequest":
             c = self.chats.chat_for_session(session)
             if c and tool not in ("AskUserQuestion", "ExitPlanMode"):  # those dialogs are the terminal's
-                return self.permission(c, session, tool, tool_input, gone)
+                return self.permission(c, session, tool, tool_input, gone, data.get("engine_settles") is True)
             return
         if name == "PostToolUse":
             release(session, (tool, tool_input))
@@ -137,11 +138,11 @@ class Mirror:
             c.execute("insert or replace into kv values (?, ?)", (key, json.dumps(value)))
         return value
 
-    def permission(self, c: dict, session: str, tool: str, tool_input: dict, gone) -> str | None:
+    def permission(self, c: dict, session: str, tool: str, tool_input: dict, gone, settles=False) -> str | None:
         detail = str(tool_input.get("command") or tool_input.get("file_path") or tool_input.get("url")
                      or json.dumps(tool_input))
         code = hidden(secrets.token_hex(2))
-        request = WAITING[code] = Request(session, tool, tool_input)  # before the buttons show: a tap can be quick
+        request = WAITING[code] = Request(session, tool, tool_input, settles)  # before the buttons: a tap can be quick
         self.pending(session, True)
         shown = detail[:1500].replace("```", "'''")
         self.chats.said(c, f"Permission needed: {tool}\n```\n{shown}\n```\nbuttons: Allow{code} | Deny{code}",
@@ -185,7 +186,7 @@ class Mirror:
             self.say(c, session, TERMINAL_ONLY if stuck else "That request is no longer open.")
             return
         # A terminal that already said yes leaves the hook waiting until the tool ends, and the tap changes nothing.
-        if not shows_dialog(self.screen(session)):
+        if not request.settles and not shows_dialog(self.screen(session)):
             self.say(c, session, "The terminal may have answered this already: check there.")
         request.decision = behavior  # once only, never "always allow"
         self.pending(session, False)

@@ -3,7 +3,9 @@
 import json
 import socketserver
 import sys
+import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -142,3 +144,140 @@ def test_the_opening_prompt_of_any_engine_is_the_lodges_line(tmp_path, monkeypat
     monkeypatch.setattr(harnesses, "_with_native", lambda harness, command, native: command)
     harnesses.build_command("codex", "spawn", native, session_name="pal-x", prompt="[boot]\nhello pal")
     assert chat_mirror.lodge_typed(tmp_path, "pal-x", "[boot] hello pal") is True
+
+
+def _approvals(tmp_path, monkeypatch, decision, hold=None):
+    """CodexApprovals with the chat stood in: ask() answers `decision`, after `hold` is set when one is given."""
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
+    asked, settled, sent = [], [], []
+
+    def ask(wolts, session, tool, tool_input):
+        asked.append((tool, tool_input))
+        if hold:
+            hold.wait(5)
+        return decision
+    monkeypatch.setattr(chat_mirror, "ask", ask)
+    monkeypatch.setattr(chat_mirror, "settled", lambda wolts, session, tool, tool_input: settled.append((tool, tool_input)))
+    return launch.CodexApprovals(sent.append, "t1", "pal-x", str(tmp_path)), asked, settled, sent
+
+
+def _until(check):
+    until = time.time() + 5
+    while not check() and time.time() < until:
+        time.sleep(0.01)
+    assert check()
+
+
+def test_a_codex_approval_is_asked_in_the_chat_and_the_tap_goes_back(tmp_path, monkeypatch):
+    for tap, word in (("allow", "accept"), ("deny", "decline")):
+        approvals, asked, settled, sent = _approvals(tmp_path, monkeypatch, tap)
+        approvals.take({"id": 7, "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": "t1", "command": "touch x", "reason": "why"}})
+        _until(lambda: sent)
+        assert asked == [("command", {"command": "touch x"})]
+        assert sent == [{"id": 7, "result": {"decision": word}}] and not settled and not approvals.open
+
+
+def test_a_codex_file_change_names_its_files_and_another_threads_request_is_left(tmp_path, monkeypatch):
+    approvals, asked, _, sent = _approvals(tmp_path, monkeypatch, "allow")
+    approvals.take({"method": "item/started", "params": {"threadId": "t1", "item": {
+        "type": "fileChange", "id": "i1", "changes": [{"path": "/w/a.py"}, {"path": "/w/b.py"}]}}})
+    approvals.take({"id": 1, "method": "item/fileChange/requestApproval", "params": {"threadId": "other", "itemId": "i1"}})
+    approvals.take({"id": 2, "method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "itemId": "i1"}})
+    _until(lambda: sent)
+    assert asked == [("file change", {"file_path": "/w/a.py, /w/b.py"})] and sent[0]["id"] == 2
+
+
+def test_a_codex_approval_the_terminal_answered_leaves_the_chat_and_takes_no_tap(tmp_path, monkeypatch):
+    hold = threading.Event()
+    approvals, asked, settled, sent = _approvals(tmp_path, monkeypatch, "allow", hold)
+    approvals.take({"id": 7, "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "t1", "command": "touch x"}})
+    _until(lambda: asked)
+    approvals.take({"method": "serverRequest/resolved", "params": {"threadId": "t1", "requestId": 7}})
+    assert settled == [("command", {"command": "touch x"})]
+    hold.set()  # a tap that crossed the terminal's answer
+    time.sleep(0.2)
+    assert not sent
+    hold.clear()
+    approvals.take({"id": 8, "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "t1", "command": "ls"}})
+    _until(lambda: len(asked) == 2)
+    approvals.close()  # the connection is over: what was open goes
+    assert settled[-1] == ("command", {"command": "ls"})
+    hold.set()
+
+
+def test_codex_approvals_are_off_without_the_switch(tmp_path, monkeypatch):
+    approvals, asked, _, sent = _approvals(tmp_path, monkeypatch, "allow")
+    (tmp_path / "woltspace.json").write_text("{}")
+    approvals.take({"id": 7, "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "t1", "command": "touch x"}})
+    time.sleep(0.1)
+    assert not asked and not sent and not approvals.wanted()
+
+
+def test_the_codex_watch_joins_its_thread_while_a_turn_runs(tmp_path, monkeypatch, request):
+    from websockets.exceptions import ConnectionClosed
+    short = tempfile.TemporaryDirectory(prefix="na")  # codex puts a socket in the attempt's folder
+    request.addfinalizer(short.cleanup)
+    directory = Path(na.prepare(Path(short.name), "pal-x", "codex", "a1")["addr"])
+    monkeypatch.setattr(launch, "JOIN_AGAIN", 0.05)
+
+    class Conn:
+        def __init__(self, frames):
+            self.frames, self.sent = list(frames), []
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            return False
+        def send(self, raw):
+            self.sent.append(json.loads(raw))
+        def recv(self, timeout=None):
+            if not self.frames:
+                raise ConnectionClosed(None, None)
+            frame = self.frames.pop(0)
+            if frame is None:  # nothing arrives: the watch's own clock runs
+                time.sleep(timeout or 0)
+                raise TimeoutError
+            return json.dumps(frame)
+    active = {"method": "thread/status/changed", "params": {"threadId": "t1", "status": {"type": "active"}}}
+    frames = [{"id": 2, "result": {"thread": {"status": {"type": "idle"}}}},
+              {"id": 3, "error": {"message": "no rollout found"}}, active, None, {"id": 3, "result": {}}, None]
+    joins = lambda conn: [m for m in conn.sent if m.get("method") == "thread/resume"]  # noqa: E731
+    conn = Conn(frames)
+    launch._watch_codex(conn, "t1", directory, "a1", None, None, launch.CodexApprovals(None, "t1", "", str(tmp_path)))
+    assert not joins(conn)  # the switch is off
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
+    conn = Conn(frames)
+    launch._watch_codex(conn, "t1", directory, "a1", None, None, launch.CodexApprovals(None, "t1", "pal-x", str(tmp_path)))
+    assert joins(conn) == [{"id": 3, "method": "thread/resume", "params": {"threadId": "t1"}}] * 2
+
+
+def test_a_codex_request_numbered_like_the_watchs_own_calls_is_still_asked(tmp_path, monkeypatch, request):
+    """The server numbers its requests 0, 1, 2, 3...: the fourth is not the answer to the watch's third call."""
+    from websockets.exceptions import ConnectionClosed
+    short = tempfile.TemporaryDirectory(prefix="na")
+    request.addfinalizer(short.cleanup)
+    directory = Path(na.prepare(Path(short.name), "pal-x", "codex", "a1")["addr"])
+    approvals, asked, _, sent = _approvals(tmp_path, monkeypatch, "allow")
+
+    class Conn:
+        def __init__(self, frames):
+            self.frames = list(frames)
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            return False
+        def send(self, raw):
+            sent.append(json.loads(raw))
+        def recv(self, timeout=None):
+            if not self.frames:
+                time.sleep(0.3)  # the answers go out before the connection ends
+                raise ConnectionClosed(None, None)
+            return json.dumps(self.frames.pop(0))
+    ask = lambda n: {"id": n, "method": "item/commandExecution/requestApproval",  # noqa: E731
+                     "params": {"threadId": "t1", "command": f"cmd {n}"}}
+    frames = [{"id": 2, "result": {"thread": {"status": {"type": "active"}}}}, {"id": 3, "result": {}}, ask(2), ask(3)]
+    launch._watch_codex(Conn(frames), "t1", directory, "a1", None, None, approvals)
+    assert sorted(a[1]["command"] for a in asked) == ["cmd 2", "cmd 3"]

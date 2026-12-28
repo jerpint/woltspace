@@ -122,3 +122,19 @@ def test_a_dialog_is_known_by_its_choices_when_its_question_has_scrolled_away(sc
 
 def test_an_answered_dialog_is_not_seen():
     assert not shows_dialog("● Done.\n" + "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ? for shortcuts")
+
+
+def test_an_engine_that_says_when_its_terminal_answered_is_not_checked_on_screen(tmp_path):
+    """Codex and its kind: the request is open until the engine says otherwise, whatever the screen shows."""
+    side, got = Mirror(Chats(tmp_path), tmp_path, lambda session: "nothing like a dialog"), []
+    request = {"session": "s", "hook_event_name": "PermissionRequest", "tool_name": "command",
+               "tool_input": {"command": "ls"}, "engine_settles": True}
+    thread = threading.Thread(target=lambda: got.append(side.event(request)), daemon=True)
+    thread.start()
+    until = time.time() + 5
+    while not side.chats.lines and time.time() < until:
+        time.sleep(0.01)
+    allow = side.chats.lines[0].rsplit("buttons: ", 1)[1].split(" | ")[0]
+    assert side.answer(side.chats.chat_for_session("s"), "s", allow)
+    thread.join(5)
+    assert got == ["allow"] and len(side.chats.lines) == 1  # no "check the terminal" line

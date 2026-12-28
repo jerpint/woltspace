@@ -228,7 +228,7 @@ def test_builders_are_unchanged_without_a_locator_and_carry_the_attempt_with_one
 
 
 CODEX_CONFIG = {  # level: the app-server config it must carry
-    "prompt": ['approval_policy="on-request"', 'sandbox_mode="workspace-write"'],
+    "prompt": ['approval_policy="on-request"', 'approvals_reviewer="user"', 'sandbox_mode="workspace-write"'],
     "auto": ['approval_policy="on-request"', 'approvals_reviewer="auto_review"', 'sandbox_mode="workspace-write"',
              "sandbox_workspace_write.network_access=true"],
     "bypass": ['approval_policy="never"', 'sandbox_mode="danger-full-access"'],

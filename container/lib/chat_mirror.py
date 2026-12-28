@@ -4,7 +4,8 @@ Off unless woltspace.json turns it on. With `"chat_mirror": {"enabled": true}` a
 hooks that report its prompts, replies and permission requests to the Lodge page's connector, over that connector's
 owner-only socket. With `"chat_mirror": {"permissions": true}` alone, only its permission requests show in the chat.
 Every line the lodge types into a session is noted here first, so the connector can tell it from the owner's own.
-An engine without such hooks reports its turns through report(), from whatever watches them.
+An engine without such hooks reports its turns through report(), and asks for a permission through ask(), from
+whatever watches it.
 Stdlib only.
 """
 
@@ -150,6 +151,24 @@ def report(wolts_dir: str | Path, session: str, event: str, text: str, timeout: 
     if not field or not session or not enabled(wolts_dir):
         return False
     return _post(wolts_dir, {"session": session, "hook_event_name": event, field: text}, timeout) is not None
+
+
+def ask(wolts_dir: str | Path, session: str, tool: str, tool_input: dict, timeout: float = 86395) -> str | None:
+    """Show one permission request of `session` in its chat and wait for the owner's tap: "allow", "deny", or
+    None when nobody tapped (no chat, the switch off, settled() called, or the lodge down). For an engine whose
+    own messages say when its terminal answered: `engine_settles` tells the connector not to read the screen."""
+    if not session or not active(wolts_dir):
+        return None
+    answer = _post(wolts_dir, {"session": session, "hook_event_name": "PermissionRequest", "tool_name": tool,
+                               "tool_input": tool_input, "engine_settles": True}, timeout) or {}
+    return answer.get("decision") if answer.get("decision") in ("allow", "deny") else None
+
+
+def settled(wolts_dir: str | Path, session: str, tool: str, tool_input: dict) -> None:
+    """The request ask() is waiting on was answered somewhere else: let it go, and take its buttons out of play."""
+    if session and active(wolts_dir):
+        _post(wolts_dir, {"session": session, "hook_event_name": "PostToolUse", "tool_name": tool,
+                          "tool_input": tool_input}, 5)
 
 
 def settings_with_hooks(wolts_dir: str | Path, settings: dict) -> dict:

@@ -39,13 +39,16 @@ from native_adapters import (
 
 CODEX_BYPASS = "--dangerously-bypass-approvals-and-sandbox"
 CODEX_CONFIG = {  # each level of POLICY_FLAGS["codex"] as app-server config; a level missing here is refused
-    "prompt": ['approval_policy="on-request"', 'sandbox_mode="workspace-write"'],
+    # The owner is named as the reviewer: left to its default, codex hands each request to its own automatic
+    # review, and at this level nobody is asked.
+    "prompt": ['approval_policy="on-request"', 'approvals_reviewer="user"', 'sandbox_mode="workspace-write"'],
     # --approve-for-me, from its help: "automatic review using the workspace-write sandbox".
     "auto": ['approval_policy="on-request"', 'approvals_reviewer="auto_review"', 'sandbox_mode="workspace-write"',
              "sandbox_workspace_write.network_access=true"],
     "bypass": ['approval_policy="never"', 'sandbox_mode="danger-full-access"'],
 }
 DISCOVERY = FIRST_STATE = 10.0  # seconds: one thread discovery pass; a connection's first usable status
+JOIN_AGAIN = 1.0  # seconds before a codex thread that could not be joined is tried again
 BACKOFF, BACKOFF_CAP = 0.5, 10.0  # the codex observer's pause after each try, doubling to the cap
 log = logging.getLogger("native.launch")
 
@@ -246,6 +249,69 @@ class CodexMirror:
             chat_mirror.report(self.wolts_dir, self.session, "Stop", final[-1]["text"].strip() if final else "")
 
 
+class CodexApprovals:
+    """Codex's approval requests for one thread, answered from the session's chat as well as from its terminal.
+
+    The app-server sends a request to every connection that joined the thread and takes the first answer, then
+    tells them all with serverRequest/resolved. So this connection joins, shows each request in the chat through
+    chat_mirror.ask, and sends the owner's tap back; an answer in the terminal takes the chat's request away.
+    Only Allow and Deny: never "for the session". Never raises."""
+
+    ASKS = {"item/commandExecution/requestApproval": "command", "item/fileChange/requestApproval": "file change"}
+
+    def __init__(self, send, thread: str, session: str | None = None, wolts_dir: str | None = None):
+        self.send, self.thread = send, thread
+        self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
+        self.wolts_dir = wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
+        self.open: dict = {}   # request id -> (tool, tool_input), until someone answered it
+        self.files: dict = {}  # a file change's item id -> the paths it touches
+        self.lock = threading.Lock()
+
+    def wanted(self) -> bool:
+        return bool(self.session) and chat_mirror.active(self.wolts_dir)
+
+    def take(self, message: dict) -> None:
+        try:
+            method, params = message.get("method"), message.get("params") or {}
+            if method == "serverRequest/resolved":
+                return self.close(params.get("requestId"))
+            if params.get("threadId") != self.thread:
+                return
+            item = params.get("item") or {}
+            if method == "item/started" and item.get("type") == "fileChange":
+                self.files[item.get("id")] = [str(c.get("path")) for c in item.get("changes") or [] if c.get("path")]
+            elif method in self.ASKS and "id" in message and self.wanted():
+                if method.startswith("item/fileChange"):
+                    paths = self.files.pop(params.get("itemId"), None) or [str(params.get("reason") or "files")]
+                    tool_input = {"file_path": ", ".join(paths)}
+                else:
+                    tool_input = {"command": str(params.get("command") or params.get("reason") or "a command")}
+                with self.lock:
+                    self.open[message["id"]] = (self.ASKS[method], tool_input)
+                threading.Thread(target=self.wait, args=(message["id"], self.ASKS[method], tool_input),
+                                 daemon=True).start()
+        except Exception:
+            log.debug("codex approvals: take failed", exc_info=True)
+
+    def wait(self, request, tool: str, tool_input: dict) -> None:
+        try:
+            decision = chat_mirror.ask(self.wolts_dir, self.session, tool, tool_input)
+            with self.lock:
+                still = self.open.pop(request, None)
+            if decision and still:
+                self.send({"id": request, "result": {"decision": "accept" if decision == "allow" else "decline"}})
+        except Exception:
+            log.debug("codex approvals: wait failed", exc_info=True)
+
+    def close(self, request=None) -> None:
+        """The terminal answered `request`; with none named, the connection is over and every request goes."""
+        with self.lock:
+            gone = [self.open.pop(r) for r in ([request] if request in self.open else [] if request is not None
+                                               else list(self.open))]
+        for tool, tool_input in gone:
+            chat_mirror.settled(self.wolts_dir, self.session, tool, tool_input)
+
+
 def watch_codex(sock: str, thread: str, directory: Path, attempt: str, on_known=None) -> bool:
     """Busy/idle from the app-server's thread/status/changed for this thread; announce each turn's end.
     on_known runs once the first status is written; when the watch ends the state is unknown again.
@@ -254,47 +320,76 @@ def watch_codex(sock: str, thread: str, directory: Path, attempt: str, on_known=
     from websockets.sync.client import unix_connect
     try:
         return _watch_codex(unix_connect(sock, "ws://localhost/", open_timeout=5), thread, directory, attempt, on_known,
-                            CodexMirror(sock, thread))
+                            CodexMirror(sock, thread), CodexApprovals(None, thread))
     finally:
         clear_state(directory)
 
 
-def _watch_codex(conn, thread, directory, attempt, on_known, mirror=None):
+def _watch_codex(conn, thread, directory, attempt, on_known, mirror=None, approvals=None):
     from websockets.exceptions import ConnectionClosed
+    lock = threading.Lock()
+
+    def send(message: dict) -> None:
+        with lock:
+            conn.send(json.dumps(message))
     with conn:
-        conn.send(json.dumps({"id": 1, "method": "initialize",
-                              "params": {"clientInfo": {"name": "woltspace-native", "version": "1"}}}))
-        conn.send(json.dumps({"method": "initialized"}))
-        conn.send(json.dumps({"id": 2, "method": "thread/read", "params": {"threadId": thread}}))
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "woltspace-native", "version": "1"}}})
+        send({"method": "initialized"})
+        send({"id": 2, "method": "thread/read", "params": {"threadId": thread}})
         first, active, deadline = True, False, time.monotonic() + FIRST_STATE
         mirror = mirror or CodexMirror("", thread)
-        while True:
-            left = deadline - time.monotonic() if first else None  # one deadline: other frames never extend it
-            try:
-                if left is not None and left <= 0:
-                    raise TimeoutError
-                message = json.loads(conn.recv(timeout=left))
-            except (TimeoutError, ConnectionClosed):
-                return not first  # closed, or no usable status in time: the observer connects again
-            if message.get("id") == 2:
-                status = ((message.get("result") or {}).get("thread") or {}).get("status") or {}
-            elif message.get("method") == "thread/status/changed" and message["params"].get("threadId") == thread:
-                status = message["params"].get("status") or {}
-            else:
-                continue
-            if status.get("type") not in ("active", "idle"):
-                continue  # an error or an unknown status leaves it unknown
-            now = status.get("type") == "active"
-            if not write_state(directory, now, os.getpid()):
-                return not first  # retired
-            if first or now != active:
-                mirror.look(now, quiet=first)
-            if on_known:
-                on_known()
-                on_known = None
-            elif (first or active) and not now:  # a turn ended, possibly while the watch was down
-                announce_ready(attempt, "turn_end")
-            first, active = False, now
+        approvals = approvals or CodexApprovals(send, thread, session="")
+        approvals.send = send
+        # Approval requests go only to a connection that joined the thread, and a thread with no turn yet
+        # cannot be joined: it is tried at the start, and again while a turn runs until it works.
+        joined, join_at = False, time.monotonic() if approvals.wanted() else None
+        try:
+            while True:
+                clock = time.monotonic()
+                if join_at is not None and join_at <= clock:
+                    send({"id": 3, "method": "thread/resume", "params": {"threadId": thread}})
+                    join_at = None
+                # One deadline for the first status: other frames never extend it. After it, only a join waits.
+                waits = ([deadline - clock] if first else []) + ([join_at - clock] if join_at is not None else [])
+                try:
+                    if first and deadline <= clock:
+                        raise TimeoutError
+                    message = json.loads(conn.recv(timeout=max(min(waits), 0.01) if waits else None))
+                except TimeoutError:
+                    if first and deadline <= time.monotonic():
+                        return False  # no usable status in time: the observer connects again
+                    continue  # time to join
+                except ConnectionClosed:
+                    return not first
+                reply = message.get("id") if "method" not in message else None  # the server numbers its own requests too
+                if reply == 3:
+                    joined = "error" not in message
+                    join_at = None if joined or not active else time.monotonic() + JOIN_AGAIN
+                    continue
+                approvals.take(message)
+                if reply == 2:
+                    status = ((message.get("result") or {}).get("thread") or {}).get("status") or {}
+                elif message.get("method") == "thread/status/changed" and message["params"].get("threadId") == thread:
+                    status = message["params"].get("status") or {}
+                else:
+                    continue
+                if status.get("type") not in ("active", "idle"):
+                    continue  # an error or an unknown status leaves it unknown
+                now = status.get("type") == "active"
+                if not write_state(directory, now, os.getpid()):
+                    return not first  # retired
+                if now and not joined and join_at is None and approvals.wanted():
+                    join_at = time.monotonic() + JOIN_AGAIN
+                if first or now != active:
+                    mirror.look(now, quiet=first)
+                if on_known:
+                    on_known()
+                    on_known = None
+                elif (first or active) and not now:  # a turn ended, possibly while the watch was down
+                    announce_ready(attempt, "turn_end")
+                first, active = False, now
+        finally:
+            approvals.close()
 
 
 def observe_codex(plan: dict, cwd: str, directory: Path, native: dict, alive) -> None:
