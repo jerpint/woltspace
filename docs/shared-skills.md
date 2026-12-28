@@ -1,5 +1,7 @@
 # Shared lodge skills
 
+> New to skills in Woltspace? Start with [skills](skills.md): what a wolt can use, and where to put yours.
+
 Teach a local workflow once and make it available to every wolt in your lodge.
 Shared skills live in your lodge data, alongside your wolts, rather than inside
 Woltspace's installed package. They are local to this lodge: Woltspace does not
