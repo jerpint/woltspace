@@ -36,6 +36,7 @@ TOOLS: dict = {}  # session -> a count that moves with every tool event, so an o
 MARKS: dict = {}  # session -> the words its engine's terminal shows while a dialog waits
 TOLD: dict = {}  # session -> the dialog the chat was last told of, until it is gone from the screen
 WHOLE = 6000  # characters of a request the chat shows; a longer one gets no buttons, never a cut text with Allow
+HELD: dict = {}  # session -> the engine's ids of its requests that only the terminal can answer, until each ends
 SETTLED: dict = {}  # (session, the engine's id of a request) -> when its end was told, kept SETTLED_FOR seconds
 SETTLED_FOR = 600
 WAITING: dict = {}  # a button's hidden code -> the Request its hook is waiting on
@@ -48,6 +49,17 @@ class Request:
         self.done, self.decision = threading.Event(), None
 
 
+def operation(tool_input: dict) -> str:
+    """All of what a request asks to do, as text: the decision covers every field, so every field is shown.
+    The command, path or address first, then the rest by name (a file's content, an edit's old and new text)."""
+    first = next((k for k in ("command", "file_path", "url") if tool_input.get(k)), None)
+    if first is None:
+        return json.dumps(tool_input)
+    rest = [f"{k}:\n{v}" if isinstance(v, str) and "\n" in v else f"{k}: {v if isinstance(v, str) else json.dumps(v)}"
+            for k, v in tool_input.items() if k not in (first, "description") and v not in (None, "", False)]
+    return "\n".join([str(tool_input[first]), *rest])
+
+
 def release(session: str, only=None, rid: str = "") -> None:
     """Let the session's waiting hooks go without a decision: the terminal has moved on. With the engine's id
     for a request, that one alone: two requests may ask the same thing. The id is kept a while, for a request
@@ -58,6 +70,9 @@ def release(session: str, only=None, rid: str = "") -> None:
             if now - at > SETTLED_FOR:
                 SETTLED.pop(key, None)
         SETTLED[(session, rid)] = now
+        HELD.get(session, set()).discard(rid)
+    elif only is None:
+        HELD.pop(session, None)  # the turn ended
     for code, request in list(WAITING.items()):
         if request.session != session:
             continue
@@ -190,13 +205,18 @@ class Mirror:
 
     def permission(self, c: dict, session: str, tool: str, tool_input: dict, gone, settles=False, rid="",
                    terminal_only=False) -> str | None:
-        detail = str(tool_input.get("command") or tool_input.get("file_path") or tool_input.get("url")
-                     or json.dumps(tool_input))
+        detail = operation(tool_input)
         if rid and (session, rid) in SETTLED:
             return None  # answered in the terminal before it got here
         if terminal_only or len(detail) > WHOLE:
             # No Allow for what the chat cannot show in full: the owner would approve what they did not read.
             start = detail[:1500].replace("```", "'''") + ("\n[... cut]" if len(detail) > 1500 else "")
+            # Before the notice: a chat message typed now must not reach the dialog as its answer.
+            if rid:
+                HELD.setdefault(session, set()).add(rid)
+                if (session, rid) in SETTLED:  # it ended meanwhile
+                    HELD[session].discard(rid)
+            self.pending(session, True)
             self.chats.said(c, f"Permission needed: {tool}\n```\n{start}\n```\n"
                                "This request is not shown in full here: answer it in the terminal.",
                             {"via": VIA_PUSH, "session": session})
@@ -264,7 +284,7 @@ class Mirror:
             self.say(c, session, "Your message was not sent: a permission is waiting. Tap Allow or Deny first, "
                                  "or answer in the terminal, then send it again.")
             return True
-        if self.only_the_terminal(session):
+        if HELD.get(session) or self.only_the_terminal(session):
             self.say(c, session, f"Your message was not sent. {TERMINAL_ONLY} Then send it again.")
             return True
         if self.pending(session):
