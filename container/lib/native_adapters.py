@@ -82,6 +82,7 @@ def prepare(wolts_dir: str | Path, session: str, harness: str | None, attempt: s
     directory.mkdir(mode=0o700)
     if harness == "antigravity" and workdir:
         _prune_antigravity_hooks(workdir)
+        _antigravity_mirror_hooks(workdir, wolts_dir)
     if harness == "claude":
         command = [sys.executable, str(ASSETS / "claude_rewake.py"), str(directory), attempt]
         hook = {"type": "command", "asyncRewake": True, "timeout": HOOK_TIMEOUT, "command": shlex.join(command)}
@@ -468,6 +469,51 @@ def _prune_antigravity_hooks(workdir: str | Path) -> None:
             except OSError:
                 pass
     except OSError:
+        pass
+
+
+MIRROR_HOOKS = "woltspace-chat-mirror"
+
+
+def _antigravity_mirror_hooks(workdir: str | Path, wolts_dir: str | Path) -> None:
+    """Keep the chat mirror's entry in <workdir>/.agents/hooks.json in step with the lodge's switch: there
+    while it is on, gone while it is off. Other entries are the owner's and are left as they are; a file that
+    cannot be read as an object is not touched. Never raises."""
+    path = Path(workdir) / ".agents" / "hooks.json"
+    try:
+        import chat_mirror
+        try:
+            data = json.loads(path.read_text())
+        except FileNotFoundError:
+            data = {}
+        if not isinstance(data, dict):
+            return
+        handler = {"type": "command", "timeout": 10, "command": shlex.join(
+            [sys.executable, str(ASSETS / "antigravity_mirror.py"), str(Path(wolts_dir).resolve())])}
+        wanted = {"PreInvocation": [handler], "Stop": [handler]} if chat_mirror.enabled(wolts_dir) else None
+        if data.get(MIRROR_HOOKS) == wanted:
+            return
+        if wanted is None:
+            data.pop(MIRROR_HOOKS, None)
+            if not data:
+                path.unlink(missing_ok=True)
+                return
+        else:
+            data[MIRROR_HOOKS] = wanted
+            path.parent.mkdir(parents=True, exist_ok=True)
+        mode = (path.stat().st_mode & 0o777) if path.exists() else 0o600
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".hooks.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(data, indent=2) + "\n")
+            os.chmod(tmp, mode)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    except Exception:
         pass
 
 
