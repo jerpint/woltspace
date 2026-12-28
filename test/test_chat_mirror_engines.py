@@ -146,18 +146,25 @@ def test_the_opening_prompt_of_any_engine_is_the_lodges_line(tmp_path, monkeypat
     assert chat_mirror.lodge_typed(tmp_path, "pal-x", "[boot] hello pal") is True
 
 
+asks, ends = [], []  # beside what _approvals hands back: each ask's (engine id, whole) and each settled id
+
+
 def _approvals(tmp_path, monkeypatch, decision, hold=None):
     """CodexApprovals with the chat stood in: ask() answers `decision`, after `hold` is set when one is given."""
     (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
     asked, settled, sent = [], [], []
 
-    def ask(wolts, session, tool, tool_input):
+    def ask(wolts, session, tool, tool_input, request="", whole=True):
         asked.append((tool, tool_input))
+        asks.append((request, whole))
         if hold:
             hold.wait(5)
         return decision
     monkeypatch.setattr(chat_mirror, "ask", ask)
-    monkeypatch.setattr(chat_mirror, "settled", lambda wolts, session, tool, tool_input: settled.append((tool, tool_input)))
+    monkeypatch.setattr(chat_mirror, "settled",
+                        lambda wolts, session, tool, tool_input, request="": (settled.append((tool, tool_input)),
+                                                                              ends.append(request)))
+    asks.clear(), ends.clear()
     return launch.CodexApprovals(sent.append, "t1", "pal-x", str(tmp_path)), asked, settled, sent
 
 
@@ -174,8 +181,33 @@ def test_a_codex_approval_is_asked_in_the_chat_and_the_tap_goes_back(tmp_path, m
         approvals.take({"id": 7, "method": "item/commandExecution/requestApproval",
                         "params": {"threadId": "t1", "command": "touch x", "reason": "why"}})
         _until(lambda: sent)
-        assert asked == [("command", {"command": "touch x"})]
+        assert asked == [("command", {"command": "touch x\nreason: why"})] and asks == [("7:None:", True)]
         assert sent == [{"id": 7, "result": {"decision": word}}] and not settled and not approvals.open
+
+
+def test_a_codex_request_is_shown_whole_or_left_to_the_terminal(tmp_path, monkeypatch):
+    """Everything the request covers is in the chat's text, and one the chat cannot show in full gets no Allow."""
+    approvals, asked, _, sent = _approvals(tmp_path, monkeypatch, None)
+    ask = "item/commandExecution/requestApproval"
+    for n, params in enumerate((
+            {"command": "curl x", "cwd": "/w", "networkApprovalContext": {"host": "x.test", "protocol": "https"}},
+            {"networkApprovalContext": {"host": "x.test", "protocol": "https"}},
+            {"reason": "needs more"},  # no command at all
+    )):
+        approvals.take({"id": n, "method": ask, "params": {"threadId": "t1", "itemId": "i", **params}})
+    approvals.take({"id": 8, "method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "itemId": "f0"}})
+    approvals.take({"method": "item/started", "params": {"threadId": "t1", "item": {
+        "type": "fileChange", "id": "f1", "changes": [{"path": "/w/a.py"}]}}})
+    approvals.take({"id": 9, "method": "item/fileChange/requestApproval",
+                    "params": {"threadId": "t1", "itemId": "f1", "grantRoot": "/w"}})
+    _until(lambda: len(asked) == 5)
+    shown = {request.split(":")[0]: (text, whole) for (_, text), (request, whole) in zip(asked, asks)}
+    assert shown["0"] == ({"command": "curl x\nnetwork access: https x.test\nin: /w"}, True)
+    assert shown["1"] == ({"command": "network access: https x.test"}, True)
+    assert shown["2"] == ({"command": "reason: needs more"}, False)
+    assert shown["8"] == ({"file_path": "files"}, False)
+    assert shown["9"] == ({"file_path": "/w/a.py\nwrite access to: /w"}, False)
+    assert not sent
 
 
 def test_a_codex_file_change_names_its_files_and_another_threads_request_is_left(tmp_path, monkeypatch):
@@ -195,7 +227,8 @@ def test_a_codex_approval_the_terminal_answered_leaves_the_chat_and_takes_no_tap
                     "params": {"threadId": "t1", "command": "touch x"}})
     _until(lambda: asked)
     approvals.take({"method": "serverRequest/resolved", "params": {"threadId": "t1", "requestId": 7}})
-    assert settled == [("command", {"command": "touch x"})]
+    _until(lambda: settled)
+    assert settled == [("command", {"command": "touch x"})] and ends == ["7:None:"]
     hold.set()  # a tap that crossed the terminal's answer
     time.sleep(0.2)
     assert not sent
@@ -204,8 +237,29 @@ def test_a_codex_approval_the_terminal_answered_leaves_the_chat_and_takes_no_tap
                     "params": {"threadId": "t1", "command": "ls"}})
     _until(lambda: len(asked) == 2)
     approvals.close()  # the connection is over: what was open goes
+    _until(lambda: len(settled) == 2)
     assert settled[-1] == ("command", {"command": "ls"})
     hold.set()
+
+
+def test_a_late_codex_waiter_does_not_take_a_newer_request_with_its_number(tmp_path, monkeypatch):
+    approvals, asked, settled, sent = _approvals(tmp_path, monkeypatch, None)
+    first, second = threading.Event(), threading.Event()
+
+    def ask(wolts, session, tool, tool_input, request="", whole=True):
+        asked.append(request)
+        (first if request == "7:None:" else second).wait(5)
+    monkeypatch.setattr(chat_mirror, "ask", ask)
+    ask_7 = {"id": 7, "method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "command": "ls"}}
+    approvals.take(ask_7)
+    _until(lambda: asked)
+    approvals.close()
+    approvals.take({**ask_7, "params": {**ask_7["params"], "itemId": "again"}})  # the number comes again
+    _until(lambda: len(asked) == 2)
+    first.set()  # the first waiter comes back with no answer
+    time.sleep(0.2)
+    assert 7 in approvals.open and approvals.open[7][2] == "7:again:"
+    second.set()
 
 
 def test_codex_approvals_are_off_without_the_switch(tmp_path, monkeypatch):
