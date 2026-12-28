@@ -263,6 +263,17 @@
 :root[data-look="dark"] .ls-scene {
   filter: brightness(0.42) saturate(0.75);
 }
+/* with a theme on, night falls on the hills but not on the wolts: they stand as clear as by day */
+:root[data-theme][data-look="dark"] .ls-scene {
+  filter: none;
+}
+:root[data-theme][data-look="dark"] .ls-scene > :not(.ls-beaver, .ls-raccoon, .ls-peek) {
+  filter: brightness(0.42) saturate(0.75);
+}
+:root[data-theme][data-look="dark"] [data-home] img.pixel {
+  border-radius: 50%;
+  background: radial-gradient(closest-side, #fffdf6 0 96%, #fffdf600 100%);
+}
 
 html,
 body {

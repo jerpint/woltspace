@@ -7,6 +7,7 @@ import { GentleButton } from "./GentleButton";
 import { woltColor, woltFace, type Ctx, tint, voiceInk, plate, ring } from "./Message";
 import { useLook } from "./look";
 import { LookButton } from "./LookButton";
+import { ThemeButton } from "./ThemeButton";
 import { Button } from "./ui/Button";
 import type { Msg, State } from "./room";
 import { personAvatar, verbs, woltAvatar } from "./sprites";
@@ -222,6 +223,7 @@ export function Sidebar({
           <span className="text-dim">~/</span>
           {title}
         </div>
+        <ThemeButton />
         <LookButton />
       </div>
       {home ? (

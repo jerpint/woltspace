@@ -882,7 +882,10 @@ export const voiceInk = (hex: string) => (mixes ? `light-dark(${hex}, ${lit(hex)
 // a wolt's own colour inside a drawn picture (the ring round its face)
 export const ring = (hex: string) => (look() === "dark" ? lit(hex) : hex);
 // the disc behind a wolt's face is inside a drawn picture, where tokens don't reach: whoever draws one calls useLook()
-export const plate = (hex: string) => (look() === "dark" ? mix(lit(hex), "#1f1711", 0.84) : mix(hex, "#ffffff", 0.78));
+// with a theme on the disc stays pale in the dark too, so a wolt is as clear by night as by day
+const themed = () => typeof document !== "undefined" && !!document.documentElement.dataset?.theme;
+export const plate = (hex: string) =>
+  look() === "dark" && !themed() ? mix(lit(hex), "#1f1711", 0.84) : mix(hex, "#ffffff", 0.78);
 
 export function mix(hex: string, to: string, t: number) {
   // blend a colour toward white, so text stays readable on it
