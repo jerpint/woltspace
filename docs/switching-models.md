@@ -9,23 +9,31 @@ This is a per-wolt setting: change it and every new session for that wolt picks 
 
 ## How to switch
 
-Edit the wolt's `wolt/wolt.json`:
+Ask the wolt, or run:
 
-```jsonc
-{
-  "type": "raccoon",        // the creature tier — lore/identity, do not change to switch models
-  "harness": "codex",       // OPTIONAL engine override; omit to follow the lodge default
-  "model": "gpt-5.6-sol"    // OPTIONAL model pin; omit to use the tier's default model
-}
+```bash
+woltspace wolt set NAME --harness codex --model gpt-5.6-sol
 ```
 
-- **Change the engine** — set `"harness"` to a valid id (`claude`, `codex`, …). Omit the
-  field entirely to follow the lodge-wide default.
-- **Change the model** — set `"model"` to a valid id for that engine. Omit it to fall back
-  to the engine's default model for the wolt's tier.
+Give either option or both. The lodge checks the pair and refuses a model the engine does
+not offer. Changing only the engine also moves the wolt to that engine's default model for
+its size. An empty value (`--harness ""`, `--model ""`) goes back to the lodge's default.
 
-The change takes effect on the wolt's **next** session. A wolt can do this to itself, or
-do it on a user's behalf — it's just a config edit.
+The Lodge app has the same choice on a wolt's card, under Settings.
+
+The engines are `claude` (Claude Code), `codex`, `opencode`, `pi`, `hermes` and
+`antigravity`. The last four are experimental: see `adding-a-harness.md`, "Experimental
+harnesses: known limits". The engine's own program has to be installed and logged in.
+
+The setting lives in the wolt's `wolt/wolt.json` as `"harness"` and `"model"`. Both are
+optional: without them the wolt follows the lodge's default engine and that engine's
+default model for the wolt's size. `"type"`, the creature, is not how you switch models.
+
+**One session only.** `woltspace session spawn NAME` takes `--harness` and `--model` too,
+and leaves the wolt's own setting alone.
+
+**The lodge's defaults** are on the Settings page (`/settings`): the engine for wolts that
+have no choice of their own, and the model for each size on the engines that offer that choice.
 
 ## Which ids are valid?
 
@@ -36,7 +44,9 @@ GET /harnesses
 ```
 
 Returns, per engine: its `label`, the default `models` per tier, and the full selectable
-`catalog` of `{id, label}`. The `model` you pin must be an `id` from that engine's catalog.
+`catalog` of `{id, label}`. For Claude Code and Codex, the `model` you pin must be an `id`
+from that catalog. The other engines take ids outside it (`freeform_model`); Pi and Hermes
+only ones that start with `openrouter/`.
 
 ## The one rule worth knowing
 
@@ -51,7 +61,8 @@ removing a model from the catalog can never leave a wolt pinned to something tha
 The selectable models live as data, not code:
 
 - **Built-in seed** — `container/lib/harnesses.py`, each harness's `model_catalog`. Ships
-  sensible defaults so a fresh install works with no config.
+  sensible defaults so a fresh install works with no config. For Codex the lodge also asks
+  the engine itself which models it has.
 - **Overlay** — `woltspace.json` `harness.models.<engine>` can override or extend it
   without touching code (survives rebuilds, UI-writable):
   ```jsonc

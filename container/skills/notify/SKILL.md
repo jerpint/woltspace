@@ -1,6 +1,6 @@
 ---
 name: notify
-description: Push a message, a file or a voice note back to the user in the Lodge, Telegram or Slack — from inside a session.
+description: Push a message, a file or a voice note to the user from inside a session, in the Lodge app, Telegram, Slack, WhatsApp or another connected chat.
 ---
 
 # Notify — Push Messages to the User
@@ -10,21 +10,24 @@ Sessions can send messages back to the user at any time. Use this when you finis
 ## Usage
 
 ```bash
-# Default — the chat this session belongs to, else its own new chat in the Lodge
+# Default: the chat this session belongs to, else its own new chat in the Lodge
 notify <<'WOLTSPACE_NOTIFY_7F3A91C2'
 your message here
 WOLTSPACE_NOTIFY_7F3A91C2
 
-# Explicit Slack — send to a specific Slack DM or channel
-notify --slack CHANNEL <<'WOLTSPACE_NOTIFY_4D8E20B1'
+# A named chat, on any connector: phone (the Lodge app), telegram, slack, whatsapp, ...
+notify --to CONNECTOR:ROUTE <<'WOLTSPACE_NOTIFY_4D8E20B1'
 your message here
 WOLTSPACE_NOTIFY_4D8E20B1
 
-# Explicit Telegram — send to a specific Telegram chat
-notify --telegram CHAT_ID <<'WOLTSPACE_NOTIFY_A6C195E4'
+# In the Lodge app, your own chat with the owner: the route is your wolt's name
+notify --to phone:YOUR_WOLT_NAME <<'WOLTSPACE_NOTIFY_A6C195E4'
 your message here
 WOLTSPACE_NOTIFY_A6C195E4
 ```
+
+`--telegram CHAT_ID` and `--slack CHANNEL` are older spellings of
+`--to telegram:CHAT_ID` and `--to slack:CHANNEL`. Both still work.
 
 Use a fresh random suffix in the delimiter for every message, and quote the
 opening delimiter exactly as shown. Put the closing delimiter on a line by
@@ -48,7 +51,9 @@ WOLTSPACE_NOTIFY_7F3A91C2
 `PATH` is absolute or relative to the current directory. On Telegram the file
 arrives as a document with your message as its caption; a message too long for
 a caption arrives first, and the file follows it. On Slack the file lands in
-the DM with your message as its comment.
+the DM with your message as its comment. The Lodge app shows it in the chat (the
+`lodge-app` skill says how each kind looks). WhatsApp carries text only: the send
+is refused, so send the words alone.
 
 Telegram reads an audio file's name. One ending in `.ogg`, `.oga` or `.opus`
 arrives as a voice note, and one ending in `.mp3` or `.m4a` as audio in
@@ -57,8 +62,8 @@ Opus, say), it arrives as a plain file. Any other name is a document.
 
 - One file per call, up to 50 MB. Send several files with several calls.
 - A file goes only to this lodge's own chats: the chat your session was started
-  from, a Telegram chat in `TELEGRAM_ALLOWED_USERS`, or the Slack channel in
-  `SLACK_NOTIFY_CHANNEL`. Your own chat always works. To any other chat the
+  from, your own wolt's chats in the Lodge app, a Telegram chat in
+  `TELEGRAM_ALLOWED_USERS`, or the Slack channel in `SLACK_NOTIFY_CHANNEL`. Your own chat always works. To any other chat the
   send is refused and nothing goes out; send text there. On a lodge with no
   `SLACK_NOTIFY_CHANNEL`, a file reaches Slack only from a session that was
   started in Slack.
@@ -96,10 +101,10 @@ WOLTSPACE_NOTIFY_5C3E81D7
 ```
 
 `--speak` has the lodge read your message aloud and send the audio to the same
-chat or thread the message goes to. On Telegram the user gets a voice note with
+chat the message goes to. On Telegram the user gets a voice note with
 your message as its caption; a message too long for a caption arrives first,
-and the voice note follows it. On Slack the audio lands in the thread as a
-file, with your message as its comment.
+and the voice note follows it. On Slack the audio lands in the DM as a
+file, with your message as its comment. In the Lodge app it is a voice note.
 
 Use it when the user spoke to you (their message starts with `[voice message]`)
 or asked for a spoken answer, and the answer is short. Send anything long or
@@ -129,9 +134,11 @@ technical as text.
   user has voice messages blocked. If it says the text was delivered, the user
   already has your words; do not send them twice.
 - The text of the message goes to the lodge's speech service: OpenAI by
-  default (one API request per `--speak`, billed to the lodge's key), or
-  whatever the owner set with `woltspace speech set`, such as a model on this
-  machine. `woltspace speech show` tells you which.
+  default, or Google Gemini, or a server on this machine, as the owner chose with
+  `woltspace speech set`. With OpenAI or Gemini each `--speak` is a request billed
+  to the lodge's key.
+- You can have your own voice: `speech` in your `wolt/wolt.json`. How, and which
+  names work with which service: `$WOLTSPACE_DIR/docs/voice.md`.
 
 Speech takes a few seconds to make, more for a long message, so let the command
 finish here too. If it times out, check before you send the text: the lodge may
@@ -139,12 +146,12 @@ still be delivering the voice note.
 
 ## Explicit routing
 
-When your session receives a message from Slack or Telegram, the prepended context includes the routing info you need:
+When your session receives a message from a chat, the prepended context includes the routing info you need. It looks like this:
 
 ```
-[slack message from human, channel=C0123ABC, thread=1711234567.890123]: hey do the thing
+[slack message from human, channel=D0123ABCDE]: hey do the thing
 Reply by replacing YOUR_REPLY in this exact single-quoted heredoc, then run it:
-notify --slack C0123ABC 1711234567.890123 <<'WOLTSPACE_NOTIFY_4D8E20B1'
+notify --slack D0123ABCDE <<'WOLTSPACE_NOTIFY_4D8E20B1'
 YOUR_REPLY
 WOLTSPACE_NOTIFY_4D8E20B1
 ```
@@ -159,7 +166,7 @@ WOLTSPACE_NOTIFY_A6C195E4
 
 **Use the exact heredoc from the prepended context and replace only `YOUR_REPLY`.**
 Woltspace generates a fresh delimiter every time. This ensures the message stays
-literal and goes to the specific Slack thread or Telegram chat it came from;
+literal and goes to the chat it came from;
 you do not need to load this skill merely to reply.
 
 ## When to use it
@@ -182,22 +189,22 @@ notify <<'WOLTSPACE_NOTIFY_B2A563F9'
 hit a rate limit on Spotify API — should I retry in 30s or skip?
 WOLTSPACE_NOTIFY_B2A563F9
 
-# Explicit Slack reply
-notify --slack C0123ABC 1711234567.890123 <<'WOLTSPACE_NOTIFY_94C8D130'
+# To a named Slack DM or channel
+notify --to slack:D0123ABCDE <<'WOLTSPACE_NOTIFY_94C8D130'
 done — PR opened at github.com/...
 WOLTSPACE_NOTIFY_94C8D130
 
-# Explicit Telegram reply
-notify --telegram 98765432 <<'WOLTSPACE_NOTIFY_E70A249C'
+# To a named Telegram chat
+notify --to telegram:98765432 <<'WOLTSPACE_NOTIFY_E70A249C'
 found the bug, fix pushed
 WOLTSPACE_NOTIFY_E70A249C
 ```
 
 ## How it works
 
-`notify` POSTs to `localhost:7777/notify` → server sends via Telegram/Slack API directly. Synchronous, no polling delay.
+`notify` hands the message to the lodge, which sends it through the connector and answers when it is out.
 
-With explicit flags (`--slack`, `--telegram`), the server skips session registry lookup entirely and sends directly to the specified target. Without flags, the message goes to the first of these that applies:
+With a route flag it goes to that chat. Without one it goes to the first of these that applies:
 
 1. The chat your session was started from.
 2. Your session's own chat in the Lodge. The Lodge opens it on your first message, and the user's answer there comes back to this session. This applies once the user has written in the Lodge, or when no Telegram is set up.

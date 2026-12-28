@@ -43,7 +43,7 @@ The format is `http://<app-name>.localhost:7777/`. Do **not** use `/app/<name>/`
 
 ## Tips
 
-- The viewport only shows content served by localhost:7777. External URLs won't work (iframe CORS).
+- The viewport only shows content served by localhost:7777. An outside address is shown as a card with a button that opens it in a new tab.
 - Each session's viewport is independent. Pushing to one doesn't affect others.
 - **Always use `push-view`** — never manually curl to `/current`.
 - If you don't know your wolt name, check `$WOLTSPACE_WOLT_NAME` or read `wolt/wolt.json`.
