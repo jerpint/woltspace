@@ -281,23 +281,38 @@ class CodexApprovals:
             if method == "item/started" and item.get("type") == "fileChange":
                 self.files[item.get("id")] = [str(c.get("path")) for c in item.get("changes") or [] if c.get("path")]
             elif method in self.ASKS and "id" in message and self.wanted():
-                if method.startswith("item/fileChange"):
-                    paths = self.files.pop(params.get("itemId"), None) or [str(params.get("reason") or "files")]
-                    tool_input = {"file_path": ", ".join(paths)}
-                else:
-                    tool_input = {"command": str(params.get("command") or params.get("reason") or "a command")}
+                tool_input, whole = self.shown(method, params)
+                # The connection's own number for the request, with the item's: a number can come again.
+                entry = (self.ASKS[method], tool_input, f"{message['id']}:{params.get('itemId')}:{params.get('approvalId') or ''}")
                 with self.lock:
-                    self.open[message["id"]] = (self.ASKS[method], tool_input)
-                threading.Thread(target=self.wait, args=(message["id"], self.ASKS[method], tool_input),
-                                 daemon=True).start()
+                    self.open[message["id"]] = entry
+                threading.Thread(target=self.wait, args=(message["id"], entry, whole), daemon=True).start()
         except Exception:
             log.debug("codex approvals: take failed", exc_info=True)
 
-    def wait(self, request, tool: str, tool_input: dict) -> None:
+    def shown(self, method: str, params: dict) -> tuple[dict, bool]:
+        """What the chat shows for one request, and whether that is all the request covers. Without the whole
+        of it there is no Allow in the chat: the owner must not approve more than they can read."""
+        reason = str(params.get("reason") or "").strip()
+        if method.startswith("item/fileChange"):
+            paths = self.files.pop(params.get("itemId"), None) or []
+            root = str(params.get("grantRoot") or "").strip()  # asks for a whole folder, for the session
+            lines = [", ".join(paths) or "files", *([f"write access to: {root}"] if root else []),
+                     *([f"reason: {reason}"] if reason else [])]
+            return {"file_path": "\n".join(lines)}, bool(paths) and not root
+        command, net = str(params.get("command") or "").strip(), params.get("networkApprovalContext") or {}
+        cwd = params.get("cwd")
+        lines = [*([command] if command else []),
+                 *([f"network access: {net.get('protocol')} {net.get('host')}"] if net else []),
+                 *([f"in: {cwd}"] if isinstance(cwd, str) and cwd else []), *([f"reason: {reason}"] if reason else [])]
+        return {"command": "\n".join(lines) or "a command"}, bool(command or net)
+
+    def wait(self, request, entry: tuple, whole: bool = True) -> None:
         try:
-            decision = chat_mirror.ask(self.wolts_dir, self.session, tool, tool_input)
+            tool, tool_input, rid = entry
+            decision = chat_mirror.ask(self.wolts_dir, self.session, tool, tool_input, request=rid, whole=whole)
             with self.lock:
-                still = self.open.pop(request, None)
+                still = self.open.get(request) is entry and self.open.pop(request)  # not a later one with its number
             if decision and still:
                 self.send({"id": request, "result": {"decision": "accept" if decision == "allow" else "decline"}})
         except Exception:
@@ -308,8 +323,9 @@ class CodexApprovals:
         with self.lock:
             gone = [self.open.pop(r) for r in ([request] if request in self.open else [] if request is not None
                                                else list(self.open))]
-        for tool, tool_input in gone:
-            chat_mirror.settled(self.wolts_dir, self.session, tool, tool_input)
+        for tool, tool_input, rid in gone:  # off this thread: the page may be slow, and this one reads the engine
+            threading.Thread(target=chat_mirror.settled, args=(self.wolts_dir, self.session, tool, tool_input, rid),
+                             daemon=True).start()
 
 
 def watch_codex(sock: str, thread: str, directory: Path, attempt: str, on_known=None) -> bool:
