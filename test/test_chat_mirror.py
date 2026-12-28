@@ -1,0 +1,191 @@
+"""The chat mirror: its switch and hooks, and which lines reach the chat."""
+
+import json
+import os
+import socketserver
+import sqlite3
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+import chat_mirror
+import harnesses
+import sessions
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone"))
+from mirror import Mirror  # noqa: E402
+
+
+def _hooks(path):
+    return json.loads(Path(path).read_text())["hooks"]
+
+
+def test_hooks_join_the_sessions_own(tmp_path):
+    own = tmp_path / "settings.json"
+    own.write_text(json.dumps({"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "own"}]}]}}))
+    for _ in range(2):  # a command built twice adds them once
+        chat_mirror.settings_file(tmp_path, own)
+    assert json.loads(own.read_text())["model"] == "x"
+    assert set(_hooks(own)) == set(chat_mirror.EVENTS)
+    assert len(_hooks(own)["Stop"]) == 2 and _hooks(own)["Stop"][0]["hooks"][0]["command"] == "own"
+    assert own.stat().st_mode & 0o777 == 0o600
+
+
+def test_only_a_lodge_with_the_switch_on_gets_them(tmp_path, monkeypatch):
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+    assert harnesses._with_chat_mirror("claude --model x", None) == "claude --model x"
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"enabled": true}}')
+    assert harnesses._with_chat_mirror("claude --model x", None).startswith("claude --settings ")
+    assert harnesses._with_chat_mirror("codex", None) == "codex"
+
+
+def test_permissions_alone_launch_the_same_hooks(tmp_path, monkeypatch):
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
+    assert harnesses._with_chat_mirror("claude --model x", None).startswith("claude --settings ")
+    own = tmp_path / "settings.json"
+    own.write_text("{}")
+    chat_mirror.settings_file(tmp_path, own)
+    assert set(_hooks(own)) == set(chat_mirror.EVENTS)
+
+
+def _run_hook(sock, event):
+    return subprocess.run([sys.executable, str(chat_mirror.HOOK), str(sock)], input=json.dumps(event), text=True, timeout=20,
+                          capture_output=True, env={**os.environ, "WOLTSPACE_WOLT_SESSION": "w-a-b-1"})
+
+
+def test_hook_passes_on_what_the_chat_needs(tmp_path):
+    got = []
+
+    class Page(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        def address_string(self):
+            return ""
+
+        def log_message(self, *args):
+            pass
+
+    sock = tmp_path / "s"
+    with socketserver.ThreadingUnixStreamServer(str(sock), Page) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        done = _run_hook(sock, {"hook_event_name": "Stop", "last_assistant_message": "hi", "transcript_path": "/secret"})
+        _run_hook(sock, {"hook_event_name": "Stop", "agent_id": "sub"})  # a subagent's turn is not the session's
+        server.shutdown()
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    assert got == [("/hook/mirror", {"session": "w-a-b-1", "hook_event_name": "Stop", "last_assistant_message": "hi"})]
+
+
+def test_a_lodge_that_is_down_does_not_stop_the_engine(tmp_path):
+    done = _run_hook(tmp_path / "none", {"hook_event_name": "Stop"})
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
+class Chats:
+    """The connector's storage, as far as the mirror needs it: one chat, for session "s"."""
+
+    LOCK = threading.RLock()
+
+    def __init__(self, tmp_path):
+        self.path, self.lines = tmp_path / "db", []
+        with self.db() as c:
+            c.execute("create table kv (k primary key, v)")
+            c.execute("create table messages (n integer primary key, data)")
+
+    def db(self):
+        return sqlite3.connect(self.path)
+
+    def chat_for_session(self, session):
+        return {"session": "s", "thread": "t", "wolt": "w"} if session == "s" else None
+
+    def owners(self):
+        return ["owner@example.com"]
+
+    def append(self, kind, **fields):
+        with self.db() as c:
+            c.execute("insert into messages (data) values (?)", (json.dumps({"kind": kind, **fields}),))
+        self.lines.append((kind, fields["text"]))
+
+    def said(self, c, text, meta):
+        self.append("wolt", thread=c["thread"], text=text, meta=meta)
+
+    def keep(self, *args, **kwargs):
+        pass
+
+
+def _side(tmp_path):
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"enabled": true}}')
+    side = Mirror(Chats(tmp_path), tmp_path)
+
+    def prompt(text):
+        side.event({"session": "s", "hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    def stop(text):
+        side.event({"session": "s", "hook_event_name": "Stop", "last_assistant_message": text})
+
+    return side, prompt, stop
+
+
+def test_a_line_the_lodge_types_is_never_shown_as_the_owners(tmp_path, monkeypatch):
+    """Whatever its wording: it is matched against what was typed, through the one place the lodge types from."""
+    side, prompt, _ = _side(tmp_path)
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+    monkeypatch.setattr(sessions, "_runtime", lambda: type("R", (), {"paste": lambda *a, **k: None})())
+    monkeypatch.setattr(sessions, "_runtime_handle", lambda target: type("H", (), {"woltspace_session_id": target})())
+    sessions._tmux_paste("s", "a wording nobody has listed\nover two lines")
+    sessions._tmux_paste("s", "and another")
+    prompt("a wording nobody has listed\nover two lines\nand another")  # the engine took both together
+    assert side.chats.lines == []
+    prompt("and another")  # typed again, now by the owner
+    assert side.chats.lines == [("human", "and another")]
+
+
+def test_the_opening_prompt_is_the_lodges(tmp_path, monkeypatch):
+    side, prompt, _ = _side(tmp_path)
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+    harnesses._with_chat_mirror("claude", None, "s", "/woltspace-start-chat w")
+    prompt("/woltspace-start-chat w")
+    assert side.chats.lines == []
+
+
+def test_no_line_of_the_owners_is_dropped(tmp_path):
+    side, prompt, _ = _side(tmp_path)
+    chat_mirror.typed(tmp_path, "s", "yes")
+    said = ["why does notify -- fail?", "<div> is not closing", "/woltspace-hold", "New inbox mail: what is that?",
+            "yes please, do it"]  # starts like a line the lodge typed
+    for text in said:
+        prompt(text)
+    assert [text for _, text in side.chats.lines] == said
+
+
+def test_the_engines_own_messages_are_not_the_owners(tmp_path):
+    side, prompt, _ = _side(tmp_path)
+    prompt("<task-notification>\n<summary>done</summary>\n</task-notification>")
+    assert side.chats.lines == []
+
+
+def test_the_answer_is_copied_unless_the_session_wrote_to_this_chat_itself(tmp_path):
+    side, prompt, stop = _side(tmp_path)
+    prompt("one")
+    side.chats.append("wolt", thread="a group", text="elsewhere", meta={"via": "notify (message)"})
+    stop("first answer")
+    assert side.chats.lines[-1] == ("wolt", "first answer")
+    prompt("two")
+    side.chats.append("wolt", thread="t", text="sent by hand", meta={"via": "notify (message)"})
+    stop("second answer")
+    assert side.chats.lines[-1] == ("wolt", "sent by hand")
+    stop("third answer")  # a turn that began with no prompt, after mail woke the session
+    assert side.chats.lines[-1] == ("wolt", "third answer")
+
+
+def test_the_lines_are_kept_without_their_words(tmp_path):
+    _side(tmp_path)
+    chat_mirror.typed(tmp_path, "s", "private words")
+    kept = tmp_path / ".space" / "run" / "chat-mirror" / "typed-s.json"
+    assert "private" not in kept.read_text() and kept.stat().st_mode & 0o777 == 0o600
