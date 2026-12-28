@@ -159,6 +159,7 @@ jobs:
           test/test_channel_connectors.py
           test/test_chat_mirror.py
           test/test_chat_mirror_engines.py
+          test/test_chat_mirror_buttons.py
           test/test_lodge_page.py
           test/test_lodge_connector.py
           test/test_phone_1to1_sessions.py

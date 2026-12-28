@@ -29,6 +29,7 @@ import hashlib
 import base64
 import html.parser
 import http.client
+import select
 import socket
 import http.server
 import json
@@ -2681,7 +2682,7 @@ def lodge_root() -> Path:
 
 def mirror() -> Mirror | None:
     """The terminal's side of the chats, when the lodge has it switched on."""
-    return Mirror(sys.modules[__name__], lodge_root()) if chat_mirror.enabled(lodge_root()) else None
+    return Mirror(sys.modules[__name__], lodge_root()) if chat_mirror.active(lodge_root()) else None
 
 
 async def hand_in(c: dict, m: dict) -> None:
@@ -2690,6 +2691,11 @@ async def hand_in(c: dict, m: dict) -> None:
         return
     if not member_now(c):  # left or removed since this was queued: dropped, not sent
         return
+    session = c.get("session")
+    text = str(m.get("text") or "").strip()
+    if session and text and not c.get("parent") and not m.get("audio") and not m.get("files") and (side := mirror()):
+        if await asyncio.to_thread(side.answer, c, session, text):  # it answered the terminal's permission dialog
+            return
     lock = CHAT_LOCKS.setdefault(c["thread"], asyncio.Lock())
     async with lock:
         now = time.time()
@@ -3714,9 +3720,18 @@ class Page(http.server.BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:
             return self.answer(400, {"error": "invalid event"})
-        if side := mirror():
-            side.event(data)
-        return self.answer(200, {"ok": True})
+        decision = side.event(data, self.hung_up) if (side := mirror()) else None
+        try:
+            return self.answer(200, {"ok": True, **({"decision": decision} if decision else {})})
+        except OSError:  # the hook is gone: nobody to tell
+            pass
+
+    def hung_up(self) -> bool:
+        """The caller closed its end: a hook the engine stopped because the terminal said no."""
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
 
     def do_POST(self):
         try:

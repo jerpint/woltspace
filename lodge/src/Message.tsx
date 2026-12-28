@@ -456,11 +456,13 @@ function Asks({
     .map((x) => x.text || "");
   const { open, picked } = askState(options, later),
     live = open && !!ctx.sayIn;
+  // Allow and Deny (mirror.py, each with its unseen code) are drawn alike: neither is a recommendation
+  const permission = options.some((o) => /^(allow|deny)(\u200b|\u200c|\u200d|\u2060){8}$/i.test(o));
   return (
     <div className="mt-2 mb-1 flex flex-col gap-1.5" role="group" aria-label="Choices">
       {options.map((o, i) => {
         const on = picked === o,
-          first = i === 0 && live;
+          first = i === 0 && live && !permission;
         return (
           <button
             key={o}

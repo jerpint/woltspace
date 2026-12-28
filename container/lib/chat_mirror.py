@@ -1,9 +1,10 @@
 """Keeping a Lodge chat and its terminal in step: the switch, the hooks, and what the lodge typed itself.
 
-Off unless woltspace.json has `"chat_mirror": {"enabled": true}`. Then a Claude Code session is launched with hooks
-that report its prompts and replies to the Lodge page's connector, over that connector's owner-only socket. Every
-line the lodge types into a session is noted here first, so the connector can tell it from the owner's own.
-An engine without such hooks reports the same two events through report(), from whatever watches its turns.
+Off unless woltspace.json turns it on. With `"chat_mirror": {"enabled": true}` a Claude Code session is launched with
+hooks that report its prompts, replies and permission requests to the Lodge page's connector, over that connector's
+owner-only socket. With `"chat_mirror": {"permissions": true}` alone, only its permission requests show in the chat.
+Every line the lodge types into a session is noted here first, so the connector can tell it from the owner's own.
+An engine without such hooks reports its turns through report(), from whatever watches them.
 Stdlib only.
 """
 
@@ -23,7 +24,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent / "native" / "chat_mirror_hook.py"
-EVENTS = ("UserPromptSubmit", "Stop")
+# The prompt and the turn's end are both mirrored, and both say that an open permission request is over.
+EVENTS = ("UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop")
 KEPT = 3600  # seconds a typed line is remembered: it may sit queued behind a long turn
 UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
@@ -35,6 +37,19 @@ def enabled(wolts_dir: str | Path) -> bool:
         return config.get("chat_mirror", {}).get("enabled") is True
     except (OSError, ValueError, AttributeError, RecursionError):
         return False
+
+
+def permissions(wolts_dir: str | Path) -> bool:
+    """Permission requests only: woltspace.json `chat_mirror.permissions`, off when unreadable."""
+    try:
+        config = json.loads((Path(wolts_dir) / "woltspace.json").read_text())
+        return config.get("chat_mirror", {}).get("permissions") is True
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return False
+
+
+def active(wolts_dir: str | Path) -> bool:
+    return enabled(wolts_dir) or permissions(wolts_dir)
 
 
 def _folder(wolts_dir: str | Path) -> Path:
@@ -113,6 +128,20 @@ class _Local(http.client.HTTPConnection):
         self.sock.connect(self.path)
 
 
+def _post(wolts_dir: str | Path, body: dict, timeout: float) -> dict | None:
+    """One event to the Lodge page's connector; its answer, or None when it took nothing. Never raises."""
+    try:
+        connection = _Local(str(_socket(wolts_dir)), timeout)
+        try:
+            connection.request("POST", "/hook/mirror", json.dumps(body), {"Content-Type": "application/json"})
+            answer = connection.getresponse()
+            return json.loads(answer.read() or b"{}") if answer.status < 300 else None
+        finally:
+            connection.close()
+    except Exception:
+        return None
+
+
 def report(wolts_dir: str | Path, session: str, event: str, text: str, timeout: float = 5) -> bool:
     """Hand one event of `session` to the Lodge page's connector, in the shape chat_mirror_hook.py sends:
     "UserPromptSubmit" with the prompt, or "Stop" with the turn's last words. For an engine that has no hooks
@@ -120,17 +149,7 @@ def report(wolts_dir: str | Path, session: str, event: str, text: str, timeout: 
     field = {"UserPromptSubmit": "prompt", "Stop": "last_assistant_message"}.get(event)
     if not field or not session or not enabled(wolts_dir):
         return False
-    try:
-        connection = _Local(str(_socket(wolts_dir)), timeout)
-        try:
-            connection.request("POST", "/hook/mirror", json.dumps({"session": session, "hook_event_name": event,
-                                                                   field: text}),
-                               {"Content-Type": "application/json"})
-            return connection.getresponse().status < 300
-        finally:
-            connection.close()
-    except Exception:
-        return False
+    return _post(wolts_dir, {"session": session, "hook_event_name": event, field: text}, timeout) is not None
 
 
 def settings_with_hooks(wolts_dir: str | Path, settings: dict) -> dict:
@@ -138,7 +157,8 @@ def settings_with_hooks(wolts_dir: str | Path, settings: dict) -> dict:
     command = shlex.join([sys.executable, str(HOOK), str(_socket(wolts_dir))])
     hooks = dict(settings.get("hooks") or {})
     for event in EVENTS:
-        entry = {"hooks": [{"type": "command", "timeout": 10, "command": command}]}
+        seconds = 86400 if event == "PermissionRequest" else 10  # a permission waits up to a day for the owner's tap
+        entry = {"hooks": [{"type": "command", "timeout": seconds, "command": command}]}
         if entry not in hooks.get(event, []):  # a command built twice for one attempt adds them once
             hooks[event] = [*hooks.get(event, []), entry]
     return {**settings, "hooks": hooks}
