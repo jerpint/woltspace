@@ -31,6 +31,7 @@ export const menu = [
       { label: 'Updates', page: 'updates' },
       { label: 'Release notes', page: 'release-notes' },
       { label: 'Backup and restore', page: 'backup' },
+      { label: 'Run in a container', page: 'containers' },
       { label: 'Native and container', page: 'native-and-container' },
       { label: 'App subdomains', page: 'wildcard-subdomain-setup' },
       { label: 'WhatsApp', page: 'whatsapp-agent-platform' },

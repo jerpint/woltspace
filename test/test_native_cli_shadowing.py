@@ -382,6 +382,7 @@ def _launch(wolts_dir, verb="start", launcher=LAUNCHER, **env):
         'case "$1 $*" in\n'
         '  run*) touch "$0.ran" ;;\n'
         '  ps*) [ -f "$0.ran" ] && echo "$WOLTSPACE_CONTAINER" ;;\n'
+        '  "image image inspect"*woltspace.engines*) echo "$FAKE_IMAGE_ENGINES" ;;\n'
         '  "image image inspect"*" ${WOLTSPACE_IMAGE:-woltspace}") echo "$FAKE_IMAGE_LABEL" ;;\n'
         '  "container container inspect"*) [ -n "$FAKE_CONTAINER_IMAGE" ] || exit 1; echo "$FAKE_CONTAINER_IMAGE" ;;\n'
         '  "info info"*) echo "$FAKE_LOG_DRIVER" ;;\n'
@@ -471,6 +472,78 @@ def test_no_flag_unless_the_image_says_false(tmp_path, label, shell):
 def test_the_dockerfile_labels_the_build_arg_the_launcher_reads():
     key = re.search(r'Labels "([^"]+)"', LAUNCHER.read_text()).group(1)
     assert f'LABEL {key}="${{WOLTSPACE_NODE_SUDO:-true}}"' in (ROOT / "container" / "Dockerfile").read_text()
+
+
+# --------------------------------------------------------------------------
+# WOLTSPACE_ENGINES: which engines the image carries
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("verb, env, built", [
+    # nobody who never chose sees a change: no build arg, the Dockerfile's "all"
+    ("rebuild", {}, None),
+    ("init", {}, None),
+    ("build --version 9.9.9", {"FAKE_NO_IMAGE": "1"}, None),
+    # a rebuild keeps the choice; a fresh init starts over; the shell wins
+    ("rebuild", {"FAKE_IMAGE_ENGINES": "codex,pi"}, "codex,pi"),
+    ("init", {"FAKE_IMAGE_ENGINES": "codex"}, None),
+    ("rebuild", {"FAKE_IMAGE_ENGINES": "codex", "WOLTSPACE_ENGINES": "all"}, "all"),
+    ("init", {"WOLTSPACE_ENGINES": "claude"}, "claude"),
+    # a label this launcher cannot read never blocks a rebuild
+    ("rebuild", {"FAKE_IMAGE_ENGINES": "<no value>"}, None),
+    ("rebuild", {"FAKE_IMAGE_ENGINES": "codex,newer"}, None),
+    ("rebuild", {"FAKE_IMAGE_ENGINES": ","}, None),
+])
+def test_engines_come_from_the_shell_or_the_image(tmp_path, verb, env, built):
+    result, calls, _ = _node_sudo_run(tmp_path, verb, **env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    builds = [c for c in calls if c[0] == "build"]
+    assert builds
+    args = [a.partition("=")[2] for a in builds[-1] if a.startswith("WOLTSPACE_ENGINES=")]
+    assert args == ([] if built is None else [built])
+
+
+@pytest.mark.parametrize("value", ["codex,gemini", "codex, pi", "Codex", ",", "codex,", ",codex", "codex,,pi"])
+@pytest.mark.parametrize("verb", ["rebuild", "init"])
+def test_a_bad_engine_list_stops_before_docker_changes_anything(tmp_path, verb, value):
+    result, calls, _ = _node_sudo_run(tmp_path, verb, WOLTSPACE_ENGINES=value)
+    assert result.returncode == 1
+    assert "WOLTSPACE_ENGINES must be all" in result.stderr
+    assert not [c for c in calls if c[0] in ("rm", "run", "build")]
+
+
+def test_dockerfile_launcher_and_lodge_know_the_same_engines():
+    sys.path.insert(0, str(ROOT / "container" / "lib"))
+    from harnesses import HARNESSES
+
+    dockerfile = (ROOT / "container" / "Dockerfile").read_text()
+    assert dockerfile.startswith("#") and "\nARG WOLTSPACE_ENGINES=all\n" in dockerfile
+    assert 'LABEL woltspace.engines="${WOLTSPACE_ENGINES:-all}"' in dockerfile
+    for text in (dockerfile, LAUNCHER.read_text()):
+        [names] = re.findall(r"\b(all\|claude\|[a-z|]+)\) ;;", text)
+        assert set(names.split("|")) == {"all", *HARNESSES}
+    # every engine but Claude Code is installed under its own case
+    assert set(re.findall(r"\*,all,\*\|\*,([a-z]+),\*\)", dockerfile)) == set(HARNESSES) - {"claude"}
+
+
+@pytest.mark.parametrize("value, baked", [
+    ("", "all"), ("all", "all"), ("claude", "claude"), ("codex,pi", "codex,pi"),
+    (",", None), ("codex,", None), (",codex", None), ("codex,,pi", None), ("codex, pi", None), ("gemini", None),
+])
+def test_a_direct_docker_build_takes_the_same_lists(tmp_path, value, baked):
+    dockerfile = (ROOT / "container" / "Dockerfile").read_text()
+    [step] = re.findall(r'^RUN (engines=.*?/etc/woltspace/engines)$', dockerfile, re.M | re.S)
+    script = step.replace("/etc/woltspace", str(tmp_path / "etc"))
+    result = subprocess.run(["sh", "-c", script], env={"PATH": os.environ["PATH"], "WOLTSPACE_ENGINES": value},
+                            capture_output=True, text=True)
+    written = tmp_path / "etc" / "engines"
+    assert (result.returncode == 0) == (baked is not None), result.stderr
+    assert (written.read_text().strip() if written.exists() else None) == baked
+
+
+def test_a_release_does_not_reinstall_hermes():
+    # A RUN below an ARG is rebuilt whenever that arg changes.
+    dockerfile = (ROOT / "container" / "Dockerfile").read_text()
+    assert dockerfile.index("hermes-agent==") < dockerfile.index("\nARG WOLTSPACE_PYPI_VERSION=")
 
 
 def test_env_example_seeds_sharing_and_no_node_sudo():
