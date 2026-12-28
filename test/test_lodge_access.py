@@ -177,7 +177,8 @@ def _cli(monkeypatch, tmp_path):
     from woltspace import cli
 
     monkeypatch.setattr(cli.RuntimeLayout, "from_env", classmethod(
-        lambda cls, *a, **k: type("L", (), {"wolts_dir": tmp_path, "runtime_lib": ROOT / "container" / "lib"})()))
+        lambda cls, *a, **k: type("L", (), {"wolts_dir": tmp_path, "runtime_lib": ROOT / "container" / "lib",
+                                            "install_root": ROOT})()))
     return cli
 
 
@@ -210,6 +211,23 @@ def test_cli_repairs_or_clears_a_broken_block_but_never_a_corrupt_file(tmp_path,
     path.write_text("{not json")
     assert cli.main(full) == 1 and cli.main(["access", "clear"]) == 1
     assert path.read_text() == "{not json"
+
+
+@pytest.mark.parametrize("guests,says", [
+    ('{"apps": {"notes": ["dana@example.org", "@partner.org"], "maps": []}}', "notes: @partner.org, dana@example.org"),
+    ("{not json", "not known"), ("restored", "not known")])
+def test_clear_refuses_while_a_guest_could_reach_the_whole_lodge(tmp_path, monkeypatch, capsys, guests, says):
+    """The lodge without the setting lets in whoever Cloudflare lets through, and guests are."""
+    path, platform = tmp_path / "woltspace.json", tmp_path / ".space" / "platform"
+    platform.mkdir(parents=True)
+    (platform / ("restored.json" if guests == "restored" else "app-sharing.json")).write_text(guests)
+    path.write_text(json.dumps({"access": BLOCK}))
+    before, cli = path.read_bytes(), _cli(monkeypatch, tmp_path)
+    assert cli.main(["access", "clear"]) == 1 and path.read_bytes() == before
+    err = capsys.readouterr().err
+    assert says in err and "whole Lodge" in err and "--anyway" in err
+    assert cli.main(["access", "clear", "--anyway"]) == 0 and json.loads(path.read_text()) == {}
+    assert says in capsys.readouterr().err
 
 
 def test_doctor_warns_when_the_tunnel_is_on_and_the_lodge_checks_nothing(tmp_path, monkeypatch):

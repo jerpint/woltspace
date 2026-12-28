@@ -1,8 +1,14 @@
 # Add Cloudflare Access Permission
 
-Grant a specific email address access to one app (e.g. `blog.example.com`), the lodge, or all apps (`*.example.com`) via Cloudflare email OTP.
+Grant a specific email address access to one app (e.g. `blog.example.com`), the lodge, or all apps (`*.example.com`) at Cloudflare's login.
 
-Users added here can visit the URL, enter their email, receive a one-time code, and get in. No password required.
+**To invite someone to one app, use `woltspace app share <app> --to <email>` instead.** It lets them in at Cloudflare and in the lodge, for that app only. A person added below to the wildcard is still refused by the lodge until an app is shared with them, and the Lodge itself lets in only its owner. The whole way, for people: `$WOLTSPACE_DIR/docs/share-an-app.md`.
+
+Users added here visit the URL and sign in with a login method the Access app offers. **Emailed codes are not on by default:** a new Zero Trust organization offers only the "Cloudflare" login, for members of the Cloudflare account, and refuses everyone else, policy or not. For guests, the human first turns on **One-time PIN** in the Cloudflare dashboard: **Zero Trust → Integrations → Identity providers → Add new identity provider → One-time PIN** (older dashboards: **Settings → Authentication → Login methods**). The lodge's API token gets a 403 for adding one.
+
+> **One-time PIN turns on for every Access app whose login methods are not limited.** To have emailed codes on `*.example.com` only, first limit the other apps (such as the Lodge itself) to their chosen login method.
+
+`woltspace app share` checks this before it invites anyone. A token without **Access: Organizations, Identity Providers, and Groups: Read** still shares, but cannot check it.
 
 This is idempotent — re-running with the same email just creates another allow-policy. Cloudflare ORs allow-policies, so duplicates don't break anything, but they clutter the dashboard. Check existing policies first if in doubt.
 
@@ -97,13 +103,13 @@ else:
 "
 ```
 
-Per-email policies (instead of mutating one shared `allow-owner` include list) are intentional — they're easier to revoke later and easier to audit in the dashboard.
+Per-email policies (instead of mutating one shared `allow-owner` include list) are intentional — they're easier to revoke later and easier to audit in the dashboard. Leave any policy named `woltspace-guests <lodge-host>` (e.g. `woltspace-guests your-lodge.example.com`) alone: `woltspace app share` rewrites it.
 
 ## Step 5: Confirm
 
 Tell the user:
 - What domain is now accessible to the new email
-- That login works via email OTP (visit URL → enter email → check inbox for code)
+- How they log in: with One-time PIN on, visit URL → enter email → check inbox for code
 - Which other apps are NOT affected (e.g. "this only grants access to `blog.example.com`, not the rest of `*.example.com`")
 - The auth cookie is scoped to `.{domain}` so a single login covers every app the email has access to for the session duration
 

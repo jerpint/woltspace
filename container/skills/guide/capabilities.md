@@ -103,6 +103,7 @@ they live in the file named, or in the command's own help.
 
 - Start a new app: `container/skills/new-app/SKILL.md`
 - Run apps, choose where they answer, share them (`woltspace app`, `WOLTSPACE_SHARING_ENABLED`, `public`): `container/skills/apps/SKILL.md`
+- Let someone open one of your apps (`woltspace app share`), step by step for people: `docs/share-an-app.md`
 - A web address for each app: `docs/wildcard-subdomain-setup.md`
 
 ## 13. Reach the lodge from elsewhere

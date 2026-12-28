@@ -562,7 +562,7 @@ def _set(on, name="private"):
 
 
 def _guests(*entries, name="private"):
-    return _client().put(f"/apps/{name}/shares", json={"shares": list(entries)})
+    return _client().put(f"/apps/{name}/shares", json={"shares": list(entries), "lodge_only": True})
 
 
 @pytest.mark.parametrize("running", [True, False])

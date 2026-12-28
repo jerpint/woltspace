@@ -127,6 +127,18 @@ Two limits: a WebSocket already open when a switch goes off stays open until the
 
 A hand edit to `woltspace.json` does not close a quick tunnel that is running: its link stays open. Turn Cloudflare off through the API.
 
+## Sharing with named people
+
+```bash
+woltspace app share my-app --to sam@example.com   # or a whole domain: --to @example.org
+woltspace app share my-app --list
+woltspace app share my-app --revoke sam@example.com
+```
+
+`--to` lets the guest in at Cloudflare and in the lodge, and prints the link to send. They sign in with that email and see this app, never the Lodge. If something is missing it shares nothing and says what; the access setup (`woltspace access setup`) must be done first.
+
+The guide for people, from turning on emailed codes to what a guest sees: `$WOLTSPACE_DIR/docs/share-an-app.md`.
+
 ## Sharing (public access)
 
 Sharing lets everyone open the app, on Cloudflare. It is refused while the `cloudflare` switch is off. Set `"public": true` in `woltspace.json` to share, or use the API:
