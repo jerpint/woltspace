@@ -72,6 +72,35 @@ A container keeps the settings it was made with. To change them, run `woltspace 
 
 All of them are in [environment variables](environment.md).
 
+## Run more than one lodge
+
+Each lodge needs its own folder, container, image and port. Put them in a small script per lodge, so you never mix them up. Save this as `lodge-b`, with the path to your checkout in the last line, and run `chmod +x lodge-b`:
+
+```bash
+#!/bin/bash
+export WOLTSPACE_WOLTS_DIR="$HOME/lodge-b"
+export WOLTSPACE_CONTAINER=lodge-b
+export WOLTSPACE_IMAGE=lodge-b
+export WOLTSPACE_PORT=7778
+exec "$HOME/woltspace/woltspace" "$@"
+```
+
+Then use it like the normal command:
+
+```bash
+./lodge-b init
+./lodge-b stop
+WOLTSPACE_ENGINES=codex ./lodge-b rebuild    # this lodge only
+```
+
+- **They share nothing.** Each has its own wolts, sessions, sign-ins and settings, and you can update, rebuild or stop one while the other runs. Wolts in one lodge don't see the wolts in another.
+- **Disk:** Docker stores the parts that are the same once. With the same engines and version, a second image adds about 0.8 GB, not another full one.
+- **Memory:** an idle lodge takes about 0.3 GB. Sessions come on top. `WOLTSPACE_DOCKER_MEMORY=4g` in the script caps a lodge.
+- **Bots:** give each lodge its own bot token. Only one lodge can listen on a token.
+- Don't use `woltspace stop --all` to stop one lodge: it removes every container whose name starts with `woltspace`.
+
+To lock a lodge down further, see [a second, hardened lodge](environment.md#a-second-hardened-lodge).
+
 ## Try a branch in a throwaway lodge
 
 Give the trial its own folder, image, container and port. It then cannot touch your real lodge. **Never point a trial at your real folder:** unreleased code can change its database, and your real lodge may then refuse to start.
@@ -100,7 +129,7 @@ docker rmi "$WOLTSPACE_IMAGE"
 rm -rf "$HOME/lodge-trial"
 ```
 
-Then close that terminal, so the settings don't reach your real lodge. To keep two lodges for good, see [a second lodge](environment.md#a-second-hardened-lodge).
+Then close that terminal, so the settings don't reach your real lodge. To keep two lodges for good, see [run more than one lodge](#run-more-than-one-lodge).
 
 ## Get disk space back
 
