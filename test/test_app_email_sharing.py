@@ -281,3 +281,15 @@ def test_shares_survive_a_backup_round_trip_and_wait_for_the_restored_mark(tmp_p
     assert app_sharing.shares(restored, "notes") == []
     (restored / RESTORED_MARKER).unlink()
     assert app_sharing.shares(restored, "notes") == ["dana@example.org"]
+
+
+def test_an_apps_own_address_keeps_working_for_its_owner(notes, sign):
+    """A home-screen link or a bookmark goes straight to the app's address, not through the Lodge."""
+    lodge_dir, seen = notes
+    (lodge_dir / "apps" / "notes" / "woltspace.json").write_text(json.dumps(
+        {"name": "notes", "keeper": "wolt-a", "port": 45999}))  # as a new app is written: no switch
+    app = TestClient(lodge.app, base_url="https://notes.example.org", follow_redirects=False)
+    for arrival in ("none", "cross-site"):  # typed or tapped; back from Cloudflare's sign-in
+        got = app.get("/day/3?view=week", headers={"Cf-Access-Jwt-Assertion": sign(), "Sec-Fetch-Site": arrival})
+        assert (got.status_code, got.text) == (200, "ok")
+    assert app.get("/", headers={"Cf-Access-Jwt-Assertion": sign("dana@example.org")}).status_code == 403

@@ -124,8 +124,8 @@ from apps import (
     app_dir,
     has_live_quick_tunnel,
     is_state_sharing,
-    keep_app_on_cloudflare,
     app_log_file,
+    running_app,
     running_apps,
     share_app,
     start_app,
@@ -808,7 +808,7 @@ async def _proxied_app_target(name: str) -> _AppProxyTarget:
         state = apps.running_app(name)
         guests = tuple(app_sharing.shares(WOLTS_DIR, name))
         port = state["port"] if state else None
-        if app_obj is None or not app_cloudflare_enabled(app_obj, guests):
+        if app_obj is None or not app_cloudflare_enabled(app_obj):
             return _AppProxyTarget(port, cloudflare_on=False, public_shared=False, guests=())
         return _AppProxyTarget(port, cloudflare_on=True,
                                public_shared=apps.is_state_sharing(state, app_obj), guests=guests)
@@ -3116,6 +3116,12 @@ async def list_apps_api():
     return [_app_entry(a, running.get(a.name)) for a in discover_apps()]
 
 
+def _answers_on_cloudflare(app_obj: WoltspaceApp, run_state: dict | None) -> bool:
+    """What `cloudflare_on` reports: allowed, and there is a Cloudflare address to answer on."""
+    return app_cloudflare_enabled(app_obj) and (
+        bool(tunnel_mgr.get_tunnel_domain()) or is_state_sharing(run_state, app_obj))
+
+
 def _app_entry(app_obj: WoltspaceApp, run_state: dict | None) -> dict:
     """An app's manifest, its running state, and where it answers. `cloudflare` and `tailnet` are
     the switches as written; `cloudflare_on` and `tailnet_on` are what holds now. A quick tunnel
@@ -3130,7 +3136,7 @@ def _app_entry(app_obj: WoltspaceApp, run_state: dict | None) -> dict:
         "url": f"/app/{app_obj.name}/",
         "tunnel_url": run_state.get("tunnel_url") if sharing else None,
         "sharing": sharing,
-        "cloudflare_on": app_cloudflare_enabled(app_obj, guests),
+        "cloudflare_on": _answers_on_cloudflare(app_obj, run_state),
         "tailnet_on": _tailnet_app_port(app_obj.name) is not None,
         "guests": len(guests),
     }
@@ -3316,7 +3322,7 @@ async def app_cloudflare(name: str, request: Request):
         _evict_app_port(name)
     print(f"[apps] {name} {'on' if updated.cloudflare else 'off'} for Cloudflare")
     return {"ok": True, "name": name, "cloudflare": updated.cloudflare,
-            "cloudflare_on": app_cloudflare_enabled(updated, app_sharing.shares(WOLTS_DIR, name)),
+            "cloudflare_on": _answers_on_cloudflare(updated, await asyncio.to_thread(running_app, name)),
             "public": updated.public}
 
 
@@ -3364,13 +3370,7 @@ async def app_set_shares(name: str, payload: dict = Body(...)):
         if app_obj and app_obj.cloudflare is False:  # taking a guest off stays allowed
             if {app_sharing.normalize(entry) for entry in entries} - set(app_sharing.shares(WOLTS_DIR, name)):
                 raise AppPolicyError(CLOUDFLARE_OFF)
-        before = app_sharing.shares(WOLTS_DIR, name)
-        stored = app_sharing.set_shares(WOLTS_DIR, name, entries)
-        # Written after the list, so a refused list turns nothing on. Taking the last guest off
-        # counts too: the app stays on Cloudflare for its owner, as when a public share ends.
-        if app_obj and app_obj.cloudflare is None and (before or stored):
-            keep_app_on_cloudflare(name)
-        return stored
+        return app_sharing.set_shares(WOLTS_DIR, name, entries)
 
     try:
         stored = await asyncio.to_thread(store)
@@ -3694,7 +3694,7 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
     if channel == "tailnet" and tailnet_port is None:
         return refused(f"{app_name} is off on Tailscale. Turn on Tailscale for {app_name} in Lodge → Apps.")
     if channel == "cloudflare" and not (
-            app_obj and app_cloudflare_enabled(app_obj, app_sharing.shares(WOLTS_DIR, app_name))):
+            app_obj and app_cloudflare_enabled(app_obj)):
         if tailnet_port is not None:
             return refused(f"{app_name} is off on Cloudflare. It is enabled on Tailscale — open the Lodge from "
                            f"your Tailscale address, or turn on Cloudflare for {app_name} in Lodge → Apps.")

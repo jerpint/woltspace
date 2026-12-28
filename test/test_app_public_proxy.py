@@ -589,17 +589,13 @@ def test_an_app_off_on_cloudflare_answers_nobody_there(lodge, manifest, running)
         assert _ws("ws://private.localhost:7777/hmr") == "echo ping"
 
 
-@pytest.mark.parametrize("fields,guests,on", [
-    ({}, (), False),
-    ({"public": True}, (), True),
-    ({}, ("dana@example.org",), True),
-    ({"cloudflare": "maybe", "public": True}, ("dana@example.org",), False),  # a typo is off, not unset
-    ({"cloudflare": False, "public": True}, ("dana@example.org",), False),
-    ({"cloudflare": "yes"}, (), True),
+@pytest.mark.parametrize("fields,on", [
+    ({}, True), ({"public": True}, True), ({"cloudflare": "yes"}, True),
+    ({"cloudflare": False, "public": True}, False),
+    ({"cloudflare": "maybe", "public": True}, False),  # a typo is off, not unset
 ])
-def test_an_app_nobody_set_is_on_only_if_it_was_already_shared(lodge, manifest, tmp_path, fields, guests, on):
-    if guests:
-        server_app.app_sharing.set_shares(tmp_path, "private", list(guests))
+def test_an_app_nobody_set_is_on_for_its_owner_only(lodge, manifest, tmp_path, fields, on):
+    server_app.app_sharing.set_shares(tmp_path, "private", ["dana@example.org"])  # changes nothing here
     path = tmp_path / "apps" / "private" / "woltspace.json"
     manifest("private", **{"cloudflare": None, **fields})
     spellings = [json.loads(path.read_text())]
@@ -610,8 +606,19 @@ def test_an_app_nobody_set_is_on_only_if_it_was_already_shared(lodge, manifest, 
         server_app._evict_app_port()
         assert _client().get("/apps/private").json()["cloudflare_on"] is on
         assert _get(f"https://private.{TD}/", _pass()).status_code == (200 if on else 403)
+        assert _get(f"https://private.{TD}/").status_code == 403  # nobody else, `public` alone included
     listed = next(a for a in _client().get("/apps").json() if a["name"] == "private")
-    assert (listed["cloudflare_on"], listed["tailnet_on"], listed["guests"]) == (on, False, len(guests))
+    assert (listed["cloudflare_on"], listed["tailnet_on"], listed["guests"]) == (on, False, 1)
+
+
+def test_a_lodge_with_no_cloudflare_address_does_not_claim_one(lodge, manifest, monkeypatch):
+    monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_domain", lambda: "")
+    manifest("private", cloudflare=None)
+    assert _client().get("/apps/private").json()["cloudflare_on"] is False
+    assert _set(True).json()["cloudflare_on"] is False
+    apps._write_state("private", {**apps._read_state("private"), "tunnel_pid": 777, "tunnel_url": "https://q.test"})
+    monkeypatch.setattr(apps, "_is_pid_alive", lambda pid: True)
+    assert _client().get("/apps/private").json()["cloudflare_on"] is True  # its quick tunnel is one
 
 
 def test_the_owner_turns_cloudflare_on_and_off(lodge, manifest):
@@ -657,24 +664,14 @@ def test_sharing_an_app_that_is_off_is_refused(lodge, manifest, monkeypatch):
 
 
 @pytest.mark.parametrize("end", ["/apps/private/unshare", "/apps/unshare-all"])
-def test_an_app_from_before_the_switch_keeps_cloudflare_when_its_share_ends(lodge, manifest, end):
-    manifest("private", cloudflare=None, public=True)
-    apps._write_state("private", {**apps._read_state("private"), "tunnel_url": f"https://private.{TD}"})
+def test_sharing_leaves_an_unset_switch_alone_and_ends_with_the_owner_on(lodge, manifest, end):
+    manifest("private", cloudflare=None)
+    assert _client().post("/apps/private/share").status_code == 200
+    assert _guests("dana@example.org").status_code == 200 and _guests().status_code == 200
     assert _client().post(end).status_code == 200
-    assert manifest("private")["cloudflare"] is True
+    assert "cloudflare" not in manifest("private")
     assert _get(f"https://private.{TD}/").status_code == 403
     assert _get(f"https://private.{TD}/", _pass()).status_code == 200
-
-
-def test_sharing_writes_the_switch_down_and_a_refused_list_does_not(lodge, manifest):
-    manifest("private", cloudflare=None)
-    assert _guests("not an email").status_code == 422
-    assert "cloudflare" not in manifest("private")
-    assert _guests("dana@example.org").status_code == 200
-    assert manifest("private")["cloudflare"] is True
-    manifest("other", cloudflare=None)
-    assert _client().post("/apps/other/share").status_code == 200
-    assert manifest("other")["cloudflare"] is True
 
 
 def test_other_edits_leave_an_unset_switch_out_and_keep_the_todos(lodge, manifest):
@@ -688,7 +685,7 @@ def test_other_edits_leave_an_unset_switch_out_and_keep_the_todos(lodge, manifes
 def test_a_restored_copy_serves_and_shares_nothing_on_cloudflare(lodge, manifest, restored, monkeypatch):
     monkeypatch.delenv("CLOUDFLARE_TUNNEL_URL")
     monkeypatch.setattr(apps, "start_cloudflared", lambda **kw: pytest.fail("a tunnel was started"))
-    manifest("private", public=True)
+    manifest("private", cloudflare=None, public=True)
     before = manifest("private")
     apps._write_state("private", {**apps._read_state("private"), "tunnel_url": f"https://private.{TD}"})
     restored()
@@ -734,16 +731,6 @@ def test_a_quick_tunnel_still_running_is_listed_while_the_switch_is_off(lodge, m
     assert _get(f"https://{LODGE}/app/private/").status_code == 403
     assert _set(False).status_code == 200
     assert _shared("private") == (False, None)
-
-
-def test_taking_the_last_guest_off_keeps_the_owner_on_cloudflare(lodge, manifest, tmp_path):
-    manifest("private", cloudflare=None)
-    assert _guests().status_code == 200  # there was nobody: nothing is turned on
-    assert "cloudflare" not in manifest("private")
-    server_app.app_sharing.set_shares(tmp_path, "private", ["dana@example.org"])  # from before the switch
-    assert _guests().json()["shares"] == []
-    assert manifest("private")["cloudflare"] is True
-    assert _get(f"https://private.{TD}/", _pass()).status_code == 200
 
 
 def test_turning_cloudflare_off_while_a_tunnel_starts_takes_the_link_back(lodge, manifest, monkeypatch):
