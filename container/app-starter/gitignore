@@ -1,0 +1,6 @@
+data/
+node_modules/
+__pycache__/
+dist/
+dist.new/
+dist.old/

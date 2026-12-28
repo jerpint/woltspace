@@ -1,0 +1,11 @@
+{
+  "name": "app-starter",
+  "description": "",
+  "stack": "python",
+  "port": 4000,
+  "install": "cd web && npm ci && npm run build",
+  "start": "python3 server.py --port $PORT",
+  "keeper": "",
+  "public": false,
+  "wolt_button": true
+}

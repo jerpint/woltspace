@@ -28,6 +28,16 @@ cd /workspace/wolts/apps/{name}
 
 Based on the user's request, figure out stack and scaffold:
 
+**The starter** (a good default for an app with pages, lists or things to fill in). Tabs, a list in sections, a page
+with a field that saves, light and dark, phone and desktop, and the wolt button, which already knows what is on
+screen. One command makes the folder, picks a port, writes `woltspace.json`, installs and builds:
+```bash
+new-app {name} --title "What it is called" --description "What it does"
+```
+Run it instead of steps 2 and 4: it makes the folder itself and stops if the folder is already there. It needs Node
+20.19+ or 22.12+ with npm. Then read the `README.md` in the new folder: it says which file does what. Put your own
+content in `content.json` first, and run `npm run check` in `web/` before showing it.
+
 **Simple HTML page:**
 ```bash
 # Just write the files — no deps needed

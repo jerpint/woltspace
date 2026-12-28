@@ -1,0 +1,80 @@
+/* Colours for light and dark, then spacing. Ionic's own names (--ion-...) take their values from ours. */
+:root {
+  --paper: #fff;
+  --ink: #1b1b1b;
+  --quiet: #5f5f5f;
+  --line: #ddd;
+  --field: #f4f4f2;
+  --accent: #0b63ce;
+  --ion-font-family: system-ui, sans-serif;
+  --wolt-button-bottom: 66px; /* the wolt button sits above the tab bar */
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #121212;
+    --ink: #eee;
+    --quiet: #a5a5a5;
+    --line: #333;
+    --field: #1d1d1d;
+    --accent: #7ab7ff;
+  }
+}
+/* Said three times to win over Ionic's dark colours, which are set per platform. */
+:root:root:root {
+  --ion-color-primary: var(--accent);
+  --ion-color-primary-contrast: var(--paper);
+  --ion-color-primary-shade: var(--accent);
+  --ion-color-primary-tint: var(--accent);
+  --ion-background-color: var(--paper);
+  --ion-text-color: var(--ink);
+  --ion-item-background: var(--paper);
+  --ion-toolbar-background: var(--paper);
+  --ion-tab-bar-background: var(--paper);
+  --ion-tab-bar-color: var(--quiet);
+  --ion-tab-bar-color-selected: var(--accent);
+}
+.wrap {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 16px 18px 90px;
+  font-size: 17px;
+  line-height: 1.55;
+}
+.wrap h1 {
+  margin: 4px 0 12px;
+  font-size: 27px;
+  line-height: 1.2;
+}
+.wrap ion-accordion-group {
+  margin: 0 -18px;
+}
+.wrap ion-accordion ion-list {
+  margin: 0;
+}
+.wrap ion-label p,
+.quiet {
+  color: var(--quiet);
+  font-size: 14px;
+}
+.quiet {
+  min-height: 1.55em;
+  margin: 4px 0;
+}
+label {
+  display: block;
+  margin-top: 28px;
+  font-weight: 600;
+}
+textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 96px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--field);
+  color: inherit;
+  font: inherit;
+}
