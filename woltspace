@@ -339,6 +339,32 @@ _check_node_sudo() {
   _RESOLVED_NODE_SUDO="$resolved"
 }
 
+# Which engines the image carries. Checked like _check_node_sudo, before anything
+# is removed. From the launching shell; unset, a rebuild keeps the choice in the
+# image's label. No image, no label or one this launcher cannot read: no build
+# arg, so the Dockerfile's "all".
+_engines_ok() {
+  local name
+  case "$1" in ''|*[!a-z,]*|,*|*,|*,,*) return 1 ;; esac
+  for name in $(printf '%s' "$1" | tr ',' ' '); do
+    case "$name" in all|claude|codex|opencode|pi|hermes|antigravity) ;; *) return 1 ;; esac
+  done
+}
+
+_RESOLVED_ENGINES=""
+_check_engines() {
+  local mode="${1:-}" label
+  _RESOLVED_ENGINES="${WOLTSPACE_ENGINES:-}"
+  if [ -n "$_RESOLVED_ENGINES" ]; then
+    _engines_ok "$_RESOLVED_ENGINES" && return 0
+    echo "error: WOLTSPACE_ENGINES must be all, or a comma-separated list (no spaces) of codex, opencode, pi, hermes, antigravity" >&2
+    exit 1
+  fi
+  [ "$mode" = fresh ] && return 0
+  label="$(docker image inspect -f '{{index .Config.Labels "woltspace.engines"}}' "$IMAGE" 2>/dev/null || true)"
+  if _engines_ok "$label"; then _RESOLVED_ENGINES="$label"; fi
+}
+
 # Only a host-owned env file goes to docker, whose first process runs as root.
 # The data root's .env, which the container can write, is loaded by the node
 # phase after root is dropped. Any other file inside the data root is refused.
@@ -361,9 +387,11 @@ _build_image() {
   # Build args passed through from the launching shell. WOLTSPACE_NODE_SUDO:
   # see _check_node_sudo ("fresh" only from a fresh init).
   _check_node_sudo "${1:-}"
-  local cache_flag="" sudo_arg=""
+  _check_engines "${1:-}"
+  local cache_flag="" sudo_arg="" engines_arg=""
   [ "$NO_CACHE" = true ] && cache_flag="--no-cache"
   [ -n "$_RESOLVED_NODE_SUDO" ] && sudo_arg="--build-arg WOLTSPACE_NODE_SUDO=$_RESOLVED_NODE_SUDO"
+  [ -n "$_RESOLVED_ENGINES" ] && engines_arg="--build-arg WOLTSPACE_ENGINES=$_RESOLVED_ENGINES"
 
   # The image installs the published artifacts (PyPI + npm); it does not clone
   # or run the source tree. --local still builds from this checkout, but as a
@@ -375,7 +403,7 @@ _build_image() {
     docker build -t "$IMAGE" $cache_flag \
       --build-arg USE_LOCAL=true \
       --build-arg CACHE_BUST="$(date +%s)" \
-      $sudo_arg \
+      $sudo_arg $engines_arg \
       --build-arg WOLTSPACE_CLAUDE_MANAGED_SETTINGS \
       -f "$WOLTSPACE_DIR/container/Dockerfile" "$WOLTSPACE_DIR"
   else
@@ -394,7 +422,7 @@ _build_image() {
     echo ""
     docker build -t "$IMAGE" $cache_flag $version_arg \
       --build-arg CACHE_BUST="$(date +%s)" \
-      $sudo_arg \
+      $sudo_arg $engines_arg \
       --build-arg WOLTSPACE_CLAUDE_MANAGED_SETTINGS \
       -f "$WOLTSPACE_DIR/container/Dockerfile" "$WOLTSPACE_DIR/container"
   fi
@@ -789,6 +817,7 @@ if [ "$cmd" = "init" ]; then
 
   _resolve_build_version fresh
   _check_node_sudo fresh
+  _check_engines fresh
 
   # Create wolts dir + .env from template
   mkdir -p "$WOLTS_DIR"
@@ -1066,6 +1095,7 @@ RESTORE
   rebuild)
     _refuse_over_native_colony
     _check_node_sudo
+    _check_engines
     _check_env_file
     _resolve_build_version
     if [ "$LOCAL_BUILD" = true ]; then

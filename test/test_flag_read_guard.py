@@ -54,10 +54,13 @@ ADAPTERS = {
     # launcher and image build: reported as unknown, never mirrored
     ("woltspace", "_flag_bool", "WOLTSPACE_LOCAL"),  # top level, after the helper: the scan's label
     ("woltspace", "_check_node_sudo", "WOLTSPACE_NODE_SUDO"),
+    ("woltspace", "_check_engines", "WOLTSPACE_ENGINES"),
     ("woltspace", "_setup_path", "WOLTSPACE_NONINTERACTIVE"),
     ("container/Dockerfile", "LABEL", "WOLTSPACE_NODE_SUDO"),
     ("container/Dockerfile", "RUN", "WOLTSPACE_NODE_SUDO"),
     ("container/Dockerfile", "RUN", "WOLTSPACE_CLAUDE_MANAGED_SETTINGS"),
+    ("container/Dockerfile", "RUN", "WOLTSPACE_ENGINES"),
+    ("container/Dockerfile", "LABEL", "WOLTSPACE_ENGINES"),
 }
 REGISTRY = "container/lib/flag_registry.py"
 ENV_KEYS = {flag.env if flag.kind == "channel" else flag.key for flag in fr.FLAGS

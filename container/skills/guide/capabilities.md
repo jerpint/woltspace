@@ -108,7 +108,7 @@ they live in the file named, or in the command's own help.
 
 - From your phone over Tailscale: `container/skills/tailscale/SKILL.md` and `docs/tailscale.md`
 - Over Cloudflare (`WOLTSPACE_PUBLIC_TUNNEL`), with a login in front (`woltspace access`), and who may enter: `container/skills/cloudflare/SKILL.md`
-- Let a wolt work on another machine over SSH (`woltspace dig`): `container/skills/digging/SKILL.md` and `docs/digging-v0.md`
+- Let a wolt work on another machine over SSH (`woltspace dig`): `container/skills/digging/SKILL.md` and `docs/digging.md`
 
 ## 14. Backup and restore
 
