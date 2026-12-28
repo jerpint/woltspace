@@ -28,7 +28,7 @@ def test_hooks_join_the_sessions_own(tmp_path):
     for _ in range(2):  # a command built twice adds them once
         chat_mirror.settings_file(tmp_path, own)
     assert json.loads(own.read_text())["model"] == "x"
-    assert set(_hooks(own)) == set(chat_mirror.EVENTS)
+    assert set(_hooks(own)) == set(chat_mirror.HOOKS)
     assert len(_hooks(own)["Stop"]) == 2 and _hooks(own)["Stop"][0]["hooks"][0]["command"] == "own"
     assert own.stat().st_mode & 0o777 == 0o600
 
@@ -48,7 +48,7 @@ def test_permissions_alone_launch_the_same_hooks(tmp_path, monkeypatch):
     own = tmp_path / "settings.json"
     own.write_text("{}")
     chat_mirror.settings_file(tmp_path, own)
-    assert set(_hooks(own)) == set(chat_mirror.EVENTS)
+    assert set(_hooks(own)) == set(chat_mirror.HOOKS)
 
 
 def _run_hook(sock, event):
