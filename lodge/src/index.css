@@ -280,7 +280,8 @@ body {
   touch-action: manipulation;
 }
 /* On a phone, holding something opens our own menu (Copy is in it), so the phone's own text selection and long-press
-   callout stay out of the way; without this, iOS can select the whole screen under a held message. Typing still selects. */
+   callout stay out of the way; without this, iOS can select the whole screen under a held message. Typing still selects, and so do
+   an agent's words: holding them brings up the phone's own handles, to pick what to reply to. */
 @media (hover: none) {
   body {
     -webkit-user-select: none;
@@ -289,7 +290,8 @@ body {
   }
   input,
   textarea,
-  [contenteditable="true"] {
+  [contenteditable="true"],
+  [data-quotable] {
     -webkit-user-select: text;
     user-select: text;
     -webkit-touch-callout: default;

@@ -25,22 +25,34 @@ function picked(chat: string): Picked | null {
   lead.selectNodeContents(message);
   lead.setEnd(range.startContainer, range.startOffset);
   const box = range.getBoundingClientRect();
+  // on a phone its own handles and Copy menu surround the selection, so ours docks just above the message box
+  const composer = window.matchMedia?.("(hover: none)").matches
+    ? [...document.querySelectorAll<HTMLElement>("[data-composer]")].find((e) => e.offsetParent)
+    : undefined;
+  const dock = composer?.getBoundingClientRect();
   return {
     n: Number(message.dataset.quoteN) || 0,
     words,
     whole: message.textContent || "",
     before: lead.toString(),
     range: range.cloneRange(),
-    left: Math.max(8, Math.min(box.left, window.innerWidth - 110)),
-    top: box.top > 52 ? box.top - 44 : box.bottom + 8,
+    left: dock ? dock.left + dock.width / 2 - 45 : Math.max(8, Math.min(box.left, window.innerWidth - 110)),
+    top: dock ? dock.top - 48 : box.top > 52 ? box.top - 44 : box.bottom + 8,
   };
 }
 
 export function ReplyToSelection({ chat, onQuoted }: { chat: string; onQuoted: (id: string) => void }) {
   const [at, setAt] = useState<Picked | null>(null);
   useEffect(() => {
-    let dragging = false;
-    const look = () => setAt(dragging ? null : picked(chat));
+    let dragging = false,
+      leaving = 0;
+    const look = () => {
+      clearTimeout(leaving);
+      const next = dragging ? null : picked(chat);
+      // a tap on Reply can drop a phone's selection before the tap lands, so the button stays a moment longer
+      if (next || dragging) setAt(next);
+      else leaving = window.setTimeout(() => setAt(null), 300);
+    };
     const down = (e: PointerEvent) => {
       if ((e.target as Element).closest?.("[data-quote-reply]")) return;
       if (e.pointerType === "mouse") dragging = true; // the button waits for the drag to end, out of its way
@@ -50,13 +62,15 @@ export function ReplyToSelection({ chat, onQuoted }: { chat: string; onQuoted: (
       dragging = false;
       setTimeout(look);
     };
-    const away = () => setAt(null);
+    // a phone keeps its selection through a scroll, so the button follows it
+    const away = () => (window.matchMedia?.("(hover: none)").matches ? look() : setAt(null));
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointerup", up, true);
     document.addEventListener("pointercancel", up, true);
     document.addEventListener("selectionchange", look);
     document.addEventListener("scroll", away, true);
     return () => {
+      clearTimeout(leaving);
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);
       document.removeEventListener("pointercancel", up, true);
