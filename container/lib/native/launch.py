@@ -426,15 +426,19 @@ def _opencode_api(plan: dict, method: str, path: str, body=None):
 
 class OpencodeMirror:
     """An opencode session's turns, for chat_mirror, from the server's own event stream: a prompt as it is
-    queued, whoever sent it, and the last text of a run when the run ends. Never raises."""
+    queued, whoever sent it, and the last text of a run when the run ends. Its permission requests too:
+    each is asked in the session's chat, and the owner's tap goes back through `reply(request id, decision)`;
+    an answer given in the terminal takes the chat's request away. Never raises."""
 
     ENDED = ("session.execution.succeeded", "session.execution.failed", "session.execution.interrupted")
 
-    def __init__(self, session_id: str, session: str | None = None, wolts_dir: str | None = None):
-        self.id = session_id
+    def __init__(self, session_id: str, session: str | None = None, wolts_dir: str | None = None, reply=None):
+        self.id, self.reply = session_id, reply
         self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
         self.wolts_dir = wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
         self.last = ""  # the newest text of the run that is going on
+        self.open: dict = {}  # permission request id -> (tool, tool_input), until someone answered it
+        self.lock = threading.Lock()
 
     def take(self, event: dict) -> None:
         try:
@@ -453,8 +457,50 @@ class OpencodeMirror:
             elif kind in self.ENDED:  # an empty Stop still ends the chat's "working" sign
                 last, self.last = self.last, ""
                 chat_mirror.report(self.wolts_dir, self.session, "Stop", last)
+            elif kind == "permission.asked" and data.get("id") and self.reply:
+                self.ask(data)
+            elif kind == "permission.replied":
+                self.close(data.get("requestID"))
         except Exception:
             log.debug("opencode mirror: event dropped", exc_info=True)
+
+    def ask(self, data: dict) -> None:
+        if not chat_mirror.active(self.wolts_dir):
+            return
+        what = "\n".join(str(r) for r in data.get("resources") or []) or str(data.get("message") or "")
+        tool, tool_input = str(data.get("action") or "a tool"), {"command": what or str(data.get("action") or "")}
+        with self.lock:
+            if data["id"] in self.open:
+                return  # the stream came back and told it again
+            self.open[data["id"]] = (tool, tool_input)
+        threading.Thread(target=self.wait, args=(data["id"], tool, tool_input), daemon=True).start()
+
+    def waiting(self, listed) -> None:
+        """Requests that were open before the stream was: asked now, as if they had just come."""
+        try:
+            for request in (listed.get("data") if isinstance(listed, dict) else listed) or []:
+                if isinstance(request, dict) and request.get("id") and request.get("sessionID") == self.id:
+                    self.ask(request)
+        except Exception:
+            log.debug("opencode mirror: open requests not read", exc_info=True)
+
+    def wait(self, request: str, tool: str, tool_input: dict) -> None:
+        try:
+            decision = chat_mirror.ask(self.wolts_dir, self.session, tool, tool_input)
+            with self.lock:
+                still = self.open.pop(request, None)
+            if decision and still:  # once only, never "always"
+                self.reply(request, "once" if decision == "allow" else "reject")
+        except Exception:
+            log.debug("opencode mirror: permission wait failed", exc_info=True)
+
+    def close(self, request=None) -> None:
+        """Someone answered `request`; with none named, the stream is over and every open request goes."""
+        with self.lock:
+            gone = [self.open.pop(r) for r in ([request] if request in self.open else [] if request is not None
+                                               else list(self.open))]
+        for tool, tool_input in gone:
+            chat_mirror.settled(self.wolts_dir, self.session, tool, tool_input)
 
 
 def _opencode_events(plan: dict):
@@ -474,21 +520,25 @@ def _opencode_events(plan: dict):
 
 
 def observe_opencode(plan: dict, session_id: str, alive) -> None:
-    """Hand the session's turns to chat_mirror for as long as its backend lives. The stream is only held
-    while the lodge has the mirror on; a stream that drops is opened again after a capped pause."""
-    mirror, pause = OpencodeMirror(session_id), BACKOFF
+    """Hand the session's turns and permission requests to chat_mirror for as long as its backend lives. The
+    stream is only held while the lodge has the mirror on; one that drops is opened again after a capped pause."""
+    def reply(request: str, decision: str) -> None:
+        _opencode_api(plan, "POST", f"/api/session/{session_id}/permission/{request}/reply", {"decision": decision})
+    mirror, pause = OpencodeMirror(session_id, reply=reply), BACKOFF
     while alive():
-        if not chat_mirror.enabled(mirror.wolts_dir):
+        if not chat_mirror.active(mirror.wolts_dir):
             time.sleep(5)
             continue
         try:
+            mirror.waiting(_opencode_api(plan, "GET", f"/api/session/{session_id}/permission"))
             for event in _opencode_events(plan):
                 pause = BACKOFF
                 mirror.take(event)
-                if not chat_mirror.enabled(mirror.wolts_dir):
+                if not chat_mirror.active(mirror.wolts_dir):
                     break
         except Exception:
             log.debug("opencode observer: stream ended", exc_info=True)
+        mirror.close()  # nothing is heard of them while the stream is down: the terminal answers
         time.sleep(pause)
         pause = min(pause * 2, BACKOFF_CAP)
 

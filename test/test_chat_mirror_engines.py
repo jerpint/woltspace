@@ -322,6 +322,7 @@ def test_the_opencode_observer_reads_the_stream_only_while_the_mirror_is_on(tmp_
         yield _event("session.inbox.enqueued", item={"type": "user", "payload": {"text": "hi"}})
         raise OSError("the stream dropped")
     monkeypatch.setattr(launch, "_opencode_events", stream)
+    monkeypatch.setattr(launch, "_opencode_api", lambda plan, method, path, body=None: [])
     launch.observe_opencode({"port": 1}, "ses_1", lambda: next(turns))  # off for the first pass
     assert opened == [] and sent == []
     _on(tmp_path)
@@ -329,3 +330,62 @@ def test_the_opencode_observer_reads_the_stream_only_while_the_mirror_is_on(tmp_
     launch.observe_opencode({"port": 1}, "ses_1", lambda: next(turns))
     assert opened == [{"port": 1}] and sent == [("pal-x", "UserPromptSubmit", "hi")]
 
+
+def _opencode_asks(tmp_path, monkeypatch, decision, hold=None):
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
+    asked, settled, replies = [], [], []
+
+    def ask(wolts, session, tool, tool_input):
+        asked.append((tool, tool_input))
+        if hold:
+            hold.wait(5)
+        return decision
+    monkeypatch.setattr(chat_mirror, "ask", ask)
+    monkeypatch.setattr(chat_mirror, "settled", lambda wolts, session, tool, tool_input: settled.append((tool, tool_input)))
+    mirror = launch.OpencodeMirror("ses_1", "pal-x", str(tmp_path), reply=lambda request, word: replies.append((request, word)))
+    return mirror, asked, settled, replies
+
+
+def test_an_opencode_permission_is_asked_in_the_chat_and_the_tap_goes_back(tmp_path, monkeypatch):
+    for tap, word in (("allow", "once"), ("deny", "reject")):
+        mirror, asked, settled, replies = _opencode_asks(tmp_path, monkeypatch, tap)
+        mirror.take(_event("permission.asked", id="per_1", action="bash", resources=["touch x", "ls"]))
+        mirror.take(_event("permission.asked", session="ses_other", id="per_9", action="bash", resources=["no"]))
+        _until(lambda: replies)
+        assert asked == [("bash", {"command": "touch x\nls"})]
+        assert replies == [("per_1", word)] and not settled and not mirror.open
+
+
+def test_an_opencode_permission_the_terminal_answered_leaves_the_chat(tmp_path, monkeypatch):
+    hold = threading.Event()
+    mirror, asked, settled, replies = _opencode_asks(tmp_path, monkeypatch, "allow", hold)
+    mirror.take(_event("permission.asked", id="per_1", action="edit", resources=["a.py"]))
+    mirror.take(_event("permission.asked", id="per_1", action="edit", resources=["a.py"]))  # told twice, asked once
+    _until(lambda: asked)
+    mirror.take(_event("permission.replied", requestID="per_1", reply="once"))
+    assert settled == [("edit", {"command": "a.py"})] and len(asked) == 1
+    hold.set()
+    time.sleep(0.2)
+    assert not replies  # the tap that crossed it is not sent
+
+
+def test_opencode_requests_open_before_the_stream_are_asked_and_a_dropped_stream_lets_them_go(tmp_path, monkeypatch):
+    hold = threading.Event()
+    mirror, asked, settled, replies = _opencode_asks(tmp_path, monkeypatch, "allow", hold)
+    mirror.waiting([{"id": "per_1", "sessionID": "ses_1", "action": "bash", "resources": ["ls"]},
+                    {"id": "per_2", "sessionID": "ses_other", "action": "bash", "resources": ["no"]}])
+    mirror.waiting({"data": None})
+    mirror.waiting(None)
+    _until(lambda: asked)
+    assert asked == [("bash", {"command": "ls"})]
+    mirror.close()
+    assert settled == [("bash", {"command": "ls"})]
+    hold.set()
+
+
+def test_opencode_permissions_are_off_without_the_switch(tmp_path, monkeypatch):
+    mirror, asked, _, replies = _opencode_asks(tmp_path, monkeypatch, "allow")
+    (tmp_path / "woltspace.json").write_text("{}")
+    mirror.take(_event("permission.asked", id="per_1", action="bash", resources=["ls"]))
+    time.sleep(0.1)
+    assert not asked and not replies
