@@ -72,3 +72,48 @@ test("Allow and Deny are drawn alike", async (t) => {
   const [allow, deny] = await choices(t, `Permission needed: Bash\nbuttons: Allow${code} | Deny${code}`);
   assert.equal(allow, deny);
 });
+
+// the command's box in a message, as drawn
+async function box(t, text, meta) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const m = { id: "m2", n: 2, kind: "wolt", wolt: "w", text, ts: 0, ...(meta ? { meta } : {}) };
+  const ctx = {
+    me: "a@b.c",
+    all: [m],
+    wolts: [],
+    people: [],
+    seen: {},
+    view: () => {},
+    sayIn: () => {},
+    person: () => ({}),
+    reactions: () => [],
+    replies: () => [],
+  };
+  await act(async () => root.render(React.createElement(Message, { m, ctx })));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  return host.querySelector("pre");
+}
+
+test("a command you decide on is folded into view, not scrolled sideways", async (t) => {
+  const long =
+    "cat a.json; echo; sed -n '20,200p' site/index.html; echo -----; cat site/style.css; woltspace session board";
+  const fence = "`".repeat(3);
+  const asked = await box(
+    t,
+    ["Permission needed: Bash", fence, long, "second line", fence, "buttons: Allow | Deny"].join("\n"),
+  );
+  assert.match(asked.className, /whitespace-pre-wrap/);
+  assert.doesNotMatch(asked.className, /overflow-x-auto/);
+  assert.equal(asked.textContent, [long, "second line"].join("\n"), "every character, and its own line breaks");
+  const waits = await box(t, ["Waiting for your approval in the terminal:", fence, long, fence].join("\n"), {
+    via: "notify (terminal)",
+  });
+  assert.match(waits.className, /whitespace-pre-wrap/);
+  const plain = await box(t, ["Here is the script:", fence, long, fence].join("\n"));
+  assert.match(plain.className, /overflow-x-auto/, "other code keeps its lines, as before");
+});
