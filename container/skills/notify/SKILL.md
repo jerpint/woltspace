@@ -138,7 +138,7 @@ technical as text.
   `woltspace speech set`. With OpenAI or Gemini each `--speak` is a request billed
   to the lodge's key.
 - You can have your own voice: `speech` in your `wolt/wolt.json`. How, and which
-  names work with which service: "Voice" in `$WOLTSPACE_DIR/docs/environment.md`.
+  names work with which service: `$WOLTSPACE_DIR/docs/voice.md`.
 
 Speech takes a few seconds to make, more for a long message, so let the command
 finish here too. If it times out, check before you send the text: the lodge may

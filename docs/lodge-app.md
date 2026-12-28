@@ -69,7 +69,7 @@ A chat belongs to one session of one wolt, and stays with it.
 - On a computer Enter sends and Shift+Enter starts a new line. On a touch screen Enter starts a new line.
 - The paperclip attaches files, and you can paste a picture. At most ten in a message.
 - With an empty box, the send button is a microphone. Speak, then send or cancel. The wolt gets the recording, and
-  its words when the lodge can write them down ([how to turn that on](environment.md)).
+  its words when the lodge can write them down ([how to turn that on](voice.md)).
 - Unsent text waits in its chat until you reload the page.
 - A message that did not go out says "didn't send · tap to send again". When the lodge refused one, the chat gives
   you its number: type `/retry N` or `/cancel N`.
