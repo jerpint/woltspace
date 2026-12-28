@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone"))
 from mirror import (HELD, HIDDEN, PERMISSION_REPLY, SETTLED, TERMINAL_ONLY, WAITING, WHOLE, Mirror, hidden,  # noqa: E402
 from mirror import (HELD, HIDDEN, PERMISSION_REPLY, SETTLED, TERMINAL_ONLY, WAITING, WHOLE, Mirror, hidden,  # noqa: E402
                     operation, shows_dialog, waiting_dialog)
