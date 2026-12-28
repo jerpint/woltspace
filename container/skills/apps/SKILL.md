@@ -59,7 +59,7 @@ Then write `woltspace.json` — **this is required** for the platform to discove
 | `source` | no | Origin URL if cloned |
 | `emoji` | no | Display emoji (auto-assigned) |
 | `public` | no | If `true`, the app is shared publicly when started. With a named tunnel: served at `{name}.{domain}` (e.g. `corework.woltspace.com`). Without: a random quick tunnel URL. Default: `false`. |
-| `cloudflare` | no | Whether the app answers on the lodge's Cloudflare domain at all, even for the owner. Left out: off (local only), unless the app was already shared (`public`, or named guests) before this switch existed. Set it through the API (`POST /apps/<name>/cloudflare`). Turning it off also ends a public share; the guest list is kept. |
+| `cloudflare` | no | Whether the app answers on the lodge's Cloudflare domain at all, even for the owner. Left out: on, for the owner only. `false`: this computer only. Set it through the API (`POST /apps/<name>/cloudflare`). Turning it off also ends a public share; the guest list is kept. |
 | `tailnet` | no | If `true`, the app also answers on the lodge's private names (a Tailscale name in `WOLTSPACE_ALLOWED_HOSTS`) at its own port, e.g. `my-mac.tail1234.ts.net:4006`. Separate from `public`. Set it through the API (`POST /apps/<name>/tailnet`); load the woltspace tailscale skill. Default: `false`. |
 
 **Important:** Only `woltspace.json` is recognized. Not `project.json`, not `app.json`.
@@ -109,19 +109,19 @@ Wolt sites auto-allocate in the **6000+** range, so no collisions. The platform 
 
 ## Where an app answers
 
-A new app is local only: it opens on this machine (`my-app.localhost`) and nowhere else. Two switches open it further, each on its own:
+A new app is for its owner only. It opens on this machine (`my-app.localhost`) and, if the lodge has its own Cloudflare domain, at `my-app.<domain>` for whoever can open the Lodge. Nobody else gets in until the app is shared. Two switches change where it answers, each on its own:
 
 ```bash
-# On the Cloudflare address, for the owner (and for guests or everyone, if shared)
+# Off the Cloudflare address, for the owner too: with Tailscale off, this computer only
 curl -X POST http://localhost:<lodge port>/apps/my-app/cloudflare \
-  -H 'Content-Type: application/json' -d '{"on": true}'
+  -H 'Content-Type: application/json' -d '{"on": false}'
 
-# On the lodge's private names, such as Tailscale
+# On the lodge's private names, such as Tailscale (off until you turn it on)
 curl -X POST http://localhost:<lodge port>/apps/my-app/tailnet \
   -H 'Content-Type: application/json' -d '{"on": true}'
 ```
 
-Both off is local only. An app opened from the Lodge on an address where it is off gets a 403 that names the switch, never a redirect to another address. Turn a switch on only when the user asks. `GET /apps/<name>` shows what holds now in `cloudflare_on` and `tailnet_on`.
+Both off is this computer only. An app opened from the Lodge on an address where it is off gets a 403 that names the switch, never a redirect to another address. On the app's own Cloudflare address, anyone it is not for gets one page, the same for every name, with a button to open it from the Lodge. Change a switch only when the user asks. `GET /apps/<name>` shows what holds now in `cloudflare_on` (false too when the lodge has no Cloudflare address) and `tailnet_on`. A restored copy of a lodge answers on neither.
 
 Two limits: a WebSocket already open when a switch goes off stays open until the app restarts, and an edit made to `woltspace.json` by hand counts after up to 3 seconds (the API counts at once).
 
@@ -129,7 +129,7 @@ A hand edit to `woltspace.json` does not close a quick tunnel that is running: i
 
 ## Sharing (public access)
 
-Sharing lets everyone open the app, on Cloudflare. It turns the `cloudflare` switch on for an app that never had one set, and is refused while that switch is off. Set `"public": true` in `woltspace.json` to share, or use the API:
+Sharing lets everyone open the app, on Cloudflare. It is refused while the `cloudflare` switch is off. Set `"public": true` in `woltspace.json` to share, or use the API:
 
 ```bash
 # Share a running app

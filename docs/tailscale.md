@@ -77,8 +77,9 @@ own there. It gets a port instead: the app's own port from its
 
 Apps are off there by default. Each app is turned on by itself, and this
 is separate from its Cloudflare switch (`cloudflare`, set with
-`POST /apps/<name>/cloudflare`): an app can be on one, both or neither. With
-both off it is local only and opens on this machine alone.
+`POST /apps/<name>/cloudflare`, on for the owner until it is turned off): an
+app can be on one, both or neither. With both off it opens on this machine
+alone.
 
 The easy way: tell a wolt "put the corework app on Tailscale". By hand, for
 an app on port 4006 and a lodge on port 7777:
