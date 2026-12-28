@@ -26,7 +26,7 @@ from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent / "native" / "chat_mirror_hook.py"
 # The prompt and the turn's end are both mirrored, and both say that an open permission request is over.
-EVENTS = ("UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop")
+EVENTS = ("UserPromptSubmit", "PermissionRequest", "PermissionNotice", "PostToolUse", "Stop")
 KEPT = 3600  # seconds a typed line is remembered: it may sit queued behind a long turn
 UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
@@ -169,6 +169,15 @@ def settled(wolts_dir: str | Path, session: str, tool: str, tool_input: dict) ->
     if session and active(wolts_dir):
         _post(wolts_dir, {"session": session, "hook_event_name": "PostToolUse", "tool_name": tool,
                           "tool_input": tool_input}, 5)
+
+
+def notice(wolts_dir: str | Path, session: str, tool: str, tool_input: dict, waits: str) -> None:
+    """A tool is about to run in an engine whose own terminal dialog cannot be answered from outside. The
+    connector looks at the session's screen for a moment and, when it shows a line with `waits`, says in the
+    chat that the terminal waits for an answer. Returns at once: the engine's loop is not held."""
+    if session and permissions(wolts_dir):
+        _post(wolts_dir, {"session": session, "hook_event_name": "PermissionNotice", "tool_name": tool,
+                          "tool_input": tool_input, "waits": waits}, 3)
 
 
 def settings_with_hooks(wolts_dir: str | Path, settings: dict) -> dict:

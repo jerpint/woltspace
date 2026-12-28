@@ -29,6 +29,10 @@ RULE = re.compile(r"^\s*─{20,}\s*$")  # a plain rule: the one naming the sessi
 CHOICES = re.compile(r"1\.\s*yes\b.*esc\s*to\s*cancel", re.I | re.S)
 WAIT = 86340  # seconds a permission request is held, about a day; the hook itself is given a little longer
 TERMINAL_ONLY = "The chat can't answer this request any more: answer it in the terminal."
+LOOKS = (0.4, 0.8, 1.5, 2.5, 4.0, 6.0)  # seconds after a tool starts at which the terminal is looked at for a dialog
+TOOLS: dict = {}  # session -> a count that moves with every tool event, so an old look at the terminal gives up
+MARKS: dict = {}  # session -> the words its engine's terminal shows while a dialog waits
+TOLD: dict = {}  # session -> the dialog the chat was last told of, until it is gone from the screen
 WAITING: dict = {}  # a button's hidden code -> the Request its hook is waiting on
 
 
@@ -56,6 +60,23 @@ def shows_dialog(screen: str) -> bool:
     return "doyouwantto" in "".join(below.split()).lower() or bool(CHOICES.search(bottom))
 
 
+def waiting_dialog(screen: str, mark: str) -> str | None:
+    """What a dialog at the bottom of the screen asks, None when none is up. `mark` is what the engine's
+    status line says while one waits; the question is the few lines above the first choice."""
+    lines = [line.rstrip() for line in screen.splitlines() if line.strip()]
+    if not mark or mark.lower() not in "\n".join(lines[-4:]).lower():
+        return None
+    first = next((i for i in range(len(lines) - 1, -1, -1) if re.match(r"\s*>?\s*1\.\s", lines[i])), None)
+    if first is None:
+        return None
+    above = []
+    for line in reversed(lines[max(0, first - 3):first]):
+        if RULE.match(line):
+            break
+        above.append(" ".join(line.split()))
+    return "\n".join(reversed(above))
+
+
 def hidden(code: str) -> str:
     """Four hex digits as eight characters that take no room on screen."""
     return "".join(HIDDEN[int(digit, 16) >> 2] + HIDDEN[int(digit, 16) & 3] for digit in code)
@@ -67,6 +88,8 @@ class Mirror:
     def __init__(self, chats, wolts_dir, screen=None):
         self.chats, self.wolts_dir = chats, wolts_dir
         self.screen = screen or TmuxScreen(wolts_dir)
+        # Kept in the module, as WAITING is: the page server makes a Mirror for each request.
+        self.tools, self.marks, self.told = TOOLS, MARKS, TOLD
 
     def event(self, data: dict, gone=lambda: False) -> str | None:
         """Take one hook event. For a permission request, wait for the owner's tap and return "allow" or "deny"."""
@@ -79,6 +102,17 @@ class Mirror:
             if c and tool not in ("AskUserQuestion", "ExitPlanMode"):  # those dialogs are the terminal's
                 return self.permission(c, session, tool, tool_input, gone, data.get("engine_settles") is True)
             return
+        if name == "PermissionNotice":
+            waits = str(data.get("waits") or "").strip()
+            if waits and chat_mirror.permissions(self.wolts_dir) and self.chats.chat_for_session(session):
+                self.marks[session] = waits
+                self.look(session)
+            return
+        self.tools[session] = self.tools.get(session, 0) + 1  # the turn moved on: a look that is going on gives up
+        if name != "PostToolUse":
+            self.told.pop(session, None)  # the turn ended or a new one began: no dialog is left
+        elif session in self.marks and chat_mirror.permissions(self.wolts_dir):
+            self.look(session)  # a tool ran: the dialog of the next one may come up now
         if name == "PostToolUse":
             release(session, (tool, tool_input))
         else:
@@ -153,6 +187,37 @@ class Mirror:
                 WAITING.pop(code, None)
                 break
         return request.decision
+
+    def look(self, session: str) -> None:
+        self.tools[session] = turn = self.tools.get(session, 0) + 1
+        threading.Thread(target=self.watch, args=(session, turn), daemon=True).start()
+
+    def watch(self, session: str, turn: int, sleep=time.sleep) -> None:
+        """Say once in the chat that the terminal waits for an answer, if a dialog is up there. For an engine
+        whose dialog the chat cannot answer. It only reads the screen: a dialog whose words changed means no
+        line in the chat, nothing worse."""
+        try:
+            before, empty = 0.0, 0
+            for at in LOOKS:
+                sleep(at - before)
+                before = at
+                if self.tools.get(session) != turn:
+                    return
+                asked = waiting_dialog(self.screen(session), self.marks.get(session, ""))
+                if asked is None:
+                    empty += 1
+                    if empty > 1:  # twice in a row: it is gone, not a screen caught while it was being drawn
+                        self.told.pop(session, None)
+                    continue
+                c = self.chats.chat_for_session(session)
+                if c and self.told.get(session) != asked:
+                    self.told[session] = asked
+                    shown = (asked or "(see the terminal)")[:1500].replace("```", "'''")
+                    self.chats.said(c, f"Waiting for your approval in the terminal:\n```\n{shown}\n```",
+                                    {"via": VIA_PUSH, "session": session})
+                return
+        except Exception:
+            pass
 
     def say(self, c: dict, session: str, text: str) -> None:
         self.chats.said(c, text, {"via": "terminal", "session": session})

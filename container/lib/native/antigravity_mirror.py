@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Antigravity hook: hand a turn's start and end to the Lodge page's connector. See chat_mirror.py.
 
-Registered in the session folder's `.agents/hooks.json` for PreInvocation and Stop, as
+Registered in the session folder's `.agents/hooks.json` for PreInvocation and Stop, and with the
+permissions switch for PreToolUse and PostToolUse, as
 `antigravity_mirror.py <wolts dir>`. Antigravity runs hooks inside its agent loop and reads their stdout as
 JSON, so this always prints `{}`, always exits 0, and is quick: one bounded post to a local socket.
+
+A hook can deny a tool but cannot allow one: after "allow" the terminal still asks. So the chat cannot answer
+Antigravity's permission dialog. PreToolUse only tells the connector that a tool is about to run; the
+connector reads the terminal and says in the chat when the dialog is waiting there.
 """
 import json
 import os
@@ -11,6 +16,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+DIALOG = "needs you"  # what Antigravity's status line says while one of its dialogs waits in the terminal
 
 
 def last_words(transcript: str) -> str:
@@ -100,6 +108,12 @@ def main() -> None:
         prompt = str(event.get("lastUserInput") or "").strip()
         if prompt and chat_mirror.enabled(wolts_dir) and typed_now(event, wolts_dir, session):
             chat_mirror.report(wolts_dir, session, "UserPromptSubmit", prompt)
+    elif name == "PreToolUse":
+        call = event.get("toolCall") if isinstance(event.get("toolCall"), dict) else {}
+        chat_mirror.notice(wolts_dir, session, str(call.get("name") or "a tool"), {}, DIALOG)
+    elif name == "PostToolUse":
+        if chat_mirror.permissions(wolts_dir):  # the tool ran: the connector stops looking for its dialog
+            chat_mirror.settled(wolts_dir, session, "", {})
     elif name == "Stop" and not event.get("continuationActive"):
         chat_mirror.report(wolts_dir, session, "Stop", last_words(str(event.get("transcriptPath") or "")))
 

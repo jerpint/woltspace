@@ -1,5 +1,6 @@
 """The chat mirror for engines without Claude's hooks: the shared report, the lodge's own hints, and codex."""
 
+import io
 import json
 import os
 import shutil
@@ -503,3 +504,35 @@ def test_the_antigravity_hooks_follow_the_switch_and_leave_the_owners_alone(tmp_
     _on(tmp_path)
     na._antigravity_mirror_hooks(work, tmp_path)
     assert hooks.read_text() == "[1, 2]"
+
+
+def test_the_antigravity_tool_hooks_come_with_the_permissions_switch(tmp_path):
+    work = tmp_path / "pal"
+    hooks = work / ".agents" / "hooks.json"
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
+    na._antigravity_mirror_hooks(work, tmp_path)
+    entry = json.loads(hooks.read_text())[na.MIRROR_HOOKS]
+    assert set(entry) == {"PreToolUse", "PostToolUse"} and entry["PreToolUse"][0]["matcher"] == "*"
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"enabled": true, "permissions": true}}')
+    na._antigravity_mirror_hooks(work, tmp_path)
+    assert set(json.loads(hooks.read_text())[na.MIRROR_HOOKS]) == {"PreInvocation", "Stop", "PreToolUse", "PostToolUse"}
+
+
+def test_the_antigravity_hook_tells_of_a_tool_and_never_decides(tmp_path, monkeypatch):
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
+    sys.path.insert(0, str(na.ASSETS))
+    import antigravity_mirror
+    sent = []
+    monkeypatch.setattr(chat_mirror, "_post", lambda wolts, body, timeout: sent.append(body) or {})
+    monkeypatch.setenv("WOLTSPACE_WOLT_SESSION", "pal-x")
+    monkeypatch.setattr(sys, "argv", ["antigravity_mirror.py", str(tmp_path)])
+    for event in ({"hookEventName": "PreToolUse", "toolCall": {"id": "c1", "name": "run_command", "args": {"CommandLine": "touch x"}}},
+                  {"hookEventName": "PostToolUse", "toolCall": {"id": "c1", "name": "run_command"}},
+                  {"hookEventName": "PreToolUse", "toolCall": None}):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+        antigravity_mirror.main()
+    assert sent[0] == {"session": "pal-x", "hook_event_name": "PermissionNotice", "tool_name": "run_command",
+                       "tool_input": {}, "waits": antigravity_mirror.DIALOG}
+    assert sent[1]["hook_event_name"] == "PostToolUse" and sent[2]["tool_name"] == "a tool"
+    out = _agy(tmp_path, {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
+    assert out.stdout.strip() == "{}" and out.returncode == 0  # no decision: Antigravity's own dialog decides

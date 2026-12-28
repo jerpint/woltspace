@@ -490,7 +490,13 @@ def _antigravity_mirror_hooks(workdir: str | Path, wolts_dir: str | Path) -> Non
             return
         handler = {"type": "command", "timeout": 10, "command": shlex.join(
             [sys.executable, str(ASSETS / "antigravity_mirror.py"), str(Path(wolts_dir).resolve())])}
-        wanted = {"PreInvocation": [handler], "Stop": [handler]} if chat_mirror.enabled(wolts_dir) else None
+        wanted = {}
+        if chat_mirror.enabled(wolts_dir):
+            wanted.update({"PreInvocation": [handler], "Stop": [handler]})
+        if chat_mirror.permissions(wolts_dir):  # tells of a tool about to run, and of one that ran; see the hook
+            tools = [{"matcher": "*", "hooks": [handler]}]
+            wanted.update({"PreToolUse": tools, "PostToolUse": tools})
+        wanted = wanted or None
         if data.get(MIRROR_HOOKS) == wanted:
             return
         if wanted is None:
