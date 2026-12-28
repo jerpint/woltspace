@@ -2,7 +2,7 @@
 
 Guide the human through setting up a named Cloudflare Tunnel with Access auth for their lodge. Step by step, one at a time.
 
-By default, woltspace uses free quick tunnels that generate a random URL on every restart. This sub-doc upgrades to a permanent URL on the user's own domain with password protection at Cloudflare's edge.
+A new lodge has no tunnel unless its owner asked for one at setup. With `WOLTSPACE_PUBLIC_TUNNEL=true` and nothing else it uses a free quick tunnel, a random public URL that changes on every restart. This sub-doc sets up a permanent URL on the user's own domain, with a login at Cloudflare's edge.
 
 **This is idempotent** — safe to run again. If things are already configured, validate and skip.
 
@@ -13,20 +13,24 @@ By default, woltspace uses free quick tunnels that generate a random URL on ever
 
 ## Step 0: Check existing config
 
-Check if a named tunnel is already configured:
-
 ```bash
+source "$WOLTSPACE_WOLTS_DIR/.env"
 echo "CLOUDFLARE_TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:+SET}"
 echo "CLOUDFLARE_TUNNEL_URL=${CLOUDFLARE_TUNNEL_URL:-NOT SET}"
+echo "WOLTSPACE_PUBLIC_TUNNEL=${WOLTSPACE_PUBLIC_TUNNEL:-NOT SET}"
 ```
 
-**If both are set:** The named tunnel is already configured. Verify it's running:
+**If both `CLOUDFLARE_` values are set**, a tunnel was created (Step 4). That does not mean it has a login. Test that first:
 
 ```bash
-ps aux | grep "cloudflared tunnel run" | grep -v grep
+curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" "$CLOUDFLARE_TUNNEL_URL"
 ```
 
-If running, tell the human and stop. If not running, it will start on next server boot.
+Only a `302` to an address on `cloudflareaccess.com` proves the login.
+
+- **Anything else:** there is no working login. If `WOLTSPACE_PUBLIC_TUNNEL` is not `false`, the lodge may be open to anyone: tell the human, set it to `false` and have the lodge restarted. Then go to Step 5.
+- **The login works, `WOLTSPACE_PUBLIC_TUNNEL` is not `true`:** go to Step 7.
+- **The login works and it is `true`:** check that the tunnel runs with `ps aux | grep "cloudflared tunnel run" | grep -v grep`. If it does, tell the human and stop. If not, it starts with the lodge's next restart.
 
 ## Step 1: Domain on Cloudflare
 
@@ -54,11 +58,11 @@ Tell the human:
 > Permissions needed:
 > - **Account / Cloudflare Tunnel: Edit**
 > - **Zone / DNS: Edit** (scoped to your domain)
-> - **Account / Access: Apps and Policies: Edit** (for auth — optional but recommended)
+> - **Account / Access: Apps and Policies: Edit** (for the login in Step 5)
 >
 > Also grab your **Account ID** and **Zone ID** from the Cloudflare dashboard → your domain → Overview page (right sidebar).
 
-Wait for all three values. Add them to the shared `.env` (`/workspace/wolts/.env`):
+Wait for all three values. Add them to the shared `.env` (`$WOLTSPACE_WOLTS_DIR/.env`):
 
 ```
 CLOUDFLARE_API_TOKEN=<token>
@@ -69,7 +73,7 @@ CLOUDFLARE_ZONE_ID=<zone_id>
 Verify the token works:
 
 ```bash
-source /workspace/wolts/.env
+source "$WOLTSPACE_WOLTS_DIR/.env"
 curl -s "https://api.cloudflare.com/client/v4/user/tokens/verify" \
   -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") | python3 -c "
 import json,sys; r=json.load(sys.stdin)
@@ -90,7 +94,7 @@ This will NOT affect their root domain or any existing subdomains.
 Run the following API calls. Replace `<subdomain>` and `<domain>` with the user's choices.
 
 ```bash
-source /workspace/wolts/.env
+source "$WOLTSPACE_WOLTS_DIR/.env"
 
 # Create the tunnel
 TUNNEL_RESULT=$(curl -s -X POST \
@@ -105,7 +109,7 @@ TUNNEL_TOKEN=$(echo "$TUNNEL_RESULT" | python3 -c "import json,sys; print(json.l
 echo "Tunnel ID: $TUNNEL_ID"
 # Never print the token: it would land in this session's transcript.
 # Write it straight to .env from the same shell.
-printf 'CLOUDFLARE_TUNNEL_TOKEN=%s\n' "$TUNNEL_TOKEN" >> /workspace/wolts/.env
+printf 'CLOUDFLARE_TUNNEL_TOKEN=%s\n' "$TUNNEL_TOKEN" >> "$WOLTSPACE_WOLTS_DIR/.env"
 echo "Token saved to .env (${#TUNNEL_TOKEN} chars)"
 ```
 
@@ -147,14 +151,16 @@ The token is already in `.env` (written above). Add the tunnel URL next to it:
 CLOUDFLARE_TUNNEL_URL=https://<subdomain>.<domain>
 ```
 
-## Step 5: Set up Access auth (optional but recommended)
+## Step 5: Set up Access auth
 
-This adds email OTP login at Cloudflare's edge — unauthenticated requests never reach the container.
+Do this before the tunnel runs, in Step 7 or at the lodge's next restart. Without it, anyone with the address can use the lodge and its terminal.
+
+This adds email OTP login at Cloudflare's edge — unauthenticated requests never reach the lodge.
 
 Ask the human for their email address, then:
 
 ```bash
-source /workspace/wolts/.env
+source "$WOLTSPACE_WOLTS_DIR/.env"
 
 # Create Access application
 APP_RESULT=$(curl -s -X POST \
@@ -277,28 +283,30 @@ See `$WOLTSPACE_DIR/docs/wildcard-subdomain-setup.md` for full details and troub
 
 ## Step 7: Test the tunnel
 
-Start the named tunnel manually to verify:
+Only after Step 5: this puts the lodge on its public address. Start the named tunnel manually to verify:
 
 ```bash
-source /workspace/wolts/.env
+source "$WOLTSPACE_WOLTS_DIR/.env"
 # TUNNEL_TOKEN in the environment, not --token: a command line is visible
 # to every user on the machine (ps).
 TUNNEL_TOKEN="$CLOUDFLARE_TUNNEL_TOKEN" cloudflared tunnel run &
 sleep 3
-curl -s -o /dev/null -w "%{http_code}" "https://<subdomain>.<domain>"
+curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" "https://<subdomain>.<domain>"
 ```
 
-A `403` or `302` (Access redirect) means the tunnel and auth are working. A `200` means it's working without auth.
+Only a `302` to an address on `cloudflareaccess.com` proves the login. A `403` proves nothing: while `WOLTSPACE_PUBLIC_TUNNEL` is `false`, the lodge does not know its public address and gives everyone a `403`, login or not. On any other answer stop the test tunnel at once, redo Step 5, then test again.
 
-Tell the human to visit the URL in their browser. If Access is configured, they'll see a login page — enter their email, check for the OTP code, and they're in.
+Tell the human to visit the URL in their browser. They'll see a login page: enter their email, then the OTP code. After it they get `untrusted request host`. That is right for now: the lodge lets them in after the restart below.
 
-On next container restart, the server will use the named tunnel automatically.
+Then stop the test tunnel. Only if the test gave that `302`, set `WOLTSPACE_PUBLIC_TUNNEL=true` in `$WOLTSPACE_WOLTS_DIR/.env` (many lodges have `false` there). Until then it stays `false`. The lodge uses the named tunnel from its next restart. A value exported in the shell that starts the lodge wins over the file.
+
+After that restart, run the same `curl` again. It must give the same `302`. If it does not, set `WOLTSPACE_PUBLIC_TUNNEL=false` and restart at once: the lodge may be open to anyone. If it does, the human can log in and see the lodge.
 
 ## Step 8: Verify rollback works
 
 Explain to the human how to revert:
 
-> To go back to quick tunnels: remove `CLOUDFLARE_TUNNEL_TOKEN` and `CLOUDFLARE_TUNNEL_URL` from `.env` and restart.
+> To turn remote access off: set `WOLTSPACE_PUBLIC_TUNNEL=false` in `.env` and restart. Do not just remove `CLOUDFLARE_TUNNEL_TOKEN` and `CLOUDFLARE_TUNNEL_URL`: with the tunnel still on, the lodge would open a quick tunnel, a public URL with no login.
 >
 > `localhost:7777` always works regardless of tunnel configuration.
 

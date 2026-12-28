@@ -1,11 +1,11 @@
 ---
 name: session-summary
-description: Write a session summary to disk so the Telegram bot can answer "what'd you make?" with real context.
+description: Write a session summary to disk so the lodge's dog, the helper that answers in the owner's chat apps, can say what you made.
 ---
 
 # Session Summary Skill
 
-Write a short summary of what happened this session so the bot has context between sessions.
+Write a short summary of what happened this session so the dog has context between sessions.
 
 ## When to use
 
@@ -91,4 +91,4 @@ console.log('written:', entry.id);
 
 - No need to write one every session — only when something meaningful happened
 - If you're not sure what to write, ask yourself: "if jerpint asked the bot tomorrow what happened, what would be useful to know?"
-- The bot reads the last 5 entries by default
+- The dog reads the last 5 entries by default
