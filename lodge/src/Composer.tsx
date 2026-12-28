@@ -84,7 +84,7 @@ export function Composer({
   me: string;
   onText: (t: string) => void;
   onFiles: (f: File[], text: string) => void;
-  onMic?: () => void; // without it there is no Talk button (the chat inside an app has no microphone)
+  onMic?: () => void; // without it there is no Talk button
   placeholder?: string;
   lodgeCommandsAllowed?: boolean; // the lodge's shortcuts are run in this chat
   groupCommands?: boolean; // a group chat: the shortcuts that fit several wolts, in place of one wolt's

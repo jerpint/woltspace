@@ -22,12 +22,14 @@ export function Listening({
   onSend,
   onDone,
   onBlocked,
+  cancel,
 }: {
   sprite: string;
   audio: AudioContext | null;
   onSend: (seconds: number) => string;
   onDone: (r: Recording | null, cid?: string) => void;
   onBlocked?: () => void;
+  cancel?: boolean; // turned true: the same as tapping cancel
 }) {
   const [secs, setSecs] = useState(0);
   const [quiet, setQuiet] = useState(false); // the mic gives nothing: likely muted
@@ -146,6 +148,11 @@ export function Listening({
     if (keep && r.seconds >= 0.7) r.cid = onSend(r.seconds); // in the chat now, not when the phone is done
     r.recorder.stop();
   };
+  const stopNow = useRef(stop);
+  stopNow.current = stop;
+  useEffect(() => {
+    if (cancel) stopNow.current(false);
+  }, [cancel]);
   const warn =
     sure && heard.current === false
       ? "No sound was heard. Tap send again to send it anyway."

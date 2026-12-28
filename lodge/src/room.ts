@@ -253,7 +253,7 @@ export const postChatVoice = (
   onUp: (p: number) => void,
 ) =>
   sendWithProgress(
-    `/api/voice?seconds=${o.seconds}${o.peaks ? `&peaks=${o.peaks.join(",")}` : ""}&cid=${enc(o.cid)}${targetQuery(o)}`,
+    `/api/voice?seconds=${o.seconds}${o.peaks ? `&peaks=${o.peaks.join(",")}` : ""}&cid=${enc(o.cid)}${o.screen ? `&screen=${enc(JSON.stringify(o.screen))}` : ""}${targetQuery(o)}`,
     { method: "POST", headers: { "Content-Type": o.type }, body: o.blob },
     onUp,
   );

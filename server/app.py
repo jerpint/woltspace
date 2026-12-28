@@ -1032,6 +1032,7 @@ async def request_origin_guard(request: Request, call_next):
 # origin. Every other page of the lodge gets neither. Apps on their own
 # subdomain own their headers.
 _DEVICES_SELF = "microphone=(self), camera=(self)"
+_DEVICES_MIC = "microphone=(self), camera=()"  # the chat in an app: voice notes, no camera
 _DEVICES_NONE = "microphone=(), camera=()"
 _FRAMED_BY_SELF = re.compile(r"/wolt/[^/]+/site(?:/.*)?|/lodge-embed/?")
 _EMBED = re.compile(r"/lodge-embed/?")
@@ -1139,12 +1140,12 @@ def device_policy(path: str, csp: str | None, app_origin: str | None = None) -> 
     """The Permissions-Policy (and frame-ancestors, added to any CSP the answer has) for one path.
 
     `app_origin` is for the chat asked for by an app's wolt button (/lodge-embed?app=NAME): the one
-    address that may frame it, or "" when that app may not. An app's frame gets no microphone or camera."""
+    address that may frame it, or "" when that app may not. It records voice notes there, and gets no camera."""
     devices = _DEVICES_SELF
     if path == "/":
         ancestors = "'none'"
     elif app_origin is not None and _EMBED.fullmatch(path):
-        ancestors, devices = app_origin or "'none'", _DEVICES_NONE
+        ancestors, devices = app_origin or "'none'", _DEVICES_MIC if app_origin else _DEVICES_NONE
     elif _FRAMED_BY_SELF.fullmatch(path):
         ancestors = "'self'"
     else:

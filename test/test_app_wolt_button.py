@@ -55,8 +55,9 @@ def test_an_app_that_opted_in_gets_the_script_the_frame_and_its_keeper(button):
         "app": "private", "origin": LOCAL_APP, "wolt": "wolt-a"}
 
 
-def test_the_frame_of_an_app_gets_no_microphone_and_the_site_drawer_keeps_its_own(button):
-    assert _get(f"{LOCAL}/lodge-embed?app=private").headers["permissions-policy"] == "microphone=(), camera=()"
+def test_the_frame_of_an_app_gets_the_microphone_alone_and_a_refused_one_nothing(button):
+    assert _get(f"{LOCAL}/lodge-embed?app=private").headers["permissions-policy"] == "microphone=(self), camera=()"
+    assert _get(f"{LOCAL}/lodge-embed?app=other").headers["permissions-policy"] == "microphone=(), camera=()"
     plain = _get(f"{LOCAL}/lodge-embed?wolt=wolt-a").headers
     assert plain["permissions-policy"] == "microphone=(self), camera=(self)"
     assert plain["content-security-policy"] == "frame-ancestors 'self'"
@@ -123,7 +124,8 @@ def test_the_script_writes_no_html_and_posts_to_the_lodge_alone():
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "fetch(", "XMLHttpRequest",
                  "sendBeacon", "'*'", '"*"', "/api/"):
         assert sink not in js, sink
-    assert js.count("postMessage(") == js.count("}, LODGE)") == 3  # what is on screen, the ping, the size
+    assert js.count("postMessage(") == js.count("}, LODGE)") == 4  # what is on screen, the ping, the size, the closing
+    assert "'microphone ' + LODGE + '; screen-wake-lock ' + LODGE" in js and "camera" not in js
 
 
 def test_the_beaver_is_the_lodges_own():
@@ -240,3 +242,18 @@ def test_files_carry_the_screen_and_a_bad_one_is_refused(phone_env, monkeypatch)
     for bad in ("nope", quote('{"title": "x"}')):
         assert req("POST", f"/api/files?wolt=alpha&name=a.txt&size=2&screen={bad}", b"hi")[0] == 400
     assert req("POST", "/api/messages", {"who": {"alpha": "in"}, "text": "x", "screen": "nope"})[0] == 400
+
+
+def test_a_voice_note_carries_the_screen_beside_its_sound(phone_env, monkeypatch):  # noqa: F811
+    from urllib.parse import quote
+
+    mod, req, _ = phone_env
+    monkeypatch.setattr(mod, "wolt_sessions", lambda *a, **k: [{"name": "alpha-live-one-1111", "at": 200}])
+    screen = {"app": "lessons", "title": "Lesson 11", "quote": "the mask"}
+    path = "/api/voice?wolt=alpha&session=recent&seconds=2&cid=v&screen="
+    code, m = req("POST", path + quote(json.dumps(screen)), b"OggS", headers={"Content-Type": "audio/ogg"})
+    assert code == 200 and m["screen"] == screen and "text" not in m
+    body = _delivered(mod, monkeypatch, m)
+    assert body["media"] == "voice" and body["caption"] == ""
+    assert body["context"].endswith("Screen: Lesson 11\nSelected text: the mask\n[End on screen]\n\n")
+    assert req("POST", path.replace("cid=v", "cid=w") + "nope", b"OggS", headers={"Content-Type": "audio/ogg"})[0] == 400

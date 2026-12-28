@@ -2826,7 +2826,8 @@ async def _hand_in(c: dict, m: dict) -> None:
         if prefix:
             await send_event("message", route, sender, {"text": prefix.rstrip(), **no_replace, **reply}, eid + ":origin")
         body = {"media": "voice", "path": str(path.resolve()), "name": path.name, "size": path.stat().st_size,
-                "mime": VOICE_TYPES[path.suffix[1:]], "caption": "", **no_replace, **reply}
+                "mime": VOICE_TYPES[path.suffix[1:]], "caption": "",
+                **({"context": screen} if screen else {}), **no_replace, **reply}
         await send_event("attachment", route, sender, body, eid)
         if prefix:
             keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
@@ -3739,8 +3740,8 @@ class Page(http.server.BaseHTTPRequestHandler):
                     screen = page_origin.validate_screen(json.loads(q["screen"][0]))
                 except (TypeError, ValueError) as exc:
                     return self.answer(400, {"error": str(exc)})
-                if url.path == "/api/voice" or members is not None:
-                    return self.answer(400, {"error": "a voice note or a new group takes no screen"})
+                if members is not None:
+                    return self.answer(400, {"error": "a new group takes no screen"})
             try:
                 sizes = [int(n) for n in q.get("size", [])]
                 length = int(self.headers.get("Content-Length", "-1"))
@@ -3802,7 +3803,9 @@ class Page(http.server.BaseHTTPRequestHandler):
                     files.append(save_file(name, body[offset:offset + size]))
                     offset += size
                 fields = ({"audio": Path(files[0]["url"]).name, "seconds": seconds, **({"peaks": peaks} if peaks else {})}
-                          if voice else {"files": files, **({"screen": screen} if screen else {})})
+                          if voice else {"files": files})
+                if screen:
+                    fields["screen"] = screen
                 if prep is not None and prep.get("existing_thread"):
                     m = append("human", cid, email=owners()[0], text=q.get("text", [""])[0][:8000],
                                thread=prep["existing_thread"], deliver=True, **fields)

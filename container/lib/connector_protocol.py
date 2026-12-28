@@ -283,6 +283,7 @@ def _check_event(f: dict) -> None:
         if not isinstance(body.get("size"), int) or isinstance(body.get("size"), bool) or body["size"] < 0:
             raise FrameError("attachment size is a non-negative integer")
         _text(body.get("caption", ""), "attachment caption")
+        _text(body.get("context", ""), "attachment context")  # what goes above a voice note's words
         _check_reply_to(body.get("reply_to"))
 
 

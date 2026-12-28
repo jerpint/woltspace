@@ -34,6 +34,7 @@ export function useAppScreen() {
   const [off, setOff] = useState({ screen: "", quote: "" }); // the screen whose note the owner took off
   const [spent, setSpent] = useState(""); // a selection already sent: it goes with one message, not with all
   const [big, setBig] = useState(false);
+  const [hidden, setHidden] = useState(0); // how often the drawer was closed: nothing records behind a closed drawer
   const origin = useRef("");
 
   // Asked again before each message: an app that was shared meanwhile is cut off.
@@ -55,6 +56,7 @@ export function useAppScreen() {
       const d = e.data as { type?: string; big?: unknown } | null;
       if (d?.type === "embed-ping") return up();
       if (d?.type === "embed-size") return setBig(d.big === true);
+      if (d?.type === "embed-hidden") return setHidden((n) => n + 1);
       const s = parseAppScreen(e.data, name);
       if (s) setNow(s);
     };
@@ -80,6 +82,7 @@ export function useAppScreen() {
     screen,
     check,
     big,
+    hidden,
     // the drawer around the chat is the app's: closing and resizing it are the only things ever asked of it
     ask: (type: "embed-close" | "embed-expand", more = {}) => {
       if (origin.current) window.parent.postMessage({ shellphone: 1, type, ...more }, origin.current);

@@ -155,7 +155,6 @@ test("the framed chat trusts the lodge's record of the app, not the app", async 
 
   assert.notEqual(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "thread");
   assert.doesNotMatch(host.textContent, /a private chat with beta/);
-  assert.equal(host.querySelector('[aria-label="Talk"]'), null, "no microphone inside an app");
 
   await tell({ title: "Not the app" }, { origin: "https://evil.example" });
   await tell({ title: "Not the parent" }, { source: { postMessage() {} } });
@@ -233,6 +232,40 @@ test("the framed chat trusts the lodge's record of the app, not the app", async 
       [APP, { shellphone: 1, type: "embed-close" }],
     ],
   );
+
+  // a voice note being recorded stops, unsent, when the app's drawer closes around it
+  let live = 0;
+  const track = { stop: () => live-- };
+  const getUserMedia = async () => {
+    live++;
+    return { getTracks: () => [track] };
+  };
+  Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+  globalThis.MediaRecorder = window.MediaRecorder = class {
+    state = "inactive";
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable({ data: new Blob(["sound"], { type: "audio/webm" }) });
+      this.onstop();
+    }
+  };
+  for (let round = 0; round < 2; round++) {
+    await tap("Talk");
+    await wait();
+    assert.ok(host.querySelector('[role="dialog"][aria-label="Listening"]'));
+    assert.equal(live, 1);
+    await act(async () => {
+      const data = { shellphone: 1, type: "embed-hidden" };
+      window.dispatchEvent(new MessageEvent("message", { origin: APP, source: parent, data }));
+    });
+    await wait();
+    assert.equal(host.querySelector('[role="dialog"][aria-label="Listening"]'), null);
+    assert.equal(live, 0, "the microphone is let go");
+  }
+  assert.equal(posts.length, 8);
 
   allowed = false;
   await send("after it was shared");

@@ -376,6 +376,7 @@ export function useEmbedController() {
             seconds: spec.rec.seconds,
             peaks: spec.rec.peaks,
             cid,
+            screen: spec.tgt.screen,
             thread: replyThread,
           }
         : {
@@ -384,6 +385,7 @@ export function useEmbedController() {
             seconds: spec.rec.seconds,
             peaks: spec.rec.peaks,
             cid,
+            screen: spec.tgt.screen,
             wolt: spec.wolt,
             session: spec.tgt.ses,
             origin: spec.tgt.origin,

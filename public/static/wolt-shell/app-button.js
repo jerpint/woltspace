@@ -10,7 +10,8 @@
  * The app can't read the chat: the frame is another address (the lodge's), and says only that it is ready and which
  * of its two window buttons was tapped. The bar here is for a chat that is not there yet, or can't be.
  * Messages: frame -> page {shellphone: 1, type: "embed-ready" | "embed-close"}, {..., type: "embed-expand", expanded};
- *           page -> frame {shellphone: 1, type: "embed-ping"}, {..., type: "embed-size", big}, {..., type: "app-screen", screen}.
+ *           page -> frame {shellphone: 1, type: "embed-ping"}, {..., type: "embed-size", big}, {..., type: "app-screen", screen},
+ *           {..., type: "embed-hidden"}: the drawer closed, so a voice note being recorded is dropped.
  * Place the button with the CSS variables --wolt-button-bottom and --wolt-button-right on :root.
  */
 function woltButton(settings) {
@@ -185,6 +186,8 @@ function woltButton(settings) {
       say.hidden = true; ready = bar.hidden = false; sent = '';
       frame = node('iframe', 'frame');
       frame.title = 'Chat with ' + settings.wolt;
+      // voice notes, and a screen that stays on while one is recorded: for the chat's address alone
+      frame.setAttribute('allow', 'microphone ' + LODGE + '; screen-wake-lock ' + LODGE);
       frame.src = LODGE + '/lodge-embed?app=' + encodeURIComponent(settings.app);
       frame.addEventListener('load', function () {
         if (frame) frame.contentWindow.postMessage({ shellphone: 1, type: 'embed-ping' }, LODGE);
@@ -204,7 +207,10 @@ function woltButton(settings) {
     start(); tell(); (bar.hidden ? frame : close).focus();
     clearInterval(beat); beat = setInterval(tell, 500);
   }
-  function hide() { drawer.hidden = true; open.hidden = false; clearInterval(beat); clearTimeout(wait); if (!ready && frame) { frame.remove(); frame = null; } open.focus(); }
+  function hide() {
+    if (ready && frame) frame.contentWindow.postMessage({ shellphone: 1, type: 'embed-hidden' }, LODGE);
+    drawer.hidden = true; open.hidden = false; clearInterval(beat); clearTimeout(wait); if (!ready && frame) { frame.remove(); frame = null; } open.focus();
+  }
   function resize(to) {
     big = to;
     drawer.className = 'drawer' + (big ? ' big' : '');
