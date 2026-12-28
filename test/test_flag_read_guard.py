@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ADAPTERS = {
     ("container/lib/apps.py", "<module>", "WOLTSPACE_SHARING_ENABLED"),
     ("container/lib/chat_mirror.py", "enabled", "chat_mirror.enabled"),
+    ("container/lib/chat_mirror.py", "permissions", "chat_mirror.permissions"),
     ("container/lib/conversation_log.py", "enabled", "conversation_log.enabled"),
     ("container/lib/inbox.py", "enabled", "inbox.enabled"),
     ("container/lib/inbox.py", "native_hints", "inbox.native_hints"),
