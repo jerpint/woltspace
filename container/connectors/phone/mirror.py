@@ -22,7 +22,9 @@ ENGINE = re.compile(r"\s*<(task-notification|system-reminder)>.*</\1>\s*", re.S)
 # A tap sends back only its button's words, so each button carries its request's code, in characters that do not show:
 # a button left over from an earlier dialog must not answer a later one.
 HIDDEN = "\u200b\u200c\u200d\u2060"
-PERMISSION_REPLY = re.compile(rf"(allow|deny)([{HIDDEN}]{{8}})", re.I)
+PERMISSION_REPLY = re.compile(rf"(allow|deny)([{HIDDEN}]{{8,}})", re.I)  # 8: a button of an older lodge, never open
+CODE = 16  # hex digits of a button's code: 64 bits, so a button left in the chat can not answer a later request
+ISSUE = threading.Lock()  # one code is handed out at a time
 VIA_PUSH = "notify (terminal)"  # a line that starts with "notify" also sends a push: it waits for the owner
 RULE = re.compile(r"^\s*─{20,}\s*$")  # a plain rule: the one naming the session is below the dialog
 # What stays at the bottom of the screen when a long command has scrolled the dialog's question off the top.
@@ -70,7 +72,7 @@ def shows_dialog(screen: str) -> bool:
 
 
 def hidden(code: str) -> str:
-    """Four hex digits as eight characters that take no room on screen."""
+    """Hex digits as characters that take no room on screen, two for each."""
     return "".join(HIDDEN[int(digit, 16) >> 2] + HIDDEN[int(digit, 16) & 3] for digit in code)
 
 
@@ -165,8 +167,11 @@ class Mirror:
                                "This request is not shown in full here: answer it in the terminal.",
                             {"via": VIA_PUSH, "session": session})
             return None
-        code = hidden(secrets.token_hex(2))
-        request = WAITING[code] = Request(session, tool, tool_input, settles, rid)  # before the buttons: a tap can be quick
+        with ISSUE:  # never the code of a request that is still open: it would take that request's place
+            code = hidden(secrets.token_hex(CODE // 2))
+            while code in WAITING:
+                code = hidden(secrets.token_hex(CODE // 2))
+            request = WAITING[code] = Request(session, tool, tool_input, settles, rid)  # before the buttons: a tap can be quick
         if rid and (session, rid) in SETTLED:  # it ended while this was being put up
             WAITING.pop(code, None)
             return None
