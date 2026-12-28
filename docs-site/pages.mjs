@@ -32,7 +32,6 @@ export const menu = [
       { label: 'Release notes', page: 'release-notes' },
       { label: 'Backup and restore', page: 'backup' },
       { label: 'Native and container', page: 'native-and-container' },
-      { label: 'First run on a Mac', page: 'native-first-run' },
       { label: 'App subdomains', page: 'wildcard-subdomain-setup' },
       { label: 'WhatsApp', page: 'whatsapp-agent-platform' },
       { label: 'Conversation history', page: 'conversation-history' },
