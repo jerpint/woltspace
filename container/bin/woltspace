@@ -30,12 +30,13 @@ import sys
 import urllib.request
 import urllib.error
 import uuid
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from pathlib import Path
 
 # The env namespace helper, resolved beside this script so the dev clone drives
 # its own copy. Nothing else here needs the runtime tree.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import app_access  # noqa: E402
 from env_compat import get_env  # noqa: E402
 from notify_prompt import (  # noqa: E402
     MessageInputError,
@@ -155,6 +156,95 @@ def cmd_app_share(args):
     if result.get("warning"):
         print(result["warning"], file=sys.stderr)
         raise SystemExit(1)
+
+
+# flag -> the calls that make it so, in order
+APP_ACCESS = {
+    "local": [("cloudflare", {"on": False}), ("tailnet", {"on": False})],
+    "cloudflare": [("cloudflare", {"on": True})],
+    "tailnet": [("tailnet", {"on": True})],
+    "no_tailnet": [("tailnet", {"on": False})],
+    "public": [("share", None)],
+    "private": [("unshare", None)],
+}
+
+
+def _app_api(method, path, body=None, *, timeout=15):
+    status, result = _req(method, path, body, timeout=timeout)
+    if status >= 300:
+        print(result.get("error", f"HTTP {status}"), file=sys.stderr)
+        raise SystemExit(1)
+    return result
+
+
+def _named(blockers):
+    return [{"problem": problem, "fix": fix} for problem, fix in blockers]
+
+
+def _print_blockers(blockers, indent=""):
+    for problem, fix in blockers:
+        print(f"{indent}! {problem}\n{indent}  Fix: {fix}")
+
+
+def cmd_app_access(args):
+    """Who can open an app now, at which address, and what stands in the way; or change it first."""
+    lodge = _app_api("GET", "/tunnel")
+    if not args.name:
+        if args.change:
+            print("name the app to change", file=sys.stderr)
+            raise SystemExit(2)
+        apps = _app_api("GET", "/apps")
+        dns = app_access.check_dns([app_access.dns_host(a) for a in apps])
+        if args.json:
+            print(json.dumps({"apps": [{"name": a["name"], "who": app_access.who(a), "guests": a["shares"],
+                                        "blockers": _named(app_access.app_blockers(
+                                            a, dns_ok=dns.get(app_access.dns_host(a))))} for a in apps],
+                              "blockers": _named(app_access.lodge_blockers(lodge)),
+                              "new_app": app_access.new_app(lodge)}, indent=2))
+            return
+        for a in apps:
+            guests = f" ({', '.join(a['shares'])})" if a["shares"] and "Shared" in app_access.who(a) else ""
+            print(f"{a['name']}: {app_access.who(a)}{guests}")
+            _print_blockers(app_access.app_blockers(a, dns_ok=dns.get(app_access.dns_host(a))), "  ")
+        print("no apps yet." if not apps else "")
+        _print_blockers(app_access.lodge_blockers(lodge))
+        print(f"A new app: {app_access.new_app(lodge)}")
+        return
+    path = f"/apps/{quote(args.name, safe='')}"
+    ended_link = args.change == "private"
+    before = _app_api("GET", path)
+    if args.change == "private" and not before["sharing"] and not before["public"]:
+        args.change = None  # nothing to end
+    for verb, body in APP_ACCESS.get(args.change, []):
+        _app_api("POST", f"{path}/{verb}", body, timeout=60)  # a quick tunnel takes up to 30 s
+    app = _app_api("GET", path)
+    asks = bool(app["tunnel_domain"]) and app["cloudflare"] is not False
+    cloudflare = _app_api("GET", f"{path}/shares?cloudflare=1", timeout=90)["cloudflare"] if asks else None
+    host = app_access.dns_host(app)
+    dns_ok = app_access.check_dns([host]).get(host) if host else None
+    blockers = app_access.app_blockers(app, cloudflare, dns_ok=dns_ok)
+    if app["cloudflare"] is not False and not app["sharing"]:
+        blockers += app_access.lodge_blockers(app)
+    links = app_access.links(app, lodge, urlsplit(API).port or 80, dns_ok=dns_ok)
+    still = ""
+    if ended_link and app["shares"] and "Shared" in app_access.who(app):
+        still = (f"Still shared with: {', '.join(app['shares'])}. --private ends only the public link. "
+                 f"To take someone off: woltspace app share {app['name']} --revoke <email>")
+    if args.json:
+        print(json.dumps({"name": app["name"], "who": app_access.who(app), "guests": app["shares"], "links": links,
+                          "blockers": _named(blockers), "cloudflare": cloudflare,
+                          **({"note": still} if still else {})}, indent=2))
+        return
+    print(f"{app['name']}: {app_access.who(app)}")
+    if still:
+        print(still)
+    elif app["shares"]:
+        print(f"Invited: {', '.join(app['shares'])}")
+    for link in links:
+        print(f"Opens at: {link}")
+    _print_blockers(blockers)
+    if cloudflare and cloudflare["error"]:
+        print(f"Not checked at Cloudflare: {cloudflare['error']}")
 
 
 def cmd_app_logs(args):
@@ -824,6 +914,16 @@ def main():
     share.add_argument("--lodge-only", action="store_true",
                        help="leave Cloudflare alone, for an owner who keeps its rules by hand")
     share.set_defaults(func=cmd_app_share)
+    access = app_sub.add_parser("access", help="who can open an app, what stands in the way, and how to change it")
+    access.add_argument("name", nargs="?", help="leave out to list every app")
+    change = access.add_mutually_exclusive_group()
+    for flag, help_text in (("local", "Local only: off at Cloudflare and on Tailscale"),
+                            ("cloudflare", "back on at Cloudflare, for the owner and the people invited"),
+                            ("tailnet", "on over Tailscale too"), ("no-tailnet", "off over Tailscale"),
+                            ("public", "a link anyone can open"), ("private", "end the public link; invited guests stay")):
+        change.add_argument(f"--{flag}", dest="change", action="store_const", const=flag.replace("-", "_"), help=help_text)
+    access.add_argument("--json", action="store_true")
+    access.set_defaults(func=cmd_app_access)
     logs = app_sub.add_parser("logs")
     logs.add_argument("name")
     logs.add_argument("--tail", type=int, default=200)

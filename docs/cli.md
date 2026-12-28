@@ -53,7 +53,9 @@ machine. More: [Native and container](native-and-container.md).
 | `wolt delete` | remove an archived wolt for good |
 | `creature list`, `add`, `rm`, `assign` | [custom creatures](custom-creatures.md) |
 | `app start`, `stop`, `restart`, `logs` | run one of the lodge's apps, or read its log |
-| `app share`, `app keeper` | let someone open an app, or give it to another wolt ([apps](../container/skills/apps/SKILL.md)) |
+| `app access` | who can open each app, what is in the way, and how to change it ([apps](../container/skills/apps/SKILL.md#who-can-open-an-app)) |
+| `app share` | invite people to an app by email, or take them off |
+| `app keeper` | give an app to another wolt |
 | `wolf list`, `add`, `set`, `rm`, `run`, `runs` | [scheduled jobs](../container/skills/wolf/SKILL.md) |
 | `seed create`, `inspect`, `install` | [share wolts](colony-seeds.md) |
 

@@ -102,14 +102,15 @@ they live in the file named, or in the command's own help.
 ## 12. Apps
 
 - Start a new app: `container/skills/new-app/SKILL.md`
-- Run apps, choose where they answer, share them (`woltspace app`, `WOLTSPACE_SHARING_ENABLED`, `public`): `container/skills/apps/SKILL.md`
+- Run apps (`woltspace app`): `container/skills/apps/SKILL.md`
+- Who can open an app, and what is in the way (`woltspace app access`); invite people by email (`woltspace app share`); public links (`WOLTSPACE_SHARING_ENABLED`, `public`): `container/skills/apps/SKILL.md`, "Who can open an app"
 - Let someone open one of your apps (`woltspace app share`), step by step for people: `docs/share-an-app.md`
 - A web address for each app: `docs/wildcard-subdomain-setup.md`
 
 ## 13. Reach the lodge from elsewhere
 
 - From your phone over Tailscale: `container/skills/tailscale/SKILL.md` and `docs/tailscale.md`
-- Over Cloudflare (`WOLTSPACE_PUBLIC_TUNNEL`), with a login in front (`woltspace access`), and who may enter: `container/skills/cloudflare/SKILL.md`
+- Over Cloudflare (`WOLTSPACE_PUBLIC_TUNNEL`), with a login in front (`woltspace access setup`), a way back in when locked out, and who may enter: `container/skills/cloudflare/SKILL.md`
 - Let a wolt work on another machine over SSH (`woltspace dig`): `container/skills/digging/SKILL.md` and `docs/digging.md`
 
 ## 14. Backup and restore

@@ -405,7 +405,7 @@ def test_requests_that_make_no_sense_are_refused_before_cloudflare(lodge, cloudf
         assert _put(**body)[0] == status
     assert _put("missing", add="sam@example.com")[0] == 404
     status, said = _put("maps", add="sam@example.com")
-    assert status == 409 and "This computer only" in said["error"]
+    assert status == 409 and "Local only" in said["error"] and "woltspace app access maps --cloudflare" in said["error"]
     assert cloudflare.calls == [] and _lists(lodge) == {}
 
 

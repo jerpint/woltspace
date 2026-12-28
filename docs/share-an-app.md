@@ -24,7 +24,7 @@ The email rules of each application still decide who gets in. One-time PIN is on
 woltspace app share <app> --to sam@example.com
 ```
 
-Or ask a wolt: "share my recipes app with sam@example.com". To invite everyone with an address at one domain, use `--to @team.org`. Do that only for a domain whose addresses all belong to people you trust, never `@gmail.com`.
+Or in the Lodge app: **Apps**, the app's ⋯, **Shared**, type the email, **Invite**. Or ask a wolt: "share my recipes app with sam@example.com". To invite everyone with an address at one domain, use `--to @team.org`. Do that only for a domain whose addresses all belong to people you trust, never `@gmail.com`.
 
 This lets them in at the lodge and at Cloudflare in one step, and prints the link to send. The app has to be running when they open it. If something is missing, nobody is invited and the message says what to do.
 
@@ -43,9 +43,13 @@ They need no password and no Cloudflare account.
 woltspace app share <app> --revoke sam@example.com
 ```
 
-The lodge stops letting them in at once, then takes them off at Cloudflare. If Cloudflare fails, they are still out of the app, and the command says what is left: run `woltspace app share <app> --sync` later. `woltspace app share <app> --list` shows who is invited.
+Or tap the × next to their email in the Lodge app. The lodge stops letting them in at once, then takes them off at Cloudflare. If Cloudflare fails, they are still out of the app, and the command says what is left: run `woltspace app share <app> --sync` later. `woltspace app share <app> --list` shows who is invited.
+
+Ending a public link (`woltspace app access <app> --private`) does not take invited people off.
 
 ## If they can't get in
+
+Start with `woltspace app access <app>`: it says who can open the app, what is in the way, and the fix.
 
 - **No code arrives.** Cloudflare always says a code was sent, but it sends one only to an invited address. Check the spelling with `--list`, and ask them to look in their spam folder.
 - **"Restricted to members of the account".** One-time PIN is off, or not allowed for the application `*.<your domain>`: see "Once: turn on emailed codes".

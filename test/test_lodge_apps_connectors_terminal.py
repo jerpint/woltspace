@@ -31,7 +31,8 @@ def test_tunnel_status_has_public_shape(monkeypatch):
     monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_url", lambda: "https://lodge.example")
     monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_mode", lambda: "named")
     response = TestClient(server_app.app, base_url="http://localhost:7777").get("/tunnel")
-    assert response.json() == {"mode": "named", "url": "https://lodge.example"}
+    assert response.json() == {"mode": "named", "url": "https://lodge.example", "tunnel_domain": "", "private_names": [],
+                               "access_status": "unset", "access_ready": False, "sharing_enabled": True}
 
 
 def test_keeper_update_is_atomic_and_updates_running_record(tmp_path, monkeypatch):

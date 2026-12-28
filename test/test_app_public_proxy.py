@@ -5,10 +5,13 @@ Every test runs the lodge's real proxy against a real loopback HTTP + WebSocket 
 """
 
 import json
+import socket
 import sys
+import time
 from functools import partial
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
+from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
 
 import httpx
@@ -875,3 +878,66 @@ def test_only_the_owners_own_step_gets_a_pass(lodge, arrival, direct):
     assert "<script" not in got.text and "http-equiv" not in got.text  # a click, never a redirect
     assert "frame-ancestors 'none'" in got.headers["content-security-policy"]
     assert got.headers["x-frame-options"] == "DENY" and got.headers["cache-control"] == "no-store"
+
+
+@pytest.fixture
+def dns(monkeypatch):
+    """A resolver that answers `dns.says` once `dns.go` is set, and the hosts it was asked for."""
+    fake = SimpleNamespace(says=None, go=Event(), asked=[])
+
+    def lookup(host, port):
+        fake.asked.append(host)
+        fake.go.wait(5)
+        if fake.says:
+            raise fake.says
+        return [()]
+
+    monkeypatch.setattr(server_app, "_app_dns", {})
+    monkeypatch.setattr(server_app.app_access.socket, "getaddrinfo", lookup)
+    yield fake
+    fake.go.set()
+
+
+def _dns_ok(name="private"):
+    return _client().get(f"/apps/{name}").json()["dns_ok"]
+
+
+def _looked(want):
+    """The background look ends in `want`, on both routes."""
+    until = time.monotonic() + 5
+    while _dns_ok() is not want and time.monotonic() < until:
+        time.sleep(0.01)
+    return next(a for a in _client().get("/apps").json() if a["name"] == "private")["dns_ok"] is _dns_ok() is want
+
+
+def test_the_apps_list_never_waits_for_dns_and_asks_once_a_minute(lodge, dns, monkeypatch):
+    dns.says = socket.gaierror(socket.EAI_NONAME, "not known")
+    began = time.monotonic()
+    assert [a["dns_ok"] for a in _client().get("/apps").json()] == [None, None]
+    assert _dns_ok() is None and time.monotonic() - began < 1  # the resolver still hangs
+    dns.go.set()
+    assert _looked(False) and sorted(dns.asked) == [f"other.{TD}", f"private.{TD}"]
+    dns.says = None
+    monkeypatch.setattr(server_app, "_APP_DNS_TTL", 0.0)
+    assert _looked(True)
+
+
+@pytest.mark.parametrize("says", [socket.gaierror(socket.EAI_AGAIN, "try again"), OSError("no network"), "slow"])
+def test_a_lookup_that_fails_for_another_reason_ends_a_warning(lodge, dns, monkeypatch, says):
+    monkeypatch.setattr(server_app.app_access, "DNS_TIMEOUT", 0.05)
+    host = f"private.{TD}"
+    server_app._app_dns[host] = (time.monotonic() - 61, False)
+    if says != "slow":
+        dns.says = says
+        dns.go.set()
+    assert _looked(None) and host in dns.asked
+
+
+def test_an_app_off_at_cloudflare_is_never_looked_up(lodge, dns, manifest, monkeypatch):
+    dns.says = socket.gaierror(socket.EAI_NONAME, "not known")
+    dns.go.set()
+    manifest("private", cloudflare=False)
+    assert _dns_ok() is None and f"private.{TD}" not in server_app._app_dns
+    monkeypatch.setattr(server_app, "_app_dns", {})
+    monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_domain", lambda: "")
+    assert _dns_ok("other") is None and server_app._app_dns == {}

@@ -191,6 +191,12 @@ def not_let_in(policies: list[dict], guests: list[str]) -> list[str]:
     return [g for g in guests if g not in let_in and "@" + g.rpartition("@")[2] not in let_in]
 
 
+def opens_to_everyone(policies: list[dict]) -> bool:
+    """No sign-in at all: a bypass for everyone. An allow policy for everyone still asks for one."""
+    return any(p.get("decision") == "bypass" and {"everyone": {}} in (p.get("include") or [])
+               and not p.get("require") and not p.get("exclude") for p in policies)
+
+
 def sole_email(policies: list[dict]) -> str:
     """The one email these policies let in, or "" when it is not exactly one (several, a domain, everyone)."""
     let_in = {rule_entry(rule) for policy in policies if policy.get("decision") != "deny"
