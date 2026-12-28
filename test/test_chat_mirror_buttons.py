@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone"))
-from mirror import (HIDDEN, PERMISSION_REPLY, TERMINAL_ONLY, WAITING, Mirror, hidden, shows_dialog,  # noqa: E402
-                    waiting_dialog)
+from mirror import (HIDDEN, PERMISSION_REPLY, SETTLED, TERMINAL_ONLY, WAITING, WHOLE, Mirror, hidden,  # noqa: E402
+                    shows_dialog, waiting_dialog)
 
 
 def test_the_code_does_not_show_and_comes_back_with_the_tap():
@@ -228,3 +228,59 @@ def test_the_terminal_is_not_looked_at_without_the_permissions_switch_or_a_chat(
     side.event({"session": "s", "hook_event_name": "PostToolUse", "tool_name": "", "tool_input": {}})  # no mark known: no look
     time.sleep(0.1)
     assert side.marks == {} and side.chats.lines == []
+def _asked(tmp_path, *requests):
+    """Requests held open, each in its own thread; the Mirror, and what each got, in order."""
+    side, got = Mirror(Chats(tmp_path), tmp_path, screen), [[] for _ in requests]
+    base = {"session": "s", "hook_event_name": "PermissionRequest", "tool_name": "command", "engine_settles": True}
+    threads = [threading.Thread(target=lambda r=r, g=g: g.append(side.event({**base, **r})), daemon=True)
+               for r, g in zip(requests, got)]
+    WAITING.clear(), SETTLED.clear()  # the module keeps them: nothing of another test's
+    for thread in threads:
+        lines = len(side.chats.lines)
+        thread.start()
+        until = time.time() + 5
+        while len(side.chats.lines) == lines and thread.is_alive() and time.time() < until:
+            time.sleep(0.01)
+    return side, threads, got
+
+
+def test_a_request_the_chat_cannot_show_whole_gets_no_buttons(tmp_path):
+    """Never a cut text with Allow under it: the owner would approve what they did not read."""
+    long = {"tool_input": {"command": "echo " + "x" * WHOLE}}
+    partial = {"tool_input": {"command": "reason: needs more"}, "terminal_only": True}
+    whole = {"tool_input": {"command": "echo " + "y" * 3000}}
+    side, threads, got = _asked(tmp_path, long, partial, whole)
+    for line in side.chats.lines[:2]:
+        assert "buttons:" not in line and line.endswith("answer it in the terminal.")
+    assert "[... cut]" in side.chats.lines[0] and "[... cut]" not in side.chats.lines[1]
+    threads[0].join(5), threads[1].join(5)
+    assert got[:2] == [[None], [None]] and len(WAITING) == 1
+    assert "y" * 3000 in side.chats.lines[2] and "buttons: Allow" in side.chats.lines[2]
+    side.event({"session": "s", "hook_event_name": "Stop"})
+    threads[2].join(5)
+    assert not WAITING
+
+
+def test_the_end_of_one_request_leaves_its_twin_open(tmp_path):
+    """Two requests that ask the same thing: the engine's id says which one the terminal answered."""
+    same = {"tool_input": {"command": "ls"}}
+    side, threads, got = _asked(tmp_path, {**same, "request_id": "a"}, {**same, "request_id": "b"})
+    end = {"session": "s", "hook_event_name": "PostToolUse", "tool_name": "command", **same}
+    side.event({**end, "request_id": "a"})
+    threads[0].join(5)
+    assert got[0] == [None] and threads[1].is_alive() and len(WAITING) == 1
+    allow = side.chats.lines[1].rsplit("buttons: ", 1)[1].split(" | ")[0]
+    assert side.answer(side.chats.chat_for_session("s"), "s", allow)
+    threads[1].join(5)
+    assert got[1] == ["allow"]
+
+
+def test_a_request_that_ended_before_it_was_shown_is_not_shown(tmp_path):
+    """Its end can overtake it. Buttons put up after that would hold back the owner's messages for a day."""
+    WAITING.clear(), SETTLED.clear()
+    side = Mirror(Chats(tmp_path), tmp_path, screen)
+    same = {"session": "s", "tool_name": "command", "tool_input": {"command": "ls"}, "request_id": "early"}
+    side.event({**same, "hook_event_name": "PostToolUse"})
+    assert side.event({**same, "hook_event_name": "PermissionRequest", "engine_settles": True}) is None
+    assert not side.chats.lines and not WAITING
+    assert not side.answer(side.chats.chat_for_session("s"), "s", "hello")  # a message goes through as usual
