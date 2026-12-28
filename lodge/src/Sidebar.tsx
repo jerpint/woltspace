@@ -223,7 +223,7 @@ export function Sidebar({
           <span className="text-dim">~/</span>
           {title}
         </div>
-        <ThemeButton />
+        <ThemeButton describe={state.lodge ? { wolts: state.members.wolts, main: state.main } : undefined} />
         <LookButton />
       </div>
       {home ? (

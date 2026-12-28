@@ -212,6 +212,19 @@ export async function fetchWoltSessions(wolt: string, earlier = false): Promise<
     return null;
   }
 }
+// what a wolt wrote in its wolt/lodge-theme.txt, already checked by the connector: only safe values come out
+export async function fetchWoltTheme(wolt: string): Promise<{ vars: Record<string, string> } | null> {
+  if (!wolt) return null;
+  try {
+    const u = `/api/wolt/theme?wolt=${enc(wolt)}`;
+    const r = await (relayRoom ? call(u) : fetch(u, { cache: "no-store" }));
+    if (!r.ok) return null;
+    const d = (await r.json()) as { vars?: Record<string, string> };
+    return d.vars ? { vars: d.vars } : null;
+  } catch {
+    return null;
+  }
+}
 export const postChatMessage = (body: {
   text: string;
   cid: string;

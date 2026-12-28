@@ -3,6 +3,8 @@
 import { Palette, X } from "lucide-react";
 import { useState } from "react";
 import type { Custom, Look, Values } from "./customTheme";
+import { fromColours } from "./describe";
+import { type Askable, DescribeIt } from "./DescribeIt";
 import { useLook } from "./look";
 import { ThemeMaker } from "./ThemeMaker";
 import { keepCustom, lodgeValues, made, setTheme, THEMES, type Theme, tryCustom, tryTheme, useTheme } from "./themes";
@@ -12,7 +14,7 @@ import { Pill } from "./ui/Pill";
 
 const DOT = "size-3 rounded-full border border-line";
 
-export function ThemeButton({ className = "" }: { className?: string }) {
+export function ThemeButton({ className = "", describe }: { className?: string; describe?: Askable }) {
   const worn = useTheme();
   const [trying, setTrying] = useState<Theme | null>(null); // open while set
   const [mine, setMine] = useState<{ custom: Custom; base: Record<Look, Values> } | null>(null);
@@ -108,6 +110,7 @@ export function ThemeButton({ className = "" }: { className?: string }) {
               ) : null}
             </div>
             {mine && <ThemeMaker custom={mine.custom} look={look} value={shown} onChange={change} />}
+            {mine && describe && <DescribeIt {...describe} onColours={(vars) => change(fromColours(vars))} />}
             {trying === "custom" && faint && (
               <p className="m-0 text-note">Some writing is too faint to read. Change it to wear this.</p>
             )}
