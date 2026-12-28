@@ -101,6 +101,80 @@ WOLTSPACE_ENGINES=codex ./lodge-b rebuild    # this lodge only
 
 To lock a lodge down further, see [a second, hardened lodge](environment.md#a-second-hardened-lodge).
 
+## Stay signed in
+
+A container can't use the sign-ins on your computer. You don't have to sign in again each time, though. There are two ways, and you can use both.
+
+### Keep the lodge's folder
+
+Sign-ins are saved in the lodge's data folder, not in the container. Sign in once, and `stop`, `start` and `rebuild` all keep it. You sign in again only when you make a lodge with a new folder.
+
+| Engine | Sign in once |
+|---|---|
+| Claude Code | Open the lodge in your browser and follow the steps |
+| Codex | `docker exec -it -u node <container> codex login --device-auth` |
+| Antigravity | `docker exec -it -u node <container> bash -lc 'cd /workspace/wolts/<wolt> && agy'` |
+| OpenCode, Pi, Hermes | Use a provider key, below |
+
+`<container>` is `woltspace`, or the `WOLTSPACE_CONTAINER` you chose. Codex and Antigravity show a link to open in your own browser.
+
+### Give new lodges a token
+
+This is for lodges you make and delete often. They start signed in.
+
+1. On your own computer, make a Claude token. It needs a Claude subscription and lasts a year:
+
+   ```bash
+   claude setup-token
+   ```
+
+2. Put it in a file outside any lodge folder, such as `~/.woltspace-test.env`, with the keys of other providers you use:
+
+   ```bash
+   WOLTSPACE_PUBLIC_TUNNEL=false
+   CLAUDE_CODE_OAUTH_TOKEN=paste-the-token-here
+   OPENROUTER_API_KEY=your-key
+   ```
+
+3. Let only your user read it: `chmod 600 ~/.woltspace-test.env`
+
+4. Name the file when you make or start a lodge:
+
+   ```bash
+   export WOLTSPACE_ENV_FILE="$HOME/.woltspace-test.env"
+   ```
+
+Claude Code uses the token. OpenCode, Pi and Hermes use the provider keys. Codex and Antigravity have no such token here, so sign in to those once per lodge folder.
+
+Keep the setting in place for every command. A `start` or `rebuild` that makes a new container without it comes up signed out.
+
+> [!WARNING]
+> The token works as your Claude account. Everything that runs in the container can read it, so don't use it with code you don't trust. Never put it in an image, a repository or a chat.
+
+Don't copy sign-in files from your computer into a lodge. Two copies of one sign-in can log each other out. Leave bot tokens out of the shared file too: only one lodge can listen on each.
+
+## Keep a test lodge on the latest main
+
+Changes land on `main` before they are in a release. To use them, keep one test lodge with its own folder and build it from a checkout of `main`. It stays signed in between builds.
+
+Make a script like the one in [run more than one lodge](#run-more-than-one-lodge), here called `lodge-main`. If you use a token file, add the `WOLTSPACE_ENV_FILE` line to it. The first time:
+
+```bash
+WOLTSPACE_NONINTERACTIVE=true WOLTSPACE_INIT_WOLT_NAME=trial ./lodge-main init --local
+```
+
+To catch up with `main`:
+
+```bash
+cd ~/woltspace
+git switch main && git pull
+/path/to/lodge-main rebuild --local
+```
+
+`--local` matters: without it you get the published release.
+
+Use this lodge for `main` only. A branch can change the lodge's database in a way `main` can't read, so give each branch its own throwaway lodge.
+
 ## Try a branch in a throwaway lodge
 
 Give the trial its own folder, image, container and port. It then cannot touch your real lodge. **Never point a trial at your real folder:** unreleased code can change its database, and your real lodge may then refuse to start.
@@ -119,7 +193,7 @@ WOLTSPACE_NONINTERACTIVE=true WOLTSPACE_INIT_WOLT_NAME=trial ./woltspace init --
 
 `--local` builds from the checkout instead of the published release. It makes one wolt, `trial`, because `rebuild` wants a lodge with at least one. Nothing is made public. Open `http://localhost:7790`. After a change, run `./woltspace rebuild --local`.
 
-The trial starts signed out. Sign in there as in a new lodge; don't copy sign-in files from your real one, because two copies of one sign-in can log each other out. Don't reuse a bot token either: only one lodge can listen on it.
+The trial starts signed out, unless you [give it a token](#give-new-lodges-a-token). Don't use one with a branch from someone you don't know.
 
 When you're done, in the same terminal:
 
