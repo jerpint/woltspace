@@ -31,7 +31,7 @@ export function useAppScreen() {
   const [app, setApp] = useState<EmbedApp | null>(null);
   const [refused, setRefused] = useState(false);
   const [now, setNow] = useState<Screen | null>(null);
-  const [dropped, setDropped] = useState(""); // the note the owner took off, until the screen changes
+  const [off, setOff] = useState({ screen: "", quote: "" }); // the screen whose note the owner took off
   const [spent, setSpent] = useState(""); // a selection already sent: it goes with one message, not with all
   const origin = useRef("");
 
@@ -39,7 +39,7 @@ export function useAppScreen() {
   const check = useCallback(async (): Promise<boolean> => {
     if (!name) return true;
     const got = await embedApp(name);
-    if (got === undefined) return true; // no answer: the message itself will say it didn't go
+    if (got === undefined) return false; // no answer is not a yes
     setApp(got);
     setRefused(!got);
     origin.current = got?.origin || "";
@@ -63,15 +63,20 @@ export function useAppScreen() {
   }, [name, check]);
 
   const { quote, ...rest } = now || { app: name };
-  const live: Screen | undefined = now ? { ...rest, ...(quote && quote !== spent ? { quote } : {}) } : undefined;
-  const screen = live && JSON.stringify(live) !== dropped ? live : undefined;
+  const picked = quote && quote !== spent ? { quote } : {};
+  const at = JSON.stringify([rest.path, rest.title]);
+  let screen: Screen | undefined = now ? { ...rest, ...picked } : undefined;
+  // Taken off, it stays off on that screen, however the note changes. Text selected since then is the owner's own
+  // doing: it comes back alone.
+  if (screen && off.screen === at)
+    screen = picked.quote && quote !== off.quote ? { ...screen, note: undefined } : undefined;
   return {
     name,
     app,
     refused,
     screen,
     check,
-    drop: () => setDropped(JSON.stringify(live)),
+    drop: () => setOff({ screen: at, quote: quote || "" }),
     sent: (s?: Screen) => s?.quote && setSpent(s.quote),
   };
 }

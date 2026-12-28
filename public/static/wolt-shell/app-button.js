@@ -136,8 +136,13 @@ function woltButton(settings) {
     var picked = sel.toString().trim();
     if (picked) { quote = picked.slice(0, MAX.quote); quotedOn = onScreen().path; }
   }
+  // A tap that leaves nothing selected clears it. Not a tap on the button: that one is about to ask about the text.
+  function unpick(e) {
+    if (e.target === host) return;
+    setTimeout(function () { var sel = window.getSelection(); if (!sel || sel.isCollapsed) { quote = ''; tell(); } }, 50);
+  }
   function tell() {
-    if (!ready || drawer.hidden) return;
+    if (!ready || drawer.hidden || document.hidden) return;
     var s = onScreen();
     if (quote && quotedOn !== s.path) quote = '';
     if (quote) s.quote = quote;
@@ -201,6 +206,7 @@ function woltButton(settings) {
     if (e.data && e.data.type === 'embed-ready') { ready = true; clearTimeout(wait); sent = ''; tell(); }
   });
   document.addEventListener('selectionchange', pick);
+  document.addEventListener('pointerup', unpick, true);
   open.addEventListener('click', show);
   close.addEventListener('click', hide);
   size.addEventListener('click', function () { resize(!big); });
