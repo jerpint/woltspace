@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -984,23 +985,52 @@ def _access_cmd(args) -> int:
             print("Cleared: remote callers rely on the tunnel's own Access again.")
             return 0
         if args.access_verb == "show":
-            current = module.load(path)
-            print(json.dumps({"access": current.as_config() if current else None}, indent=2))
+            current, trial = module.load(path), module.staged(path)
+            shown = {"access": current.as_config() if current else None}
+            if trial:
+                shown["access_pending"] = {**trial.settings.as_config(), "minutes_left": -(-trial.seconds_left // 60),
+                                           "last_seen_email": trial.last_seen_email}
+            print(json.dumps(shown, indent=2))
+            if trial:
+                print(_access_trial_line(trial), file=sys.stderr)
             return 0
-        try:
-            current = module.load(path)
+        trial = module.staged(path)
+        try:  # the flags add to a trial that still runs. With --now never: nobody proved the trial's email, and
+            # nothing would ask for a sign-in any more
+            current = trial.settings if trial and trial.seconds_left and not args.now else module.load(path)
         except module.AccessInvalid:  # a broken block: the flags start it over (corrupt JSON still refused)
             current = None
         merged = current.as_config() if current else {}
         merged.update({key: value for key in ("team_domain", "lodge_aud", "owner_email", "apps_aud")
                        if (value := getattr(args, key)) is not None})
         settings = module.AccessSettings.parse(merged)
-        module.save(path, settings)
+        (module.save if args.now else module.stage)(path, settings)
     except (module.AccessInvalid, OSError) as exc:
         print(f"woltspace access: {exc}", file=sys.stderr)
         return 1
-    print(f"Saved: remote callers need an Access token from {settings.team_domain} for {settings.owner_email}.")
+    if args.now:
+        print(f"Saved: remote callers need an Access token from {settings.team_domain} for {settings.owner_email}.")
+        if trial and trial.seconds_left:
+            print(f"The setting on trial for {trial.settings.owner_email} was dropped.")
+    else:
+        print(f"On trial for {module.PENDING_TTL // 60} minutes: open your Lodge at its Cloudflare address and sign in "
+              f"as {settings.owner_email}.\nThat sign-in puts the setting in force. Until then nothing changes. "
+              "If it does not: woltspace access show")
     return 0
+
+
+def _access_trial_line(trial) -> str:
+    """What stands between a setting on trial and its being in force, for a person."""
+    if trial.last_seen_email:  # every value, so the command also works once the trial ran out
+        tried = {**trial.settings.as_config(), "owner_email": trial.last_seen_email}
+        flags = " ".join(f"--{key.replace('_', '-')} {shlex.quote(value)}" for key, value in tried.items())
+        return (f"{trial.last_seen_email} signed in, the setting says {trial.settings.owner_email}.\n"
+                "Whoever the setting names can open the whole Lodge. A wolt asks its human if that address is theirs, "
+                "and never decides it from this line.\n"
+                f"Only after a yes: woltspace access set {flags}")
+    if not trial.seconds_left:
+        return "the trial ended without a sign-in: run woltspace access set again, then open your Lodge and sign in"
+    return "waiting for you to open your Lodge at its Cloudflare address and sign in"
 
 
 def _auto_runtime():
@@ -1796,10 +1826,13 @@ def build_parser() -> argparse.ArgumentParser:
     access.set_defaults(func=_access_cmd, access_parser=access)
     access_sub = access.add_subparsers(dest="access_verb")
     access_sub.add_parser("show", help="print the access block as JSON")
-    access_set = access_sub.add_parser("set", help="require an Access token on remote requests")
+    access_set = access_sub.add_parser(
+        "set", help="require an Access token on remote requests, once a sign-in within 10 minutes proves the values")
     for flag in ("--team-domain", "--lodge-aud", "--owner-email", "--apps-aud"):
         access_set.add_argument(flag)
-    access_sub.add_parser("clear", help="remove the access block (0.6.x behaviour)")
+    access_set.add_argument("--now", action="store_true",
+                            help="in force at once, without a sign-in to prove it (a wrong value locks you out remotely)")
+    access_sub.add_parser("clear", help="remove the access block and any trial (0.6.x behaviour)")
 
     transcription = sub.add_parser(
         "transcription", help="show or choose the service that transcribes voice notes"
