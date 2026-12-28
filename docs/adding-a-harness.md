@@ -156,11 +156,11 @@ Rows 1 to 5 are the launch contract described above. Rows 6 to 8 are native deli
 | Engine | Wake (6) | Prompt and turn end (9, 10) | Source of the events | Permission request (11) |
 |---|---|---|---|---|
 | Claude Code | hook | in review (#855, #874) | its hooks | in review (#826) |
-| Codex | app-server | in review (#866) | app-server turns list | not started; the app-server sends approval requests |
-| OpenCode 2 | HTTP | in review (#869) | the server's event stream | not started; the server has a permission endpoint |
+| Codex | app-server | in review (#866) | app-server turns list | in review (#877): the app-server's approval requests |
+| OpenCode 2 | HTTP | in review (#869) | the server's event stream | in review (#878): the server's permission events and reply endpoint |
 | Pi | extension | in review (#870) | extension events | none: Pi has no approvals |
 | Hermes | gateway | not working yet | the gateway wrapper | not started; the gateway emits an approval event |
-| Antigravity | agentapi | in review (#875) | its hooks (`.agents/hooks.json`) and the transcript | not started; a `PreToolUse` hook can answer allow, deny or ask |
+| Antigravity | agentapi | in review (#875) | its hooks (`.agents/hooks.json`) and the transcript | a notice only, in review (#881): a hook can deny but cannot allow |
 
 Question dialogs (12) are not started on any engine.
 
@@ -168,6 +168,9 @@ Question dialogs (12) are not started on any engine.
 
 - **Hermes** is the least proven engine. Its base support has open work (#816: the owner's own Hermes setup and keys, resume under native hints, interpreter discovery). A chat copy was written against the gateway wrapper and did not pass the live test; the cause is not yet known. Fix the base first, then rows 9 to 11.
 - **Antigravity**'s chat copy registers its hooks in the session folder's `.agents/hooks.json`, the file #743 moved inbox delivery away from (it can show as a change in a tracked repository, and it holds an absolute path that goes stale). No per-launch way to register hooks was found. A new sign-in also has first-run screens, and each new folder asks for trust, in the terminal.
+- **Antigravity's permission dialog cannot be answered from the chat.** Measured on 1.6.4: a `PreToolUse` hook that returns `allow`, with or without `permissionOverrides`, still leaves the terminal asking; only `deny` takes effect, and while a hook waits the terminal shows no dialog. So the chat only says that the terminal waits (#881), by reading the screen. An answer from the chat would need another way to run it, for example its ACP mode.
+- **OpenCode's Ask level sets nothing.** The lodge gives OpenCode no setting at that level, so OpenCode's own config decides what asks. A reject in OpenCode ends the run.
+- **Codex asks nobody by default.** At `on-request` its own reviewer decides; #877 sets `approvals_reviewer="user"` at the Ask level so the request reaches a person.
 - **Pi on a native lodge** cannot be given to a new wolt from the Lodge page: creation is refused because Pi only offers Bypass, which needs a grant, and the grant needs the wolt to exist. Until that is fixed, make the wolt on another engine, grant it (`woltspace auto grant <wolt>`), and start its session on Pi.
 - **OpenCode 1** (`opencode-ai`) is not supported natively: the lodge drives OpenCode 2 (`@opencode/cli`), which is a different package.
 - **Events missed while a stream is down** (OpenCode) are not shown in the chat.
