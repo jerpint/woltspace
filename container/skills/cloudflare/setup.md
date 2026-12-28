@@ -59,6 +59,7 @@ Tell the human:
 > - **Account / Cloudflare Tunnel: Edit**
 > - **Zone / DNS: Edit** (scoped to your domain)
 > - **Account / Access: Apps and Policies: Edit** (for the login in Step 5)
+> - **Account / Access: Organizations, Identity Providers, and Groups: Read** (so `woltspace access setup` can read your team's name)
 >
 > Also grab your **Account ID** and **Zone ID** from the Cloudflare dashboard → your domain → Overview page (right sidebar).
 
@@ -192,20 +193,17 @@ curl -s -X POST \
 Then make the lodge check the same login itself, so a paused or mis-scoped Access rule never opens it (works with the lodge stopped; the running lodge picks it up on the next request):
 
 ```bash
-LODGE_AUD=$(echo "$APP_RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['aud'])")
-TEAM_DOMAIN=$(curl -s "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/access/organizations" \
-  -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
-  | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['auth_domain'])")
-# --now: the tunnel is not up yet, so there is no sign-in to wait for.
-woltspace access set --now --team-domain "$TEAM_DOMAIN" --lodge-aud "$LODGE_AUD" --owner-email "<user-email>"
+# Reads the team, the login and the owner's email from Cloudflare. --now: the tunnel
+# is not up yet, so there is no sign-in to wait for.
+woltspace access setup --now
 woltspace access show   # the block as saved; on the host, `woltspace doctor` also reports remote-access
 ```
 
 From then on a remote request without the owner's Access token gets 403 (websockets close 1008); `localhost` keeps working. `woltspace access clear` undoes it.
 
-**To change these values on a lodge that is already open**, leave `--now` out. The new values are then on trial for 10 minutes beside the old ones: the human opens the Lodge and signs in, and that sign-in puts them in force. Until then nothing changes, so a typo locks nobody out.
+**On a lodge that is already open**, run `woltspace access setup` without `--now`. The setting is then on trial for 10 minutes beside the old one: the human opens the Lodge and signs in, and that sign-in puts it in force. Until then nothing changes, so a wrong value locks nobody out. If the login lets in several emails or a whole domain, the command changes nothing and asks for `--owner-email`: ask the human which email they sign in with. `woltspace access set` takes the values by hand.
 
-**Locked out** (the human signs in at Cloudflare and still gets a 403): run `woltspace access set --owner-email "<the email they sign in with>"` from any session, for example one they reach over Telegram or Slack, and ask them to open the Lodge again within 10 minutes. If it still refuses, `woltspace access show` says which email signed in and which one the setting has. **Ask your human whether that address is theirs, and change the setting only after a yes.** It can be anyone Cloudflare let through, and whoever the setting names can open the whole Lodge.
+**Locked out** (the human signs in at Cloudflare and still gets a 403): run `woltspace access setup --owner-email "<the email they sign in with>"` from any session, for example one they reach over Telegram or Slack, and ask them to open the Lodge again within 10 minutes. If it still refuses, `woltspace access show` says which email signed in and which one the setting has. **Ask your human whether that address is theirs, and change the setting only after a yes.** It can be anyone Cloudflare let through, and whoever the setting names can open the whole Lodge.
 
 To add more users later, see `add-access.md` (or load the woltspace cloudflare skill again and pick "add a person"). More identity providers (GitHub, Google) can be added from **Cloudflare Zero Trust → Access → Applications**.
 
@@ -278,7 +276,7 @@ The auth cookie is scoped to `.{domain}`, so logging in once (at the lodge or an
 To share one private app with a person or a whole domain (no `"public": true`), let the lodge check the apps login too, then name the guests. The guest also needs to be allowed by the wildcard policy above (add their email or domain to it):
 
 ```bash
-woltspace access set --now --apps-aud "$(echo "$APP_RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['aud'])")"
+woltspace access setup --now   # again: now it finds the apps login too. Is the Lodge already open? Leave --now out.
 woltspace app share <app> --to friend@example.com   # or --to @example.org, --revoke <entry>, --list
 ```
 

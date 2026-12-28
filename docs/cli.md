@@ -63,7 +63,7 @@ machine. More: [Native and container](native-and-container.md).
 | --- | --- |
 | `transcription show`, `set`, `clear` | who writes down voice notes ([voice](voice.md)) |
 | `speech show`, `set`, `clear` | who speaks for your wolts ([voice](voice.md)) |
-| `access show`, `set`, `clear` | the login in front of a Cloudflare tunnel; `set` waits 10 minutes for a sign-in that proves it ([Cloudflare](../container/skills/cloudflare/SKILL.md)) |
+| `access setup`, `show`, `set`, `clear` | the login in front of a Cloudflare tunnel; `setup` reads the values from Cloudflare, and a new setting waits 10 minutes for a sign-in that proves it ([Cloudflare](../container/skills/cloudflare/SKILL.md)) |
 | `whatsapp setup` | set up [WhatsApp](whatsapp-agent-platform.md) in a private terminal |
 | `dig grant`, `list`, `revoke`, `connect` | [work on another machine](digging.md) |
 | `backup`, `restore`, `restore-sessions` | [backup](backup.md) |

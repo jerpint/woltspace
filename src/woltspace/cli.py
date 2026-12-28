@@ -971,7 +971,7 @@ def _speech_clear(args) -> int:
 
 
 def _access_cmd(args) -> int:
-    """`woltspace access show|set|clear`: edits woltspace.json, so it works with the lodge stopped."""
+    """`woltspace access show|set|setup|clear`: edits woltspace.json, so it works with the lodge stopped."""
     if not getattr(args, "access_verb", None):
         args.access_parser.print_help()
         return 1
@@ -994,6 +994,8 @@ def _access_cmd(args) -> int:
             if trial:
                 print(_access_trial_line(trial), file=sys.stderr)
             return 0
+        if args.access_verb == "setup":
+            return _access_setup(args, layout, module)
         trial = module.staged(path)
         try:  # the flags add to a trial that still runs. With --now never: nobody proved the trial's email, and
             # nothing would ask for a sign-in any more
@@ -1008,15 +1010,103 @@ def _access_cmd(args) -> int:
     except (module.AccessInvalid, OSError) as exc:
         print(f"woltspace access: {exc}", file=sys.stderr)
         return 1
-    if args.now:
-        print(f"Saved: remote callers need an Access token from {settings.team_domain} for {settings.owner_email}.")
-        if trial and trial.seconds_left:
-            print(f"The setting on trial for {trial.settings.owner_email} was dropped.")
-    else:
-        print(f"On trial for {module.PENDING_TTL // 60} minutes: open your Lodge at its Cloudflare address and sign in "
-              f"as {settings.owner_email}.\nThat sign-in puts the setting in force. Until then nothing changes. "
-              "If it does not: woltspace access show")
+    print(_access_saved_line(settings, args.now, module.PENDING_TTL))
+    if args.now and trial and trial.seconds_left:
+        print(_access_dropped_line(trial))
     return 0
+
+
+def _access_saved_line(settings, now: bool, ttl: int, address: str = "at its Cloudflare address") -> str:
+    if now:
+        return f"Saved: remote callers need an Access token from {settings.team_domain} for {settings.owner_email}."
+    return (f"On trial for {ttl // 60} minutes: open your Lodge {address} and sign in as {settings.owner_email}.\n"
+            "That sign-in puts the setting in force. Until then nothing changes. If it does not: woltspace access show")
+
+
+def _access_dropped_line(trial) -> str:
+    return f"The setting on trial for {trial.settings.owner_email} was dropped."
+
+
+def _access_setup(args, layout, module) -> int:
+    """The access setting, read from Cloudflare instead of typed. Changes nothing at Cloudflare."""
+    from cloudflare_access import CloudflareAccess, CloudflareError, sole_email
+
+    from .backup import RESTORED_MARKER
+
+    if (layout.wolts_dir / RESTORED_MARKER).is_file():
+        raise module.AccessInvalid("this lodge is a restored copy; set access up once it is the machine's lodge")
+    notices, path = [], module.config_path(layout.wolts_dir)
+    try:
+        cloudflare = CloudflareAccess(layout.wolts_dir)
+        login = cloudflare.app_for(cloudflare.hostname)
+        if login is None:
+            raise CloudflareError(f"no Access login covers {cloudflare.hostname} yet (cloudflare skill, setup, step 5)")
+        apps_login = cloudflare.app_for(f"*.{cloudflare.domain}")
+        owner = args.owner_email or sole_email(cloudflare.policies(login))
+        if not owner:
+            raise CloudflareError("the Lodge's login lets in more than one email address, so it does not say which one "
+                                  "is the owner's. Run: woltspace access setup --owner-email <email>")
+        settings = module.AccessSettings.parse({
+            "team_domain": _team_domain(cloudflare, module, path, args.now), "lodge_aud": login.get("aud"), "owner_email": owner,
+            "apps_aud": (apps_login or {}).get("aud") or ""})
+    except CloudflareError as exc:
+        raise module.AccessInvalid(f"nothing was changed: {exc}") from None
+    if apps_login is None:
+        try:
+            live = module.load(path)
+        except module.AccessInvalid:
+            live = None
+        if live and live.apps_aud:
+            notices.append(f"No Access login covers *.{cloudflare.domain} any more: putting this setting in force clears "
+                           "the apps' login the lodge has now (apps_aud), and sharing apps by email stops. If you did "
+                           f"not mean that, add the *.{cloudflare.domain} login again and rerun this (cloudflare skill, "
+                           "setup, step 6), or keep the old one: woltspace access set --apps-aud "
+                           f"{shlex.quote(live.apps_aud)}{' --now' if args.now else ''}")
+        else:
+            notices.append(f"No Access login covers *.{cloudflare.domain}: apps open from the Lodge only, and cannot be "
+                           "shared with people by email (cloudflare skill, setup, step 6).")
+    if not _has_chat_connector(layout):
+        notices.append("No chat app (Telegram, Slack, WhatsApp) is connected: if you are ever locked out, only a "
+                       "terminal on the lodge's own computer can let you back in.")
+    if args.now and (trial := module.pending(path)):
+        notices.append(_access_dropped_line(trial))
+    if not args.json:
+        for notice in notices:
+            print(f"Note: {notice}")
+    (module.save if args.now else module.stage)(path, settings)
+    if args.json:
+        print(json.dumps({"status": module.status(path), "on_trial": not args.now, "setting": settings.as_config(),
+                          "lodge_url": f"https://{cloudflare.hostname}", "notices": notices}, indent=2))
+    else:
+        print(_access_saved_line(settings, args.now, module.PENDING_TTL, f"at https://{cloudflare.hostname}"))
+    return 0
+
+
+def _team_domain(cloudflare, module, path, now: bool) -> str:
+    """The team's name. Tokens made with the older guide may not read it, so ask the login page next, and only
+    for a trial: a sign-in still has to prove it. Last, the setting in force, which may be what is wrong."""
+    from cloudflare_access import CloudflareError
+
+    try:
+        return cloudflare.team_domain()
+    except CloudflareError as refused:
+        if found := "" if now else cloudflare.team_domain_seen():
+            return found
+        try:
+            return module.load(path).team_domain
+        except (AttributeError, module.AccessInvalid):  # none in force, or a broken one
+            raise refused from None
+
+
+def _has_chat_connector(layout) -> bool:
+    """A way to reach a wolt that does not pass the Lodge's own login."""
+    from dotenv import dotenv_values
+
+    from .channels import folder_connectors
+
+    env = {key: value for key, value in dotenv_values(layout.wolts_dir / ".env").items() if value is not None}
+    env |= {**os.environ, "WOLTSPACE_ENTRYPOINT": "1"}  # asked as the lodge that runs them would
+    return any(c.plan(layout, env).enabled for c in folder_connectors(layout) if not c.spec.default_enabled)
 
 
 def _access_trial_line(trial) -> str:
@@ -1832,6 +1922,11 @@ def build_parser() -> argparse.ArgumentParser:
         access_set.add_argument(flag)
     access_set.add_argument("--now", action="store_true",
                             help="in force at once, without a sign-in to prove it (a wrong value locks you out remotely)")
+    access_setup = access_sub.add_parser(
+        "setup", help="read the values from Cloudflare and put them on trial, as `set` does")
+    access_setup.add_argument("--owner-email", help="needed only when the Lodge's login lets in more than one email")
+    access_setup.add_argument("--now", action="store_true", help="in force at once, as with `set`")
+    access_setup.add_argument("--json", action="store_true")
     access_sub.add_parser("clear", help="remove the access block and any trial (0.6.x behaviour)")
 
     transcription = sub.add_parser(
