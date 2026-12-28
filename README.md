@@ -37,6 +37,9 @@ Happy wolting!
 A human asked you to help install Woltspace. Explain it in two sentences, then
 ask before each step.
 
+For any question about what Woltspace can do or how something works, read
+https://docs.woltspace.com before you answer. Don't answer from memory.
+
 1. Check: macOS or Linux (Windows through WSL2, still in progress), `uv`,
    `tmux`, and a logged-in Claude Code, Codex or opencode.
    On WSL, the agent must be installed inside WSL: `which claude` (or
@@ -63,6 +66,7 @@ Working on Woltspace itself: [CLAUDE.md](CLAUDE.md).
 
 ## More
 
+- **[Docs](https://docs.woltspace.com)**: every guide, searchable
 - [Native and Docker](docs/native-and-container.md) · [First native run on a Mac](docs/native-first-run.md)
 - [Updates](docs/updates.md): ask your wolt, or `woltspace update`
 - [Shared lodge skills](docs/shared-skills.md) · [Colony seeds](docs/colony-seeds.md)
