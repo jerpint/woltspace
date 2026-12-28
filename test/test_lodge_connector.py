@@ -2564,8 +2564,10 @@ def test_the_owner_changes_only_a_listed_app_and_only_in_the_listed_ways(phone, 
     for change in plain:
         assert phone.change_app("notes", change) == (200, {"ok": True, "app": apps[0]})
     assert asked == [("POST", f"{phone.LODGE_API}/apps/notes/{change}") for change in plain]
-    assert sorted(phone.APP_CHANGES) == ["cloudflare_off", "cloudflare_on", "local", *plain[:4], "tailnet_off",
+    assert sorted(phone.APP_CHANGES) == ["clear_shares", "cloudflare_off", "cloudflare_on", "invite", "local",
+                                         "restart", "revoke", "share", "start", "stop", "sync_shares", "tailnet_off",
                                          "tailnet_on", "unshare"]
+    assert phone.APP_CHANGES["invite"] == 90 and phone.APP_CHANGES["revoke"] == 90 and phone.APP_CHANGES["clear_shares"] == 90
     assert phone.change_app("notes", "logs")[0] == 400 and phone.change_app("notes", "../../wolts/softie/archive")[0] == 400
     for name in ["other", "../notes", None, ""]:
         assert phone.change_app(name, "start")[0] == 404
@@ -2574,6 +2576,34 @@ def test_the_owner_changes_only_a_listed_app_and_only_in_the_listed_ways(phone, 
     assert phone.change_app("notes", "start") == (409, {"error": "notes is already running"})
     monkeypatch.setattr(phone, "lodge_apps", lambda: None)
     assert phone.change_app("notes", "start")[0] == 502
+
+
+def test_the_owner_invites_removes_and_syncs_app_guests_through_shares(phone, monkeypatch):
+    row = {"name": "notes", "shares": ["sam@example.com"], "guests": 1}
+    monkeypatch.setattr(phone, "lodge_apps", lambda: [row])
+    sent, reply_body = [], {"ok": True, "shares": ["sam@example.com"], "warning": ""}
+
+    def fetch(req, timeout=None):
+        sent.append((req.get_method(), req.full_url, json.loads(req.data)))
+        return _LodgeSays(json.dumps(reply_body).encode())
+
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    assert phone.change_app("notes", "invite", "  sam@example.com ") == (200, {"ok": True, "app": row})
+    reply_body["warning"] = "closed in the lodge, entry left at Cloudflare"
+    assert phone.change_app("notes", "revoke", "sam@example.com") == (
+        200, {"ok": True, "app": row, "warning": "closed in the lodge, entry left at Cloudflare"})
+    reply_body["warning"] = ""
+    assert phone.change_app("notes", "sync_shares") == (200, {"ok": True, "app": row})
+    assert phone.change_app("notes", "clear_shares") == (200, {"ok": True, "app": row})
+    assert sent == [
+        ("PUT", f"{phone.LODGE_API}/apps/notes/shares", {"add": "sam@example.com"}),
+        ("PUT", f"{phone.LODGE_API}/apps/notes/shares", {"remove": "sam@example.com"}),
+        ("PUT", f"{phone.LODGE_API}/apps/notes/shares", {"sync": True}),
+        ("PUT", f"{phone.LODGE_API}/apps/notes/shares", {"shares": []}),
+    ]
+    for bad in ("", "   ", None, 42, "x" * 255):
+        assert phone.change_app("notes", "invite", bad)[0] == 422
+    assert len(sent) == 4
 
 
 @pytest.mark.parametrize("change,switches", [
@@ -2597,7 +2627,29 @@ def test_the_owner_changes_where_an_app_answers(phone, monkeypatch, change, swit
     want = [(f"{phone.LODGE_API}/apps/notes/{switch}", "application/json", {"on": on}) for switch, on in switches]
     assert phone.change_app("notes", change) == (200, {"ok": True, "app": row}) and sent == want
     refuse[:] = ["still closing"]
-    assert phone.change_app("notes", change) == (409, {"error": "still closing"}) and sent == want * 2
+    partial_err = {"error": "still closing", "app": row} if len(switches) > 1 else {"error": "still closing"}
+    assert phone.change_app("notes", change) == (409, partial_err) and sent == want * 2
+    if len(switches) > 1:
+        refuse[:] = ["still closing"] * len(switches)
+        assert phone.change_app("notes", change) == (409, {"error": "still closing"}) and sent == want * 3
+
+
+def test_partial_local_failure_returns_refreshed_app_state(phone, monkeypatch):
+    """If Local only turns off Cloudflare (200) and Tailscale refuses (409), the refreshed partial row comes back."""
+    state = {"name": "notes", "cloudflare": True, "tailnet": True}
+    monkeypatch.setattr(phone, "lodge_apps", lambda: [dict(state)])
+
+    def fetch(req, timeout=None):
+        if req.full_url.endswith("/cloudflare"):
+            state["cloudflare"] = False
+            return _LodgeSays(b"{}")
+        raise phone.urllib.error.HTTPError(
+            req.full_url, 409, "no", {}, io.BytesIO(json.dumps({"error": "tailscale busy"}).encode())
+        )
+
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    code, said = phone.change_app("notes", "local")
+    assert code == 409 and said == {"error": "tailscale busy", "app": {"name": "notes", "cloudflare": False, "tailnet": True}}
 
 
 def test_an_apps_last_lines_are_read_only_for_a_listed_app(phone, monkeypatch):
@@ -2620,13 +2672,23 @@ def test_an_app_is_listed_with_its_path_and_its_public_link_only_while_shared(ph
 
 def test_an_app_is_listed_with_where_it_answers_and_the_tunnel_is_not_asked(phone, monkeypatch):
     rows = [{"name": "a", "configured_port": 4006, "port": None, "cloudflare": None, "cloudflare_on": True,
-             "tailnet": True, "tailnet_on": False, "guests": 2},
-            {"name": "b", "configured_port": 99999, "guests": 5000},
-            {"name": "c", "configured_port": True, "guests": "3"}]
+             "tailnet": True, "tailnet_on": False, "guests": 2, "shares": ["sam@example.com", "@team.org"],
+             "tunnel_domain": "example.test", "app_url": "https://a.example.test", "access_status": "ok",
+             "access_ready": True, "dns_ok": False, "sharing_enabled": False},
+            {"name": "b", "configured_port": 99999, "guests": 5000, "cloudflare": False,
+             "app_url": "http://not-https.example", "access_status": "weird", "dns_ok": True},
+            {"name": "c", "configured_port": True, "guests": "3", "shares": "bad", "dns_ok": "nope"}]
     monkeypatch.setattr(phone, "LODGE_URL", "")
     asked = _asked_lodge(phone, monkeypatch, json.dumps(rows).encode())
-    got = {a["name"]: (a["port"], a["cloudflare"], a["tailnet"], a["guests"]) for a in phone.lodge_apps()}
+    listed = {a["name"]: a for a in phone.lodge_apps()}
+    got = {k: (a["port"], a["cloudflare"], a["tailnet"], a["guests"]) for k, a in listed.items()}
     assert got == {"a": (4006, True, False, 2), "b": (0, False, False, 1000), "c": (0, False, False, 0)}
+    assert listed["a"]["shares"] == ["sam@example.com", "@team.org"]
+    assert listed["a"]["access_status"] == "ok" and listed["a"]["access_ready"] is True and listed["a"]["dns_ok"] is False
+    assert listed["a"]["sharing_enabled"] is False and listed["a"]["local_locked"] is False
+    assert listed["b"]["local_locked"] is True and listed["b"]["app_url"] == "" and listed["b"]["access_status"] == "unset"
+    assert listed["b"]["dns_ok"] is True and listed["c"]["dns_ok"] is None
+    assert listed["c"]["shares"] == [] and listed["c"]["sharing_enabled"] is True
     assert asked == [("GET", phone.LODGE_API + "/apps")]
 
 

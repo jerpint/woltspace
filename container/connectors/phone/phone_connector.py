@@ -1614,12 +1614,12 @@ def mark_read(marks):
     return 200, {"ok": True, "read": kept}
 
 
-def lodge_change(path, timeout, failed, body=None):
-    """Ask the lodge for one change (a POST, with `body` as JSON when there is one). Its own refusal comes back in its own words, with its
+def lodge_change(path, timeout, failed, body=None, method="POST"):
+    """Ask the lodge for one change (POST by default, or PUT, with `body` as JSON when there is one). Its own refusal comes back in its own words, with its
     own 4xx; anything else is a 502 and `failed`."""
     data, headers = (b"", {}) if body is None else (json.dumps(body).encode(), {"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(urllib.request.Request(LODGE_API + path, data=data, headers=headers, method="POST"), timeout=timeout) as r:
+        with urllib.request.urlopen(urllib.request.Request(LODGE_API + path, data=data, headers=headers, method=method), timeout=timeout) as r:
             said = json.load(r)
     except urllib.error.HTTPError as e:
         try:
@@ -1686,16 +1686,18 @@ def unarchive_wolt(wolt):
 
 # what an owner may do to an app: seconds to wait
 APP_CHANGES = {"start": 40, "stop": 20, "restart": 60, "share": 45, "unshare": 20,
-               "tailnet_on": 20, "tailnet_off": 20, "cloudflare_on": 20, "cloudflare_off": 20, "local": 20}
+               "tailnet_on": 20, "tailnet_off": 20, "cloudflare_on": 20, "cloudflare_off": 20, "local": 20,
+               "invite": 90, "revoke": 90, "sync_shares": 90, "clear_shares": 90}
 # the changes to where an app answers: the lodge's switches each one sets
 _APP_REACH = {"tailnet_on": {"tailnet": True}, "tailnet_off": {"tailnet": False},
               "cloudflare_on": {"cloudflare": True}, "cloudflare_off": {"cloudflare": False},
               "local": {"cloudflare": False, "tailnet": False}}
+_ACCESS_STATES = ("ok", "pending", "expired", "unset", "invalid")
 
 
-def change_app(name, change):
+def change_app(name, change, entry=None):
     """A lodge phone: its owner starts, stops, restarts or shares one of the lodge's apps, takes its public link
-    back, or changes where it answers. Only an app the lodge lists, only these changes; the app's new line for the tray comes back."""
+    back, invites or removes a guest, or changes where it answers. Only an app the lodge lists, only these changes."""
     apps = lodge_apps()
     if apps is None:
         return 502, {"error": "the lodge isn't answering"}
@@ -1704,15 +1706,33 @@ def change_app(name, change):
     if change not in APP_CHANGES:
         return 400, {"error": "an app can be started, stopped, restarted, shared or unshared, or have where it answers changed"}
     app, wait = f"/apps/{urllib.parse.quote(name, safe='')}", APP_CHANGES[change]
-    if change in _APP_REACH:  # every switch is tried, so one refusal does not leave the other open
+    if change in ("invite", "revoke"):
+        who = entry.strip() if isinstance(entry, str) else ""
+        if not who or len(who) > 254:
+            return 422, {"error": "Enter an email (sam@example.com) or @domain (@example.org)."}
+        key = "add" if change == "invite" else "remove"
+        done = [lodge_change(f"{app}/shares", wait, "the lodge could not update who is invited", {key: who}, method="PUT")]
+    elif change == "sync_shares":
+        done = [lodge_change(f"{app}/shares", wait, "the lodge could not sync Cloudflare invites", {"sync": True}, method="PUT")]
+    elif change == "clear_shares":
+        done = [lodge_change(f"{app}/shares", wait, "the lodge could not clear who is invited", {"shares": []}, method="PUT")]
+    elif change in _APP_REACH:  # every switch is tried, so one refusal does not leave the other open
         done = [lodge_change(f"{app}/{switch}", wait, "the lodge could not change where it answers", {"on": on})
                 for switch, on in _APP_REACH[change].items()]
     else:
         done = [lodge_change(f"{app}/{change}", wait, f"the lodge could not {change} it")]
     for code, said in done:
         if code != 200:
+            if any(c == 200 for c, _ in done) and isinstance(said, dict):
+                fresh = next((a for a in lodge_apps() or [] if a["name"] == name), None)
+                if fresh is not None:
+                    return code, {**said, "app": fresh}
             return code, said
-    return 200, {"ok": True, "app": next((a for a in lodge_apps() or [] if a["name"] == name), None)}
+    out = {"ok": True, "app": next((a for a in lodge_apps() or [] if a["name"] == name), None)}
+    warning = str(done[-1][1].get("warning") or "")[:300] if done and isinstance(done[-1][1], dict) else ""
+    if warning:
+        out["warning"] = warning
+    return 200, out
 
 
 def app_logs(name):
@@ -1744,6 +1764,9 @@ def lodge_apps():
             continue
         path = str(x.get("url") or "")
         port, guests = x.get("configured_port") or x.get("port"), x.get("guests")
+        raw_shares = x.get("shares") if isinstance(x.get("shares"), list) else []
+        app_url = str(x.get("app_url") or "")[:300]
+        status = x.get("access_status")
         out.append({"name": str(x["name"])[:60], "description": str(x.get("description") or "")[:200], "emoji": str(x.get("emoji") or "")[:8],
                     "keeper": str(x.get("keeper") or "")[:60], "running": bool(x.get("running")),
                     "shared": str(x.get("tunnel_url") or "")[:300] if x.get("sharing") else "",
@@ -1751,7 +1774,15 @@ def lodge_apps():
                     "path": path if re.fullmatch(r"/app/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/", path) else "",
                     "port": port if type(port) is int and 1 <= port <= 65535 else 0,
                     "cloudflare": bool(x.get("cloudflare_on")), "tailnet": bool(x.get("tailnet_on")),
-                    "guests": max(0, min(guests, 1000)) if type(guests) is int else 0})
+                    "local_locked": x.get("cloudflare") is False and not bool(x.get("tailnet_on")),
+                    "guests": max(0, min(guests, 1000)) if type(guests) is int else 0,
+                    "shares": [str(s)[:254] for s in raw_shares[:100] if isinstance(s, str) and s],
+                    "tunnel_domain": str(x.get("tunnel_domain") or "")[:120],
+                    "app_url": app_url if app_url.startswith("https://") else "",
+                    "access_status": status if status in _ACCESS_STATES else "unset",
+                    "access_ready": bool(x.get("access_ready")),
+                    "dns_ok": x["dns_ok"] if isinstance(x.get("dns_ok"), bool) else None,
+                    "sharing_enabled": x.get("sharing_enabled") is not False})
     return sorted(out, key=lambda a: (not a["running"], a["name"]))
 
 
@@ -3966,7 +3997,7 @@ class Page(http.server.BaseHTTPRequestHandler):
             code, response = unarchive_wolt(data.get("wolt"))
             return self.answer(code, response)
         if url.path == "/api/apps/change" and isinstance(data, dict):
-            code, response = change_app(data.get("name"), data.get("change"))
+            code, response = change_app(data.get("name"), data.get("change"), data.get("entry"))
             return self.answer(code, response)
         if url.path == "/api/wolves/add" and isinstance(data, dict):
             code, response = wolf_add(data)
