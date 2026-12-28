@@ -621,16 +621,24 @@ def _request_channel(host_header: str, headers) -> Literal["local", "tailnet", "
 
 async def _lodge_caller_allowed(host: str, headers: dict) -> bool:
     """Local (`_local_request`) passes; anyone else needs the owner's token once `access` is set
-    (unreadable refuses)."""
+    (unreadable refuses). A setting on trial is looked at first: the owner's sign-in puts it in force,
+    also when the one in force locks them out. Anything else about it leaves the decision to `access`."""
     if _local_request(host, headers):
         return True
+    token = headers.get("cf-access-jwt-assertion", "")
+    path = access_settings.config_path(WOLTS_DIR)
+    if token and (trial := access_settings.pending(path)):
+        email = await run_in_threadpool(access.verified_email, token, team_domain=trial.settings.team_domain,
+                                        audience=trial.settings.lodge_aud)
+        if email and await run_in_threadpool(access_settings.signed_in, path, trial, email):
+            print("[access] the owner signed in: the new access setting is in force")
+            return True
     try:
-        settings = access_settings.cached(access_settings.config_path(WOLTS_DIR))
+        settings = access_settings.cached(path)
     except access_settings.AccessInvalid:
         return False
     if settings is None:
         return True  # 0.6.x behaviour; doctor warns
-    token = headers.get("cf-access-jwt-assertion", "")
     if not token:
         return False
     email = await run_in_threadpool(

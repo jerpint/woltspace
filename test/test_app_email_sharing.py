@@ -52,7 +52,7 @@ def notes(tmp_path, monkeypatch, key):
     monkeypatch.setattr(lodge.tunnel_mgr, "_tunnel_domain", "example.org")
     monkeypatch.setattr(access, "_client", lambda issuer: SimpleNamespace(
         get_signing_key_from_jwt=lambda t: SimpleNamespace(key=key.public_key())))
-    monkeypatch.setattr(access, "_fetch_down_until", 0.0)
+    monkeypatch.setattr(access, "_fetch_down_until", {})
     import apps
     monkeypatch.setattr(apps, "running_app", lambda name: {"port": 45999} if name == "notes" else None)
     monkeypatch.setattr(apps, "WOLTS_DIR", tmp_path)
