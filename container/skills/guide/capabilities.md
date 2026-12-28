@@ -10,6 +10,7 @@ they live in the file named, or in the command's own help.
 - What Woltspace is, how to install and remove it: `README.md` on [GitHub](https://github.com/jerpint/woltspace/blob/main/README.md)
 - First run on your own machine, step by step, with fixes for common trouble: `docs/native-first-run.md`
 - Native or Docker, and what differs: `docs/native-and-container.md`
+- Run a lodge in a container: start, update, several lodges, stay signed in, follow the latest `main`, disk space (`WOLTSPACE_ENV_FILE`, `WOLTSPACE_ENGINES`): `docs/containers.md`
 - `woltspace start`, `woltspace stop`, `woltspace status`, `woltspace serve`: run the lodge and see how it is: `docs/native-first-run.md`
 - `woltspace restart`: stop and start on the same address: `docs/updates.md`, "Restart"
 - `woltspace doctor`: check what the machine is missing: `docs/native-first-run.md`, "4. Preflight"
