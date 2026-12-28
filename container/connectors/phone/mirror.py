@@ -33,20 +33,33 @@ LOOKS = (0.4, 0.8, 1.5, 2.5, 4.0, 6.0)  # seconds after a tool starts at which t
 TOOLS: dict = {}  # session -> a count that moves with every tool event, so an old look at the terminal gives up
 MARKS: dict = {}  # session -> the words its engine's terminal shows while a dialog waits
 TOLD: dict = {}  # session -> the dialog the chat was last told of, until it is gone from the screen
+WHOLE = 6000  # characters of a request the chat shows; a longer one gets no buttons, never a cut text with Allow
+SETTLED: dict = {}  # (session, the engine's id of a request) -> when its end was told, kept SETTLED_FOR seconds
+SETTLED_FOR = 600
 WAITING: dict = {}  # a button's hidden code -> the Request its hook is waiting on
 
 
 class Request:
-    def __init__(self, session: str, tool: str, tool_input: dict, settles: bool = False):
-        self.session, self.tool, self.tool_input = session, tool, tool_input
+    def __init__(self, session: str, tool: str, tool_input: dict, settles: bool = False, rid: str = ""):
+        self.session, self.tool, self.tool_input, self.rid = session, tool, tool_input, rid  # rid: the engine's id
         self.settles = settles  # its engine says when the terminal answered: the screen is not read for it
         self.done, self.decision = threading.Event(), None
 
 
-def release(session: str, only=None) -> None:
-    """Let the session's waiting hooks go without a decision: the terminal has moved on."""
+def release(session: str, only=None, rid: str = "") -> None:
+    """Let the session's waiting hooks go without a decision: the terminal has moved on. With the engine's id
+    for a request, that one alone: two requests may ask the same thing. The id is kept a while, for a request
+    whose end arrives before the chat has shown it."""
+    if rid:
+        now = time.monotonic()
+        for key, at in list(SETTLED.items()):
+            if now - at > SETTLED_FOR:
+                SETTLED.pop(key, None)
+        SETTLED[(session, rid)] = now
     for code, request in list(WAITING.items()):
-        if request.session == session and (only is None or only == (request.tool, request.tool_input)):
+        if request.session != session:
+            continue
+        if (request.rid == rid) if rid else (only is None or only == (request.tool, request.tool_input)):
             WAITING.pop(code, None)
             request.done.set()
 
@@ -100,7 +113,8 @@ class Mirror:
         if name == "PermissionRequest":
             c = self.chats.chat_for_session(session)
             if c and tool not in ("AskUserQuestion", "ExitPlanMode"):  # those dialogs are the terminal's
-                return self.permission(c, session, tool, tool_input, gone, data.get("engine_settles") is True)
+                return self.permission(c, session, tool, tool_input, gone, data.get("engine_settles") is True,
+                                       str(data.get("request_id") or ""), data.get("terminal_only") is True)
             return
         if name == "PermissionNotice":
             waits = str(data.get("waits") or "").strip()
@@ -114,7 +128,7 @@ class Mirror:
         elif session in self.marks and chat_mirror.permissions(self.wolts_dir):
             self.look(session)  # a tool ran: the dialog of the next one may come up now
         if name == "PostToolUse":
-            release(session, (tool, tool_input))
+            release(session, (tool, tool_input), str(data.get("request_id") or ""))
         else:
             release(session)
         if name != "PostToolUse" or self.pending(session):
@@ -172,13 +186,26 @@ class Mirror:
             c.execute("insert or replace into kv values (?, ?)", (key, json.dumps(value)))
         return value
 
-    def permission(self, c: dict, session: str, tool: str, tool_input: dict, gone, settles=False) -> str | None:
+    def permission(self, c: dict, session: str, tool: str, tool_input: dict, gone, settles=False, rid="",
+                   terminal_only=False) -> str | None:
         detail = str(tool_input.get("command") or tool_input.get("file_path") or tool_input.get("url")
                      or json.dumps(tool_input))
+        if rid and (session, rid) in SETTLED:
+            return None  # answered in the terminal before it got here
+        if terminal_only or len(detail) > WHOLE:
+            # No Allow for what the chat cannot show in full: the owner would approve what they did not read.
+            start = detail[:1500].replace("```", "'''") + ("\n[... cut]" if len(detail) > 1500 else "")
+            self.chats.said(c, f"Permission needed: {tool}\n```\n{start}\n```\n"
+                               "This request is not shown in full here: answer it in the terminal.",
+                            {"via": VIA_PUSH, "session": session})
+            return None
         code = hidden(secrets.token_hex(2))
-        request = WAITING[code] = Request(session, tool, tool_input, settles)  # before the buttons: a tap can be quick
+        request = WAITING[code] = Request(session, tool, tool_input, settles, rid)  # before the buttons: a tap can be quick
+        if rid and (session, rid) in SETTLED:  # it ended while this was being put up
+            WAITING.pop(code, None)
+            return None
         self.pending(session, True)
-        shown = detail[:1500].replace("```", "'''")
+        shown = detail.replace("```", "'''")
         self.chats.said(c, f"Permission needed: {tool}\n```\n{shown}\n```\nbuttons: Allow{code} | Deny{code}",
                         {"via": VIA_PUSH, "session": session})
         until = time.monotonic() + WAIT

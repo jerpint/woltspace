@@ -143,7 +143,7 @@ def _post(wolts_dir: str | Path, body: dict, timeout: float) -> dict | None:
         return None
 
 
-def report(wolts_dir: str | Path, session: str, event: str, text: str, timeout: float = 5) -> bool:
+def report(wolts_dir: str | Path, session: str, event: str, text: str, timeout: float = 2) -> bool:
     """Hand one event of `session` to the Lodge page's connector, in the shape chat_mirror_hook.py sends:
     "UserPromptSubmit" with the prompt, or "Stop" with the turn's last words. For an engine that has no hooks
     of Claude's kind. True when the connector took it. Never raises, and a lodge that is down is ignored."""
@@ -153,22 +153,28 @@ def report(wolts_dir: str | Path, session: str, event: str, text: str, timeout: 
     return _post(wolts_dir, {"session": session, "hook_event_name": event, field: text}, timeout) is not None
 
 
-def ask(wolts_dir: str | Path, session: str, tool: str, tool_input: dict, timeout: float = 86395) -> str | None:
+def ask(wolts_dir: str | Path, session: str, tool: str, tool_input: dict, timeout: float = 86395,
+        request: str = "", whole: bool = True) -> str | None:
     """Show one permission request of `session` in its chat and wait for the owner's tap: "allow", "deny", or
     None when nobody tapped (no chat, the switch off, settled() called, or the lodge down). For an engine whose
-    own messages say when its terminal answered: `engine_settles` tells the connector not to read the screen."""
+    own messages say when its terminal answered: `engine_settles` tells the connector not to read the screen.
+
+    `request` is the engine's own id for it, so settled() lets go of this request and no other. `whole` False
+    says the chat cannot show everything the request covers: it is then shown without buttons, for the terminal."""
     if not session or not active(wolts_dir):
         return None
     answer = _post(wolts_dir, {"session": session, "hook_event_name": "PermissionRequest", "tool_name": tool,
-                               "tool_input": tool_input, "engine_settles": True}, timeout) or {}
+                               "tool_input": tool_input, "engine_settles": True, "request_id": str(request),
+                               "terminal_only": not whole}, timeout) or {}
     return answer.get("decision") if answer.get("decision") in ("allow", "deny") else None
 
 
-def settled(wolts_dir: str | Path, session: str, tool: str, tool_input: dict) -> None:
-    """The request ask() is waiting on was answered somewhere else: let it go, and take its buttons out of play."""
+def settled(wolts_dir: str | Path, session: str, tool: str, tool_input: dict, request: str = "") -> None:
+    """The request ask() is waiting on was answered somewhere else: let it go, and take its buttons out of play.
+    With the engine's id for it, only that one, also when this arrives before the chat has shown it."""
     if session and active(wolts_dir):
         _post(wolts_dir, {"session": session, "hook_event_name": "PostToolUse", "tool_name": tool,
-                          "tool_input": tool_input}, 5)
+                          "tool_input": tool_input, "request_id": str(request)}, 2)
 
 
 def notice(wolts_dir: str | Path, session: str, tool: str, tool_input: dict, waits: str) -> None:
