@@ -424,6 +424,75 @@ def _opencode_api(plan: dict, method: str, path: str, body=None):
         return json.loads(answer.read() or b"null")
 
 
+class OpencodeMirror:
+    """An opencode session's turns, for chat_mirror, from the server's own event stream: a prompt as it is
+    queued, whoever sent it, and the last text of a run when the run ends. Never raises."""
+
+    ENDED = ("session.execution.succeeded", "session.execution.failed", "session.execution.interrupted")
+
+    def __init__(self, session_id: str, session: str | None = None, wolts_dir: str | None = None):
+        self.id = session_id
+        self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
+        self.wolts_dir = wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
+        self.last = ""  # the newest text of the run that is going on
+
+    def take(self, event: dict) -> None:
+        try:
+            kind, data = event.get("type"), event.get("data") or {}
+            if not self.session or data.get("sessionID") != self.id:
+                return
+            if kind == "session.inbox.enqueued":
+                item = data.get("item") or {}
+                text = str((item.get("payload") or {}).get("text") or "").strip()
+                if item.get("type") == "user" and text:
+                    chat_mirror.report(self.wolts_dir, self.session, "UserPromptSubmit", text)
+            elif kind == "session.execution.started":
+                self.last = ""
+            elif kind == "session.text.ended":
+                self.last = str(data.get("text") or "").strip() or self.last
+            elif kind in self.ENDED:  # an empty Stop still ends the chat's "working" sign
+                last, self.last = self.last, ""
+                chat_mirror.report(self.wolts_dir, self.session, "Stop", last)
+        except Exception:
+            log.debug("opencode mirror: event dropped", exc_info=True)
+
+
+def _opencode_events(plan: dict):
+    """The server's event stream, one decoded event at a time, until it closes."""
+    import base64
+    auth = base64.b64encode(f"opencode:{plan['password']}".encode()).decode()
+    request = urllib.request.Request(f"http://127.0.0.1:{plan['port']}/api/event",
+                                     headers={"Authorization": f"Basic {auth}", "Accept": "text/event-stream"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=3600) as stream:
+        for line in stream:
+            if line.startswith(b"data:"):
+                try:
+                    yield json.loads(line[5:])
+                except ValueError:
+                    continue
+
+
+def observe_opencode(plan: dict, session_id: str, alive) -> None:
+    """Hand the session's turns to chat_mirror for as long as its backend lives. The stream is only held
+    while the lodge has the mirror on; a stream that drops is opened again after a capped pause."""
+    mirror, pause = OpencodeMirror(session_id), BACKOFF
+    while alive():
+        if not chat_mirror.enabled(mirror.wolts_dir):
+            time.sleep(5)
+            continue
+        try:
+            for event in _opencode_events(plan):
+                pause = BACKOFF
+                mirror.take(event)
+                if not chat_mirror.enabled(mirror.wolts_dir):
+                    break
+        except Exception:
+            log.debug("opencode observer: stream ended", exc_info=True)
+        time.sleep(pause)
+        pause = min(pause * 2, BACKOFF_CAP)
+
+
 def _wait(check, seconds: float):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -508,6 +577,8 @@ def main(argv: list[str]) -> int:
         elif harness == "opencode" and session:
             write_ready(directory, {"kind": native["kind"], "attempt": attempt, "port": plan["port"],
                                     "password": plan["password"], "session_id": session})
+            threading.Thread(target=observe_opencode, args=(plan, session, lambda: backend.poll() is None),
+                             daemon=True).start()
         return tui.wait()
     finally:
         finish()
