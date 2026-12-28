@@ -28,6 +28,7 @@ import { iosApp } from "./iosApp";
 import { withNewChats } from "./newChats";
 import { woltAvatar } from "./sprites";
 import { WorkingLore } from "./WorkingLore";
+import { PeekWindow } from "./PeekWindow";
 import { Press } from "./ui/Press";
 import { DOCK_MIN, MEDIUM_MIN, place as placeOf, terminalFor, type From } from "./opener";
 import { setSide, useSide } from "./side";
@@ -191,8 +192,10 @@ function Gnaw({
       )}
       {!starting &&
         on.map((w) => {
-          // one width whatever the line says, so it stays put under a finger; a tap opens the wolt's terminal where there is one
-          const open = ctx.openTerminal?.(place, w.wolt);
+          // one width whatever the line says, so it stays put under a finger; a tap peeks at the wolt's terminal where the page can frame it, else opens it
+          const go = ctx.openTerminal?.(place, w.wolt); // the map's popup opens it its own way
+          const peek = go && ctx.peek?.(place, w.wolt, go);
+          const open = peek ?? go;
           const cls =
             "gnaw-row flex-[0_1_300px] min-w-0 flex items-center gap-1.5 pl-[3px] pr-[9px] py-[3px] bg-panel-glass border border-line rounded-lg font-mono font-semibold text-xs text-left whitespace-nowrap no-underline";
           return open ? (
@@ -202,10 +205,16 @@ function Gnaw({
               data-tap
               onClick={open}
               title={`${w.display_name || w.wolt}'s terminal`}
-              aria-label={`${w.display_name || w.wolt} is working: open its terminal`}
+              aria-label={`${w.display_name || w.wolt} is working: ${peek ? "peek at" : "open"} its terminal`}
               className={`${cls} cursor-pointer hover:border-acc`}
             >
-              <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
+              <WorkingLore
+                wolt={w.wolt}
+                name={w.display_name}
+                creature={w.creature}
+                away={!!away[w.wolt]}
+                peek={!!peek}
+              />
             </Press>
           ) : (
             <div key={w.wolt} className={cls}>
@@ -1711,6 +1720,10 @@ export function App() {
       if (!chat || chat.group || chat.wolt !== wolt || !chatTerm(place, wolt).link) return undefined;
       return () => openTerminal(place, wolt, "chat");
     },
+    peek: (place, wolt, dive) => {
+      if (!chatTerm(place, wolt).frame) return undefined;
+      return () => setPeeking({ place, wolt, dive });
+    },
     // who's working where ("" the main chat, else a thread); a room that doesn't say where: everywhere, as before
     busy: (place: string) =>
       state.members.wolts.filter((w) =>
@@ -1890,6 +1903,7 @@ export function App() {
   // person or a wolt: it starts one, and the answers go under it.
   const [starting, setStarting] = useState(false);
   const [termOver, setTermOver] = useState<{ url: string; wolt: string } | null>(null); // a terminal over the whole page (phone, narrow window)
+  const [peeking, setPeeking] = useState<{ place: string; wolt: string; dive: () => void } | null>(null); // a look at one first (PeekWindow)
   const [sessions, setSessions] = useState<{ wolt: string; current: string; terminal?: string } | null>(null); // draft page-quote session picker
   const [newSessionModal, setNewSessionModal] = useState<{
     wolt: string;
@@ -3279,6 +3293,17 @@ export function App() {
   // the sheets a chat's message box opens (sessions, apps) and the recorder: the usual desk and the dock both show them
   const sheets = (
     <>
+      {peeking && chatTerm(peeking.place, peeking.wolt).frame && (
+        <PeekWindow
+          name={woltName(peeking.wolt, state.members.wolts)}
+          frame={chatTerm(peeking.place, peeking.wolt).frame}
+          onClose={() => setPeeking(null)}
+          onDive={() => {
+            setPeeking(null);
+            peeking.dive();
+          }}
+        />
+      )}
       {termOver && <TerminalOver url={termOver.url} wolt={termOver.wolt} onClose={() => setTermOver(null)} />}
       {newSessionModal && (
         <NewSessionModelSheet
