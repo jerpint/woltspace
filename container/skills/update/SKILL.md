@@ -6,7 +6,7 @@ user_invocable: true
 
 # Update Woltspace
 
-Use `woltspace update` as the thin, uv-backed mechanical wrapper. This workflow updates the Python package only; the separate npm `@woltspace/tui` is outside its scope. See [manual update instructions](../../../docs/updates.md).
+Use `woltspace update` as the thin, uv-backed mechanical wrapper. This workflow updates the Python package only; the separate npm `@woltspace/tui` is outside its scope. Manual update instructions: `$WOLTSPACE_DIR/docs/updates.md`.
 
 ## Review and authorize
 

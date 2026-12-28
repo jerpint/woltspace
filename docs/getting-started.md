@@ -89,11 +89,22 @@ woltspace doctor   # check the installation
 
 Stopping the lodge never loses anything - wolts, memory, and apps all live in `~/.woltspace/wolts` and wake up with it.
 
+To update, ask a wolt to "update Woltspace" or run `woltspace update` ([more](updates.md)). `woltspace backup` writes your wolts to one file ([more](backup.md)). To remove Woltspace, run `woltspace stop`, then `uv tool uninstall woltspace`; your data stays in `~/.woltspace` until you delete that folder.
+
 ## Where next
 
-- [Wolts](wolts.md) - creatures, memory, and every wolt's own site.
-- [Telegram](telegram.md) - message your wolts from your phone.
-- [App subdomains](wildcard-subdomain-setup.md) - put apps on your own domain.
-- [Scheduling](scheduling.md) - the wolf runs the jobs. Digests, reviews, reminders.
-- [Wolt orchestration](orchestration.md) - wolts message each other and share the work.
-- [Bring your harness](switching-models.md) - pick the harness and model each wolt thinks with.
+| You want to | Do this |
+|---|---|
+| Know what a wolt is made of | read [Wolts](wolts.md) |
+| Find your way around the app | read [the Lodge app](lodge-app.md) |
+| Give a job to several wolts | [start a group](lodge-app.md#groups), or ask a wolt to "set up a team" |
+| Let wolts share work themselves | read [Wolt orchestration](orchestration.md) |
+| Have something done every morning | ask your wolt, or [add a schedule](scheduling.md) |
+| Have a small tool built and keep it | ask a wolt for an app; it appears under [Apps](lodge-app.md#apps-and-scheduled-jobs) |
+| Put your apps on your own domain | set up [app subdomains](wildcard-subdomain-setup.md) |
+| Use the lodge from your phone | [put it on your Tailscale network](tailscale.md), then [install the app](lodge-app.md#on-your-phone) |
+| Talk from Telegram, Slack or WhatsApp | `/connectors` in the lodge, "Set up with a wolt"; then [these commands](chat-commands.md) |
+| Speak instead of typing | [turn voice on](voice.md) |
+| Use another engine or model | [switch a wolt's engine](switching-models.md) |
+
+You don't have to remember any of this. Ask any wolt "can Woltspace do this, and how?" and it can look it up.

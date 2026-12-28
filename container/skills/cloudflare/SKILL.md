@@ -16,28 +16,28 @@ Ask the user which task they need, then read the matching sub-doc and follow it 
 
 | User intent | Sub-doc | When to use |
 |-------------|---------|-------------|
-| First-time tunnel + Access setup | `setup.md` | No named tunnel yet, or `CLOUDFLARE_TUNNEL_TOKEN` is unset in `/workspace/wolts/.env`. |
+| First-time tunnel + Access setup | `setup.md` | No named tunnel yet, or `CLOUDFLARE_TUNNEL_TOKEN` is unset in `$WOLTSPACE_WOLTS_DIR/.env`. |
 | Add a person to an existing app | `add-access.md` | Tunnel + Access already configured. Granting an email access to the lodge, the wildcard, or one specific subdomain. |
 | Remove a person from an app | `remove-access.md` | Revoking a previously-granted email. |
 
 Quick check for which state the user is in:
 
 ```bash
-source /workspace/wolts/.env
+source "$WOLTSPACE_WOLTS_DIR/.env"
 echo "TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:+SET}"
 echo "TUNNEL_URL=${CLOUDFLARE_TUNNEL_URL:-NOT SET}"
 echo "API_TOKEN=${CLOUDFLARE_API_TOKEN:+SET}"
 echo "ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-NOT SET}"
 ```
 
-- All four set → tunnel is up; user is probably here for `add-access.md` or `remove-access.md`.
+- All four set → the tunnel was created, but its login may be missing: do the check in Step 0 of `setup.md`. If the login works and the tunnel runs, the user is probably here for `add-access.md` or `remove-access.md`.
 - `TUNNEL_TOKEN` unset but `API_TOKEN` set → setup was started but tunnel never landed; resume `setup.md` from Step 4.
 - All unset → fresh install; start at `setup.md` Step 1.
 
 ## Notes that apply to every sub-doc
 
 - All sub-docs are **idempotent** — safe to re-run. If something is already in place, validate and skip.
-- The shared `.env` lives at `/workspace/wolts/.env`. Every Cloudflare API call reads from there.
+- The shared `.env` lives at `$WOLTSPACE_WOLTS_DIR/.env`, in Docker and native lodges alike. Every Cloudflare API call reads from there.
 - Required token permissions for the API token: **Cloudflare Tunnel: Edit**, **DNS: Edit** (scoped to the user's zone), **Access: Apps and Policies: Edit**.
 - Cloudflare Access free tier is 50 users per application. Each lodge or wildcard is one application; the limit doesn't stack across them.
 - The Access auth cookie is scoped to `.{domain}`, so a user who logs into one subdomain stays logged in across every app they have access to for the session duration.
@@ -52,6 +52,7 @@ Browser → subdomain.domain.com
        → localhost:7777 (FastAPI)
 ```
 
-- **Auth at the edge** — unauthorized requests never reach the container.
+- **Auth at the edge** — unauthorized requests never reach the lodge.
 - **Auto-reconnect** — named tunnels survive network blips, same URL persists across restarts.
-- **Quick tunnels remain the default** — named tunnels only activate when env vars are set.
+- **One switch**: a tunnel runs only with `WOLTSPACE_PUBLIC_TUNNEL=true` (an older Docker lodge whose `.env` has no such line counts as `true`). With the token and URL set it is the named tunnel; without them it is a quick tunnel, a random public URL.
+- **A second check in the lodge**: `woltspace access` makes the lodge itself ask for the Access login on remote requests. `setup.md` sets it up.
