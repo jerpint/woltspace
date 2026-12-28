@@ -1093,19 +1093,6 @@ const greeting = () => {
   return h < 6 ? "the lodge never sleeps." : h < 12 ? "good morning." : h < 18 ? "the lodge" : "evening in the lodge.";
 };
 
-// Under the quote, on a computer, when the lodge itself serves this page: the way back to the earlier home, still at
-// /classic.
-function ClassicLink() {
-  return (
-    <a
-      href="/classic"
-      className="relative z-[1] mt-3 inline-flex items-center gap-1 pl-2 pr-3 py-1 rounded-full border border-line bg-paper-glass font-mono text-small text-ink-soft no-underline cursor-pointer hover:border-acc hover:text-acc transition-colors"
-    >
-      <ChevronLeft size={13} />
-      Back to classic lodge
-    </a>
-  );
-}
 // a line of lodge lore under the greeting, a new one every few seconds
 function Quote() {
   const [i, setI] = useState(() => Math.floor(Math.random() * QUOTES.length)),
@@ -1231,7 +1218,6 @@ export function LodgeHome({
             })}
         </div>
         {!first && <Quote />}
-        {!narrow && state.terminal_here && <ClassicLink />}
         {!narrow && (
           <button
             type="button"

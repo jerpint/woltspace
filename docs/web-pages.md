@@ -3,9 +3,8 @@
 Besides [the Lodge app](lodge-app.md), a lodge serves a set of ordinary pages. They have a few things the app
 does not: lodge-wide settings, connectors, teams and a terminal.
 
-`/` opens the app when it runs, otherwise the classic home. `/classic` always opens the classic home; from the
-app's Home on a wide screen, use "Back to classic lodge". Every page below has the same menu on the left (on a
-phone, behind the ☰ button).
+`/` opens the app when it runs, otherwise the classic home. `/classic` always opens the classic home.
+Every page below has the same menu on the left (on a phone, behind the ☰ button).
 
 | Address | What is there |
 | --- | --- |
