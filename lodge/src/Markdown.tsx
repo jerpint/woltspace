@@ -63,7 +63,7 @@ function Inl({ nodes, names }: { nodes: Inline[]; names: Set<string> }): ReactNo
 const HEAD = ["", "text-lead font-bold", "text-reading font-bold", "text-chat font-semibold"];
 const CELL = "px-2 py-1 border border-line align-top min-w-[4.5rem] break-normal [overflow-wrap:normal]";
 
-function Blocks({ blocks, names }: { blocks: Block[]; names: Set<string> }) {
+function Blocks({ blocks, names, wrap }: { blocks: Block[]; names: Set<string>; wrap?: boolean }) {
   return (
     <>
       {blocks.map((b, i) => {
@@ -85,14 +85,18 @@ function Blocks({ blocks, names }: { blocks: Block[]; names: Set<string> }) {
           case "quote":
             return (
               <blockquote key={i} className="m-0 pl-2.5 border-l-[3px] border-line text-dim flex flex-col gap-1.5">
-                <Blocks blocks={b.b} names={names} />
+                <Blocks blocks={b.b} names={names} wrap={wrap} />
               </blockquote>
             );
           case "code":
             return (
               <pre
                 key={i}
-                className="m-0 overflow-x-auto bg-paper border border-line rounded-lg px-2.5 py-2 font-mono text-note leading-snug whitespace-pre [overflow-wrap:normal]"
+                className={`m-0 bg-paper border border-line rounded-lg px-2.5 py-2 font-mono text-note leading-snug ${
+                  wrap
+                    ? "whitespace-pre-wrap [overflow-wrap:anywhere]" // all of it in view: nothing to scroll to
+                    : "overflow-x-auto whitespace-pre [overflow-wrap:normal]"
+                }`}
               >
                 <code>{b.s}</code>
               </pre>
@@ -159,12 +163,22 @@ function List({ l, names, top }: { l: L; names: Set<string>; top?: boolean }) {
 }
 
 // A message with no markdown is one text block: drawn bare, exactly like plain text. Otherwise the blocks stack with a small gap.
-export const Markdown = memo(function Markdown({ text, names }: { text: string; names: Set<string> }) {
+// `wrap`: long lines of a code block fold inside it. For a message you decide on (it offers choices, or a terminal
+// waits for your answer): the whole command is read without scrolling sideways.
+export const Markdown = memo(function Markdown({
+  text,
+  names,
+  wrap,
+}: {
+  text: string;
+  names: Set<string>;
+  wrap?: boolean;
+}) {
   const blocks = parseCached(text);
   if (blocks.length === 1 && blocks[0].k === "text") return <Inl nodes={blocks[0].i} names={names} />;
   return (
     <div className="flex flex-col gap-1.5 min-w-0">
-      <Blocks blocks={blocks} names={names} />
+      <Blocks blocks={blocks} names={names} wrap={wrap} />
     </div>
   );
 });
