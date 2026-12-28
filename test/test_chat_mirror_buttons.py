@@ -122,3 +122,28 @@ def test_a_dialog_is_known_by_its_choices_when_its_question_has_scrolled_away(sc
 
 def test_an_answered_dialog_is_not_seen():
     assert not shows_dialog("● Done.\n" + "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ? for shortcuts")
+
+
+def test_a_button_left_in_the_chat_can_not_answer_a_later_request(tmp_path, monkeypatch):
+    """The code is long, and never one that an open request has. With the same code twice in a row from the
+    source of chance, the second request still gets its own, and the first one's old Allow answers nothing."""
+    import mirror
+    codes = iter(["aaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa", "cccccccccccccccc"])
+    monkeypatch.setattr(mirror.secrets, "token_hex", lambda n: next(codes))
+    WAITING.clear()
+    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+    first, thread_a, got_a, allow_a, deny_a = _ask(tmp_path / "a")
+    second, thread_b, got_b, allow_b, _ = _ask(tmp_path / "b")  # open at the same time: it is not given the first's code
+    assert allow_a != allow_b and len(WAITING) == 2 and len(allow_a) == len("Allow") + 32 <= 40
+    chat = first.chats.chat_for_session("s")
+    assert first.answer(chat, "s", deny_a)
+    thread_a.join(5)
+    assert got_a == ["deny"] and thread_b.is_alive()
+    assert first.answer(chat, "s", allow_a) and thread_b.is_alive()  # the old Allow: the open request is not answered
+    assert first.chats.lines[-1] == "That request is no longer open."
+    assert second.answer(chat, "s", allow_b)
+    thread_b.join(5)
+    assert got_b == ["allow"] and not WAITING
+    old = "Allow" + hidden("d040")  # a button of a lodge from before the code grew
+    assert PERMISSION_REPLY.fullmatch(old) and first.answer(chat, "s", old)
+    assert first.chats.lines[-1] == "That request is no longer open."
