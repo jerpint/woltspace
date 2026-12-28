@@ -137,6 +137,8 @@ before handing over to `npx`.
 
 ## Container
 
+> How to use one, step by step: [run a lodge in a container](containers.md).
+
 ```bash
 woltspace init      # first-time setup
 woltspace start     # start or resume the container

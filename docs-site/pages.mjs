@@ -26,6 +26,7 @@ export const menu = [
       { label: 'Updates', page: 'updates' },
       { label: 'Release notes', page: 'release-notes' },
       { label: 'Backup and restore', page: 'backup' },
+      { label: 'Run in a container', page: 'containers' },
       { label: 'Native and container', page: 'native-and-container' },
       { label: 'First run on a Mac', page: 'native-first-run' },
       { label: 'App subdomains', page: 'wildcard-subdomain-setup' },
