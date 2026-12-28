@@ -26,7 +26,10 @@ from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent / "native" / "chat_mirror_hook.py"
 # The prompt and the turn's end are both mirrored, and both say that an open permission request is over.
-EVENTS = ("UserPromptSubmit", "PermissionRequest", "PermissionNotice", "PostToolUse", "Stop")
+HOOKS = ("UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop")  # Claude Code's own hook events
+# What the connector takes: those, and a notice of ours that a dialog waits in a terminal (no hook of Claude's:
+# written into its settings, it stops the session at a settings error).
+EVENTS = (*HOOKS, "PermissionNotice")
 KEPT = 3600  # seconds a typed line is remembered: it may sit queued behind a long turn
 UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
@@ -190,7 +193,7 @@ def settings_with_hooks(wolts_dir: str | Path, settings: dict) -> dict:
     """`settings` with the mirror's hooks added after whatever hooks it already has."""
     command = shlex.join([sys.executable, str(HOOK), str(_socket(wolts_dir))])
     hooks = dict(settings.get("hooks") or {})
-    for event in EVENTS:
+    for event in HOOKS:
         seconds = 86400 if event == "PermissionRequest" else 10  # a permission waits up to a day for the owner's tap
         entry = {"hooks": [{"type": "command", "timeout": seconds, "command": command}]}
         if entry not in hooks.get(event, []):  # a command built twice for one attempt adds them once
