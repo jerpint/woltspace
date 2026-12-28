@@ -32,6 +32,7 @@ globalThis.ResizeObserver = class {
 const me = "pal@example.com";
 const posts = [];
 let allowed = true;
+let broken = 0;
 const state = {
   title: "lodge",
   me,
@@ -52,6 +53,7 @@ const json = (d, status = 200) =>
   new Response(JSON.stringify(d), { status, headers: { "Content-Type": "application/json" } });
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
+  if (url.startsWith("/api/embed-app") && broken) return json({ error: "no answer" }, broken);
   if (url.startsWith("/api/embed-app"))
     return allowed ? json({ app: "lessons", origin: APP, wolt: "alpha" }) : json({ error: "no" }, 404);
   if (url.startsWith("/api/messages")) {
@@ -169,12 +171,25 @@ test("the framed chat trusts the lodge's record of the app, not the app", async 
   );
   await send("just me");
   assert.equal(posts[2].screen, undefined, "taken off, it is not sent");
+  await tell({ title: "Lesson 11", note: "Question 1, half an answer" });
+  await send("still just me");
+  assert.equal(posts[3].screen, undefined, "a note that changes on the same screen stays off");
+  await tell({ title: "Lesson 11", note: "Question 1, half an answer", quote: "one line" });
+  await send("this line");
+  assert.deepEqual(posts[4].screen, { app: "lessons", title: "Lesson 11", quote: "one line" }, "picked text, no note");
   await tell({ title: "Lesson 12" });
   assert.match(host.textContent, /lessons · Lesson 12/, "another screen brings it back");
 
+  for (const status of [401, 500]) {
+    broken = status;
+    await send(`while the lodge says ${status}`);
+    assert.equal(posts.length, 5, "no answer is not a yes");
+    assert.match(host.textContent, /didn't confirm this app/);
+  }
+  broken = 0;
   allowed = false;
   await send("after it was shared");
-  assert.equal(posts.length, 3, "nothing leaves once the app may not open the chat");
+  assert.equal(posts.length, 5, "nothing leaves once the app may not open the chat");
   assert.match(host.textContent, /can’t open the chat/);
 
   assert.ok(said.length > 0);

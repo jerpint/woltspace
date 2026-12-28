@@ -384,7 +384,11 @@ export function useEmbedController() {
 
   const dispatchSend = async (cid: string, spec: RetrySpec): Promise<string | null> => {
     retries.current.set(cid, spec);
-    if (inApp && !(await onApp.check())) return await settle(cid, null);
+    if (inApp && !(await onApp.check())) {
+      await settle(cid, null);
+      setError("Not sent: the lodge didn't confirm this app. Try again.");
+      return null;
+    }
     onApp.sent(spec.tgt.screen);
     if (!spec.tgt.replyTo) {
       const existingRes = voiceResolvers.current.get(cid);
