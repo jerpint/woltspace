@@ -1,0 +1,19 @@
+{
+  "name": "woltspace-docs",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "sync": "node sync.mjs",
+    "test": "node --test sync.test.mjs",
+    "dev": "node sync.mjs && astro dev",
+    "build": "node sync.mjs && astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.36.3",
+    "@vercel/analytics": "^2.0.1",
+    "astro": "5.18.2",
+    "sharp": "^0.34.0"
+  }
+}

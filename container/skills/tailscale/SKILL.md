@@ -11,8 +11,7 @@ lodge computer a private name like `my-mac.tail1234.ts.net` that only devices
 signed in to the owner's tailnet can reach. You set it up. The owner installs
 Tailscale, maybe clicks one link, and restarts the lodge once.
 
-The full guide for people is `docs/tailscale.md` under `install_root` (from
-`woltspace paths`). This skill is idempotent: a step already done is checked
+The full guide for people is `$WOLTSPACE_DIR/docs/tailscale.md`. This skill is idempotent: a step already done is checked
 and skipped.
 
 ## Rules
