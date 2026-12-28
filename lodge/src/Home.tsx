@@ -1,6 +1,7 @@
 // A lodge phone's home: your wolts, not a room. It's drawn from a layout (blocks, in order) that the room keeps and any
 // of your wolts can rearrange (room.py layout set FILE). A block is data: its type picks one of the drawings below, and
 // nothing a wolt writes is ever drawn as HTML. Tap a wolt: its DM (its own chat with you), or a new one.
+import { previewText } from "./quotes.js";
 import { WorkingGlyph } from "./WorkingGlyph";
 import { splitAsk } from "./asks.js";
 import { useMemo, useState, type ReactNode } from "react";
@@ -40,7 +41,7 @@ const ago = (t: number) => {
 };
 export const preview = (m: Msg) =>
   (
-    (m.kind === "wolt" ? splitAsk(m.text).text || m.text : m.text) ||
+    (m.kind === "wolt" ? splitAsk(m.text).text || m.text : previewText(m.text || "")) ||
     (m.audio ? "🎤 voice note" : m.files?.length ? "📎 file" : m.page ? "📄 " + m.page.title : "")
   ).replace(/\s+/g, " ");
 

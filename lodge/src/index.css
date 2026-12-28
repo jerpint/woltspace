@@ -1178,3 +1178,14 @@ body {
     animation: none;
   }
 }
+
+/* words picked to reply to stay lit while you write (QuoteReply.tsx): a soft wash of the accent under the usual text
+   colour, and a line to mark it: faint in the light, where the wash already shows, and stronger in the dark. */
+::highlight(lodge-quoted) {
+  background-color: color-mix(in srgb, var(--color-acc) 24%, transparent);
+  text-decoration: underline 1.5px color-mix(in srgb, var(--color-acc) 55%, transparent);
+}
+
+:root[data-look="dark"] ::highlight(lodge-quoted) {
+  text-decoration: underline 1.5px color-mix(in srgb, var(--color-acc) 70%, var(--color-ink));
+}
