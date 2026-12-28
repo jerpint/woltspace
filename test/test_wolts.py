@@ -707,6 +707,17 @@ class TestSyncClaudeMdPlatformSection:
             assert sentence in synced
             assert sentence in template
 
+    def test_the_block_sends_a_wolt_to_the_docs_first(self):
+        """Every wolt reads this at the start; the template says it in the same words."""
+        repo = Path(__file__).resolve().parent.parent
+        rule = [line for line in (repo / "template" / "CLAUDE.md").read_text().splitlines()
+                if line.startswith("- **Read the docs before you answer about Woltspace**")]
+        assert len(rule) == 1
+        assert "https://docs.woltspace.com" in rule[0]
+        assert "woltspace guide skill" in rule[0]
+        assert (repo / "container" / "skills" / "guide" / "SKILL.md").is_file()
+        assert rule[0] + "\n" in (repo / "container" / "lib" / "wolts.py").read_text()
+
     def test_skips_wolts_without_claude_md(self, tmp_path):
         mod = _load_entrypoint()
         wolts = tmp_path / "wolts"

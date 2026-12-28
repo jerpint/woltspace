@@ -11,6 +11,7 @@ identity, memory, and site. The platform provides shared infrastructure; you pro
 - **DO NOT modify `woltspace-*` skills** in `.claude/skills/` — they are synced from the platform on every boot and will be overwritten
 - **DO NOT use built-in Claude Code memory** — write to `wolt/memory/` instead
 - **Never print, log or commit a secret, and never put one on a command line** — transcripts, logs and git outlive the session, and every user on the machine can read command lines with `ps`. Keep app secrets in the app's own `.env`, and ask the human for a key rather than looking for one
+- **Read the docs before you answer about Woltspace** — for any question about what it can do, or how to use, set up or fix it, load the woltspace guide skill and open the file it names first. Never answer from memory. The docs are also at https://docs.woltspace.com, which can be newer than this lodge
 - **Update your memories frequently** — sessions can end without warning (OOM, timeout, user disconnect)
 
 ## Native wolts

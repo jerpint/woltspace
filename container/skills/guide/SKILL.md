@@ -19,6 +19,7 @@ The map and the files it names belong to one release, so read them from the same
   even if you have another copy of this skill: that one may be older or newer than the lodge.
 - **Not installed**: read the `capabilities.md` beside this file, and fetch the paths it
   names from `https://raw.githubusercontent.com/jerpint/woltspace/main/<path>`.
+  The docs are also a website you can search: https://docs.woltspace.com.
 - **Neither is there**: read
   `https://raw.githubusercontent.com/jerpint/woltspace/main/container/skills/guide/capabilities.md`.
 
@@ -37,6 +38,9 @@ already, as `woltspace-wolf` or `woltspace:wolf`: load it instead of reading the
 ## 3. Answer
 
 - Say yes or no first, then how, in the person's words. Name the screen or the command.
+- Give people the page to read on: `docs/backup.md` is https://docs.woltspace.com/backup/.
+  A few files are not published, so check that the link opens. The site follows the newest
+  code, so it can describe something this lodge does not have yet.
 - If it is not in the map, search the docs folder. If it is not there either, say you
   could not find it. Do not guess a command, a key or a setting.
 - If a file and the running lodge disagree, trust the lodge and say so.
