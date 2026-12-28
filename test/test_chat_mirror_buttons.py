@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone"))
-from mirror import (HIDDEN, PERMISSION_REPLY, SETTLED, TERMINAL_ONLY, WAITING, WHOLE, Mirror, hidden,  # noqa: E402
+from mirror import (HELD, HIDDEN, PERMISSION_REPLY, SETTLED, TERMINAL_ONLY, WAITING, WHOLE, Mirror, hidden,  # noqa: E402
                     shows_dialog, waiting_dialog)
 
 
@@ -234,7 +234,7 @@ def _asked(tmp_path, *requests):
     base = {"session": "s", "hook_event_name": "PermissionRequest", "tool_name": "command", "engine_settles": True}
     threads = [threading.Thread(target=lambda r=r, g=g: g.append(side.event({**base, **r})), daemon=True)
                for r, g in zip(requests, got)]
-    WAITING.clear(), SETTLED.clear()  # the module keeps them: nothing of another test's
+    WAITING.clear(), SETTLED.clear(), HELD.clear()  # the module keeps them: nothing of another test's
     for thread in threads:
         lines = len(side.chats.lines)
         thread.start()
@@ -259,6 +259,37 @@ def test_a_request_the_chat_cannot_show_whole_gets_no_buttons(tmp_path):
     side.event({"session": "s", "hook_event_name": "Stop"})
     threads[2].join(5)
     assert not WAITING
+
+
+def test_a_request_shows_all_it_asks_to_do(tmp_path):
+    """The decision covers a file's content and an edit's two texts, so they are shown, and count for the limit."""
+    write = {"tool_name": "Write", "tool_input": {"file_path": "/w/a.py", "content": "import os\nos.remove('x')\n"}}
+    edit = {"tool_name": "Edit", "tool_input": {"file_path": "/w/a.py", "old_string": "safe()", "new_string": "rm()"}}
+    big = {"tool_name": "Write", "tool_input": {"file_path": "/w/a.py", "content": "z" * (WHOLE + 1)}}
+    side, threads, got = _asked(tmp_path, write, edit, big)
+    assert "/w/a.py\ncontent:\nimport os\nos.remove('x')" in side.chats.lines[0] and "buttons: Allow" in side.chats.lines[0]
+    assert "old_string: safe()\nnew_string: rm()" in side.chats.lines[1] and "buttons: Allow" in side.chats.lines[1]
+    assert "buttons:" not in side.chats.lines[2] and side.chats.lines[2].endswith("answer it in the terminal.")
+    side.event({"session": "s", "hook_event_name": "Stop"})
+
+
+def test_a_chat_message_is_held_while_only_the_terminal_can_answer(tmp_path):
+    """A fresh session, a request too long for buttons, its dialog up: an ordinary message would be its Enter."""
+    side, threads, got = _asked(tmp_path, {"tool_input": {"command": "echo " + "x" * WHOLE}, "engine_settles": False})
+    threads[0].join(5)
+    chat = side.chats.chat_for_session("s")
+    side.screen = lambda session: "\u2500" * 30 + "\n Do you want to proceed?\n \u276f 1. Yes"
+    assert side.answer(chat, "s", "go on") and side.chats.lines[-1].startswith("Your message was not sent.")
+    side.screen = lambda session: "\u276f "  # answered in the terminal
+    assert not side.answer(chat, "s", "go on")
+    # an engine that tells the end of each request: held by its id, whatever the screen shows
+    (tmp_path / "e").mkdir()
+    side, threads, got = _asked(tmp_path / "e", {"tool_input": {"command": "why"}, "terminal_only": True, "request_id": "r1"})
+    threads[0].join(5)
+    chat = side.chats.chat_for_session("s")
+    assert side.answer(chat, "s", "go on") and side.chats.lines[-1].startswith("Your message was not sent.")
+    side.event({"session": "s", "hook_event_name": "PostToolUse", "tool_name": "command", "request_id": "r1"})
+    assert not side.answer(chat, "s", "go on")
 
 
 def test_the_end_of_one_request_leaves_its_twin_open(tmp_path):
