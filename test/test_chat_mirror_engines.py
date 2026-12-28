@@ -200,24 +200,30 @@ def test_a_codex_request_is_shown_whole_or_left_to_the_terminal(tmp_path, monkey
         "type": "fileChange", "id": "f1", "changes": [{"path": "/w/a.py"}]}}})
     approvals.take({"id": 9, "method": "item/fileChange/requestApproval",
                     "params": {"threadId": "t1", "itemId": "f1", "grantRoot": "/w"}})
-    _until(lambda: len(asked) == 5)
+    approvals.take({"method": "item/started", "params": {"threadId": "t1", "item": {
+        "type": "fileChange", "id": "f2", "changes": [{"path": "/w/a.py", "diff": "+x"}, {"path": "/w/b.py"}]}}})
+    approvals.take({"id": 10, "method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "itemId": "f2"}})
+    _until(lambda: len(asked) == 6)
     shown = {request.split(":")[0]: (text, whole) for (_, text), (request, whole) in zip(asked, asks)}
     assert shown["0"] == ({"command": "curl x\nnetwork access: https x.test\nin: /w"}, True)
     assert shown["1"] == ({"command": "network access: https x.test"}, True)
     assert shown["2"] == ({"command": "reason: needs more"}, False)
     assert shown["8"] == ({"file_path": "files"}, False)
     assert shown["9"] == ({"file_path": "/w/a.py\nwrite access to: /w"}, False)
+    assert shown["10"] == ({"file_path": "/w/a.py, /w/b.py\n/w/a.py:\n+x"}, False)  # one change is not known
     assert not sent
 
 
 def test_a_codex_file_change_names_its_files_and_another_threads_request_is_left(tmp_path, monkeypatch):
     approvals, asked, _, sent = _approvals(tmp_path, monkeypatch, "allow")
     approvals.take({"method": "item/started", "params": {"threadId": "t1", "item": {
-        "type": "fileChange", "id": "i1", "changes": [{"path": "/w/a.py"}, {"path": "/w/b.py"}]}}})
+        "type": "fileChange", "id": "i1", "changes": [{"path": "/w/a.py", "diff": "+x = 1"},
+                                                       {"path": "/w/b.py", "diff": "-y = 2"}]}}})
     approvals.take({"id": 1, "method": "item/fileChange/requestApproval", "params": {"threadId": "other", "itemId": "i1"}})
     approvals.take({"id": 2, "method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "itemId": "i1"}})
     _until(lambda: sent)
-    assert asked == [("file change", {"file_path": "/w/a.py, /w/b.py"})] and sent[0]["id"] == 2
+    assert asked == [("file change", {"file_path": "/w/a.py, /w/b.py\n/w/a.py:\n+x = 1\n/w/b.py:\n-y = 2"})]
+    assert sent[0]["id"] == 2 and asks[-1][1] is True  # the change itself is shown: it may be allowed from the chat
 
 
 def test_a_codex_approval_the_terminal_answered_leaves_the_chat_and_takes_no_tap(tmp_path, monkeypatch):

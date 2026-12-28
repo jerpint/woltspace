@@ -264,7 +264,7 @@ class CodexApprovals:
         self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
         self.wolts_dir = wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
         self.open: dict = {}   # request id -> (tool, tool_input), until someone answered it
-        self.files: dict = {}  # a file change's item id -> the paths it touches
+        self.files: dict = {}  # a file change's item id -> (path, the change as text or None) for each file
         self.lock = threading.Lock()
 
     def wanted(self) -> bool:
@@ -279,7 +279,8 @@ class CodexApprovals:
                 return
             item = params.get("item") or {}
             if method == "item/started" and item.get("type") == "fileChange":
-                self.files[item.get("id")] = [str(c.get("path")) for c in item.get("changes") or [] if c.get("path")]
+                self.files[item.get("id")] = [(str(c.get("path")), c.get("diff")) for c in item.get("changes") or []
+                                              if c.get("path")]
             elif method in self.ASKS and "id" in message and self.wanted():
                 tool_input, whole = self.shown(method, params)
                 # The connection's own number for the request, with the item's: a number can come again.
@@ -295,11 +296,13 @@ class CodexApprovals:
         of it there is no Allow in the chat: the owner must not approve more than they can read."""
         reason = str(params.get("reason") or "").strip()
         if method.startswith("item/fileChange"):
-            paths = self.files.pop(params.get("itemId"), None) or []
+            changes = self.files.pop(params.get("itemId"), None) or []
             root = str(params.get("grantRoot") or "").strip()  # asks for a whole folder, for the session
-            lines = [", ".join(paths) or "files", *([f"write access to: {root}"] if root else []),
-                     *([f"reason: {reason}"] if reason else [])]
-            return {"file_path": "\n".join(lines)}, bool(paths) and not root
+            known = bool(changes) and all(isinstance(diff, str) and diff for _, diff in changes)  # the change itself
+            lines = [", ".join(path for path, _ in changes) or "files",
+                     *([f"write access to: {root}"] if root else []), *([f"reason: {reason}"] if reason else []),
+                     *(f"{path}:\n{diff}" for path, diff in changes if isinstance(diff, str) and diff)]
+            return {"file_path": "\n".join(lines)}, known and not root
         command, net = str(params.get("command") or "").strip(), params.get("networkApprovalContext") or {}
         cwd = params.get("cwd")
         lines = [*([command] if command else []),
