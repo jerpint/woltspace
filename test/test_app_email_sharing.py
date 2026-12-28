@@ -195,15 +195,14 @@ def test_websocket_needs_a_token_and_the_apps_own_origin(notes, sign, monkeypatc
 def test_share_routes_and_cli(notes, monkeypatch, capsys):
     lodge_dir, _ = notes
     client = TestClient(lodge.app, base_url="http://localhost:7777")
-    assert client.put("/apps/notes/shares", json={"shares": ["nope"]}).status_code == 422
-    assert client.put("/apps/notes/shares", json={"shares": ["Dana@example.org"]}).json()["shares"] == [
+    assert client.put("/apps/notes/shares", json={"shares": ["nope"], "lodge_only": True}).status_code == 422
+    assert client.put("/apps/notes/shares", json={"shares": ["Dana@example.org"], "lodge_only": True}).json()["shares"] == [
         "dana@example.org"]
     assert client.get("/apps/notes/shares").json()["shares"] == ["dana@example.org"]
 
     ctl = _ctl(client, monkeypatch)
-    for argv in (["app", "share", "notes", "--to", "@Partner.org"], ["app", "share", "notes", "--revoke",
-                                                                     "dana@example.org"]):
-        ctl(argv)
+    for argv in (["--to", "@Partner.org"], ["--revoke", "dana@example.org"]):
+        ctl(["app", "share", "notes", "--lodge-only", *argv])
     assert app_sharing.shares(lodge_dir, "notes") == ["@partner.org"]
 
 

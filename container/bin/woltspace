@@ -57,7 +57,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _req(method, path, body=None, *, hint="", headers=None):
+def _req(method, path, body=None, *, hint="", headers=None, timeout=15):
     url = f"{API}{path}"
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
@@ -65,7 +65,7 @@ def _req(method, path, body=None, *, hint="", headers=None):
         req.add_header("Content-Type", "application/json")
     try:
         opener = urllib.request.build_opener(_NoRedirect).open if headers else urllib.request.urlopen
-        with opener(req, timeout=15) as r:
+        with opener(req, timeout=timeout) as r:
             return r.status, json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
         try:
@@ -76,7 +76,7 @@ def _req(method, path, body=None, *, hint="", headers=None):
         print(f"cannot reach woltspace API at {API}: {e.reason}", file=sys.stderr)
         sys.exit(2)
     except TimeoutError:
-        print(f"no answer from the lodge in 15 s; it may still be working{hint}", file=sys.stderr)
+        print(f"no answer from the lodge in {timeout} s; it may still be working{hint}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -134,16 +134,27 @@ def cmd_app_action(args):
 
 
 def cmd_app_share(args):
-    status, result = _req("GET", f"/apps/{args.name}/shares")
-    if status < 300 and not args.list:
-        shares = result.get("shares", [])
-        entry = (args.to or args.revoke).strip().lower()
-        shares = sorted(set(shares) | {entry}) if args.to else [s for s in shares if s != entry]
-        status, result = _req("PUT", f"/apps/{args.name}/shares", {"shares": shares})
+    if args.list:
+        status, result = _req("GET", f"/apps/{args.name}/shares")
+    else:
+        change = {"add": args.to} if args.to else {"remove": args.revoke} if args.revoke else {"sync": True}
+        status, result = _req("PUT", f"/apps/{args.name}/shares", {**change, "lodge_only": args.lodge_only},
+                              timeout=90)  # the lodge asks Cloudflare, a few calls of up to 10 s
     if status >= 300:
         print(result.get("error", f"HTTP {status}"), file=sys.stderr)
         raise SystemExit(1)
     print("\n".join(result.get("shares", [])) or f"{args.name}: shared with no one")
+    if args.to and result.get("url"):
+        print(f"Send this link: {result['url']} (they sign in with that email)")
+    if args.to and args.lodge_only:
+        print("Only the lodge's list was changed: let them in at Cloudflare by hand.")
+    if args.to and not args.lodge_only and result.get("login_check") == "skipped":
+        domain = result.get("url", "").partition(".")[2] or "<domain>"
+        print(f"Cloudflare's login methods could not be checked with this token: make sure One-time PIN "
+              f"(or another login guests can use) is enabled for *.{domain}.")
+    if result.get("warning"):
+        print(result["warning"], file=sys.stderr)
+        raise SystemExit(1)
 
 
 def cmd_app_logs(args):
@@ -803,12 +814,15 @@ def main():
         action.add_argument("name")
         action.add_argument("--json", action="store_true")
         action.set_defaults(func=cmd_app_action)
-    share = app_sub.add_parser("share", help="share a private app with an email or @domain")
+    share = app_sub.add_parser("share", help="share a private app with an email or @domain, here and at Cloudflare")
     share.add_argument("name")
     which = share.add_mutually_exclusive_group(required=True)
     which.add_argument("--to", help="alice@example.com or @example.org")
     which.add_argument("--revoke", help="an entry to remove")
     which.add_argument("--list", action="store_true")
+    which.add_argument("--sync", action="store_true", help="tell Cloudflare the guests of all apps again")
+    share.add_argument("--lodge-only", action="store_true",
+                       help="leave Cloudflare alone, for an owner who keeps its rules by hand")
     share.set_defaults(func=cmd_app_share)
     logs = app_sub.add_parser("logs")
     logs.add_argument("name")

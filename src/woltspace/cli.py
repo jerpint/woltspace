@@ -981,6 +981,11 @@ def _access_cmd(args) -> int:
     path = module.config_path(layout.wolts_dir)
     try:
         if args.access_verb == "clear":  # no load: clear must also remove a broken block
+            if risk := _access_clear_risk(layout):
+                if not args.anyway:
+                    raise module.AccessInvalid(f"nothing was changed: {risk}. Take the guests off first (woltspace app "
+                                               "share <app> --revoke <email>), or accept the risk with --anyway")
+                print(f"Warning: {risk}.", file=sys.stderr)
             module.save(path, None)
             print("Cleared: remote callers rely on the tunnel's own Access again.")
             return 0
@@ -1021,6 +1026,22 @@ def _access_saved_line(settings, now: bool, ttl: int, address: str = "at its Clo
         return f"Saved: remote callers need an Access token from {settings.team_domain} for {settings.owner_email}."
     return (f"On trial for {ttl // 60} minutes: open your Lodge {address} and sign in as {settings.owner_email}.\n"
             "That sign-in puts the setting in force. Until then nothing changes. If it does not: woltspace access show")
+
+
+def _access_clear_risk(layout) -> str:
+    """Without the setting the lodge lets in whoever Cloudflare lets through, and guests are let through there."""
+    sys.path.append(str(layout.install_root))
+    from server import app_sharing
+
+    try:
+        lists = app_sharing.every_list(layout.wolts_dir)
+    except ValueError as exc:
+        guests = f"the guest list is not known ({exc})"
+    else:
+        if not lists:
+            return ""
+        guests = "guests are invited (" + "; ".join(f"{app}: {', '.join(sorted(lists[app]))}" for app in sorted(lists)) + ")"
+    return f"{guests}, and without the access setting a guest may be able to open the whole Lodge"
 
 
 def _access_dropped_line(trial) -> str:
@@ -1927,7 +1948,9 @@ def build_parser() -> argparse.ArgumentParser:
     access_setup.add_argument("--owner-email", help="needed only when the Lodge's login lets in more than one email")
     access_setup.add_argument("--now", action="store_true", help="in force at once, as with `set`")
     access_setup.add_argument("--json", action="store_true")
-    access_sub.add_parser("clear", help="remove the access block and any trial (0.6.x behaviour)")
+    access_clear = access_sub.add_parser("clear", help="remove the access block and any trial (0.6.x behaviour)")
+    access_clear.add_argument("--anyway", action="store_true",
+                              help="also while apps have guests, who may then reach the whole Lodge")
 
     transcription = sub.add_parser(
         "transcription", help="show or choose the service that transcribes voice notes"

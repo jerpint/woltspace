@@ -114,7 +114,6 @@ from harnesses import (
     refresh_model_catalogs,
 )
 from apps import (
-    CLOUDFLARE_OFF,
     AppPolicyError,
     WoltspaceApp,
     app_cloudflare_enabled,
@@ -149,6 +148,7 @@ from . import inbox_routes
 from .inbox_routes import TOKEN_HEADER, router as inbox_router
 from . import access, app_sharing, team_message, team_settings, teams_owner
 import access_settings
+from cloudflare_access import CloudflareError, NotReady
 from . import lodge_page
 import team_room
 from notify_prompt import session_send_reply_instruction
@@ -3144,6 +3144,7 @@ def _app_entry(app_obj: WoltspaceApp, run_state: dict | None) -> dict:
         "cloudflare_on": _answers_on_cloudflare(app_obj, run_state),
         "tailnet_on": _tailnet_app_port(app_obj.name) is not None,
         "guests": len(guests),
+        "shares": guests,
         "tunnel_domain": domain,
         "app_url": f"https://{app_obj.name}.{domain}" if domain else "",
         "access_status": access_status,
@@ -3367,31 +3368,49 @@ async def app_shares(name: str):
 
 @app.put("/apps/{name}/shares")
 async def app_set_shares(name: str, payload: dict = Body(...)):
+    """Change who is invited to an app, in the lodge's list and at Cloudflare in one step. Body: one of
+    {"add": entry}, {"remove": entry}, {"shares": [entries]} or {"sync": true} (Cloudflare only), and
+    "lodge_only": true for an owner who keeps Cloudflare's rules by hand."""
     if invalid := _invalid_app_name(name):
         return invalid
-    entries = payload.get("shares")
-    if not isinstance(entries, list):
-        return JSONResponse({"error": "shares must be a list"}, status_code=422)
-    app_obj = await asyncio.to_thread(get_app, name)
-    if entries and not app_obj:
-        # Clearing stays allowed, so a removed app's leftover list can still be emptied.
-        return JSONResponse({"error": f"App {name} not found"}, status_code=404)
+    asked = [key for key in ("add", "remove", "shares", "sync") if key in payload]
+    kind = {"add": str, "remove": str, "shares": list, "sync": bool}
+    if len(asked) != 1 or not isinstance(payload[asked[0]], kind[asked[0]]) or payload[asked[0]] is False:
+        return JSONResponse({"error": "send one of add, remove (an entry), shares (a list) or sync (true)"},
+                            status_code=422)
+    value, lodge_only = payload[asked[0]], payload.get("lodge_only") is True
 
-    def store() -> list[str]:
-        if app_obj and app_obj.cloudflare is False:  # taking a guest off stays allowed
-            if {app_sharing.normalize(entry) for entry in entries} - set(app_sharing.shares(WOLTS_DIR, name)):
-                raise AppPolicyError(CLOUDFLARE_OFF)
-        return app_sharing.set_shares(WOLTS_DIR, name, entries)
+    def store() -> tuple[list[str], str, str]:
+        listed, app_obj = set(app_sharing.shares(WOLTS_DIR, name)), get_app(name)
+        wanted = {app_sharing.normalize(entry) for entry in value} if asked == ["shares"] else set()
+        add = {value} if asked == ["add"] else wanted - listed
+        remove = {value} if asked == ["remove"] else listed - wanted if asked == ["shares"] else set()
+        # Taking a guest off stays allowed, for a removed app's leftover list too.
+        if app_obj is None and (add or asked == ["sync"]):
+            raise LookupError(f"App {name} not found")
+        if add and app_obj.cloudflare is False:
+            raise AppPolicyError(f"{name} is locked to This computer only. Switch it to Just me first.")
+        if asked == ["sync"]:
+            app_sharing.sync(WOLTS_DIR)
+            return sorted(listed), "", ""
+        return app_sharing.change(WOLTS_DIR, name, add=add, remove=remove, lodge_only=lodge_only)
 
     try:
-        stored = await asyncio.to_thread(store)
+        stored, warning, login_check = await asyncio.to_thread(store)
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc.args[0])}, status_code=404)
     except AppPolicyError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+    except CloudflareError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409 if isinstance(exc, NotReady) else 502)
     except (ValueError, OSError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=422)
     finally:
         _evict_app_port(name)
-    return {"app": name, "shares": stored}
+    domain = tunnel_mgr.get_tunnel_domain()
+    return {"ok": True, "app": name, "shares": stored, "guests": len(stored),
+            "url": f"https://{name}.{domain}" if domain else "", "warning": warning,
+            **({"login_check": login_check} if login_check else {})}
 
 
 @app.post("/apps/{name}/unshare")

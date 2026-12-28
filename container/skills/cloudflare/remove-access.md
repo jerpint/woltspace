@@ -2,6 +2,8 @@
 
 Revoke a previously-granted email's access to one app, the lodge, or the wildcard.
 
+**Someone invited with `woltspace app share`** is taken off with `woltspace app share <app> --revoke <email>`, once per app. Do not edit a policy named `woltspace-guests <lodge-host>` (e.g. `woltspace-guests your-lodge.example.com`) by hand: the next share or revoke writes it again from that lodge's lists.
+
 Removing a policy is instant at the edge — the next request from that email gets the login page and fails to authenticate. Existing browser sessions stay valid until their `session_duration` expires; if the revocation is urgent, also revoke the user's session in **Zero Trust → My Team → Users**.
 
 ## Step 1: Gather info
