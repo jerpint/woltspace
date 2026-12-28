@@ -125,6 +125,17 @@ def test_the_script_writes_no_html_and_posts_to_the_lodge_alone():
     assert js.count("postMessage(") == js.count("}, LODGE)") == 2
 
 
+def test_the_beaver_is_the_lodges_own():
+    import re
+
+    js = (server_app.STATIC_DIR / "wolt-shell" / "app-button.js").read_text()
+    ts = (server_app.STATIC_DIR.parents[1] / "lodge" / "src" / "sprites.ts").read_text().split("  beaver: {", 1)[1]
+    drawn = re.findall(r"'([.A-G]{21})'", js)
+    assert len(drawn) == 22 and drawn == re.findall(r'"([.A-G]{21})"', ts.split("],", 1)[0])
+    inks = ts.split("colors: {", 1)[1].split("}", 1)[0]
+    assert js.split("var INK = {", 1)[1].split("}", 1)[0].replace("'", '"').strip() == inks.strip()
+
+
 # --- What is on screen ---
 
 def test_a_screen_is_plain_capped_text():
