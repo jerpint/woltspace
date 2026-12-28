@@ -491,6 +491,7 @@ def test_the_dockerfile_labels_the_build_arg_the_launcher_reads():
     # a label this launcher cannot read never blocks a rebuild
     ("rebuild", {"FAKE_IMAGE_ENGINES": "<no value>"}, None),
     ("rebuild", {"FAKE_IMAGE_ENGINES": "codex,newer"}, None),
+    ("rebuild", {"FAKE_IMAGE_ENGINES": ","}, None),
 ])
 def test_engines_come_from_the_shell_or_the_image(tmp_path, verb, env, built):
     result, calls, _ = _node_sudo_run(tmp_path, verb, **env)
@@ -501,7 +502,7 @@ def test_engines_come_from_the_shell_or_the_image(tmp_path, verb, env, built):
     assert args == ([] if built is None else [built])
 
 
-@pytest.mark.parametrize("value", ["codex,gemini", "codex, pi", "Codex"])
+@pytest.mark.parametrize("value", ["codex,gemini", "codex, pi", "Codex", ",", "codex,", ",codex", "codex,,pi"])
 @pytest.mark.parametrize("verb", ["rebuild", "init"])
 def test_a_bad_engine_list_stops_before_docker_changes_anything(tmp_path, verb, value):
     result, calls, _ = _node_sudo_run(tmp_path, verb, WOLTSPACE_ENGINES=value)
@@ -522,6 +523,21 @@ def test_dockerfile_launcher_and_lodge_know_the_same_engines():
         assert set(names.split("|")) == {"all", *HARNESSES}
     # every engine but Claude Code is installed under its own case
     assert set(re.findall(r"\*,all,\*\|\*,([a-z]+),\*\)", dockerfile)) == set(HARNESSES) - {"claude"}
+
+
+@pytest.mark.parametrize("value, baked", [
+    ("", "all"), ("all", "all"), ("claude", "claude"), ("codex,pi", "codex,pi"),
+    (",", None), ("codex,", None), (",codex", None), ("codex,,pi", None), ("codex, pi", None), ("gemini", None),
+])
+def test_a_direct_docker_build_takes_the_same_lists(tmp_path, value, baked):
+    dockerfile = (ROOT / "container" / "Dockerfile").read_text()
+    [step] = re.findall(r'^RUN (engines=.*?/etc/woltspace/engines)$', dockerfile, re.M | re.S)
+    script = step.replace("/etc/woltspace", str(tmp_path / "etc"))
+    result = subprocess.run(["sh", "-c", script], env={"PATH": os.environ["PATH"], "WOLTSPACE_ENGINES": value},
+                            capture_output=True, text=True)
+    written = tmp_path / "etc" / "engines"
+    assert (result.returncode == 0) == (baked is not None), result.stderr
+    assert (written.read_text().strip() if written.exists() else None) == baked
 
 
 def test_a_release_does_not_reinstall_hermes():

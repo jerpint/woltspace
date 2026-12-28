@@ -345,7 +345,7 @@ _check_node_sudo() {
 # arg, so the Dockerfile's "all".
 _engines_ok() {
   local name
-  case "$1" in ''|*[!a-z,]*) return 1 ;; esac
+  case "$1" in ''|*[!a-z,]*|,*|*,|*,,*) return 1 ;; esac
   for name in $(printf '%s' "$1" | tr ',' ' '); do
     case "$name" in all|claude|codex|opencode|pi|hermes|antigravity) ;; *) return 1 ;; esac
   done

@@ -136,17 +136,21 @@ RUN mkdir -p /workspace/wolts /home/node/.ssh \
 COPY --from=claude /home/node/ /home/node/
 ENV PATH="/home/node/.local/bin:${PATH}"
 
-# An unknown name stops the build here. The label is what the launcher reads to
-# keep a lodge's choice on rebuild; the env is what the lodge reads to say an
-# engine is not in this image. Declared this late so images with different
-# engines still share every layer above.
+# A list that is not exact (unknown name, space, empty entry) stops the build
+# here. The label is what the launcher reads to keep a lodge's choice on rebuild;
+# the file is what the lodge reads to say an engine is not in this image. A file
+# and not an ENV, which `docker run --env-file` could contradict. Declared this
+# late so images with different engines still share every layer above.
 ARG WOLTSPACE_ENGINES
-RUN for e in $(echo "$WOLTSPACE_ENGINES" | tr ',' ' '); do \
+RUN engines="${WOLTSPACE_ENGINES:-all}"; \
+    case "$engines" in *[!a-z,]*|,*|*,|*,,*) \
+      echo "WOLTSPACE_ENGINES: not a comma-separated list without spaces: '$engines'" >&2; exit 1 ;; esac; \
+    for e in $(echo "$engines" | tr ',' ' '); do \
       case "$e" in all|claude|codex|opencode|pi|hermes|antigravity) ;; \
         *) echo "WOLTSPACE_ENGINES: unknown engine '$e'" >&2; exit 1 ;; esac; \
-    done
+    done; \
+    mkdir -p /etc/woltspace && echo "$engines" > /etc/woltspace/engines
 LABEL woltspace.engines="${WOLTSPACE_ENGINES:-all}"
-ENV WOLTSPACE_ENGINES="${WOLTSPACE_ENGINES:-all}"
 
 # Antigravity CLI. Its state — including the OAuth token file
 # (no keyring in the container) — lives in the mount so it survives rebuilds.

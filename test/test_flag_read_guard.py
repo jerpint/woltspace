@@ -61,9 +61,6 @@ ADAPTERS = {
     ("container/Dockerfile", "RUN", "WOLTSPACE_CLAUDE_MANAGED_SETTINGS"),
     ("container/Dockerfile", "RUN", "WOLTSPACE_ENGINES"),
     ("container/Dockerfile", "LABEL", "WOLTSPACE_ENGINES"),
-    ("container/Dockerfile", "ENV", "WOLTSPACE_ENGINES"),
-    # what the image was built with, not a switch: the image's own ENV
-    ("container/lib/harnesses.py", "harness_install_problem", "WOLTSPACE_ENGINES"),
 }
 REGISTRY = "container/lib/flag_registry.py"
 ENV_KEYS = {flag.env if flag.kind == "channel" else flag.key for flag in fr.FLAGS

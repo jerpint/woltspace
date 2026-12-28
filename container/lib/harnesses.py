@@ -1092,6 +1092,18 @@ def _engine_on_path(binary: str) -> bool:
     return shutil.which(binary) is not None
 
 
+# Written by the Dockerfile, root-owned: the engines this image was built with.
+IMAGE_ENGINES_FILE = Path("/etc/woltspace/engines")
+
+
+def _image_engines() -> set[str]:
+    """The engines in this container image. Images built before the file existed carry all."""
+    try:
+        return set(IMAGE_ENGINES_FILE.read_text().strip().split(","))
+    except OSError:
+        return {"all"}
+
+
 def harness_install_problem(name: str | None, *, isolation: str) -> str:
     """Why `name` cannot start here, or "" when it can.
 
@@ -1103,9 +1115,8 @@ def harness_install_problem(name: str | None, *, isolation: str) -> str:
     if isolation != "host":
         if entry.get("native_only"):
             return f'{entry["label"]} requires a native Woltspace lodge.'
-        carried = [e for e in os.environ.get("WOLTSPACE_ENGINES", "").split(",") if e]
-        # Claude Code is in every image; no list, or "all", is a full one.
-        if carried and not {"all", resolve_harness(name)} & {*carried, "claude"}:
+        # Claude Code is in every image.
+        if not {"all", resolve_harness(name)} & {*_image_engines(), "claude"}:
             return (f'{entry["label"]} is not in this lodge\'s image. '
                     "Rebuild it with WOLTSPACE_ENGINES=all to add it.")
         return ""
