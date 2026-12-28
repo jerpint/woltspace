@@ -125,6 +125,7 @@ they live in the file named, or in the command's own help.
 - The settings files and their keys: `docs/environment.md`, "The two settings files"
 - Two lodges on one data folder (`WOLTSPACE_ALLOW_SHARED_DATA_ROOT`): `docs/native-and-container.md`, "Sharing a data root"
 - Read the lodge's own records (`woltspace db`): ask the command for help
+- Which skills a wolt can use, your own included, and where to put one: `docs/skills.md`
 - Skills every wolt shares: `container/skills/lodge-skills/SKILL.md` and `docs/shared-skills.md`
 - How Woltspace's own skills reach a wolt (`skills_delivery`): `docs/skills-delivery.md`
 - Wolts acting on GitHub under a bot's name: `container/skills/setup-github/SKILL.md`

@@ -19,6 +19,7 @@ export const menu = [
       { label: 'Scheduling', page: 'scheduling' },
       { label: 'Wolt orchestration', page: 'orchestration' },
       { label: 'Bring your harness', page: 'switching-models' },
+      { label: 'Skills', page: 'skills' },
       { label: 'Shared skills', page: 'shared-skills' },
       { label: 'Custom creatures', page: 'custom-creatures' },
     ],
