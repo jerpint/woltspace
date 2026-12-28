@@ -34,6 +34,7 @@ export const menu = [
       { label: 'Run in a container', page: 'containers' },
       { label: 'Native and container', page: 'native-and-container' },
       { label: 'App subdomains', page: 'wildcard-subdomain-setup' },
+      { label: 'Another machine', page: 'digging' },
       { label: 'WhatsApp', page: 'whatsapp-agent-platform' },
       { label: 'Conversation history', page: 'conversation-history' },
       { label: 'Colony seeds', page: 'colony-seeds' },
