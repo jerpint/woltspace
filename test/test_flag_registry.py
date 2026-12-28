@@ -19,6 +19,7 @@ from email.message import Message
 from pathlib import Path
 
 import apps
+import chat_mirror
 import conversation_log
 import flag_registry as fr
 import httpx
@@ -59,7 +60,7 @@ def _configs():
     yield "{not json", fr.UNREADABLE
     yield "[" * 100_000 + "]" * 100_000, fr.UNREADABLE
     yield json.dumps([1]), [1]
-    for section in ("inbox", "teams", "conversation_log", "sessions", "page_lodge_chat"):
+    for section in ("inbox", "teams", "conversation_log", "chat_mirror", "sessions", "page_lodge_chat"):
         yield json.dumps({section: "on"}), {section: "on"}
         yield json.dumps({section: {}}), {section: {}}
         for leaf in ("enabled", "native_hints", "discovery", "archive", "keep_days"):
@@ -85,6 +86,7 @@ READERS = [
     ("inbox.native_hints", _native_hints),
     ("teams.discovery", team_roster.discovery_enabled),
     ("conversation_log.enabled", conversation_log.enabled),
+    ("chat_mirror.enabled", chat_mirror.enabled),
     ("sessions.archive", session_archive.enabled),
     ("page_lodge_chat.enabled", lambda d: __import__("site_shell").lodge_chat_configured(d)),
 ]

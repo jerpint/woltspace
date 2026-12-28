@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # registry mirrors, each pinned by a parity test in test_flag_registry.py.
 ADAPTERS = {
     ("container/lib/apps.py", "<module>", "WOLTSPACE_SHARING_ENABLED"),
+    ("container/lib/chat_mirror.py", "enabled", "chat_mirror.enabled"),
     ("container/lib/conversation_log.py", "enabled", "conversation_log.enabled"),
     ("container/lib/inbox.py", "enabled", "inbox.enabled"),
     ("container/lib/inbox.py", "native_hints", "inbox.native_hints"),
