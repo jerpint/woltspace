@@ -19,7 +19,7 @@ Apps can be served at `{app-name}.{your-domain}` (e.g. `corework.woltspace.com`)
 
 ### 1. Cloudflare Access policy (do this first)
 
-Create the Access application and policy **before** opening any route. Without this step, app subdomains are publicly accessible to anyone who knows the URL as soon as DNS and ingress are live:
+Create the Access application and policy **before** opening any route. Without this step nobody can be invited to an app by email, and a public link is open to anyone who knows the URL as soon as DNS and ingress are live. With it, visitors of a public link have to sign in too:
 
 ```bash
 # Create Access application
@@ -114,6 +114,8 @@ Run `woltspace access setup`, so that the lodge checks this login itself:
 woltspace access setup
 ```
 
+Who can open an app, and what each choice needs: [the apps skill](../container/skills/apps/SKILL.md#who-can-open-an-app).
+
 ## How it works
 
 ```
@@ -147,7 +149,7 @@ curl -sL https://corework.yourdomain.com/ | grep -i "cloudflare"
 
 ## Troubleshooting
 
-- **App not found (503):** The app isn't running. Start it via the lodge or API.
+- **"Open this app from your Lodge" (403):** the app is private, stopped or missing. `woltspace app access <app>` says which, and the fix.
 - **DNS not resolving:** Wildcard CNAME may need a few minutes to propagate. Check with `dig *.yourdomain.com @1.1.1.1`.
 - **No Access challenge:** The Access application may not be created, or the domain pattern doesn't match. Check Access apps in the Cloudflare Zero Trust dashboard.
 - **Tunnel not routing:** Verify the wildcard ingress rule exists. The tunnel config is a full replacement — make sure you included ALL rules when updating.

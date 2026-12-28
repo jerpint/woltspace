@@ -277,7 +277,7 @@ curl -s -X POST \
   }"
 ```
 
-The auth cookie is scoped to `.{domain}`, so logging in once (at the lodge or any app) covers all subdomains. After this, any app with `"public": true` in `woltspace.json` is automatically accessible at `{app-name}.{domain}`.
+The auth cookie is scoped to `.{domain}`, so logging in once (at the lodge or any app) covers all subdomains. After this, every app has its own address, `{app-name}.{domain}`, and `woltspace app access <app>` says who can open it there. This login also stands in front of an app with a public link: visitors have to sign in.
 
 To share one private app with a person or a whole domain (no `"public": true`), let the lodge check the apps login too, then name the guests:
 

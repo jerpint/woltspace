@@ -18,7 +18,7 @@ Ask the user:
 1. **Email to add** — e.g. `friend@example.com`
 2. **Scope** — which domain? Examples:
    - The lodge only (e.g. `jerpint.example.com`)
-   - One specific app (e.g. `blog.example.com`)
+   - One specific app (e.g. `blog.example.com`): almost always `woltspace app share`, see above
    - All apps (the wildcard, `*.example.com`)
 
 ## Step 2: Check env
@@ -56,7 +56,9 @@ Match the user's chosen scope to an existing app. Common cases:
 
 Skip this step if an Access app already covers the domain the user picked.
 
-A more specific Access app (e.g. `blog.example.com`) takes precedence over the wildcard (`*.example.com`) at Cloudflare's edge. That's how you give one person access to a single app without exposing the rest.
+A more specific Access app (e.g. `blog.example.com`) takes precedence over the wildcard (`*.example.com`) at Cloudflare's edge.
+
+**Not for a private app of the lodge.** The lodge checks the wildcard's login only, so people who sign in at an app-specific one are still refused. Use `woltspace app share <app> --to <email>`. An app-specific login fits an app with a public link that only some people may reach.
 
 ```bash
 source "$WOLTSPACE_WOLTS_DIR/.env"

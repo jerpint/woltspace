@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 
 import access_settings
-from cloudflare_access import CloudflareAccess, CloudflareError, NotReady
+from cloudflare_access import CloudflareAccess, CloudflareError, NotReady, not_let_in, opens_to_everyone
 from settings_files import edit_json, settings_lock
 
 _EMAIL_RE = re.compile(r"[^@\s]+@[a-z0-9.-]+\.[a-z]{2,}")
@@ -116,6 +116,24 @@ def change(wolts_dir: Path, app: str, *, add: set[str], remove: set[str],
             except (CloudflareError, ValueError) as exc:
                 warning = f"Closed in the lodge, but the entry is left at Cloudflare: {exc}"
         return sorted(listed), warning, login_check
+
+
+def at_cloudflare(wolts_dir: Path, app: str) -> dict:
+    """What a visitor of the app's own address meets at Cloudflare. `login`: the address its login covers, "" for
+    none; `open`: it lets everyone past; `checked`: it is the one this lodge checks; `missing`: guests it stops."""
+    found = {"login": "", "open": False, "checked": False, "missing": [], "error": ""}
+    try:
+        cloudflare = CloudflareAccess(wolts_dir)
+        for host in (f"{app}.{cloudflare.domain}", f"*.{cloudflare.domain}"):  # the exact address wins there
+            if login := cloudflare.app_for(host):
+                policies = cloudflare.policies(login)
+                setting = access_settings.load(access_settings.config_path(wolts_dir))
+                return found | {"login": host, "open": opens_to_everyone(policies),
+                                "checked": bool(setting and setting.apps_aud and setting.apps_aud == login.get("aud")),
+                                "missing": not_let_in(policies, shares(wolts_dir, app))}
+    except (CloudflareError, access_settings.AccessInvalid) as exc:
+        found["error"] = str(exc)
+    return found
 
 
 def set_shares(wolts_dir: Path, app: str, entries: list[str]) -> list[str]:
