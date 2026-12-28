@@ -21,8 +21,8 @@ node src/main.js       # node >= 22 or bun, host or in-container
 
 | key | action |
 | --- | --- |
-| `j/k` `gg/G` `ctrl-d/u` | move / jump top-bottom / half-page |
-| `enter` | attach to the session's real tmux. Inside your own tmux the wolt renders in the pane you are in - the session stays where it is, your prefix and pane keys keep working |
+| `j/k` or arrows, `gg/G`, `ctrl-d/u` | move / jump top-bottom / half-page |
+| `enter` | attach to the session's real tmux. A stopped session (see `a`) is woken first; if that fails, the lodge's reason is printed. Inside your own tmux the wolt renders in the pane you are in - the session stays where it is, your prefix and pane keys keep working |
 | — | there is no key to leave a session, because tmux already has one for each case. Quit claude to end it and fall back to the list; `prefix c` to leave it running and work elsewhere; `prefix &` to take the pane back, which kills the viewer and never the wolt |
 | `n` | start a session for an existing wolt |
 | `c` | create a wolt, confirm cwd/policy, and start its first session |
@@ -32,6 +32,11 @@ node src/main.js       # node >= 22 or bun, host or in-container
 | `/` | search; `tab` / `shift-tab` go to the next / previous match |
 | `a` | toggle dead sessions |
 | `q` | quit |
+
+On the last screen of `n` and `c`, `p` steps through the permission levels the wolt's engine offers: the
+lodge's default, Ask, Auto or Bypass.
+
+When no lodge answers, the cockpit prints what this machine has and lacks, and how to install or start one.
 
 New sessions start in the wolt's home and use the server's permission default.
 The lodge resolves its configured default for the selected engine. Host Bypass
@@ -53,6 +58,6 @@ so engine support and exact-target consent apply when the session starts.
   `--version --json` reports this package and this bin, whatever the version, and otherwise
   falls back to `npx @woltspace/tui@latest`. Install or upgrade each half on its own.
 - **npx-ready by construction:** plain ESM JavaScript (no JSX or build step), stock Node.js
-  18+, scoped package metadata, and a single `woltspace-tui` bin entry.
+  22+, scoped package metadata, and a single `woltspace-tui` bin entry.
 - Message attribution: sends identify as the host user (override `WOLTSPACE_USER`), with no
   reply-by-session line — humans aren't sessions.

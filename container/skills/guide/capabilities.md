@@ -70,6 +70,7 @@ they live in the file named, or in the command's own help.
 - Each wolt's own website, its menu and its look (`WOLTSPACE_SITE_SHELL` for the lodge, `shell` for one wolt): `container/skills/site/SKILL.md`
 - Ask a wolt about a page of its site, from the page (`page_lodge_chat.enabled`, `WOLTSPACE_PAGE_LODGE_CHAT`): `docs/lodge-app.md`, "Ask about a page of a wolt's site"
 - Show a page beside the terminal: `container/skills/viewport/SKILL.md`
+- What you can do in that split view: `docs/web-pages.md`, "A session's split view"
 
 ## 9. Chat apps
 
@@ -82,10 +83,12 @@ they live in the file named, or in the command's own help.
 
 - Wolts message each other: `container/skills/iwcl/SKILL.md`
 - Set up a team with a lead (`teams.discovery`): `container/skills/setup-team/SKILL.md`
+- A team's room in the browser, and who a post wakes: `docs/web-pages.md`, "Teams"
 - A team's shared folder: `container/skills/teams/SKILL.md`
 - The lodge inbox, mail that waits for a wolt (`woltspace inbox`, `inbox.enabled`, `inbox.native_hints`): `container/skills/setup-team/SKILL.md`, "1. Check the lodge"
 - Keep a history of messages (`conversation_log.enabled`): `docs/conversation-history.md`
-- Who may manage teams from outside (`WOLTSPACE_TEAMS_OWNER_HOST`): run `woltspace flags`
+- Read the waiting mail in the browser: `docs/web-pages.md`, "Inbox"
+- Who may manage teams from outside (`WOLTSPACE_TEAMS_OWNER_HOST`): `docs/web-pages.md`, "Teams"
 
 ## 11. Scheduled jobs
 
@@ -113,6 +116,7 @@ they live in the file named, or in the command's own help.
 
 ## 15. Settings
 
+- Settings for the whole lodge, in the browser: `docs/web-pages.md`, "Settings"
 - Which switches are on, and what set them: run `woltspace flags`
 - Environment variables: `docs/environment.md`
 - Two lodges on one data folder (`WOLTSPACE_ALLOW_SHARED_DATA_ROOT`): `docs/native-and-container.md`, "Sharing a data root"
@@ -121,8 +125,10 @@ they live in the file named, or in the command's own help.
 - How Woltspace's own skills reach a wolt (`skills_delivery`): `docs/skills-delivery.md`
 - Wolts acting on GitHub under a bot's name: `container/skills/setup-github/SKILL.md`
 
-## 16. Terminal and Mac app
+## 16. Web pages, terminal and Mac app
 
+- Every page of the lodge and its address: `docs/web-pages.md`
+- A shell on the lodge's machine, in the browser: `docs/web-pages.md`, "Terminal"
 - Terminal cockpit (`woltspace tui`): [its README](https://github.com/jerpint/woltspace/blob/main/tui/README.md)
 - Mac app: [its README](https://github.com/jerpint/woltspace/blob/main/desktop/README.md)
 
