@@ -245,7 +245,6 @@ def test_owner_passes_do_not_open_another_app_or_outlive_their_terms(lodge, monk
         assert response.status_code == 403 and "set-cookie" not in response.headers
     assert lodge == []
 
-    assert "_woltspace_open" not in _handoff(**{"sec-fetch-site": "cross-site"})
 
 
 @pytest.mark.parametrize("path", ["//elsewhere.test/x", "/%5Cevil.test/x", "/\\evil.test/x", "//\\evil.test/x"])
@@ -578,7 +577,7 @@ def test_an_app_off_on_cloudflare_answers_nobody_there(lodge, manifest, running)
     for url, cookie in ((f"https://private.{TD}/", None), (f"https://private.{TD}/", _pass()),
                         (f"https://private.{TD}/?_woltspace_open={ticket}", None)):
         refused = _get(url, cookie)
-        assert refused.status_code == 403 and "Turn on Cloudflare for private" in refused.text
+        assert refused.status_code == 403 and "Open this app from your Lodge" in refused.text
         assert refused.headers["cache-control"] == "no-store" and "set-cookie" not in refused.headers
     assert _ws(f"wss://private.{TD}/hmr", _pass(), origin=f"https://private.{TD}") == 1008
     # A tunnel that rewrites Host is still Cloudflare.
@@ -812,3 +811,80 @@ def test_a_lodge_with_no_app_domain_does_not_send_a_cloudflare_visitor_to_localh
     monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_domain", lambda: "")
     got = _get(f"https://{LODGE}/app/private/")
     assert got.status_code == 403 and "location" not in got.headers
+
+
+# --- No dead ends ---
+
+
+def test_a_stranger_gets_one_answer_whatever_the_app_is(lodge, manifest):
+    """Missing, stopped, off and private look the same but for the name asked for, HTTP and WebSocket."""
+    ticket = server_app._mint_app_token("open", "other", 30)
+    apps._clear_state("other")
+    pages = {"private": _get(f"https://private.{TD}/x?y=1"), "missing": _get(f"https://missing.{TD}/x?y=1"),
+             "other": _get(f"https://other.{TD}/x?y=1")}
+    manifest("private", cloudflare=False)
+    pages["PRIVATE"] = _get(f"https://private.{TD}/x?y=1")
+    seen = {(p.status_code, p.text.replace(f"/app/{name.lower()}/", "/app/NAME/"),
+             tuple(sorted((k, v) for k, v in p.headers.items() if k != "content-length")))
+            for name, p in pages.items()}
+    assert len(seen) == 1 and pages["private"].status_code == 403
+    page = pages["missing"]
+    assert page.text.count("<a ") == 1 and f'href="https://{LODGE}/app/missing/"' in page.text  # app root only
+    assert page.headers["cache-control"] == "no-store"
+    for name in ("private", "missing", "other"):
+        assert _ws(f"wss://{name}.{TD}/hmr", origin=f"https://{name}.{TD}") == 1008
+    assert lodge == []
+    # The owner is told what a stranger is not.
+    assert _get(f"https://other.{TD}/?_woltspace_open={ticket}").status_code == 302
+    stopped = _get(f"https://other.{TD}/", _pass("other"))
+    assert stopped.status_code == 503 and "not running" in stopped.text
+
+
+def _framing(page):
+    return page.headers.get("x-frame-options"), page.headers["content-security-policy"].partition("frame-ancestors ")[2]
+
+
+def test_a_refusal_shows_in_the_lodges_preview_pane_and_nowhere_else(lodge, manifest, monkeypatch):
+    """/tui frames /app/<name>/ and the app's own host. The card that hands out a pass is never framed:
+    see test_only_the_owners_own_step_gets_a_pass."""
+    stranger = _get(f"https://private.{TD}/")
+    assert _framing(stranger) == (None, f"'self' https://{LODGE}")
+    assert 'target="_top"' in stranger.text  # the Lodge refuses to open inside its own pane
+    for host in ("", "evil.example; script-src *", "a.example\nX-Evil: 1", "a.example https://b.example"):
+        monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_hostname", lambda host=host: host)
+        page = server_app._app_host_refused("private")
+        assert _framing(page) == ("DENY", "'none'") and b"<a " not in page.body
+    monkeypatch.undo()
+
+
+def test_a_refusal_in_the_lodge_may_be_framed_by_the_lodge(lodge, manifest):
+    manifest("private", cloudflare=False)
+    page = _get(f"https://{LODGE}/app/private/")
+    assert page.status_code == 403 and _framing(page) == ("SAMEORIGIN", "'self'")
+
+
+def test_a_refusal_says_why_in_the_lodges_log_only(lodge, manifest, monkeypatch, caplog):
+    monkeypatch.setattr(server_app, "_refused_hosts", {})
+    refused = _get(f"https://private.{TD}/?secret=abc")
+    assert "no pass or allowed sign-in" in caplog.text and "no pass" not in refused.text
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("arrival,direct", [
+    ({}, True), ({"sec-fetch-site": "none"}, True),
+    ({"sec-fetch-site": "same-origin", "sec-fetch-mode": "navigate"}, True),
+    ({"sec-fetch-site": "cross-site"}, False),  # back from Cloudflare's sign-in, or any web page
+    ({"sec-fetch-site": "same-site"}, False),  # another app on the tunnel domain
+    ({"sec-fetch-site": "same-origin", "sec-fetch-mode": "cors"}, False),
+])
+def test_only_the_owners_own_step_gets_a_pass(lodge, arrival, direct):
+    got = _get(f"https://{LODGE}/app/private/sub?a=1", **arrival)
+    if direct:
+        assert got.status_code == 302 and "_woltspace_open=" in got.headers["location"]
+        return
+    assert got.status_code == 200 and "location" not in got.headers
+    assert "_woltspace_open" not in got.text and "a=1" not in got.text and "/sub" not in got.text
+    assert 'href="/app/private/"' in got.text and "Open private" in got.text
+    assert "<script" not in got.text and "http-equiv" not in got.text  # a click, never a redirect
+    assert "frame-ancestors 'none'" in got.headers["content-security-policy"]
+    assert got.headers["x-frame-options"] == "DENY" and got.headers["cache-control"] == "no-store"
