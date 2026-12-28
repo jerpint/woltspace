@@ -15,8 +15,20 @@ from pathlib import Path
 
 import chat_mirror
 
-# What the engine itself hands a session as a prompt: the whole of it, in the engine's own wrapping.
-ENGINE = re.compile(r"\s*<(task-notification|system-reminder)>.*</\1>\s*", re.S)
+# What the engine itself hands a session as a prompt, in the engine's own wrapping.
+ENGINE = re.compile(r"\s*<(task-notification|system-reminder)>.*?</\1>\s*", re.S)
+
+
+def engines_own(prompt: str) -> bool:
+    """The whole prompt is the engine's: one wrapped block, or several in a row (a hook's wake note is a
+    task-notification followed by a system-reminder). A word of the owner's beside a block keeps it theirs."""
+    at = 0
+    while at < len(prompt):
+        block = ENGINE.match(prompt, at)
+        if not block:
+            return False
+        at = block.end()
+    return bool(prompt.strip())
 
 
 # A tap sends back only its button's words, so each button carries its request's code, in characters that do not show:
@@ -126,19 +138,35 @@ class Mirror:
         ours = name == "UserPromptSubmit" and chat_mirror.lodge_typed(self.wolts_dir, session, prompt)
         c = self.chats.chat_for_session(session)  # the owner's one-wolt chat; never a group or a page thread
         # A session launched with the whole mirror keeps reporting it after the switch is turned down to permissions.
-        if not c or not chat_mirror.enabled(self.wolts_dir):
+        if not chat_mirror.enabled(self.wolts_dir):
+            return
+        if not c:
+            self.mark(session)  # its chat may open during this turn, on the session's own first message
             return
         if name == "UserPromptSubmit":
-            if prompt and not ours and not ENGINE.fullmatch(prompt):
+            theirs = bool(prompt) and not ours and not engines_own(prompt)
+            self.started(session, theirs)
+            if theirs:
                 owners = self.chats.owners()
                 self.chats.append("human", email=owners[0] if owners else "", text=prompt[:8000],
                                   thread=c["thread"], meta={"via": "terminal"})
         else:
+            # Only a turn the owner started is theirs to read here: one they typed in the terminal, or one
+            # this chat is waiting on. A turn woken by another wolt's mail, a hook or a background task is not.
+            asked = self.started(session, False) or bool(c.get("working_until"))
             text = str(data.get("last_assistant_message") or "").strip()
-            if text and not self.notified(session, c["thread"]):
+            if text and asked and not self.notified(session, c["thread"]):
                 self.chats.said(c, text, {"via": "terminal", "session": session})
             self.chats.keep(c["thread"], c["wolt"], working_until=None)
         self.mark(session)  # where the next look for the session's own words starts
+
+    def started(self, session: str, by_owner: bool) -> bool:
+        """Note whether the turn now starting is one the owner typed in the terminal; return what was noted."""
+        key = "mirror-own:" + session
+        with self.chats.LOCK, self.chats.db() as c:
+            row = c.execute("select v from kv where k=?", (key,)).fetchone()
+            c.execute("insert or replace into kv values (?, ?)", (key, json.dumps(bool(by_owner))))
+        return bool(row and json.loads(row[0]))
 
     def mark(self, session: str) -> None:
         with self.chats.LOCK, self.chats.db() as c:
