@@ -264,7 +264,7 @@ class CodexApprovals:
         self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
         self.wolts_dir = wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
         self.open: dict = {}   # request id -> (tool, tool_input), until someone answered it
-        self.files: dict = {}  # a file change's item id -> (path, the change as text or None) for each file
+        self.files: dict = {}  # a file change's item id -> (path, what is done, the change as text or None) for each file
         self.lock = threading.Lock()
 
     def wanted(self) -> bool:
@@ -279,8 +279,8 @@ class CodexApprovals:
                 return
             item = params.get("item") or {}
             if method == "item/started" and item.get("type") == "fileChange":
-                self.files[item.get("id")] = [(str(c.get("path")), c.get("diff")) for c in item.get("changes") or []
-                                              if c.get("path")]
+                self.files[item.get("id")] = [(str(c.get("path")), self.kind(c.get("kind")), c.get("diff"))
+                                              for c in item.get("changes") or [] if c.get("path")]
             elif method in self.ASKS and "id" in message and self.wanted():
                 tool_input, whole = self.shown(method, params)
                 # The connection's own number for the request, with the item's: a number can come again.
@@ -291,6 +291,16 @@ class CodexApprovals:
         except Exception:
             log.debug("codex approvals: take failed", exc_info=True)
 
+    @staticmethod
+    def kind(value) -> str:
+        """What a file change does, in words; empty when codex names something this does not know."""
+        if not isinstance(value, dict) or value.get("type") not in ("add", "delete", "update"):
+            return ""
+        if set(value) - {"type", "move_path", "movePath"}:
+            return ""
+        moved = value.get("move_path") or value.get("movePath")
+        return f"{value['type']}, moved to {moved}:" if moved else value["type"]
+
     def shown(self, method: str, params: dict) -> tuple[dict, bool]:
         """What the chat shows for one request, and whether that is all the request covers. Without the whole
         of it there is no Allow in the chat: the owner must not approve more than they can read."""
@@ -298,10 +308,12 @@ class CodexApprovals:
         if method.startswith("item/fileChange"):
             changes = self.files.pop(params.get("itemId"), None) or []
             root = str(params.get("grantRoot") or "").strip()  # asks for a whole folder, for the session
-            known = bool(changes) and all(isinstance(diff, str) and diff for _, diff in changes)  # the change itself
-            lines = [", ".join(path for path, _ in changes) or "files",
+            # The change itself: what is done to each file (add, delete, update, move) and its text.
+            known = bool(changes) and all(kind and isinstance(diff, str) and diff for _, kind, diff in changes)
+            lines = [", ".join(path for path, _, _ in changes) or "files",
                      *([f"write access to: {root}"] if root else []), *([f"reason: {reason}"] if reason else []),
-                     *(f"{path}:\n{diff}" for path, diff in changes if isinstance(diff, str) and diff)]
+                     *(f"{kind or 'change'} {path}:\n{diff}" for path, kind, diff in changes
+                       if isinstance(diff, str) and diff)]
             return {"file_path": "\n".join(lines)}, known and not root
         command, net = str(params.get("command") or "").strip(), params.get("networkApprovalContext") or {}
         cwd = params.get("cwd")
