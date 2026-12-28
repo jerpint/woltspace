@@ -50,14 +50,18 @@ class Request:
 
 
 def operation(tool_input: dict) -> str:
-    """All of what a request asks to do, as text: the decision covers every field, so every field is shown.
-    The command, path or address first, then the rest by name (a file's content, an edit's old and new text)."""
-    first = next((k for k in ("command", "file_path", "url") if tool_input.get(k)), None)
+    """All of what a request asks to do, as text: the decision covers every field, so every field is shown,
+    an empty one too (an empty content empties the file). The command, path or address first, then the rest."""
+    first = next((k for k in ("command", "file_path", "url") if isinstance(tool_input.get(k), str) and tool_input[k]),
+                 None)
     if first is None:
         return json.dumps(tool_input)
-    rest = [f"{k}:\n{v}" if isinstance(v, str) and "\n" in v else f"{k}: {v if isinstance(v, str) else json.dumps(v)}"
-            for k, v in tool_input.items() if k not in (first, "description") and v not in (None, "", False)]
-    return "\n".join([str(tool_input[first]), *rest])
+
+    def field(name, value) -> str:
+        if not isinstance(value, str):
+            return f"{name}: {json.dumps(value)}"
+        return f"{name}:\n{value}" if "\n" in value else f"{name}: {value or '(empty)'}"
+    return "\n".join([tool_input[first], *(field(k, v) for k, v in tool_input.items() if k != first)])
 
 
 def release(session: str, only=None, rid: str = "") -> None:
