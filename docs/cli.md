@@ -65,7 +65,7 @@ machine. More: [Native and container](native-and-container.md).
 | `speech show`, `set`, `clear` | who speaks for your wolts ([voice](voice.md)) |
 | `access show`, `set`, `clear` | the login in front of a Cloudflare tunnel ([Cloudflare](../container/skills/cloudflare/SKILL.md)) |
 | `whatsapp setup` | set up [WhatsApp](whatsapp-agent-platform.md) in a private terminal |
-| `dig grant`, `list`, `revoke`, `connect` | [work on another machine](digging-v0.md) |
+| `dig grant`, `list`, `revoke`, `connect` | [work on another machine](digging.md) |
 | `backup`, `restore`, `restore-sessions` | [backup](backup.md) |
 | `db show TABLE` | read one table of the lodge's own records; it changes nothing |
 

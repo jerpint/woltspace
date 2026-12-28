@@ -29,6 +29,8 @@ woltspace start
 
 Use `uv tool install` rather than `uv pip install` so the `woltspace` command is installed as an isolated CLI and is available outside a project virtual environment. Telegram and Slack dependencies are included by default.
 
+Prefer to keep your wolts in a Docker container? See [run a lodge in a container](containers.md).
+
 The terminal UI is optional. It runs from npm:
 
 ```bash

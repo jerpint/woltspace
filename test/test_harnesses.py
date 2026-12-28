@@ -1627,6 +1627,29 @@ def test_a_missing_engine_is_named_on_a_native_lodge(monkeypatch):
     assert harness_install_problem("pi", isolation="host") == ""
 
 
+def test_an_engine_left_out_of_the_image_is_named(monkeypatch, tmp_path):
+    import harnesses
+    from harnesses import HARNESSES, harness_install_problem
+
+    baked = tmp_path / "engines"
+    monkeypatch.setattr(harnesses, "IMAGE_ENGINES_FILE", baked)
+    # The image's own file decides: an env file handed to docker run cannot
+    # hide an engine that is there. No file (older images) carries everything.
+    monkeypatch.setenv("WOLTSPACE_ENGINES", "codex")
+    assert not any(harness_install_problem(h, isolation="external") for h in HARNESSES)
+    baked.write_text("all\n")
+    assert not any(harness_install_problem(h, isolation="external") for h in HARNESSES)
+    # ... nor claim one that is not.
+    monkeypatch.setenv("WOLTSPACE_ENGINES", "all")
+    baked.write_text("claude\n")
+    assert {h for h in HARNESSES if not harness_install_problem(h, isolation="external")} == {"claude"}
+    baked.write_text("codex\n")
+    assert {h for h in HARNESSES if not harness_install_problem(h, isolation="external")} == {"claude", "codex"}
+    assert harness_install_problem("pi", isolation="external") == (
+        f"{HARNESSES['pi']['label']} is not in this lodge's image. "
+        "Rebuild it with WOLTSPACE_ENGINES=all to add it.")
+
+
 # --- permission levels: one table, enforced or refused ---------------------
 
 def _policy(mode, isolation):
