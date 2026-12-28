@@ -362,6 +362,7 @@ def _db_health(adoption: dict) -> dict:
 
 TEMPLATES_DIR = WOLTSPACE_DIR / "templates"
 STATIC_DIR = PUBLIC_DIR / "static"
+LODGE_FACES = WOLTSPACE_DIR / "container" / "connectors" / "phone" / "dist" / "faces.json"  # lodge/scripts/faces.mjs
 
 
 def sidebar_context(_request: Request) -> dict[str, bool]:
@@ -1090,13 +1091,34 @@ async def _embed_app_frame(request: Request) -> _AppFrame | None:
     return frame if frame and urlsplit(asked).netloc == urlsplit(frame.lodge_origin).netloc else None
 
 
+def _wolt_face(name: str) -> dict | None:
+    """A wolt as the Lodge draws it, for the wolt button: its creature's pixels and its hat, chosen or from its name
+    (lodge/src/hats.ts). None when the built page has no faces: the button then wears the plain beaver."""
+    try:
+        faces = json.loads(LODGE_FACES.read_text(encoding="utf-8"))
+        wolt = json.loads((WOLTS_DIR / name / "wolt" / "wolt.json").read_text(encoding="utf-8"))
+        look, hats = wolt.get("look"), {h["id"]: h for h in faces["hats"]}
+        chosen = look.get("hat") if isinstance(look, dict) else None
+        if not isinstance(chosen, str):
+            n = 0
+            for c in name:
+                n = (n * 31 + ord(c)) & 0xFFFFFFFF
+            chosen = list(hats)[n % len(hats)]
+        kind = base_type(wolt.get("type") or "raccoon")
+        kind = kind if kind in faces["sprites"] else "raccoon"
+        return {**faces["sprites"][kind], "at": faces["at"][kind], "hat": hats.get(chosen)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 async def _app_button_script(name: str, host: str, headers) -> Response:
     """app-button.js with this app's settings, or 404: the page then simply has no button."""
     frame = await asyncio.to_thread(_app_frame, name, host, headers)
     if frame is None:
         return PlainTextResponse("no wolt button here", status_code=404, headers={"Cache-Control": "no-store"})
     source = (STATIC_DIR / "wolt-shell" / "app-button.js").read_text(encoding="utf-8")
-    settings = json.dumps({"app": name, "lodge": frame.lodge_origin, "wolt": frame.app.keeper})
+    settings = json.dumps({"app": name, "lodge": frame.lodge_origin, "wolt": frame.app.keeper,
+                           "face": await asyncio.to_thread(_wolt_face, frame.app.keeper)})
     return Response(f"{source}\nwoltButton({settings});\n", media_type="text/javascript",
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 

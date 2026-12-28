@@ -114,9 +114,14 @@ export function EmbedChat() {
         freshThreads={freshThreads}
         threadsOpen={threadsOpen}
         fullId={fullId}
-        framed={c.framed && !c.inApp}
-        expanded={expanded}
+        framed={c.framed}
+        expanded={c.inApp ? c.onApp.big : expanded}
+        onClose={() => {
+          if (c.inApp) c.onApp.ask("embed-close");
+          else window.parent.postMessage({ shellphone: 1, type: "embed-close" }, location.origin);
+        }}
         onToggleExpand={() => {
+          if (c.inApp) return c.onApp.ask("embed-expand", { expanded: !c.onApp.big });
           const next = !expanded;
           setExpanded(next);
           if (c.framed) {
@@ -205,9 +210,7 @@ export function EmbedChat() {
         </div>
       )}
 
-      {c.onApp.screen && (
-        <ScreenCard screen={c.onApp.screen} onDismiss={c.onApp.drop} className="flex-none mx-3 mb-1.5" />
-      )}
+      {c.screen && <ScreenCard screen={c.screen} onDismiss={c.onApp.drop} className="flex-none mx-3 mb-1.5" />}
       <div className="flex-none relative">
         <Composer
           key={`c:${compId}`}

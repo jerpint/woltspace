@@ -22,6 +22,7 @@ def button(lodge, manifest, monkeypatch, tmp_path):  # noqa: F811
     (tmp_path / "woltspace.json").write_text(json.dumps({"page_lodge_chat": {"enabled": True}}))
     (tmp_path / "wolt-a" / "wolt").mkdir(parents=True)
     (tmp_path / "wolt-a" / "wolt" / "wolt.json").write_text(json.dumps({"name": "wolt-a", "type": "raccoon"}))
+    monkeypatch.setattr(server_app, "LODGE_FACES", tmp_path / "not-built.json")  # whether or not this checkout has a page
     manifest("private", wolt_button=True)
     return lodge
 
@@ -47,7 +48,7 @@ def test_an_app_that_opted_in_gets_the_script_the_frame_and_its_keeper(button):
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
     assert r.headers["cache-control"] == "no-store"
     settings = json.loads(r.text.rstrip().rsplit("woltButton(", 1)[1].removesuffix(");"))
-    assert settings == {"app": "private", "lodge": LOCAL, "wolt": "wolt-a"}
+    assert settings == {"app": "private", "lodge": LOCAL, "wolt": "wolt-a", "face": None}
     assert button == []  # the app itself was never asked
     assert _allowed()
     assert _get(f"{LOCAL}/api/embed-app?app=private").json() == {
@@ -122,7 +123,7 @@ def test_the_script_writes_no_html_and_posts_to_the_lodge_alone():
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "fetch(", "XMLHttpRequest",
                  "sendBeacon", "'*'", '"*"', "/api/"):
         assert sink not in js, sink
-    assert js.count("postMessage(") == js.count("}, LODGE)") == 2
+    assert js.count("postMessage(") == js.count("}, LODGE)") == 3  # what is on screen, the ping, the size
 
 
 def test_the_beaver_is_the_lodges_own():
@@ -134,6 +135,33 @@ def test_the_beaver_is_the_lodges_own():
     assert len(drawn) == 22 and drawn == re.findall(r'"([.A-G]{21})"', ts.split("],", 1)[0])
     inks = ts.split("colors: {", 1)[1].split("}", 1)[0]
     assert js.split("var INK = {", 1)[1].split("}", 1)[0].replace("'", '"').strip() == inks.strip()
+
+
+def test_the_button_wears_the_keepers_face_and_hat(tmp_path, monkeypatch):
+    import json
+
+    hats = json.loads((server_app.STATIC_DIR.parents[1] / "lodge" / "src" / "hats" / "hats.json").read_text())
+    faces = tmp_path / "faces.json"
+    faces.write_text(json.dumps({
+        "sprites": {k: {"map": [k], "colors": {}} for k in ("raccoon", "beaver")},
+        "at": {"raccoon": {"x": 1, "y": 2}, "beaver": {"x": 3, "y": 4}},
+        "hats": [{**h, "src": "data:," + h["id"]} for h in hats]}))
+    monkeypatch.setattr(server_app, "LODGE_FACES", faces)
+    monkeypatch.setattr(server_app, "WOLTS_DIR", tmp_path)
+    home = tmp_path / "jerpintio" / "wolt"
+    home.mkdir(parents=True)
+
+    def face(**wolt):
+        (home / "wolt.json").write_text(json.dumps(wolt))
+        return server_app._wolt_face("jerpintio")
+
+    assert face(type="raccoon")["hat"]["id"] == "teal-cowboy-hat"  # what lodge/src/hats.ts says for this name
+    assert face(type="beaver", look={"hat": "crown"}) == {
+        "map": ["beaver"], "colors": {}, "at": {"x": 3, "y": 4}, "hat": {"id": "crown", "name": "crown", "w": 16, "h": 14, "src": "data:,crown"}}
+    assert face(type="raccoon", look={"hat": "none"})["hat"] is None
+    assert face(type="wolf")["map"] == face()["map"] == ["raccoon"], "a creature without pixels is drawn as in the Lodge"
+    faces.unlink()
+    assert face(type="raccoon") is None, "no faces: the plain beaver"
 
 
 # --- What is on screen ---
