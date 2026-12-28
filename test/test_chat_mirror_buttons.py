@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone"))
-from mirror import HELD, HIDDEN, PERMISSION_REPLY, SETTLED, TERMINAL_ONLY, WAITING, WHOLE, Mirror, hidden, shows_dialog  # noqa: E402
+from mirror import (HELD, HIDDEN, PERMISSION_REPLY, SETTLED, TERMINAL_ONLY, WAITING, WHOLE, Mirror, hidden,  # noqa: E402
+                    operation, shows_dialog)
 
 
 def test_the_code_does_not_show_and_comes_back_with_the_tap():
@@ -183,6 +184,11 @@ def test_a_request_shows_all_it_asks_to_do(tmp_path):
     assert "old_string: safe()\nnew_string: rm()" in side.chats.lines[1] and "buttons: Allow" in side.chats.lines[1]
     assert "buttons:" not in side.chats.lines[2] and side.chats.lines[2].endswith("answer it in the terminal.")
     side.event({"session": "s", "hook_event_name": "Stop"})
+    # an empty value is a thing done too: a file emptied, a text deleted. And nothing of the request is left out.
+    assert operation({"file_path": "/w/a.py", "content": ""}) == "/w/a.py\ncontent: (empty)"
+    assert operation({"file_path": "/w/a.py", "old_string": "safe()", "new_string": "", "replace_all": False}) == (
+        "/w/a.py\nold_string: safe()\nnew_string: (empty)\nreplace_all: false")
+    assert operation({"command": "ls", "description": "list", "timeout": 0}) == "ls\ndescription: list\ntimeout: 0"
 
 
 def test_a_chat_message_is_held_while_only_the_terminal_can_answer(tmp_path):
