@@ -145,7 +145,9 @@ async function mount(t) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(React.createElement(LodgeTeamsBody, { wolts: [] })));
+  await act(async () =>
+    root.render(React.createElement(LodgeTeamsBody, { wolts: [...WOLTS, { wolt: "newborn" }, { wolt: "sleepy" }] })),
+  );
   await flush();
   t.after(async () => {
     await act(async () => root.unmount());
@@ -192,9 +194,15 @@ test("a new team: a name, a lead, its members, and then its room", async (t) => 
   await click(button(host, "New team"));
   assert.equal(button(host, "Create team").disabled, true); // no name and no lead yet
   await type(host.querySelector('input[aria-label="Team name"]'), "  Writers ");
-  await click(button(host, "becky")); // the first one tapped leads
-  await click(button(host, "softie"));
-  assert.match(within(host, "Members").textContent, /2 · lead becky/);
+  await click(row(host, "becky")); // the first one added leads
+  await click(row(host, "softie"));
+  assert.deepEqual(
+    [...within(host, "On the team").querySelectorAll('[aria-pressed="true"]')].map(
+      (b) => b.parentElement.parentElement.parentElement.textContent,
+    ),
+    ["beckyLead"],
+  );
+  assert.match(within(host, "Add wolts").textContent, /1 to pick from.*astre/s);
   await click(button(host, "Create team"));
   assert.deepEqual(lodge.saved, [{ name: "Writers", lead: 2, members: [2, 3] }]);
   assert.equal(host.querySelector('[role="tab"][aria-selected="true"]').textContent, "Room");
@@ -206,13 +214,15 @@ test("a team's settings: what the lodge has, changed in one save; a refusal says
   await click(row(host, "Builders"));
   await click(host.querySelector('[role="tab"][data-key="settings"]'));
   assert.equal(host.querySelector('input[aria-label="Team name"]').value, "Builders");
-  assert.equal(button(host, "astre").getAttribute("aria-pressed"), "true");
-  assert.equal(button(host, "becky").getAttribute("aria-pressed"), "false");
-  await click(button(host, "becky"));
-  await click(button(host, "astre")); // the lead leaves: the next member leads
+  assert.match(within(host, "On the team").textContent, /astre.*softie/s);
+  assert.match(within(host, "Add wolts").textContent, /becky/);
+  await click(row(within(host, "Add wolts"), "becky"));
+  await click(host.querySelector('button[aria-label="Remove astre"]')); // the lead leaves: the next member leads
   await click(button(host, "Save team"));
   assert.deepEqual(lodge.saved, [{ team_id: 7, name: "Builders", lead: 3, members: [3, 2] }]);
-  await click([...host.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Lead")[0]); // becky's
+  await click(
+    [...within(host, "On the team").querySelectorAll("button")].filter((b) => b.textContent.trim() === "Lead")[1],
+  ); // becky's
   await click(button(host, "Save team"));
   assert.equal(lodge.saved[1].lead, 2);
   lodge.saved.length = 1;
@@ -281,4 +291,21 @@ test("a room the lodge keeps for its owner shows who is on the team and nothing 
   assert.match(host.textContent, /only for the lodge's owner/);
   assert.match(host.textContent, /astre.*Lead.*softie.*Member/s);
   assert.equal(host.querySelector("textarea"), null);
+});
+
+test("many wolts: a few letters find one, and the ones with no inbox are counted, not offered", async (t) => {
+  for (let i = 4; i < 12; i++) WOLTS.push({ mailbox_id: i, wolt: `extra${i}` });
+  t.after(() => WOLTS.splice(3));
+  const host = await mount(t);
+  await click(button(host, "New team"));
+  const add = within(host, "Add wolts");
+  assert.match(add.textContent, /2 more wolts have no inbox yet/);
+  assert.equal(row(add, "newborn"), undefined);
+  await type(host.querySelector('input[aria-label="Find a wolt"]'), "sft");
+  assert.deepEqual(
+    [...add.querySelectorAll("button")].map((b) => b.textContent),
+    ["softie"],
+  );
+  await type(host.querySelector('input[aria-label="Find a wolt"]'), "zzz");
+  assert.match(add.textContent, /No wolt matches "zzz"/);
 });
