@@ -309,12 +309,8 @@ export function DeskList(props: DeskListProps) {
         noSearch={props.noSearch}
         onSearch={props.onSearch}
         tiles={props.tiles}
-        footer={
-          <>
-            <UpdateOffer update={props.state.update} />
-            <InstallSuggestion />
-          </>
-        }
+        header={<UpdateOffer dismissible update={props.state.update} />}
+        footer={<InstallSuggestion />}
       />
     );
   }

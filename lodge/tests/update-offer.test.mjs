@@ -1,4 +1,4 @@
-// The update offer at the foot of the chat list (src/UpdateOffer.tsx), in a disposable DOM.
+// The update offer at the top of the chat list and in the menu (src/UpdateOffer.tsx), in a disposable DOM.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
@@ -31,11 +31,11 @@ globalThis.fetch = async (url, init) => {
   return answer();
 };
 
-async function mount(t, update) {
+async function mount(t, update, more = {}) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(React.createElement(UpdateOffer, { update })));
+  await act(async () => root.render(React.createElement(UpdateOffer, { update, ...more })));
   t.after(async () => {
     await act(async () => root.unmount());
     host.remove();
@@ -102,4 +102,23 @@ test("what the lodge says about a running or failed install is shown", async (t)
   });
   await click(failed.querySelector("button[aria-expanded]"));
   assert.match(failed.textContent, /Last try failed: no network/);
+});
+
+test("the one on the chat list is put away for that release only; the menu's has no way to put it away", async (t) => {
+  localStorage.clear();
+  t.after(() => localStorage.clear());
+  const update = { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true };
+  const list = await mount(t, update, { dismissible: true });
+  await click(list.querySelector('button[aria-label="Not now"]'));
+  assert.equal(list.innerHTML, "");
+  const again = await mount(t, update, { dismissible: true });
+  assert.equal(again.innerHTML, "", "still away after the page is opened again");
+  const menu = await mount(t, update);
+  assert.equal(menu.querySelector("button[aria-expanded]").textContent.trim(), "Update to 0.6.9");
+  assert.equal(menu.querySelector('button[aria-label="Not now"]'), null);
+  const next = await mount(t, { ...update, target: "0.6.10" }, { dismissible: true });
+  assert.equal(next.querySelector("button[aria-expanded]").textContent.trim(), "Update to 0.6.10");
+  const running = await mount(t, { ...update, running: true }, { dismissible: true });
+  assert.equal(running.querySelector("button[aria-expanded]").textContent.trim(), "Updating…");
+  assert.equal(running.querySelector('button[aria-label="Not now"]'), null);
 });

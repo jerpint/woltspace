@@ -1,9 +1,11 @@
-// A newer Woltspace release, at the foot of the chat list. The lodge asks once a day (`woltspace update --check`) and
-// says so in its state; nothing is drawn until it does. A release on the installed line installs from here, on the
-// second tap. One on a newer line has migration notes: it is shown with its notes and no button.
+// A newer Woltspace release, at the top of the chat list and in the ☰ menu. The lodge asks once a day
+// (`woltspace update --check`) and says so in its state; nothing is drawn until it does. A release on the installed
+// line installs from here, on the second tap. One on a newer line has migration notes: it is shown with its notes and
+// no button. The one on the chat list can be put away (✕): that is remembered on this device for that release only,
+// and the menu keeps offering it.
 import { useState } from "react";
-import { ArrowUpCircle } from "lucide-react";
-import { Button } from "./ui/Button";
+import { ArrowUpCircle, X } from "lucide-react";
+import { Button, IconButton } from "./ui/Button";
 import { GentleButton } from "./GentleButton";
 import { send, type State } from "./room";
 
@@ -20,13 +22,34 @@ export async function startUpdate(version: string): Promise<string> {
   return (said && typeof said.error === "string" && said.error) || "The lodge did not answer.";
 }
 
-export function UpdateOffer({ update }: { update?: Update }) {
+const PUT_AWAY_KEY = "lodge-update-put-away"; // the release this device said "not now" to
+
+function putAway(): string {
+  try {
+    return localStorage.getItem(PUT_AWAY_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function UpdateOffer({ update, dismissible }: { update?: Update; dismissible?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [away, setAway] = useState(putAway);
   const [started, setStarted] = useState(false);
   const [error, setError] = useState("");
   if (!update) return null;
   const running = started || !!update.running;
   const failed = error || update.error || "";
+  // an install that is running is always shown: the page is about to go away for a minute
+  if (dismissible && !running && away === update.target) return null;
+  const dismiss = () => {
+    setAway(update.target);
+    try {
+      localStorage.setItem(PUT_AWAY_KEY, update.target);
+    } catch {
+      // not remembered: it still holds until the page is closed
+    }
+  };
   const go = async () => {
     setError("");
     setStarted(true);
@@ -38,17 +61,30 @@ export function UpdateOffer({ update }: { update?: Update }) {
   };
   return (
     <section aria-label="Woltspace update" className="flex-none m-3 rounded-card border border-line bg-panel">
-      <GentleButton
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="w-full flex items-center gap-2 px-3 py-2 border-0 bg-transparent text-ink cursor-pointer text-left rounded-card hover:bg-wash"
-      >
-        <ArrowUpCircle size={16} className="flex-none text-acc" aria-hidden />
-        <span className="flex-1 min-w-0 truncate text-small font-semibold">
-          {running ? "Updating…" : update.direct ? `Update to ${update.target}` : `Woltspace ${update.target} is out`}
-        </span>
-      </GentleButton>
+      <div className="flex items-center">
+        <GentleButton
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 border-0 bg-transparent text-ink cursor-pointer text-left rounded-card hover:bg-wash"
+        >
+          <ArrowUpCircle size={16} className="flex-none text-acc" aria-hidden />
+          <span className="flex-1 min-w-0 truncate text-small font-semibold">
+            {running ? "Updating…" : update.direct ? `Update to ${update.target}` : `Woltspace ${update.target} is out`}
+          </span>
+        </GentleButton>
+        {dismissible && !running && (
+          <IconButton
+            size="sm"
+            press="none"
+            tone="plain"
+            label="Not now"
+            icon={<X size={16} aria-hidden />}
+            onClick={dismiss}
+            className="flex-none mr-1"
+          />
+        )}
+      </div>
       {open && (
         <div className="px-3 pb-3 text-small text-dim">
           <p className="m-0 mb-2">
