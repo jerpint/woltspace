@@ -5,6 +5,7 @@ import { Section } from "./ui/parts";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { Pill } from "./ui/Pill";
+import { EngineIcon } from "./ui/EngineIcon";
 import { Markdown } from "./Markdown";
 import type { Wolt } from "./room";
 import {
@@ -122,11 +123,11 @@ export function WoltSettings({ w }: { w: Wolt }) {
             {picker.harnesses.map((h) => (
               <Pill
                 key={h.id}
+                icon={<EngineIcon h={h} />}
                 on={h.id === harness}
                 disabled={busy}
                 onClick={() => h.id !== harness && setConfirmHarness(h)}
               >
-                {h.emoji ? `${h.emoji} ` : ""}
                 {h.label}
                 {h.experimental ? " · experimental" : ""}
               </Pill>

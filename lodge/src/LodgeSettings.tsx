@@ -6,6 +6,7 @@ import { X } from "lucide-react";
 import { Section } from "./ui/parts";
 import { Button, IconButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
+import { EngineIcon } from "./ui/EngineIcon";
 import { Grabber, Sheet } from "./ui/Sheet";
 import { fetchLodgeSettings, saveLodgeSetting, type LodgeSettingsData, type LodgeSettingsPatch } from "./tend";
 
@@ -84,13 +85,13 @@ export function LodgeSettingsBody() {
                 <Pill
                   key={h.id}
                   size="lg"
+                  icon={<EngineIcon h={h} />}
                   on={h.id === data.default}
                   disabled={busy}
                   onClick={() =>
                     h.id !== data.default && apply({ harness: h.id }, `${h.label} is now the lodge default.`)
                   }
                 >
-                  {h.emoji ? `${h.emoji} ` : ""}
                   {h.label}
                   {h.experimental ? " · experimental" : ""}
                 </Pill>
