@@ -221,7 +221,7 @@ test("a team's settings: what the lodge has, changed in one save; a refusal says
   await click(button(host, "Save team"));
   assert.deepEqual(lodge.saved, [{ team_id: 7, name: "Builders", lead: 3, members: [3, 2] }]);
   await click(
-    [...within(host, "On the team").querySelectorAll("button")].filter((b) => b.textContent.trim() === "Lead")[1],
+    [...within(host, "On the team").querySelectorAll("button")].filter((b) => b.textContent.trim() === "Lead")[0],
   ); // becky's
   await click(button(host, "Save team"));
   assert.equal(lodge.saved[1].lead, 2);

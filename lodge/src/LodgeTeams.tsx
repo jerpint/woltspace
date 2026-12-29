@@ -120,7 +120,6 @@ function TeamForm({
         {on.length === 0 && <p className={note}>Nobody yet. Add wolts from the list below; the first one leads.</p>}
         {data.options
           .filter((o) => on.includes(o.mailbox_id))
-          .sort((x, y) => on.indexOf(x.mailbox_id) - on.indexOf(y.mailbox_id))
           .map((o) => (
             <Row
               key={o.mailbox_id}
