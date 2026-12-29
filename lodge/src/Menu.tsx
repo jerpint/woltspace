@@ -11,7 +11,6 @@ import {
   Hammer,
   Plus,
   X,
-  Home as HomeIcon,
   Map as MapIcon,
   MessageCircle,
   PawPrint,
@@ -113,7 +112,6 @@ export function Menu({
               {(
                 [
                   ["chats", "Messages", MessageCircle],
-                  ["home", "Home", HomeIcon],
                   ["wolts", "Wolts", PawPrint],
                   ["map", "The lodge map", MapIcon],
                   ["apps", "Apps", Hammer],
