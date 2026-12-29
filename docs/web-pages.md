@@ -1,10 +1,10 @@
 # The lodge's web pages
 
-Besides [the Lodge app](lodge-app.md), a lodge serves a set of ordinary pages. They have a few things the app
-does not: lodge-wide settings, connectors, teams and a terminal.
+Besides [the Lodge app](lodge-app.md), a lodge serves a set of ordinary pages. The app has its own screens for
+lodge-wide settings, connectors, teams and the terminal; these pages have the same, and the mail waiting for wolts.
 
 `/` opens the app when it runs, otherwise the classic home. `/classic` always opens the classic home.
-The app has its own settings screen; the other pages are opened by their address.
+No link in the app leads to these pages: open them by their address.
 Every page below has the same menu on the left (on a phone, behind the ☰ button).
 
 | Address | What is there |

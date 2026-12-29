@@ -131,8 +131,16 @@ First make the lodge reachable from the phone, for example [over Tailscale](tail
   File, Add to Dock. No such row means the browser can't install it, or you are already in the installed app.
 - **Lodge settings.** ☰, "Lodge settings"; on a wide screen, the gear among the places. The default engine, the
   model each size of wolt starts on, and how long an idle session stays up. Each choice saves as you make it and
-  applies to new sessions. The lodge's flags are listed below, to read. Connectors and teams are on
-  [the lodge's own pages](web-pages.md).
+  applies to new sessions. The lodge's flags are listed below, to read.
+- **Connectors.** In Lodge settings: the lodge's address and each chat app, with its state. "Set up with a wolt" and
+  "Fix with a wolt" start a chat with a wolt that guides you through it; "Restart" restarts that connector alone.
+- **Teams.** "Teams" on the Wolts screen. Make a team from a name, a lead and members, and change them under "Team
+  settings". A team's room holds its posts and replies. Before you send, choose who is woken: Quiet (nobody), Wake
+  lead (the usual choice), Selected, or Whole team. Teams need `teams.discovery` on, and rooms `inbox.enabled`:
+  [the team skill](../container/skills/setup-team/SKILL.md) sets both.
+- **Terminal.** ☰, "Terminal"; on a wide screen, the terminal among the places. A shell on the lodge's machine, or
+  in its container, over the app. Anyone who can open the lodge can use it, so think of that before you
+  [share the lodge](../container/skills/cloudflare/SKILL.md).
 - **Notifications.** ☰, Notifications, "turn on"; on a wide screen they are in the command menu. An iPhone needs the
   app on the home screen first. You get one when a wolt writes while the app is not on screen, and tapping it
   opens that message.
