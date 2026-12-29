@@ -51,7 +51,7 @@ export function Menu({
   onEveryone,
   guestAgents,
   nav,
-  lodgePages,
+  onSettings,
 }: {
   // a lodge phone on a phone: the rail's places. "wolves" is left out for a shared room, which has none
   nav?: {
@@ -60,7 +60,7 @@ export function Menu({
     waiting: number;
     lodge?: boolean;
   };
-  lodgePages?: boolean; // the lodge itself serves this page: its own pages are at this address
+  onSettings?: () => void; // a lodge phone: the lodge's own settings, in a sheet
   open: boolean;
   panel: React.RefObject<HTMLElement | null>;
   scrim: React.RefObject<HTMLDivElement | null>;
@@ -148,13 +148,16 @@ export function Menu({
           </button>
           <OtherRooms row={row} />
           <div className={sec}>This room</div>
-          {lodgePages && (
+          {onSettings && (
             <MenuRow
-              href="/settings"
               lead={<Settings size={20} className="text-acc" />}
+              onClick={() => {
+                close();
+                onSettings();
+              }}
               aside={<ChevronRight size={20} className="text-acc" />}
             >
-              Lodge settings<small className="block text-xs text-dim">Engines, sessions and connectors</small>
+              Lodge settings<small className="block text-xs text-dim">Engines, models and idle sessions</small>
             </MenuRow>
           )}
           <InstallRow />

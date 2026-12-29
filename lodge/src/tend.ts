@@ -105,3 +105,36 @@ export async function makeWolt(
   if (!r.ok || !d) return { error: d?.error || "The lodge couldn't make it." };
   return { wolt: d.wolt || name, session: d.session || "", thread: d.thread || "" };
 }
+
+// The lodge's own settings (LodgeSettings.tsx): the default engine, the model each size of wolt starts on, how long
+// an idle session stays up, and the lodge's flags, to read.
+export type LodgeHarness = Harness & { tier_picker: boolean };
+export type LodgeFlag = { title: string; flag: string; state: string; source: string; note: string };
+export type LodgeSettingsData = {
+  default: string;
+  harnesses: LodgeHarness[];
+  idle_timeout_seconds: number | null; // null: an idle session is never closed
+  flags: LodgeFlag[] | null; // null: the lodge could not report them
+};
+export type LodgeSettingsPatch =
+  | { harness: string }
+  | { tier: { harness: string; size: "raccoon" | "beaver" | "otter"; model: string } }
+  | { idle_timeout_seconds: number | null };
+export async function fetchLodgeSettings(): Promise<LodgeSettingsData | null> {
+  try {
+    const r = await fetch("/api/lodge/settings");
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+export async function saveLodgeSetting(settings: LodgeSettingsPatch): Promise<{ ok: true } | { error: string }> {
+  const r = await send("/api/lodge/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ settings }),
+  });
+  if (!r) return { error: "Can't reach the lodge." };
+  const data = await r.json().catch(() => ({}));
+  return r.ok ? { ok: true } : { error: data.error || "That didn't save." };
+}

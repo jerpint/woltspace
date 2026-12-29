@@ -129,8 +129,10 @@ First make the lodge reachable from the phone, for example [over Tailscale](tail
 
 - **Install it.** ☰, "Install Lodge". On an iPhone: Share, then Add to Home Screen, in Safari. On a Mac with Safari:
   File, Add to Dock. No such row means the browser can't install it, or you are already in the installed app.
-- **Lodge settings, connectors and teams.** ☰, "Lodge settings" opens [the lodge's settings page](web-pages.md),
-  which has a Connectors tab. "Teams" on the Wolts screen opens the teams page.
+- **Lodge settings.** ☰, "Lodge settings"; on a wide screen, the gear among the places. The default engine, the
+  model each size of wolt starts on, and how long an idle session stays up. Each choice saves as you make it and
+  applies to new sessions. The lodge's flags are listed below, to read. Connectors and teams are on
+  [the lodge's own pages](web-pages.md).
 - **Notifications.** ☰, Notifications, "turn on"; on a wide screen they are in the command menu. An iPhone needs the
   app on the home screen first. You get one when a wolt writes while the app is not on screen, and tapping it
   opens that message.

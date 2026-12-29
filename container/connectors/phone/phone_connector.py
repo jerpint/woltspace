@@ -1175,7 +1175,7 @@ def set_look(wolt, look):
 _PICKER_TIERS = ("raccoon", "beaver", "otter")
 
 
-def harnesses_for_picker():
+def harnesses_for_picker(lodge_wide=False):
     """A lodge phone: the engines a wolt can run on, for the card's Settings. Only what a picker draws: id, label,
     emoji, icon, whether its model is free text, its catalog of model id+label, and the model each of the three
     sizes gets when nothing is pinned (the lodge's own per-tier default, so the card can say what is in force)."""
@@ -1199,8 +1199,69 @@ def harnesses_for_picker():
                     "catalog": catalog[:300],
                     "models": {tier: str(models[tier])[:160] for tier in _PICKER_TIERS
                                if isinstance(models.get(tier), str) and models[tier]}})
+        if lodge_wide:  # the lodge's Settings also says which engines take a model for each size
+            out[-1]["tier_picker"] = bool(h.get("tier_model_picker"))
     default = d.get("default")
     return {"default": default[:40] if isinstance(default, str) else "", "harnesses": out}
+
+
+_IDLE_MAX = 8760 * 3600
+
+
+def lodge_settings():
+    """A lodge phone: what the lodge's Settings screen draws. The engines and the default one, the model each size
+    of wolt starts on, how long an idle session stays up (None: for ever), and the lodge's flags, to read. The
+    flags are left out (None) when the lodge cannot report them; the rest still shows."""
+    picked = harnesses_for_picker(lodge_wide=True)
+    if picked is None:
+        return 502, {"error": "the lodge isn't answering"}
+    try:
+        with urllib.request.urlopen(LODGE_API + "/settings/session-expiry", timeout=5) as r:
+            idle = json.load(r).get("idle_timeout_seconds")
+    except Exception:
+        return 502, {"error": "the lodge isn't answering"}
+    if not (idle is None or (isinstance(idle, int) and not isinstance(idle, bool))):
+        return 502, {"error": "the lodge isn't answering"}
+    try:
+        with urllib.request.urlopen(f"{LODGE_API}/api/flags", timeout=5) as r:
+            report = json.load(r)
+        flags = [{k: str(row.get(k) or "")[:300] for k in ("title", "flag", "state", "source", "note")}
+                 for row in report["rows"][:200] if isinstance(row, dict)]
+    except Exception:
+        flags = None
+    return 200, {**picked, "idle_timeout_seconds": idle, "flags": flags}
+
+
+def set_lodge_settings(patch):
+    """A lodge phone: its owner changes one lodge-wide setting, as the lodge's own Settings page does: the default
+    engine, the model one size of wolt starts on with one engine, or how long an idle session stays up. The lodge
+    checks the value and keeps it in woltspace.json; this only bounds and hands the one change over."""
+    if not isinstance(patch, dict) or len(patch) != 1:
+        return 400, {"error": "one setting at a time: an engine, a model for a size, or the idle time"}
+    failed = "the lodge would not take that setting"
+    if "harness" in patch:
+        harness = patch["harness"]
+        if not (isinstance(harness, str) and _HARNESS_ID.fullmatch(harness)):
+            return 400, {"error": "that engine id doesn't look right"}
+        return lodge_change("/harness/default", 10, failed, {"harness": harness})
+    if "tier" in patch:
+        tier = patch["tier"]
+        if not isinstance(tier, dict) or set(tier) != {"harness", "size", "model"}:
+            return 400, {"error": "a model for a size is an engine, a size and a model"}
+        if not (isinstance(tier["harness"], str) and _HARNESS_ID.fullmatch(tier["harness"])):
+            return 400, {"error": "that engine id doesn't look right"}
+        if tier["size"] not in _PICKER_TIERS:
+            return 400, {"error": "a size is raccoon, beaver or otter"}
+        if not (isinstance(tier["model"], str) and _MODEL_ID.fullmatch(tier["model"])):
+            return 400, {"error": "that model id doesn't look right"}
+        return lodge_change("/harness/tiers", 10, failed, {"harness": tier["harness"], "tiers": {tier["size"]: tier["model"]}})
+    if "idle_timeout_seconds" in patch:
+        idle = patch["idle_timeout_seconds"]
+        if idle is not None and not (isinstance(idle, int) and not isinstance(idle, bool)
+                                     and 3600 <= idle <= _IDLE_MAX and idle % 3600 == 0):
+            return 400, {"error": "the idle time is a whole number of hours, from 1 hour to 365 days, or never"}
+        return lodge_change("/settings/session-expiry", 10, failed, {"idle_timeout_seconds": idle})
+    return 400, {"error": "one setting at a time: an engine, a model for a size, or the idle time"}
 
 
 def wolt_memory(wolt):
@@ -3652,6 +3713,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             if url.path == "/api/harnesses":
                 picked = harnesses_for_picker()
                 return self.answer(502, {"error": "the lodge isn't answering"}) if picked is None else self.answer(200, picked)
+            if url.path == "/api/lodge/settings":
+                code, response = lodge_settings()
+                return self.answer(code, response)
             if url.path == "/api/wolt/memory":
                 code, response = wolt_memory(q.get("wolt", [""])[0])
                 return self.answer(code, response)
@@ -3937,6 +4001,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, response)
         if url.path == "/api/look" and isinstance(data, dict):
             code, response = set_look(data.get("wolt"), data.get("look"))
+            return self.answer(code, response)
+        if url.path == "/api/lodge/settings" and isinstance(data, dict):
+            code, response = set_lodge_settings(data.get("settings"))
             return self.answer(code, response)
         if url.path == "/api/wolts/settings" and isinstance(data, dict):
             code, response = set_wolt_settings(data.get("wolt"), data.get("settings"))

@@ -84,6 +84,7 @@ import {
   useSeen,
 } from "./Threads";
 import { Menu } from "./Menu";
+import { LodgeSettings } from "./LodgeSettings";
 import { useLook } from "./look";
 import { elsewhere, framesOwn, wrapper } from "./Sealed";
 import { PageViewer } from "./Page";
@@ -1899,6 +1900,7 @@ export function App() {
   const [conflicts, setConflicts] = useState<Record<string, ConflictDraft>>({});
   const [appsOpen, setAppsOpen] = useState(false); // a lodge phone: the ⚡ tray's apps (an app opens in its own tab)
   const [wolves, setWolves] = useState<{ wolt?: string } | null>(null); // a lodge phone: the wolves sheet, optionally one wolt's own
+  const [lodgeSettings, setLodgeSettings] = useState(false); // a lodge phone: the lodge's own settings sheet
   const roots = main.filter((m) => replies.has(m.id) || m.kind === "human" || m.kind === "wolt");
   const [only, setOnly] = useState(""); // a lodge phone: the new chat is a DM with this wolt
   const toWolt = (w: string) => {
@@ -3333,6 +3335,7 @@ export function App() {
           }}
         />
       )}
+      {lodgeSettings && <LodgeSettings onClose={() => setLodgeSettings(false)} />}
       {wolves && <WolvesSheet wolts={state.members.wolts} focusWolt={wolves.wolt} onClose={() => setWolves(null)} />}
       {starting && (
         <ToSheet
@@ -3515,7 +3518,7 @@ export function App() {
             }}
             onApps={() => setAppsOpen(true)}
             onWolves={state.lodge ? () => setWolves({}) : undefined}
-            settings={state.terminal_here}
+            onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
             onMenu={() => setMenu(!menu)}
           />
         )}
@@ -3711,7 +3714,7 @@ export function App() {
         onThreads={() => setThread("")}
         onAgent={() => setAdding(true)}
         onEveryone={() => setThread("")}
-        lodgePages={state.terminal_here}
+        onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
         nav={
           !twoPane
             ? {
@@ -3828,6 +3831,7 @@ export function App() {
               newChat={() => setStarting(true)}
               apps={() => setAppsOpen(true)}
               wolves={state.lodge ? () => setWolves({}) : undefined}
+              settings={state.lodge ? () => setLodgeSettings(true) : undefined}
               push={push}
               toWolt={toWolt}
               openSession={(w, name) => void openSession(w, name)}

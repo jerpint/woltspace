@@ -56,7 +56,7 @@ export function Rail({
   onApps,
   onWolves,
   onMenu,
-  settings,
+  onSettings,
   list,
   pinned,
 }: {
@@ -69,7 +69,7 @@ export function Rail({
   onApps: () => void;
   onWolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   onMenu?: () => void; // a menu of its own, where the page has one. The desk has none: what it would open is the search box (⌘K)
-  settings?: boolean; // the lodge itself serves this page: its settings page is at this address
+  onSettings?: () => void; // a lodge phone: the lodge's own settings, in a sheet
   list?: ReactNode; // the chat list: narrow, the bar shows its faces; wide, all of it
   pinned?: boolean; // shown, beside the page; else the bar is put away and takes no room
 }) {
@@ -107,7 +107,7 @@ export function Rail({
     ...(onWolves
       ? [{ key: "wolves", label: "Wolves", title: "Wolves", icon: <AlarmClock size={17} />, on: false, go: onWolves }]
       : []),
-    ...(settings
+    ...(onSettings
       ? [
           {
             key: "settings",
@@ -115,7 +115,7 @@ export function Rail({
             title: "Lodge settings",
             icon: <Settings size={17} />,
             on: false,
-            go: () => location.assign("/settings"),
+            go: onSettings,
           },
         ]
       : []),
@@ -1063,18 +1063,7 @@ export function WoltsPage({
       <div className="max-w-[1100px] mx-auto px-8 py-6">
         <div className="flex items-center justify-between gap-3">
           <h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">your wolts</h1>
-          <span className="flex items-center gap-2">
-            {/* teams have no screen in the app yet: the lodge's own page, when the lodge itself serves this one */}
-            {state.terminal_here && (
-              <a
-                href="/teams"
-                className="px-3 py-1.5 rounded-full border border-line bg-paper-glass font-mono text-small text-ink-soft no-underline cursor-pointer hover:border-acc hover:text-acc transition-colors"
-              >
-                Teams
-              </a>
-            )}
-            {state.lodge && <NewWoltButton onMade={onMade} />}
-          </span>
+          {state.lodge && <NewWoltButton onMade={onMade} />}
         </div>
         <p className="m-0 mt-1 mb-5 text-body text-ink-soft">
           {wolts.length} in the lodge · {wolts.filter((w) => mood(w, state).busy).length} working now
