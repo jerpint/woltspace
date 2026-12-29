@@ -16,7 +16,13 @@ from pathlib import Path
 import chat_mirror
 
 # What the engine itself hands a session as a prompt, in the engine's own wrapping.
-ENGINE = re.compile(r"\s*<(task-notification|system-reminder)>.*?</\1>\s*", re.S)
+# Claude submits a peer's final report through UserPromptSubmit too. Require the
+# hand-back marker so ordinary examples of agent-message markup stay visible.
+ENGINE = re.compile(
+    r'\s*(?:<(task-notification|system-reminder)>.*?</\1>'
+    r'|<agent-message from="[^"<>\s]+">\s*\[Subagent hand-back\].*?</agent-message>)\s*',
+    re.S,
+)
 
 
 def engines_own(prompt: str) -> bool:
