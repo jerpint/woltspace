@@ -8,6 +8,8 @@ import { Button, IconButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
 import { EngineIcon } from "./ui/EngineIcon";
 import { Grabber, Sheet } from "./ui/Sheet";
+import { LodgeConnectors } from "./LodgeConnectors";
+import type { Wolt } from "./room";
 import { fetchLodgeSettings, saveLodgeSetting, type LodgeSettingsData, type LodgeSettingsPatch } from "./tend";
 
 const field =
@@ -34,8 +36,11 @@ export const idleWords = (seconds: number) => {
   return `${n} ${unit}${n === 1 ? "" : "s"}`;
 };
 
+// a wolt can walk you through a connector's setup: the lodge's wolts, and how to start a chat with one
+type Asking = { wolts?: Wolt[]; onAsk?: (wolt: string, text: string) => void };
+
 // the sheet's own part: what it reads from the lodge and the choices on it
-export function LodgeSettingsBody() {
+export function LodgeSettingsBody({ wolts, onAsk }: Asking = {}) {
   const [data, setData] = useState<LodgeSettingsData | null | false>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -212,6 +217,7 @@ export function LodgeSettingsBody() {
               </form>
             )}
           </Section>
+          <LodgeConnectors wolts={wolts} onAsk={onAsk} />
           <Section title="Flags" aside="read-only">
             {data.flags === null ? (
               <p className={help}>The lodge could not report its flags. Its log has the details.</p>
@@ -244,7 +250,7 @@ export function LodgeSettingsBody() {
   );
 }
 
-export function LodgeSettings({ onClose }: { onClose: () => void }) {
+export function LodgeSettings({ onClose, wolts, onAsk }: { onClose: () => void } & Asking) {
   return (
     <Sheet
       label="Lodge settings"
@@ -261,7 +267,7 @@ export function LodgeSettings({ onClose }: { onClose: () => void }) {
         </div>
       )}
     >
-      {() => <LodgeSettingsBody />}
+      {() => <LodgeSettingsBody wolts={wolts} onAsk={onAsk} />}
     </Sheet>
   );
 }

@@ -3335,7 +3335,16 @@ export function App() {
           }}
         />
       )}
-      {lodgeSettings && <LodgeSettings onClose={() => setLodgeSettings(false)} />}
+      {lodgeSettings && (
+        <LodgeSettings
+          onClose={() => setLodgeSettings(false)}
+          wolts={state.members.wolts}
+          onAsk={(wolt, text) => {
+            setLodgeSettings(false);
+            startChat(text, { [wolt]: true }, {});
+          }}
+        />
+      )}
       {wolves && <WolvesSheet wolts={state.members.wolts} focusWolt={wolves.wolt} onClose={() => setWolves(null)} />}
       {starting && (
         <ToSheet

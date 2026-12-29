@@ -1539,6 +1539,58 @@ def test_lodge_settings_change_when_the_lodge_refuses(door, monkeypatch):
     assert status == 400 and "unknown harness" in json.loads(body)["error"]
 
 
+def test_lodge_connectors_route_shows_states_and_nothing_about_the_machine(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def fetch(url, timeout):
+        if url.endswith("/tunnel"):
+            data = {"mode": "named", "url": "https://lodge.example"}
+        elif url.endswith("/health"):
+            data = {"ok": True, "connectors": [
+                {"name": "phone", "enabled": True, "state": "running", "pid": 7, "command": ["python3", "x.py"],
+                 "cwd": "/home/me", "log": "/home/me/log", "error": None},
+                {"name": "slack", "enabled": False, "state": "stopped", "error": "no token"},
+                {"name": "wolf", "enabled": True, "state": "running"}, "junk", {"state": "running"}]}
+        else:
+            raise OSError("down")
+        return io.BytesIO(json.dumps(data).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    assert ask("GET", "/api/lodge/connectors", **OTHER_SITE)[0] == 403
+    status, _, body = ask("GET", "/api/lodge/connectors", Cookie=cookie)
+    assert status == 200
+    assert json.loads(body) == {
+        "address": {"mode": "named", "url": "https://lodge.example"},
+        "connectors": [{"name": "phone", "enabled": True, "state": "running", "error": ""},
+                       {"name": "slack", "enabled": False, "state": "stopped", "error": "no token"}]}
+    def dead(url, timeout):
+        raise OSError("down")
+    monkeypatch.setattr(phone.urllib.request, "urlopen", dead)
+    assert ask("GET", "/api/lodge/connectors", Cookie=cookie)[0] == 502
+
+
+def test_lodge_connector_restart_is_one_named_connector(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    sent = []
+    def fetch(req, timeout):
+        sent.append((req.get_method(), req.full_url))
+        if req.full_url.endswith("/nope/restart"):
+            raise phone.urllib.error.HTTPError(req.full_url, 404, "no", {}, io.BytesIO(json.dumps({"error": "no connector named nope"}).encode()))
+        return io.BytesIO(json.dumps({"ok": True, "connector": {"name": "slack", "pid": 9, "command": ["x"]}}).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    restart = lambda name, **headers: ask("POST", "/api/lodge/connectors/restart", {"name": name}, Cookie=cookie, **headers)
+    assert restart("slack", **OTHER_SITE)[0] == 403
+    for bad in ("", None, 7, "../../etc", "Slack", "a/b", "wolf", "vulture"):
+        assert restart(bad)[0] == 400, bad
+    assert not sent  # none of the rejected names reached the lodge
+    status, _, body = restart("slack")
+    assert status == 200 and json.loads(body) == {"ok": True}  # the lodge's record of the process stays with the lodge
+    status, _, body = restart("nope")
+    assert status == 404 and "no connector named nope" in json.loads(body)["error"]
+    assert sent == [("POST", "http://127.0.0.1:7777/connectors/slack/restart"),
+                    ("POST", "http://127.0.0.1:7777/connectors/nope/restart")]
+
+
 def test_wolt_memory_route_is_only_a_wolt_of_this_phones(door, monkeypatch):
     phone, ask = door
     cookie = log_in(phone, ask)

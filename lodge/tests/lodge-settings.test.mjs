@@ -72,7 +72,27 @@ let settings = {
 };
 let refuse = "";
 const posts = [];
+let connectors = {
+  address: { mode: "named", url: "https://lodge.example" },
+  connectors: [
+    { name: "phone", enabled: true, state: "running", error: "" },
+    { name: "telegram", enabled: true, state: "backoff", error: "token rejected" },
+  ],
+};
+const restarts = [];
 globalThis.fetch = async (url, init) => {
+  if (String(url) === "/api/lodge/connectors")
+    return { ok: true, status: 200, json: async () => connectors, headers: new Headers() };
+  if (String(url) === "/api/lodge/connectors/restart") {
+    restarts.push(JSON.parse(init.body).name);
+    connectors = {
+      ...connectors,
+      connectors: connectors.connectors.map((c) =>
+        c.name === restarts.at(-1) ? { ...c, state: "running", error: "" } : c,
+      ),
+    };
+    return { ok: true, status: 200, json: async () => ({ ok: true }), headers: new Headers() };
+  }
   if (String(url) !== "/api/lodge/settings") throw new Error(`unexpected ${url}`);
   if (init?.method !== "POST") return { ok: true, status: 200, json: async () => settings, headers: new Headers() };
   const patch = JSON.parse(init.body).settings;
@@ -94,6 +114,7 @@ globalThis.fetch = async (url, init) => {
 const { createRoot } = await import("react-dom/client");
 const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
 const { LodgeSettingsBody, idleWords } = await vite.ssrLoadModule("/src/LodgeSettings.tsx");
+const { LodgeConnectors } = await vite.ssrLoadModule("/src/LodgeConnectors.tsx");
 await vite.close();
 
 async function mount(t) {
@@ -201,4 +222,58 @@ test("a time in words", () => {
   assert.equal(idleWords(7200), "2 hours");
   assert.equal(idleWords(86400), "1 day");
   assert.equal(idleWords(129600), "36 hours");
+});
+
+async function mountConnectors(t, props) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(React.createElement(LodgeConnectors, props)));
+  await flush();
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  return host;
+}
+const button = (host, words, nth = 0) =>
+  [...host.querySelectorAll("button")].filter((b) => b.textContent.trim() === words)[nth];
+
+test("connectors: the address, each one's state, and the chat apps not connected yet", async (t) => {
+  const host = await mountConnectors(t, {});
+  assert.match(host.textContent, /Cloudflare/);
+  assert.match(host.textContent, /https:\/\/lodge\.example · permanent address/);
+  assert.match(host.textContent, /Lodge app/); // the app's own connector, by a name a person knows
+  assert.match(host.textContent, /token rejected/); // a connector's last error is its line
+  assert.match(host.textContent, /Slack/);
+  assert.match(host.textContent, /Not connected yet/);
+  assert.equal(button(host, "Set up with a wolt"), undefined); // nobody to ask: no such button
+  assert.equal([...host.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Restart").length, 2);
+});
+
+test("connectors: a restart names one connector and the list is read again", async (t) => {
+  const host = await mountConnectors(t, {});
+  restarts.length = 0;
+  await click(button(host, "Restart")); // the first row with one: Telegram (Slack is not connected, so has none)
+  assert.deepEqual(restarts, ["telegram"]);
+  assert.match(host.textContent, /Telegram restarted\./);
+  assert.doesNotMatch(host.textContent, /token rejected/);
+});
+
+test("connectors: a wolt walks you through a setup, with the skill for it", async (t) => {
+  const asked = [];
+  const host = await mountConnectors(t, {
+    wolts: [
+      { wolt: "fang", owner: "o", creature: "wolf" },
+      { wolt: "rocky", owner: "o", creature: "raccoon" },
+    ],
+    onAsk: (wolt, text) => asked.push([wolt, text]),
+  });
+  const slack = [...host.querySelectorAll("div")].find((d) => d.textContent.startsWith("Slack"));
+  await click(button(slack, "Set up with a wolt")); // not connected yet
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0][0], "rocky"); // a wolt that can work in the lodge, not a wolf
+  assert.match(asked[0][1], /set up Slack/);
+  assert.match(asked[0][1], /woltspace-setup-slack/);
+  assert.ok(button(host, "Fix with a wolt")); // Cloudflare is connected: the same wolt can check it
 });

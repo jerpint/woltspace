@@ -138,3 +138,29 @@ export async function saveLodgeSetting(settings: LodgeSettingsPatch): Promise<{ 
   const data = await r.json().catch(() => ({}));
   return r.ok ? { ok: true } : { error: data.error || "That didn't save." };
 }
+
+// The lodge's connectors (LodgeConnectors.tsx): its address, and the chat apps and other connectors it runs.
+export type LodgeConnector = { name: string; enabled: boolean; state: string; error: string };
+export type LodgeConnectorsData = {
+  address: { mode: string; url: string }; // mode: "off", "quick" (a temporary address) or "named" (a permanent one)
+  connectors: LodgeConnector[];
+};
+export async function fetchLodgeConnectors(): Promise<LodgeConnectorsData | null> {
+  try {
+    const r = await fetch("/api/lodge/connectors");
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+// The connector this page talks through cannot answer for its own restart: an error then says nothing.
+export async function restartLodgeConnector(name: string): Promise<{ ok: true } | { error: string }> {
+  const r = await send("/api/lodge/connectors/restart", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!r) return { error: "Can't reach the lodge." };
+  const data = await r.json().catch(() => ({}));
+  return r.ok ? { ok: true } : { error: data.error || "That didn't restart." };
+}

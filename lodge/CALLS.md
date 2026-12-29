@@ -30,6 +30,8 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/wolts/settings` | POST | Rename a wolt, or change its engine and model |
 | `/api/lodge/settings` | GET | The lodge's own settings: the default engine, a model for each size of wolt, the idle time, and its flags to read |
 | `/api/lodge/settings` | POST | Change one of them: the default engine, a model for one size, or the idle time |
+| `/api/lodge/connectors` | GET | The lodge's address and each connector it runs: name, on or off, state, last error |
+| `/api/lodge/connectors/restart` | POST | Restart one connector; the lodge stays up |
 | `/api/creatures` | GET | What a new wolt can be |
 | `/api/wolts/hello` | POST | Say hi to a wolt: start a session with it, as classic's button did; gives `session` and `thread`, the chat the lodge keeps for it |
 | `/api/wolts/join` | POST | A wolt opened with no chat while a session of it runs: a kept chat joined to its newest live session; gives `session` and `thread`, empty when none runs |

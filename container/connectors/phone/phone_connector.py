@@ -1232,6 +1232,41 @@ def lodge_settings():
     return 200, {**picked, "idle_timeout_seconds": idle, "flags": flags}
 
 
+_CONNECTOR_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+_NOT_CHAT_APPS = ("wolf", "vulture")  # the lodge's own helpers: scheduled jobs and its watcher, not ways to reach it
+
+
+def lodge_connectors():
+    """A lodge phone: what the Connectors part of the lodge's Settings draws. The lodge's address (off, a temporary
+    one or a permanent one), and each connector the lodge runs: its name, whether it is switched on, its state and
+    its last error. Never a command, a path, a process id or a log."""
+    try:
+        with urllib.request.urlopen(LODGE_API + "/tunnel", timeout=5) as r:
+            tunnel = json.load(r)
+        with urllib.request.urlopen(LODGE_API + "/health", timeout=5) as r:
+            health = json.load(r)
+    except Exception:
+        return 502, {"error": "the lodge isn't answering"}
+    if not isinstance(tunnel, dict) or not isinstance(health, dict):
+        return 502, {"error": "the lodge isn't answering"}
+    rows = health.get("connectors") if isinstance(health.get("connectors"), list) else []
+    return 200, {
+        "address": {"mode": str(tunnel.get("mode") or "off")[:20], "url": str(tunnel.get("url") or "")[:300]},
+        "connectors": [{"name": c["name"][:64], "enabled": bool(c.get("enabled")),
+                        "state": str(c.get("state") or "")[:40], "error": str(c.get("error") or "")[:300]}
+                       for c in rows[:50] if isinstance(c, dict) and isinstance(c.get("name"), str)
+                       and c["name"] not in _NOT_CHAT_APPS]}
+
+
+def restart_lodge_connector(name):
+    """A lodge phone: its owner restarts one connector, as the lodge's own Connectors page does. It then runs the
+    code and settings on disk; the lodge stays up. Restarting this very connector cuts the answer short."""
+    if not (isinstance(name, str) and _CONNECTOR_NAME.fullmatch(name)) or name in _NOT_CHAT_APPS:
+        return 400, {"error": "that connector name doesn't look right"}
+    code, said = lodge_change(f"/connectors/{urllib.parse.quote(name, safe='')}/restart", 30, "the lodge could not restart it")
+    return code, ({"ok": True} if code == 200 else said)
+
+
 def set_lodge_settings(patch):
     """A lodge phone: its owner changes one lodge-wide setting, as the lodge's own Settings page does: the default
     engine, the model one size of wolt starts on with one engine, or how long an idle session stays up. The lodge
@@ -3716,6 +3751,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             if url.path == "/api/lodge/settings":
                 code, response = lodge_settings()
                 return self.answer(code, response)
+            if url.path == "/api/lodge/connectors":
+                code, response = lodge_connectors()
+                return self.answer(code, response)
             if url.path == "/api/wolt/memory":
                 code, response = wolt_memory(q.get("wolt", [""])[0])
                 return self.answer(code, response)
@@ -4001,6 +4039,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, response)
         if url.path == "/api/look" and isinstance(data, dict):
             code, response = set_look(data.get("wolt"), data.get("look"))
+            return self.answer(code, response)
+        if url.path == "/api/lodge/connectors/restart" and isinstance(data, dict):
+            code, response = restart_lodge_connector(data.get("name"))
             return self.answer(code, response)
         if url.path == "/api/lodge/settings" and isinstance(data, dict):
             code, response = set_lodge_settings(data.get("settings"))

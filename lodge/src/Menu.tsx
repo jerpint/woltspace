@@ -157,7 +157,7 @@ export function Menu({
               }}
               aside={<ChevronRight size={20} className="text-acc" />}
             >
-              Lodge settings<small className="block text-xs text-dim">Engines, models and idle sessions</small>
+              Lodge settings<small className="block text-xs text-dim">Engines, models, idle sessions, connectors</small>
             </MenuRow>
           )}
           <InstallRow />
