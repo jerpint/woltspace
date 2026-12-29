@@ -64,6 +64,7 @@ from .pty_bridge import (
     PtyBridgeError,
     PtyTextDecoder,
     attach_tmux,
+    leave_scroll,
     scroll_state,
     scroll_to,
 )
@@ -3900,7 +3901,10 @@ async def tui_proxy(ws: WebSocket):
 
     sending = asyncio.Lock()  # terminal output and scroll answers share the socket
 
+    scrolled = True  # the pane may be in tmux's scrollback: it can already be there when the page connects
+
     async def client_to_pty():
+        nonlocal scrolled
         while True:
             data = await ws.receive_text()
             if data.startswith("{"):
@@ -3920,6 +3924,13 @@ async def tui_proxy(ws: WebSocket):
                         continue
                 except (ValueError, TypeError, KeyError, json.JSONDecodeError):
                     pass
+            # Typing while scrolled up goes back to the live screen first, or tmux reads the keys itself.
+            # Mouse and focus reports are not typing.
+            if data.startswith("\x1b[<"):  # wheel, click or drag: any of them can open the scrollback
+                scrolled = True
+            elif scrolled and not data.startswith(("\x1b[I", "\x1b[O")):
+                await leave_scroll(tmux_name, WOLTS_DIR)
+                scrolled = False
             await attachment.write(data)
 
     async def pty_to_client():

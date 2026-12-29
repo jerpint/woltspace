@@ -136,6 +136,14 @@ async def scroll_to(name: str, up: int, cwd: Path) -> None:
     await _tmux("send-keys", "-t", pane, "-X", "goto-line", str(up), cwd=cwd)
 
 
+async def leave_scroll(name: str, cwd: Path) -> None:
+    """Back to the live screen, if the pane is showing its scrollback."""
+    pane = _pane(name)
+    mode = await _tmux_read("display-message", "-p", "-t", pane, "#{pane_mode}", cwd=cwd)
+    if mode == "copy-mode":  # a chooser or a clock is not ours to close
+        await _tmux("send-keys", "-t", pane, "-X", "cancel", cwd=cwd)
+
+
 def _set_winsize(fd: int, cols: int, rows: int) -> None:
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
