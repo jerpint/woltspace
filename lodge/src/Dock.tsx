@@ -1677,6 +1677,7 @@ export default function Dock({
               onMap={() => setOver("map")}
               onApps={apps}
               onWolves={wolves}
+              settings={data.state.terminal_here}
               pinned={list}
               list={
                 <DeskList

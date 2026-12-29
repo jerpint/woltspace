@@ -16,8 +16,7 @@ The screen has three layouts, by the width of the window:
 
 - **Places.** Messages, Home, Wolts, the lodge map, Apps and Wolves (scheduled jobs). On a phone they are in
   the ☰ menu: tap ☰ or drag right from the left edge. On a wider screen they are icons on the left.
-- **Home** shows the chats waiting on you and the wolts working now. Tap one to open it. Under them,
-  "Settings", "Connectors" and "Teams" open [the lodge's pages](web-pages.md) of those names.
+- **Home** shows the chats waiting on you and the wolts working now. Tap one to open it.
 - **The list of chats** has running chats first and older ones under "Recent". Tap a section's title to fold it.
   On a phone, pull the list down to refresh it.
 - **Search** at the top of the list finds chats, and wolts you have no chat with yet.
@@ -130,6 +129,8 @@ First make the lodge reachable from the phone, for example [over Tailscale](tail
 
 - **Install it.** ☰, "Install Lodge". On an iPhone: Share, then Add to Home Screen, in Safari. On a Mac with Safari:
   File, Add to Dock. No such row means the browser can't install it, or you are already in the installed app.
+- **Lodge settings, connectors and teams.** ☰, "Lodge settings" opens [the lodge's settings page](web-pages.md),
+  which has a Connectors tab. "Teams" on the Wolts screen opens the teams page.
 - **Notifications.** ☰, Notifications, "turn on"; on a wide screen they are in the command menu. An iPhone needs the
   app on the home screen first. You get one when a wolt writes while the app is not on screen, and tapping it
   opens that message.

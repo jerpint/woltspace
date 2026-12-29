@@ -15,6 +15,7 @@ import {
   Map as MapIcon,
   MessageCircle,
   PawPrint,
+  Settings,
   Squirrel,
   UserPlus,
 } from "lucide-react";
@@ -50,6 +51,7 @@ export function Menu({
   onEveryone,
   guestAgents,
   nav,
+  lodgePages,
 }: {
   // a lodge phone on a phone: the rail's places. "wolves" is left out for a shared room, which has none
   nav?: {
@@ -58,6 +60,7 @@ export function Menu({
     waiting: number;
     lodge?: boolean;
   };
+  lodgePages?: boolean; // the lodge itself serves this page: its own pages are at this address
   open: boolean;
   panel: React.RefObject<HTMLElement | null>;
   scrim: React.RefObject<HTMLDivElement | null>;
@@ -145,6 +148,15 @@ export function Menu({
           </button>
           <OtherRooms row={row} />
           <div className={sec}>This room</div>
+          {lodgePages && (
+            <MenuRow
+              href="/settings"
+              lead={<Settings size={20} className="text-acc" />}
+              aside={<ChevronRight size={20} className="text-acc" />}
+            >
+              Lodge settings<small className="block text-xs text-dim">Engines, sessions and connectors</small>
+            </MenuRow>
+          )}
           <InstallRow />
           {!relayRoom && (
             <MenuRow

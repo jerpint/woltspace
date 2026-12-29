@@ -3515,6 +3515,7 @@ export function App() {
             }}
             onApps={() => setAppsOpen(true)}
             onWolves={state.lodge ? () => setWolves({}) : undefined}
+            settings={state.terminal_here}
             onMenu={() => setMenu(!menu)}
           />
         )}
@@ -3710,6 +3711,7 @@ export function App() {
         onThreads={() => setThread("")}
         onAgent={() => setAdding(true)}
         onEveryone={() => setThread("")}
+        lodgePages={state.terminal_here}
         nav={
           !twoPane
             ? {
