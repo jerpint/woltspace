@@ -261,23 +261,26 @@ class TestThePagesCallsAreWrittenDown:
 
     def listed(self):
         text = (self.ROOT / "lodge" / "CALLS.md").read_text()
-        lodge, room = text.split("## Only in a shared room")
-        return set(re.findall(r"`(/api/[a-z/_-]+)`", lodge)), set(re.findall(r"`(/api/[a-z/_-]+)`", room))
+        rest, room = text.split("## Only in a shared room")
+        lodge, server = rest.split("## Answered by the lodge's own server")
+        return [set(re.findall(r"`(/api/[a-z/_-]+)`", part)) for part in (lodge, server, room)]
 
     def test_every_call_the_page_makes_is_listed(self):
-        lodge, room = self.listed()
+        lodge, server, room = self.listed()
         made = set()
         for source in (self.ROOT / "lodge" / "src").rglob("*.ts*"):
             made |= set(re.findall(r"""["`(](/api/[a-z/_-]+)""", source.read_text()))
         made = {call for call in made if not call.endswith("/")}  # `/api/sessions/${what}`: talk and new, both listed
-        assert made - lodge - room == set()
+        assert made - lodge - server - room == set()
 
     def test_every_call_the_lodge_answers_is_listed_and_nothing_else(self):
-        lodge, room = self.listed()
+        lodge, server, room = self.listed()
         source = (self.ROOT / "container" / "connectors" / "phone" / "phone_connector.py").read_text()
         answered = set(re.findall(r'"(/api/[a-z/_-]+)"', source))
         assert answered == lodge
-        assert not room & answered
+        assert not (room | server) & answered
+        declared = (self.ROOT / "server" / "app.py").read_text()
+        assert server and all(f'("{call}"' in declared for call in server)  # a route of the lodge's, any method
 
 
 def test_a_shadowed_local_folder_is_reported_once_a_process(tmp_path, caplog):

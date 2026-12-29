@@ -164,3 +164,57 @@ export async function restartLodgeConnector(name: string): Promise<{ ok: true } 
   const data = await r.json().catch(() => ({}));
   return r.ok ? { ok: true } : { error: data.error || "That didn't restart." };
 }
+
+// The lodge's teams (LodgeTeams.tsx). These three are the lodge's own calls, answered by its server and not by
+// the page's connector: who may read a room or change a team is the lodge's decision, made on the request itself.
+export type TeamMember = { wolt: string; role: "lead" | "member"; mailbox_id?: number };
+export type Team = { team_id: number; name: string; lead: string | null; members?: TeamMember[] };
+export type TeamSettings = {
+  team: { team_id: number; name: string; lead: number | null; members: Required<TeamMember>[] } | null;
+  options: { mailbox_id: number; wolt: string }[]; // the wolts a team may name
+};
+export type TeamMode = "quiet" | "lead" | "selected" | "team";
+export type TeamPost = {
+  id: number;
+  parent_id: number | null;
+  created_at: number;
+  author: string;
+  source: string;
+  text: string;
+  mode: TeamMode;
+  queued: number;
+  received?: string[];
+};
+export type TeamRoom = { posts: TeamPost[]; members: Required<TeamMember>[] };
+export type TeamPostBody = {
+  team_id: number;
+  submission_id: string; // 32 hex: the same one again is the same post, never a second
+  text: string;
+  mode: TeamMode;
+  parent_id: number | null;
+  selected: number[];
+};
+// what came back: the answer, or the status it was refused with (0: no answer at all) and what the lodge said
+export type TeamAnswer<T> = { ok: true; data: T } | { ok: false; status: number; detail: Record<string, unknown> };
+async function teams<T>(url: string, body?: unknown): Promise<TeamAnswer<T>> {
+  try {
+    const r = await fetch(url, {
+      cache: "no-store",
+      redirect: "error",
+      ...(body === undefined
+        ? {}
+        : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    const data = await r.json().catch(() => ({}));
+    return r.ok ? { ok: true, data } : { ok: false, status: r.status, detail: data };
+  } catch {
+    return { ok: false, status: 0, detail: {} };
+  }
+}
+export const fetchTeams = () => teams<{ teams: Team[] }>("/api/teams/directory");
+export const fetchTeamSettings = (id?: number) =>
+  teams<TeamSettings>(id ? `/api/teams/settings?team_id=${id}` : "/api/teams/settings");
+export const saveTeam = (body: { team_id?: number; name: string; lead: number; members: number[] }) =>
+  teams<TeamSettings>("/api/teams/settings", body);
+export const fetchTeamRoom = (id: number) => teams<TeamRoom>(`/api/teams/room?team_id=${id}`);
+export const postToTeam = (body: TeamPostBody) => teams<{ post: TeamPost }>("/api/teams/room", body);

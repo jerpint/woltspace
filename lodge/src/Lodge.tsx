@@ -1,6 +1,7 @@
 // A lodge phone on a wide screen: the lodge's dark rail down the left, and a home to land on when no chat is open.
 // The same panes as on a phone (chats, a chat, a page), only more of them side by side.
 import { NewWoltButton } from "./NewWolt";
+import { LodgeTeams } from "./LodgeTeams";
 import { Face } from "./ui/Face";
 import { Button, IconButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
@@ -20,6 +21,7 @@ import {
   Search,
   Settings,
   SquarePen,
+  Users,
   X,
   Map as MapIcon,
 } from "lucide-react";
@@ -1051,6 +1053,7 @@ export function WoltsPage({
   onWolt: (wolt: string) => void;
   onMade: (wolt: string) => void; // a new one was just made here: its chat
 }) {
+  const [teams, setTeams] = useState(false); // a lodge phone: the teams sheet
   const wolts = [...state.members.wolts].sort(
     (a, b) =>
       Number(mood(b, state).busy) - Number(mood(a, state).busy) ||
@@ -1063,8 +1066,16 @@ export function WoltsPage({
       <div className="max-w-[1100px] mx-auto px-8 py-6">
         <div className="flex items-center justify-between gap-3">
           <h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">your wolts</h1>
-          {state.lodge && <NewWoltButton onMade={onMade} />}
+          {state.lodge && (
+            <span className="flex-none flex items-center gap-2">
+              <Button size="sm" tone="plain" icon={<Users size={15} />} onClick={() => setTeams(true)}>
+                Teams
+              </Button>
+              <NewWoltButton onMade={onMade} />
+            </span>
+          )}
         </div>
+        {teams && <LodgeTeams onClose={() => setTeams(false)} wolts={state.members.wolts} />}
         <p className="m-0 mt-1 mb-5 text-body text-ink-soft">
           {wolts.length} in the lodge · {wolts.filter((w) => mood(w, state).busy).length} working now
         </p>

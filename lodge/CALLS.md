@@ -5,7 +5,8 @@ joins the two: no server-side templating, no values baked into the HTML. A backe
 list can serve the page, which is what lets the page be lifted out of this repository and reused.
 
 `test/test_lodge_page.py` keeps this file true: a call the page makes, or one the lodge's connector
-answers, that is not listed here fails the tests.
+answers, that is not listed here fails the tests. So does a call listed for the lodge's own server
+that it has no route for.
 
 Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-Site: same-origin`).
 
@@ -54,6 +55,17 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/wolves/edit` | POST | Change a wolf wake-up in place |
 | `/api/wolves/remove` | POST | Remove a wolf wake-up |
 | `/api/wolves/fire` | POST | Run a wolf wake-up now |
+
+## Answered by the lodge's own server (`server/app.py`)
+
+Who may read a team's room or change a team is the lodge's decision, made on each request, so the
+connector never sees these.
+
+| Call | Method | What it is |
+|---|---|---|
+| `/api/teams/directory` | GET | The lodge's teams, each with its lead and members |
+| `/api/teams/settings` | GET, POST | A team's name, lead and members, and the wolts it may name; make a team or change one |
+| `/api/teams/room` | GET, POST | A team's room: its posts and members; add a post and choose who it wakes |
 
 ## Only in a shared room (not answered by the lodge)
 
