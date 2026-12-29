@@ -1093,6 +1093,27 @@ const greeting = () => {
   return h < 6 ? "the lodge never sleeps." : h < 12 ? "good morning." : h < 18 ? "the lodge" : "evening in the lodge.";
 };
 
+// Under the quote, when the lodge itself serves this page: the lodge's own pages that the app has no screen for.
+const PAGES = [
+  ["Settings", "/settings"],
+  ["Connectors", "/connectors"],
+  ["Teams", "/teams"],
+];
+function LodgePages() {
+  return (
+    <nav aria-label="Lodge pages" className="relative z-[1] mt-3 flex flex-wrap justify-center gap-1.5">
+      {PAGES.map(([name, href]) => (
+        <a
+          key={href}
+          href={href}
+          className="px-3 py-1 rounded-full border border-line bg-paper-glass font-mono text-small text-ink-soft no-underline cursor-pointer hover:border-acc hover:text-acc transition-colors"
+        >
+          {name}
+        </a>
+      ))}
+    </nav>
+  );
+}
 // a line of lodge lore under the greeting, a new one every few seconds
 function Quote() {
   const [i, setI] = useState(() => Math.floor(Math.random() * QUOTES.length)),
@@ -1218,6 +1239,7 @@ export function LodgeHome({
             })}
         </div>
         {!first && <Quote />}
+        {state.terminal_here && <LodgePages />}
         {!narrow && (
           <button
             type="button"

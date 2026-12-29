@@ -4,6 +4,7 @@ Besides [the Lodge app](lodge-app.md), a lodge serves a set of ordinary pages. T
 does not: lodge-wide settings, connectors, teams and a terminal.
 
 `/` opens the app when it runs, otherwise the classic home. `/classic` always opens the classic home.
+The app's Home has links to Settings, Connectors and Teams.
 Every page below has the same menu on the left (on a phone, behind the ☰ button).
 
 | Address | What is there |
