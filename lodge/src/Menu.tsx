@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Download,
   Hammer,
+  Mail,
   Plus,
   X,
   Home as HomeIcon,
@@ -52,6 +53,7 @@ export function Menu({
   guestAgents,
   nav,
   onSettings,
+  onInbox,
 }: {
   // a lodge phone on a phone: the rail's places. "wolves" is left out for a shared room, which has none
   nav?: {
@@ -61,6 +63,7 @@ export function Menu({
     lodge?: boolean;
   };
   onSettings?: () => void; // a lodge phone: the lodge's own settings, in a sheet
+  onInbox?: () => void; // a lodge phone: the mail waiting for its wolts, in a sheet
   open: boolean;
   panel: React.RefObject<HTMLElement | null>;
   scrim: React.RefObject<HTMLDivElement | null>;
@@ -158,6 +161,18 @@ export function Menu({
               aside={<ChevronRight size={20} className="text-acc" />}
             >
               Lodge settings<small className="block text-xs text-dim">Engines, models, idle sessions, connectors</small>
+            </MenuRow>
+          )}
+          {onInbox && (
+            <MenuRow
+              lead={<Mail size={20} className="text-acc" />}
+              onClick={() => {
+                close();
+                onInbox();
+              }}
+              aside={<ChevronRight size={20} className="text-acc" />}
+            >
+              Inbox<small className="block text-xs text-dim">Mail waiting for your wolts</small>
             </MenuRow>
           )}
           <InstallRow />

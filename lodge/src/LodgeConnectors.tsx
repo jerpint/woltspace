@@ -66,7 +66,10 @@ export function LodgeConnectors({ wolts, onAsk }: { wolts?: Wolt[]; onAsk?: (wol
       </Section>
     );
   const by = new Map(data.connectors.map((c) => [c.name, c]));
-  const names = [...new Set([...ALWAYS, ...data.connectors.filter((c) => c.enabled).map((c) => c.name)])];
+  // a chat app the lodge knows but has switched off still gets its line, with the wolt that can set it up
+  const names = [
+    ...new Set([...ALWAYS, ...data.connectors.filter((c) => c.enabled || SETUP[c.name]).map((c) => c.name)]),
+  ];
   const reach = data.address.mode !== "off";
   return (
     <Section title="Connectors" aside="how the lodge is reached">

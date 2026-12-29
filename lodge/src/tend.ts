@@ -164,3 +164,30 @@ export async function restartLodgeConnector(name: string): Promise<{ ok: true } 
   const data = await r.json().catch(() => ({}));
   return r.ok ? { ok: true } : { error: data.error || "That didn't restart." };
 }
+
+// The lodge's inbox (LodgeInbox.tsx): the mail waiting for its wolts. Reading only.
+export type InboxWolt = {
+  wolt: string;
+  from_you: number;
+  from_agents: number;
+  being_read: number;
+  held: number; // claimed by a reader that is gone
+  oldest: number | null; // when the oldest waiting message was sent, in seconds
+};
+export type InboxMessage = { seq: number; sender: string; human: boolean; state: string; at: number; text: string };
+export type LodgeInboxData = {
+  off: boolean; // the lodge keeps no inbox
+  now?: number;
+  wolts: InboxWolt[];
+  messages: InboxMessage[];
+  next: string | null; // pass as `before` for the page after this one
+};
+export async function fetchLodgeInbox(wolt = "", before = ""): Promise<LodgeInboxData | null> {
+  try {
+    const q = new URLSearchParams({ ...(wolt ? { wolt } : {}), ...(before ? { before } : {}) });
+    const r = await fetch(`/api/lodge/inbox?${q}`, { cache: "no-store" });
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
