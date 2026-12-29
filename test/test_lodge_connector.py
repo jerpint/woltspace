@@ -234,6 +234,7 @@ def test_open_session_chat_opens_or_creates_without_repointing_other_dm(phone, m
     code2, opened2 = phone.open_session_chat("softie-c-d-5678")
     assert code2 == 200 and opened2["created"] is False and opened2["thread"] == opened["thread"]
     # Unknown session returns 404 without mutating anything.
+    monkeypatch.setattr(phone, "lookup_session", lambda name: (404, None))
     assert phone.open_session_chat("softie-gone-one-0000")[0] == 404
 
 
@@ -2530,9 +2531,13 @@ def test_the_owner_resumes_only_an_earlier_session_of_that_wolt(phone, monkeypat
     asked = _asked_lodge(phone, monkeypatch, b'{"status": "running"}')
     assert phone.resume_session("softie", "softie-c-d-222222") == (200, {"ok": True})
     assert asked == [("POST", phone.LODGE_API + "/sessions/softie-c-d-222222/resume")]
-    for wolt, name in [("softie", "softie-a-b-123456"), ("softie", "commie-g-h-444444"), ("softie", "../stop"), ("softie", None), ("", "softie-c-d-222222")]:
+    for wolt, name in [("softie", "softie-a-b-123456"), ("softie", "commie-g-h-444444")]:
         assert phone.resume_session(wolt, name)[0] == 404
-    assert len(asked) == 1
+    before_invalid = len(asked)
+    for wolt, name in [("softie", "../stop"), ("softie", None), ("", "softie-c-d-222222")]:
+        assert phone.resume_session(wolt, name)[0] == 404
+    assert len(asked) == before_invalid
+    assert [call for call in asked if call[0] == "POST"] == [("POST", phone.LODGE_API + "/sessions/softie-c-d-222222/resume")]
     _asked_lodge(phone, monkeypatch, refuse=(409, "nothing to replay"))
     assert phone.resume_session("softie", "softie-c-d-222222") == (409, {"error": "nothing to replay"})
     _asked_lodge(phone, monkeypatch, refuse=(500, "boom"))
@@ -3549,3 +3554,156 @@ def test_min_refresh_caps_unknown_lookups_and_group_open(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _mock_lodge_routes(phone, monkeypatch, routes):
+    """Mock urllib.request.urlopen by (method, path) -> (status, payload_or_exc)."""
+    calls = []
+
+    def fetch(req, timeout=None):
+        method = req.get_method() if hasattr(req, "get_method") else "GET"
+        url = req.full_url if hasattr(req, "full_url") else req
+        path = url[len(phone.LODGE_API):] if url.startswith(phone.LODGE_API) else url
+        calls.append((method, path))
+        outcome = routes.get((method, path))
+        if outcome is None:
+            raise phone.urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b'{"error":"not found"}'))
+        if isinstance(outcome, Exception):
+            raise outcome
+        status, payload = outcome
+        body = json.dumps(payload).encode() if not isinstance(payload, bytes) else payload
+        if status >= 400:
+            raise phone.urllib.error.HTTPError(url, status, "err", {}, io.BytesIO(body))
+        return _LodgeSays(body)
+
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    return calls
+
+
+def test_session_lookup_fallback_older_stopped_session(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    calls = _mock_lodge_routes(phone, monkeypatch, {
+        ("GET", "/sessions/softie-old-1"): (200, {"name": "softie-old-1", "wolt": "softie", "status": "stopped"}),
+        ("POST", "/sessions/softie-old-1/resume"): (200, {"name": "softie-old-1", "status": "running"}),
+    })
+
+    assert phone.resolve_session_target("softie", "softie-old-1") == (200, "softie-old-1")
+    assert phone.resume_session("softie", "softie-old-1") == (200, {"ok": True})
+    code, opened = phone.open_session_chat("softie-old-1", wolt="softie")
+    assert code == 200 and opened["wolt"] == "softie" and opened["session"] == "softie-old-1" and opened["created"] is True
+    with phone.db() as conn:
+        first_msg = json.loads(conn.execute("select data from messages where id=?", (opened["thread"],)).fetchone()[0])["text"]
+    assert "was working" in first_msg
+    code2, opened2 = phone.open_session_chat("softie-old-1")
+    assert code2 == 200 and opened2["wolt"] == "softie" and opened2["thread"] == opened["thread"] and opened2["created"] is False
+    assert ("POST", "/sessions/softie-old-1/resume") in calls
+
+
+def test_session_lookup_fallback_wrong_wolt(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    calls = _mock_lodge_routes(phone, monkeypatch, {
+        ("GET", "/sessions/commie-old-1"): (200, {"name": "commie-old-1", "wolt": "commie", "status": "stopped"}),
+    })
+
+    assert phone.resolve_session_target("softie", "commie-old-1")[0] == 404
+    assert phone.resume_session("softie", "commie-old-1")[0] == 404
+    assert phone.open_session_chat("commie-old-1", wolt="softie")[0] == 404
+    assert not any(m == "POST" for m, _ in calls)
+
+
+def test_session_lookup_fallback_live_session(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    calls = _mock_lodge_routes(phone, monkeypatch, {
+        ("GET", "/sessions/softie-live-1"): (200, {"name": "softie-live-1", "wolt": "softie", "status": "running", "alive": True}),
+    })
+
+    assert phone.resolve_session_target("softie", "softie-live-1") == (200, "softie-live-1")
+    assert phone.resume_session("softie", "softie-live-1")[0] == 404
+    code, opened = phone.open_session_chat("softie-live-1", wolt="softie")
+    assert code == 200
+    with phone.db() as conn:
+        first_msg = json.loads(conn.execute("select data from messages where id=?", (opened["thread"],)).fetchone()[0])["text"]
+    assert "is working" in first_msg
+    assert not any(m == "POST" for m, _ in calls)
+
+
+def test_session_lookup_fallback_missing_session(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    _mock_lodge_routes(phone, monkeypatch, {})
+
+    assert phone.resolve_session_target("softie", "softie-missing-1")[0] == 404
+    assert phone.resume_session("softie", "softie-missing-1")[0] == 404
+    assert phone.open_session_chat("softie-missing-1", wolt="softie")[0] == 404
+
+
+def test_session_lookup_fallback_lodge_error(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    for outcome in [(500, {"error": "boom"}), phone.urllib.error.URLError("down")]:
+        _mock_lodge_routes(phone, monkeypatch, {("GET", "/sessions/softie-err-1"): outcome})
+        assert phone.resolve_session_target("softie", "softie-err-1")[0] == 502
+        assert phone.resume_session("softie", "softie-err-1")[0] == 502
+        assert phone.open_session_chat("softie-err-1", wolt="softie")[0] == 502
+
+
+def test_session_lookup_fallback_invalid_names_make_zero_requests(phone, monkeypatch):
+    calls = []
+    monkeypatch.setattr(phone, "wolt_sessions", lambda *a, **k: calls.append(("wolt_sessions", a, k)) or [])
+    monkeypatch.setattr(phone.urllib.request, "urlopen", lambda *a, **k: calls.append(("urlopen", a, k)))
+
+    for bad in ("../stop", None, ""):
+        assert phone.lookup_session(bad) == (404, None)
+        assert phone.resume_session("softie", bad)[0] == 404
+        assert phone.open_session_chat(bad)[0] == 400
+    assert phone.resolve_session_target("softie", "../stop")[0] == 400
+    assert phone.resolve_session_target("softie", None) == (200, "")
+    assert phone.resolve_session_target("softie", "") == (200, "")
+    assert calls == []
+
+
+def test_session_lookup_fallback_real_server_integration(phone, tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+    import sessions
+    import server.app as server_app
+
+    reg = sessions.SessionRegistry(tmp_path)
+    for index in range(12):
+        name = f"softie-old-{index}"
+        reg._write("softie", name, {
+            "name": name,
+            "wolt": "softie",
+            "status": "stopped",
+            "created_at": index + 1,
+            "last_activity": index + 1,
+            "runtime": {},
+        })
+
+    monkeypatch.setattr(server_app, "WOLTS_DIR", tmp_path)
+    monkeypatch.setattr(server_app, "get_idle_timeout", lambda: None)
+    monkeypatch.setattr(sessions, "_tmux_sessions", lambda: set())
+    monkeypatch.setattr(sessions, "sessions_with_agent_process", lambda: set())
+    resumed = []
+    monkeypatch.setattr(server_app, "resume_session", lambda name, prompt="": resumed.append(name) or {"name": name, "status": "running"})
+
+    client = TestClient(server_app.app, base_url="http://localhost:7777", client=("127.0.0.1", 50000))
+    lodge_view = client.get("/sessions?view=lodge").json()
+    assert "softie-old-0" not in {s["name"] for s in lodge_view["sessions"]}
+    assert client.get("/sessions/softie-old-0").status_code == 200
+
+    def via_client(req, timeout=None):
+        method = req.get_method() if hasattr(req, "get_method") else "GET"
+        url = req.full_url if hasattr(req, "full_url") else req
+        path = url[len(phone.LODGE_API):] if url.startswith(phone.LODGE_API) else url
+        data = req.data if hasattr(req, "data") else None
+        resp = client.request(method, path, content=data or b"")
+        if resp.status_code >= 400:
+            raise phone.urllib.error.HTTPError(url, resp.status_code, "err", {}, io.BytesIO(resp.content))
+        return _LodgeSays(resp.content)
+
+    monkeypatch.setattr(phone.urllib.request, "urlopen", via_client)
+    monkeypatch.setattr(phone, "LODGE_URL", "https://home.example.org")
+
+    code, opened = phone.open_session_chat("softie-old-0", wolt="softie")
+    assert code == 200 and opened["wolt"] == "softie" and opened["session"] == "softie-old-0"
+    assert phone.resume_session("softie", "softie-old-0") == (200, {"ok": True})
+    assert phone.resolve_session_target("softie", "softie-old-0") == (200, "softie-old-0")
+    assert resumed == ["softie-old-0", "softie-old-0"]
