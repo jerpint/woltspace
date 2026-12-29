@@ -35,6 +35,8 @@ accident. A change that goes against a line here is a change to this file first,
 11. **One list.** Active on top, Recent under it, one scroll. No tabs, no "Earlier": what is over is in Recent, once.
     A group is Active while a seat runs. Recent is a fold that starts closed, and a search looks inside it. There
     is no switch that filters the list.
+    A newer Woltspace release is offered at the foot of the list, and only when there is one: on the installed
+    release line it installs from the page on the second tap; a newer line has migration notes and is only shown.
 12. **One rule for a chat's name**, everywhere it is shown: the owner's rename, else the session's title, else its
     first words.
 13. **One head line per chat**: who is on the other end and how it stands. A one-wolt chat shows its session, state
