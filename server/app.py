@@ -3901,7 +3901,7 @@ async def tui_proxy(ws: WebSocket):
 
     sending = asyncio.Lock()  # terminal output and scroll answers share the socket
 
-    scrolled = False  # the wheel may have left the pane in tmux's scrollback
+    scrolled = True  # the pane may be in tmux's scrollback: it can already be there when the page connects
 
     async def client_to_pty():
         nonlocal scrolled
@@ -3926,9 +3926,9 @@ async def tui_proxy(ws: WebSocket):
                     pass
             # Typing while scrolled up goes back to the live screen first, or tmux reads the keys itself.
             # Mouse and focus reports are not typing.
-            if data.startswith("\x1b[<64;"):
+            if data.startswith("\x1b[<"):  # wheel, click or drag: any of them can open the scrollback
                 scrolled = True
-            elif scrolled and not data.startswith(("\x1b[<", "\x1b[I", "\x1b[O")):
+            elif scrolled and not data.startswith(("\x1b[I", "\x1b[O")):
                 await leave_scroll(tmux_name, WOLTS_DIR)
                 scrolled = False
             await attachment.write(data)
