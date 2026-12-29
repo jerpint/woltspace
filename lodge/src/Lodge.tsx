@@ -1,6 +1,8 @@
 // A lodge phone on a wide screen: the lodge's dark rail down the left, and a home to land on when no chat is open.
 // The same panes as on a phone (chats, a chat, a page), only more of them side by side.
 import { NewWoltButton } from "./NewWolt";
+import { LodgeTeamsBody } from "./LodgeTeams";
+import { Switch } from "./ui/Switch";
 import { Face } from "./ui/Face";
 import { Button, IconButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
@@ -18,7 +20,9 @@ import {
   PanelRightOpen,
   PawPrint,
   Search,
+  Settings,
   SquarePen,
+  SquareTerminal,
   X,
   Map as MapIcon,
 } from "lucide-react";
@@ -56,6 +60,8 @@ export function Rail({
   onApps,
   onWolves,
   onMenu,
+  onSettings,
+  onShell,
   list,
   pinned,
 }: {
@@ -68,6 +74,8 @@ export function Rail({
   onApps: () => void;
   onWolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   onMenu?: () => void; // a menu of its own, where the page has one. The desk has none: what it would open is the search box (⌘K)
+  onSettings?: () => void; // a lodge phone: the lodge's own settings, in a sheet
+  onShell?: () => void; // a lodge phone: a shell on the lodge's machine, over the page
   list?: ReactNode; // the chat list: narrow, the bar shows its faces; wide, all of it
   pinned?: boolean; // shown, beside the page; else the bar is put away and takes no room
 }) {
@@ -104,6 +112,30 @@ export function Rail({
     { key: "apps", label: "Apps", title: "Apps", icon: <Hammer size={17} />, on: false, go: onApps },
     ...(onWolves
       ? [{ key: "wolves", label: "Wolves", title: "Wolves", icon: <AlarmClock size={17} />, on: false, go: onWolves }]
+      : []),
+    ...(onSettings
+      ? [
+          {
+            key: "settings",
+            label: "Lodge settings",
+            title: "Lodge settings",
+            icon: <Settings size={17} />,
+            on: false,
+            go: onSettings,
+          },
+        ]
+      : []),
+    ...(onShell
+      ? [
+          {
+            key: "shell",
+            label: "Terminal",
+            title: "Terminal",
+            icon: <SquareTerminal size={17} />,
+            on: false,
+            go: onShell,
+          },
+        ]
       : []),
   ];
   return (
@@ -1037,6 +1069,7 @@ export function WoltsPage({
   onWolt: (wolt: string) => void;
   onMade: (wolt: string) => void; // a new one was just made here: its chat
 }) {
+  const [view, setView] = useState<"wolts" | "teams">("wolts"); // a lodge phone: its wolts, or their teams
   const wolts = [...state.members.wolts].sort(
     (a, b) =>
       Number(mood(b, state).busy) - Number(mood(a, state).busy) ||
@@ -1047,42 +1080,65 @@ export function WoltsPage({
     <div className="flex-1 min-w-0 h-full overflow-y-auto bg-home">
       <div className="[&_*]:max-w-none">{strip}</div>
       <div className="max-w-[1100px] mx-auto px-8 py-6">
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">your wolts</h1>
-          {state.lodge && <NewWoltButton onMade={onMade} />}
-        </div>
-        <p className="m-0 mt-1 mb-5 text-body text-ink-soft">
-          {wolts.length} in the lodge · {wolts.filter((w) => mood(w, state).busy).length} working now
-        </p>
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-          {wolts.map((w) => {
-            const m = mood(w, state),
-              wait = chats.some((c) => c.wolt === w.wolt && waits(c)),
-              color = woltColor(w.wolt, ctx.wolts);
-            return (
-              <button
-                key={w.wolt}
-                type="button"
-                onClick={() => onWolt(w.wolt)}
-                className={`block w-full min-w-0 text-center rounded-card border border-line bg-panel px-3 pt-4 pb-3 cursor-pointer shadow-card hover:border-acc hover:-translate-y-0.5 transition ${m.awake ? "" : "opacity-70"}`}
-              >
-                <img
-                  src={woltFace(w.wolt, w.creature)}
-                  alt=""
-                  className={`pixel w-16 h-16 mx-auto ${m.busy ? "gnaw-img" : m.awake ? "idle-bob" : ""}`}
-                />
-                <b className="block mt-2 truncate font-mono text-ui" style={{ color: voiceInk(color) }}>
-                  {w.display_name || w.wolt}
-                </b>
-                <span
-                  className={`block font-mono text-meta ${wait ? "text-waiting-ink" : m.busy ? "text-working" : "text-dim"}`}
-                >
-                  {wait ? "waiting on you" : m.word}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        {state.lodge && (
+          <Switch
+            className="mb-4"
+            label="Wolts or teams"
+            value={view}
+            onChange={setView}
+            options={[
+              { value: "wolts", label: "Wolts" },
+              { value: "teams", label: "Teams" },
+            ]}
+          />
+        )}
+        {view === "teams" ? (
+          <div className="-mx-4">
+            <LodgeTeamsBody
+              wolts={state.members.wolts}
+              title={<h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">your teams</h1>}
+            />
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-3">
+              <h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">your wolts</h1>
+              {state.lodge && <NewWoltButton onMade={onMade} />}
+            </div>
+            <p className="m-0 mt-1 mb-5 text-body text-ink-soft">
+              {wolts.length} in the lodge · {wolts.filter((w) => mood(w, state).busy).length} working now
+            </p>
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+              {wolts.map((w) => {
+                const m = mood(w, state),
+                  wait = chats.some((c) => c.wolt === w.wolt && waits(c)),
+                  color = woltColor(w.wolt, ctx.wolts);
+                return (
+                  <button
+                    key={w.wolt}
+                    type="button"
+                    onClick={() => onWolt(w.wolt)}
+                    className={`block w-full min-w-0 text-center rounded-card border border-line bg-panel px-3 pt-4 pb-3 cursor-pointer shadow-card hover:border-acc hover:-translate-y-0.5 transition ${m.awake ? "" : "opacity-70"}`}
+                  >
+                    <img
+                      src={woltFace(w.wolt, w.creature)}
+                      alt=""
+                      className={`pixel w-16 h-16 mx-auto ${m.busy ? "gnaw-img" : m.awake ? "idle-bob" : ""}`}
+                    />
+                    <b className="block mt-2 truncate font-mono text-ui" style={{ color: voiceInk(color) }}>
+                      {w.display_name || w.wolt}
+                    </b>
+                    <span
+                      className={`block font-mono text-meta ${wait ? "text-waiting-ink" : m.busy ? "text-working" : "text-dim"}`}
+                    >
+                      {wait ? "waiting on you" : m.word}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -1094,19 +1150,6 @@ const greeting = () => {
   return h < 6 ? "the lodge never sleeps." : h < 12 ? "good morning." : h < 18 ? "the lodge" : "evening in the lodge.";
 };
 
-// Under the quote, on a computer, when the lodge itself serves this page: the way back to the earlier home, still at
-// /classic.
-function ClassicLink() {
-  return (
-    <a
-      href="/classic"
-      className="relative z-[1] mt-3 inline-flex items-center gap-1 pl-2 pr-3 py-1 rounded-full border border-line bg-paper-glass font-mono text-small text-ink-soft no-underline cursor-pointer hover:border-acc hover:text-acc transition-colors"
-    >
-      <ChevronLeft size={13} />
-      Back to classic lodge
-    </a>
-  );
-}
 // a line of lodge lore under the greeting, a new one every few seconds
 function Quote() {
   const [i, setI] = useState(() => Math.floor(Math.random() * QUOTES.length)),
@@ -1237,7 +1280,6 @@ export function LodgeHome({
             })}
         </div>
         {!first && <Quote />}
-        {!narrow && state.terminal_here && <ClassicLink />}
         {!narrow && (
           <button
             type="button"

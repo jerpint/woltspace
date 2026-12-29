@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # registry mirrors, each pinned by a parity test in test_flag_registry.py.
 ADAPTERS = {
     ("container/lib/apps.py", "<module>", "WOLTSPACE_SHARING_ENABLED"),
+    ("container/lib/chat_mirror.py", "enabled", "chat_mirror.enabled"),
+    ("container/lib/chat_mirror.py", "permissions", "chat_mirror.permissions"),
     ("container/lib/conversation_log.py", "enabled", "conversation_log.enabled"),
     ("container/lib/inbox.py", "enabled", "inbox.enabled"),
     ("container/lib/inbox.py", "native_hints", "inbox.native_hints"),
@@ -43,6 +45,9 @@ ADAPTERS = {
     ("container/lib/site_shell.py", "lodge_chat_configured", "page_lodge_chat.enabled"),
     ("container/lib/site_shell.py", "lodge_chat_switched_off", "WOLTSPACE_PAGE_LODGE_CHAT"),
     ("server/app.py", "set_session_expiry_setting", "sessions.idle_timeout_seconds"),  # the request body's field
+    # the Lodge app's settings screen: the field as the lodge's own route gives and takes it, never the file
+    ("container/connectors/phone/phone_connector.py", "lodge_settings", "sessions.idle_timeout_seconds"),
+    ("container/connectors/phone/phone_connector.py", "set_lodge_settings", "sessions.idle_timeout_seconds"),
     ("server/state.py", "install_starter_seed", "WOLTSPACE_STARTER_SEED"),
     ("src/woltspace/backup.py", "_encryption", "WOLTSPACE_BACKUP_AGE_RECIPIENT"),
     ("src/woltspace/channels.py", "plan", "DEV_MODE"),

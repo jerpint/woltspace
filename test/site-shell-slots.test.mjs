@@ -137,6 +137,14 @@ test('regular wolt site pages (no builtin_tab) still render header_html and foot
   assert.equal(host.shadowRoot.querySelectorAll('slot').length, 2);
 });
 
+test('a wolt site has no Inbox button: one menu pill, and the shell loads no other script', () => {
+  const { host, head, body } = mountShell('/wolt/pal/site/index.html', {});
+  assert.deepEqual(body.children.map(c => c.attributes.id), ['wolt-shell-host']);
+  assert.equal(host.shadowRoot.querySelectorAll('pill').length, 1);
+  assert.doesNotMatch(host.shadowRoot.textContent, /inbox/i);
+  assert.equal(head.children.length, 0);
+});
+
 test('built-in wolt.html uses server builtin_tab and keeps theme on percent-encoded URLs', () => {
   const site = {
     title: 'Dark Lodge',

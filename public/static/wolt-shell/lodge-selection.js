@@ -13,7 +13,7 @@
   var me = document.currentScript, wolt = me ? me.getAttribute('data-wolt') : '';
   if (!wolt || !document.body) return;
   var ORIGIN = location.origin, MAX_QUOTE = 2048, coarse = window.matchMedia('(pointer: coarse)');
-  var EXCLUDED = 'input, textarea, select, button, [contenteditable]:not([contenteditable="false"]), #wolt-shell-host, #wolt-inbox-host';
+  var EXCLUDED = 'input, textarea, select, button, [contenteditable]:not([contenteditable="false"]), #wolt-shell-host';
   var CSS = ':host{all:initial}[hidden]{display:none!important}' +
     '.ask,.pill,.close{font:600 14px/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:#f3efe6;background:#1f2329;' +
     'border:1px solid rgba(243,239,230,.18);cursor:pointer}' +

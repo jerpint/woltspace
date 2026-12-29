@@ -10,6 +10,7 @@ they live in the file named, or in the command's own help.
 - What Woltspace is, how to install and remove it: `README.md` on [GitHub](https://github.com/jerpint/woltspace/blob/main/README.md)
 - First run on your own machine, step by step, with fixes for common trouble: `docs/native-first-run.md`
 - Native or Docker, and what differs: `docs/native-and-container.md`
+- Run a lodge in a container: start, update, several lodges, stay signed in, follow the latest `main`, disk space (`WOLTSPACE_ENV_FILE`, `WOLTSPACE_ENGINES`): `docs/containers.md`
 - `woltspace start`, `woltspace stop`, `woltspace status`, `woltspace serve`: run the lodge and see how it is: `docs/native-first-run.md`
 - `woltspace restart`: stop and start on the same address: `docs/updates.md`, "Restart"
 - `woltspace doctor`: check what the machine is missing: `docs/native-first-run.md`, "4. Preflight"
@@ -101,13 +102,15 @@ they live in the file named, or in the command's own help.
 ## 12. Apps
 
 - Start a new app: `container/skills/new-app/SKILL.md`
-- Run apps, choose where they answer, share them (`woltspace app`, `WOLTSPACE_SHARING_ENABLED`, `public`): `container/skills/apps/SKILL.md`
+- Run apps (`woltspace app`): `container/skills/apps/SKILL.md`
+- Who can open an app, and what is in the way (`woltspace app access`); invite people by email (`woltspace app share`); public links (`WOLTSPACE_SHARING_ENABLED`, `public`): `container/skills/apps/SKILL.md`, "Who can open an app"
+- Let someone open one of your apps (`woltspace app share`), step by step for people: `docs/share-an-app.md`
 - A web address for each app: `docs/wildcard-subdomain-setup.md`
 
 ## 13. Reach the lodge from elsewhere
 
 - From your phone over Tailscale: `container/skills/tailscale/SKILL.md` and `docs/tailscale.md`
-- Over Cloudflare (`WOLTSPACE_PUBLIC_TUNNEL`), with a login in front (`woltspace access`), and who may enter: `container/skills/cloudflare/SKILL.md`
+- Over Cloudflare (`WOLTSPACE_PUBLIC_TUNNEL`), with a login in front (`woltspace access setup`), a way back in when locked out, and who may enter: `container/skills/cloudflare/SKILL.md`
 - Let a wolt work on another machine over SSH (`woltspace dig`): `container/skills/digging/SKILL.md` and `docs/digging.md`
 
 ## 14. Backup and restore
@@ -125,6 +128,7 @@ they live in the file named, or in the command's own help.
 - The settings files and their keys: `docs/environment.md`, "The two settings files"
 - Two lodges on one data folder (`WOLTSPACE_ALLOW_SHARED_DATA_ROOT`): `docs/native-and-container.md`, "Sharing a data root"
 - Read the lodge's own records (`woltspace db`): ask the command for help
+- Which skills a wolt can use, your own included, and where to put one: `docs/skills.md`
 - Skills every wolt shares: `container/skills/lodge-skills/SKILL.md` and `docs/shared-skills.md`
 - How Woltspace's own skills reach a wolt (`skills_delivery`): `docs/skills-delivery.md`
 - Wolts acting on GitHub under a bot's name: `container/skills/setup-github/SKILL.md`

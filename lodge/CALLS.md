@@ -5,7 +5,8 @@ joins the two: no server-side templating, no values baked into the HTML. A backe
 list can serve the page, which is what lets the page be lifted out of this repository and reused.
 
 `test/test_lodge_page.py` keeps this file true: a call the page makes, or one the lodge's connector
-answers, that is not listed here fails the tests.
+answers, that is not listed here fails the tests. So does a call listed for the lodge's own server
+that it has no route for.
 
 Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-Site: same-origin`).
 
@@ -29,6 +30,10 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/wolt/theme` | GET | A wolt's `wolt/lodge-theme.txt`, checked by `theme.py`: only safe token values, and what was dropped by line |
 | `/api/wolt/memory` | GET | A wolt's boot memory (identity, context, learnings, archive list), read-only |
 | `/api/wolts/settings` | POST | Rename a wolt, or change its engine and model |
+| `/api/lodge/settings` | GET | The lodge's own settings: the default engine, a model for each size of wolt, the idle time, and its flags to read |
+| `/api/lodge/settings` | POST | Change one of them: the default engine, a model for one size, or the idle time |
+| `/api/lodge/connectors` | GET | The lodge's address and each connector it runs: name, on or off, state, last error |
+| `/api/lodge/connectors/restart` | POST | Restart one connector; the lodge stays up |
 | `/api/creatures` | GET | What a new wolt can be |
 | `/api/wolts/hello` | POST | Say hi to a wolt: start a session with it, as classic's button did; gives `session` and `thread`, the chat the lodge keeps for it |
 | `/api/wolts/join` | POST | A wolt opened with no chat while a session of it runs: a kept chat joined to its newest live session; gives `session` and `thread`, empty when none runs |
@@ -51,6 +56,17 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/wolves/edit` | POST | Change a wolf wake-up in place |
 | `/api/wolves/remove` | POST | Remove a wolf wake-up |
 | `/api/wolves/fire` | POST | Run a wolf wake-up now |
+
+## Answered by the lodge's own server (`server/app.py`)
+
+Who may read a team's room or change a team is the lodge's decision, made on each request, so the
+connector never sees these.
+
+| Call | Method | What it is |
+|---|---|---|
+| `/api/teams/directory` | GET | The lodge's teams, each with its lead and members |
+| `/api/teams/settings` | GET, POST | A team's name, lead and members, and the wolts it may name; make a team or change one |
+| `/api/teams/room` | GET, POST | A team's room: its posts and members; add a post and choose who it wakes |
 
 ## Only in a shared room (not answered by the lodge)
 

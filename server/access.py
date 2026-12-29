@@ -7,7 +7,7 @@ import time
 import jwt
 
 _clients: dict[str, jwt.PyJWKClient] = {}
-_fetch_down_until = 0.0  # no fetch for 10 s after Cloudflare's keys could not be reached
+_fetch_down_until: dict[str, float] = {}  # per issuer: no fetch for 10 s after its keys could not be reached
 
 
 def _client(issuer: str) -> jwt.PyJWKClient:
@@ -19,16 +19,15 @@ def _client(issuer: str) -> jwt.PyJWKClient:
 
 def verified_email(token: str, *, team_domain: str, audience: str) -> str | None:
     """The email of a valid RS256 Access token for this audience, else None."""
-    global _fetch_down_until
-    if not token or len(token) > 16384 or not audience or time.monotonic() < _fetch_down_until:
-        return None
     issuer = f"https://{team_domain}"
+    if not token or len(token) > 16384 or not audience or time.monotonic() < _fetch_down_until.get(issuer, 0.0):
+        return None
     try:
         key = _client(issuer).get_signing_key_from_jwt(token).key
         claims = jwt.decode(token, key, algorithms=["RS256"], audience=audience, issuer=issuer, leeway=30,
                             options={"require": ["exp", "iat", "iss", "aud", "sub", "email"]})
     except jwt.PyJWKClientConnectionError:
-        _fetch_down_until = time.monotonic() + 10
+        _fetch_down_until[issuer] = time.monotonic() + 10
         return None
     except (jwt.PyJWTError, ValueError):
         return None

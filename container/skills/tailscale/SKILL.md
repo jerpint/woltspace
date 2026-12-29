@@ -235,6 +235,7 @@ from sharing an app through Cloudflare (`public`); do not change that here.
 1. Read the app's port and state. The app must be running:
 
    ```bash
+   woltspace app access <app>      # is it running, and who can open it now?
    curl -s http://localhost:<lodge port>/apps/<app>
    ```
 
@@ -248,11 +249,10 @@ from sharing an app through Cloudflare (`public`); do not change that here.
    the lodge never passes a request to the app:
 
    ```bash
-   curl -s -X POST http://localhost:<lodge port>/apps/<app>/tailnet \
-     -H 'Content-Type: application/json' -d '{"on": true}'
+   woltspace app access <app> --tailnet
    ```
 
-   A `409` says why: the port cannot be used, or this lodge is a restored
+   If it refuses it says why: the port cannot be used, or this lodge is a restored
    copy. Tell the owner; do not pick another app or port yourself.
 
 4. Serve the app's port to the tailnet, pointing at the **lodge's** port, not
@@ -279,8 +279,9 @@ from sharing an app through Cloudflare (`public`); do not change that here.
 6. Send the owner the link with `notify`. Tell them anyone on their tailnet
    can open it, and that apps on one name can see each other's cookies.
 
-To take an app off: `"$TS" serve --https=<app port> off`, then the same
-`curl` as in 3 with `{"on": false}`.
+To take an app off: `"$TS" serve --https=<app port> off`, then
+`woltspace app access <app> --no-tailnet`. The other ways to open an app are one
+table in the woltspace apps skill, "Who can open an app".
 
 ## Turning it off
 

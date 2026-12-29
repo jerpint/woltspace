@@ -1,11 +1,11 @@
 # The lodge's web pages
 
-Besides [the Lodge app](lodge-app.md), a lodge serves a set of ordinary pages. They have a few things the app
-does not: lodge-wide settings, connectors, teams and a terminal.
+Besides [the Lodge app](lodge-app.md), a lodge serves a set of ordinary pages. The app has its own screens for
+lodge-wide settings, connectors, teams and the terminal; these pages have the same, and the mail waiting for wolts.
 
-`/` opens the app when it runs, otherwise the classic home. `/classic` always opens the classic home; from the
-app's Home on a wide screen, use "Back to classic lodge". Every page below has the same menu on the left (on a
-phone, behind the ☰ button).
+`/` opens the app when it runs, otherwise the classic home. `/classic` always opens the classic home.
+No link in the app leads to these pages: open them by their address.
+Every page below has the same menu on the left (on a phone, behind the ☰ button).
 
 | Address | What is there |
 | --- | --- |
@@ -54,8 +54,8 @@ Opening a session shows its terminal on the left and, on the right, the wolt's s
 ## Apps
 
 `/?view=apps` starts, stops and opens apps. Click an app's keeper to start a session about it, with the app beside
-the chat. The ⚙ opens the app's page: its addresses, how it runs, Restart, Logs, and a new keeper. Who may open an app
-is chosen in [the Lodge app](lodge-app.md#apps-and-scheduled-jobs), not here.
+the chat. The ⚙ opens the app's page: its addresses, how it runs, Restart, Logs, and a new keeper. Its
+"Access" has the same choices as [the Lodge app](lodge-app.md#apps-and-scheduled-jobs).
 
 ## Scheduled jobs
 
@@ -87,7 +87,7 @@ The page is there when `teams.discovery` is on; its messages also need `inbox.en
 ## Inbox
 
 With `inbox.enabled` on, `/inbox` shows how much mail waits for each wolt and how old it is. "Show messages" reads it. No
-menu links to the page, so type the address. A wolt's own site has the same behind its "Inbox" button.
+menu links to the page, so type the address.
 
 ## Terminal
 

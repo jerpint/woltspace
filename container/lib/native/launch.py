@@ -24,6 +24,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import chat_mirror
 from harnesses import POLICY_FLAGS
 from native_adapters import (
     ASSETS,
@@ -38,13 +39,16 @@ from native_adapters import (
 
 CODEX_BYPASS = "--dangerously-bypass-approvals-and-sandbox"
 CODEX_CONFIG = {  # each level of POLICY_FLAGS["codex"] as app-server config; a level missing here is refused
-    "prompt": ['approval_policy="on-request"', 'sandbox_mode="workspace-write"'],
+    # The owner is named as the reviewer: left to its default, codex hands each request to its own automatic
+    # review, and at this level nobody is asked.
+    "prompt": ['approval_policy="on-request"', 'approvals_reviewer="user"', 'sandbox_mode="workspace-write"'],
     # --approve-for-me, from its help: "automatic review using the workspace-write sandbox".
     "auto": ['approval_policy="on-request"', 'approvals_reviewer="auto_review"', 'sandbox_mode="workspace-write"',
              "sandbox_workspace_write.network_access=true"],
     "bypass": ['approval_policy="never"', 'sandbox_mode="danger-full-access"'],
 }
 DISCOVERY = FIRST_STATE = 10.0  # seconds: one thread discovery pass; a connection's first usable status
+JOIN_AGAIN = 1.0  # seconds before a codex thread that could not be joined is tried again
 BACKOFF, BACKOFF_CAP = 0.5, 10.0  # the codex observer's pause after each try, doubling to the cap
 log = logging.getLogger("native.launch")
 
@@ -187,6 +191,158 @@ def codex_thread(plan: dict, cwd: str, deadline: float | None = None) -> str | N
     return main[0] if len(main) == 1 else None
 
 
+class CodexMirror:
+    """A codex thread's turns, for chat_mirror: what the owner typed there and the turn's last words.
+
+    Codex has no hook that hands these over, so each change of busy/idle reads the thread's newest turn:
+    its user messages when it starts or ends, its last answer when it ends. The first look after a
+    connection only notes what is there (quiet), so a watch that came back never repeats a turn; one that
+    ended while the watch was down is not shown. Never raises: the watch comes first."""
+
+    PROMPT_WAIT = 2.0  # seconds a new turn's prompt is waited for
+
+    def __init__(self, sock: str, thread: str, session: str | None = None, wolts_dir: str | None = None):
+        self.sock, self.thread = sock, thread
+        self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
+        self.wolts_dir = wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
+        self.seen: set[str] = set()   # ids of user messages already handed over
+        self.ended: str | None = None  # the turn whose end was handed over
+
+    def newest(self) -> dict:
+        [turns] = _codex_rpc(self.sock, [("thread/turns/list", {"threadId": self.thread, "limit": 1,
+                                                                "itemsView": "full"})],
+                             strict=True, deadline=time.monotonic() + 5)
+        return (turns.get("data") or [{}])[0]
+
+    def look(self, active: bool, quiet: bool = False) -> None:
+        if not self.session or not self.sock or not chat_mirror.enabled(self.wolts_dir):
+            return
+        try:
+            turn = self.newest()
+            # A turn that just began may not list its prompt yet. It is waited for briefly, so the prompt is
+            # handed over before the turn's own words and not after them.
+            until = time.monotonic() + self.PROMPT_WAIT
+            while active and not quiet and not self.unseen(turn) and time.monotonic() < until:
+                time.sleep(0.25)
+                turn = self.newest()
+            self.take(turn, active, quiet)
+        except Exception:
+            log.debug("codex mirror: look failed", exc_info=True)
+
+    def unseen(self, turn: dict) -> list[dict]:
+        return [i for i in turn.get("items") or [] if i.get("type") == "userMessage" and i.get("id") not in self.seen]
+
+    def take(self, turn: dict, active: bool, quiet: bool = False) -> None:
+        items = turn.get("items") or []
+        for item in self.unseen(turn):
+            self.seen.add(item.get("id"))
+            text = "\n".join(part.get("text") or "" for part in item.get("content") or []
+                             if part.get("type") == "text").strip()
+            if text and not quiet:
+                chat_mirror.report(self.wolts_dir, self.session, "UserPromptSubmit", text)
+        if active or not turn.get("id") or turn.get("id") == self.ended:
+            return
+        self.ended = turn["id"]
+        answers = [i for i in items if i.get("type") == "agentMessage" and (i.get("text") or "").strip()]
+        final = [i for i in answers if i.get("phase") != "commentary"] or answers
+        if not quiet:  # an empty Stop still ends the chat's "working" sign
+            chat_mirror.report(self.wolts_dir, self.session, "Stop", final[-1]["text"].strip() if final else "")
+
+
+class CodexApprovals:
+    """Codex's approval requests for one thread, answered from the session's chat as well as from its terminal.
+
+    The app-server sends a request to every connection that joined the thread and takes the first answer, then
+    tells them all with serverRequest/resolved. So this connection joins, shows each request in the chat through
+    chat_mirror.ask, and sends the owner's tap back; an answer in the terminal takes the chat's request away.
+    Only Allow and Deny: never "for the session". Never raises."""
+
+    ASKS = {"item/commandExecution/requestApproval": "command", "item/fileChange/requestApproval": "file change"}
+
+    def __init__(self, send, thread: str, session: str | None = None, wolts_dir: str | None = None):
+        self.send, self.thread = send, thread
+        self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
+        self.wolts_dir = wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
+        self.open: dict = {}   # request id -> (tool, tool_input), until someone answered it
+        self.files: dict = {}  # a file change's item id -> (path, what is done, the change as text or None) for each file
+        self.lock = threading.Lock()
+
+    def wanted(self) -> bool:
+        return bool(self.session) and chat_mirror.active(self.wolts_dir)
+
+    def take(self, message: dict) -> None:
+        try:
+            method, params = message.get("method"), message.get("params") or {}
+            if method == "serverRequest/resolved":
+                return self.close(params.get("requestId"))
+            if params.get("threadId") != self.thread:
+                return
+            item = params.get("item") or {}
+            if method == "item/started" and item.get("type") == "fileChange":
+                self.files[item.get("id")] = [(str(c.get("path")), self.kind(c.get("kind")), c.get("diff"))
+                                              for c in item.get("changes") or [] if c.get("path")]
+            elif method in self.ASKS and "id" in message and self.wanted():
+                tool_input, whole = self.shown(method, params)
+                # The connection's own number for the request, with the item's: a number can come again.
+                entry = (self.ASKS[method], tool_input, f"{message['id']}:{params.get('itemId')}:{params.get('approvalId') or ''}")
+                with self.lock:
+                    self.open[message["id"]] = entry
+                threading.Thread(target=self.wait, args=(message["id"], entry, whole), daemon=True).start()
+        except Exception:
+            log.debug("codex approvals: take failed", exc_info=True)
+
+    @staticmethod
+    def kind(value) -> str:
+        """What a file change does, in words; empty when codex names something this does not know."""
+        if not isinstance(value, dict) or value.get("type") not in ("add", "delete", "update"):
+            return ""
+        if set(value) - {"type", "move_path", "movePath"}:
+            return ""
+        moved = value.get("move_path") or value.get("movePath")
+        return f"{value['type']}, moved to {moved}:" if moved else value["type"]
+
+    def shown(self, method: str, params: dict) -> tuple[dict, bool]:
+        """What the chat shows for one request, and whether that is all the request covers. Without the whole
+        of it there is no Allow in the chat: the owner must not approve more than they can read."""
+        reason = str(params.get("reason") or "").strip()
+        if method.startswith("item/fileChange"):
+            changes = self.files.pop(params.get("itemId"), None) or []
+            root = str(params.get("grantRoot") or "").strip()  # asks for a whole folder, for the session
+            # The change itself: what is done to each file (add, delete, update, move) and its text.
+            known = bool(changes) and all(kind and isinstance(diff, str) and diff for _, kind, diff in changes)
+            lines = [", ".join(path for path, _, _ in changes) or "files",
+                     *([f"write access to: {root}"] if root else []), *([f"reason: {reason}"] if reason else []),
+                     *(f"{kind or 'change'} {path}:\n{diff}" for path, kind, diff in changes
+                       if isinstance(diff, str) and diff)]
+            return {"file_path": "\n".join(lines)}, known and not root
+        command, net = str(params.get("command") or "").strip(), params.get("networkApprovalContext") or {}
+        cwd = params.get("cwd")
+        lines = [*([command] if command else []),
+                 *([f"network access: {net.get('protocol')} {net.get('host')}"] if net else []),
+                 *([f"in: {cwd}"] if isinstance(cwd, str) and cwd else []), *([f"reason: {reason}"] if reason else [])]
+        return {"command": "\n".join(lines) or "a command"}, bool(command or net)
+
+    def wait(self, request, entry: tuple, whole: bool = True) -> None:
+        try:
+            tool, tool_input, rid = entry
+            decision = chat_mirror.ask(self.wolts_dir, self.session, tool, tool_input, request=rid, whole=whole)
+            with self.lock:
+                still = self.open.get(request) is entry and self.open.pop(request)  # not a later one with its number
+            if decision and still:
+                self.send({"id": request, "result": {"decision": "accept" if decision == "allow" else "decline"}})
+        except Exception:
+            log.debug("codex approvals: wait failed", exc_info=True)
+
+    def close(self, request=None) -> None:
+        """The terminal answered `request`; with none named, the connection is over and every request goes."""
+        with self.lock:
+            gone = [self.open.pop(r) for r in ([request] if request in self.open else [] if request is not None
+                                               else list(self.open))]
+        for tool, tool_input, rid in gone:  # off this thread: the page may be slow, and this one reads the engine
+            threading.Thread(target=chat_mirror.settled, args=(self.wolts_dir, self.session, tool, tool_input, rid),
+                             daemon=True).start()
+
+
 def watch_codex(sock: str, thread: str, directory: Path, attempt: str, on_known=None) -> bool:
     """Busy/idle from the app-server's thread/status/changed for this thread; announce each turn's end.
     on_known runs once the first status is written; when the watch ends the state is unknown again.
@@ -194,44 +350,77 @@ def watch_codex(sock: str, thread: str, directory: Path, attempt: str, on_known=
     True when this connection saw a usable status."""
     from websockets.sync.client import unix_connect
     try:
-        return _watch_codex(unix_connect(sock, "ws://localhost/", open_timeout=5), thread, directory, attempt, on_known)
+        return _watch_codex(unix_connect(sock, "ws://localhost/", open_timeout=5), thread, directory, attempt, on_known,
+                            CodexMirror(sock, thread), CodexApprovals(None, thread))
     finally:
         clear_state(directory)
 
 
-def _watch_codex(conn, thread, directory, attempt, on_known):
+def _watch_codex(conn, thread, directory, attempt, on_known, mirror=None, approvals=None):
     from websockets.exceptions import ConnectionClosed
+    lock = threading.Lock()
+
+    def send(message: dict) -> None:
+        with lock:
+            conn.send(json.dumps(message))
     with conn:
-        conn.send(json.dumps({"id": 1, "method": "initialize",
-                              "params": {"clientInfo": {"name": "woltspace-native", "version": "1"}}}))
-        conn.send(json.dumps({"method": "initialized"}))
-        conn.send(json.dumps({"id": 2, "method": "thread/read", "params": {"threadId": thread}}))
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "woltspace-native", "version": "1"}}})
+        send({"method": "initialized"})
+        send({"id": 2, "method": "thread/read", "params": {"threadId": thread}})
         first, active, deadline = True, False, time.monotonic() + FIRST_STATE
-        while True:
-            left = deadline - time.monotonic() if first else None  # one deadline: other frames never extend it
-            try:
-                if left is not None and left <= 0:
-                    raise TimeoutError
-                message = json.loads(conn.recv(timeout=left))
-            except (TimeoutError, ConnectionClosed):
-                return not first  # closed, or no usable status in time: the observer connects again
-            if message.get("id") == 2:
-                status = ((message.get("result") or {}).get("thread") or {}).get("status") or {}
-            elif message.get("method") == "thread/status/changed" and message["params"].get("threadId") == thread:
-                status = message["params"].get("status") or {}
-            else:
-                continue
-            if status.get("type") not in ("active", "idle"):
-                continue  # an error or an unknown status leaves it unknown
-            now = status.get("type") == "active"
-            if not write_state(directory, now, os.getpid()):
-                return not first  # retired
-            if on_known:
-                on_known()
-                on_known = None
-            elif (first or active) and not now:  # a turn ended, possibly while the watch was down
-                announce_ready(attempt, "turn_end")
-            first, active = False, now
+        mirror = mirror or CodexMirror("", thread)
+        approvals = approvals or CodexApprovals(send, thread, session="")
+        approvals.send = send
+        # Approval requests go only to a connection that joined the thread, and a thread with no turn yet
+        # cannot be joined: it is tried at the start, and again while a turn runs until it works.
+        joined, join_at = False, time.monotonic() if approvals.wanted() else None
+        try:
+            while True:
+                clock = time.monotonic()
+                if join_at is not None and join_at <= clock:
+                    send({"id": 3, "method": "thread/resume", "params": {"threadId": thread}})
+                    join_at = None
+                # One deadline for the first status: other frames never extend it. After it, only a join waits.
+                waits = ([deadline - clock] if first else []) + ([join_at - clock] if join_at is not None else [])
+                try:
+                    if first and deadline <= clock:
+                        raise TimeoutError
+                    message = json.loads(conn.recv(timeout=max(min(waits), 0.01) if waits else None))
+                except TimeoutError:
+                    if first and deadline <= time.monotonic():
+                        return False  # no usable status in time: the observer connects again
+                    continue  # time to join
+                except ConnectionClosed:
+                    return not first
+                reply = message.get("id") if "method" not in message else None  # the server numbers its own requests too
+                if reply == 3:
+                    joined = "error" not in message
+                    join_at = None if joined or not active else time.monotonic() + JOIN_AGAIN
+                    continue
+                approvals.take(message)
+                if reply == 2:
+                    status = ((message.get("result") or {}).get("thread") or {}).get("status") or {}
+                elif message.get("method") == "thread/status/changed" and message["params"].get("threadId") == thread:
+                    status = message["params"].get("status") or {}
+                else:
+                    continue
+                if status.get("type") not in ("active", "idle"):
+                    continue  # an error or an unknown status leaves it unknown
+                now = status.get("type") == "active"
+                if not write_state(directory, now, os.getpid()):
+                    return not first  # retired
+                if now and not joined and join_at is None and approvals.wanted():
+                    join_at = time.monotonic() + JOIN_AGAIN
+                if first or now != active:
+                    mirror.look(now, quiet=first)
+                if on_known:
+                    on_known()
+                    on_known = None
+                elif (first or active) and not now:  # a turn ended, possibly while the watch was down
+                    announce_ready(attempt, "turn_end")
+                first, active = False, now
+        finally:
+            approvals.close()
 
 
 def observe_codex(plan: dict, cwd: str, directory: Path, native: dict, alive) -> None:
@@ -264,6 +453,133 @@ def _opencode_api(plan: dict, method: str, path: str, body=None):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=5) as answer:
         return json.loads(answer.read() or b"null")
+
+
+class OpencodeMirror:
+    """An opencode session's turns, for chat_mirror, from the server's own event stream: a prompt as it is
+    queued, whoever sent it, and the last text of a run when the run ends. Its permission requests too:
+    each is asked in the session's chat, and the owner's tap goes back through `reply(request id, decision)`;
+    an answer given in the terminal takes the chat's request away. Never raises."""
+
+    ENDED = ("session.execution.succeeded", "session.execution.failed", "session.execution.interrupted")
+
+    def __init__(self, session_id: str, session: str | None = None, wolts_dir: str | None = None, reply=None):
+        self.id, self.reply = session_id, reply
+        self.session = os.environ.get("WOLTSPACE_WOLT_SESSION", "") if session is None else session
+        self.wolts_dir = wolts_dir or os.environ.get("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
+        self.last = ""  # the newest text of the run that is going on
+        self.open: dict = {}  # permission request id -> (tool, tool_input, id for the chat), until someone answered it
+        self.round = 0  # how often the stream was lost: a request listed again after that is a new one for the chat
+        self.lock = threading.Lock()
+
+    def take(self, event: dict) -> None:
+        try:
+            kind, data = event.get("type"), event.get("data") or {}
+            if not self.session or data.get("sessionID") != self.id:
+                return
+            if kind == "session.inbox.enqueued":
+                item = data.get("item") or {}
+                text = str((item.get("payload") or {}).get("text") or "").strip()
+                if item.get("type") == "user" and text:
+                    chat_mirror.report(self.wolts_dir, self.session, "UserPromptSubmit", text)
+            elif kind == "session.execution.started":
+                self.last = ""
+            elif kind == "session.text.ended":
+                self.last = str(data.get("text") or "").strip() or self.last
+            elif kind in self.ENDED:  # an empty Stop still ends the chat's "working" sign
+                last, self.last = self.last, ""
+                chat_mirror.report(self.wolts_dir, self.session, "Stop", last)
+            elif kind == "permission.asked" and data.get("id") and self.reply:
+                self.ask(data)
+            elif kind == "permission.replied":
+                self.close(data.get("requestID"))
+        except Exception:
+            log.debug("opencode mirror: event dropped", exc_info=True)
+
+    def ask(self, data: dict) -> None:
+        if not chat_mirror.active(self.wolts_dir):
+            return
+        what = "\n".join(str(r) for r in data.get("resources") or []) or str(data.get("message") or "")
+        tool = str(data.get("action") or "a tool")
+        # With the stream's round: the same request is listed again after the stream came back, as a new one.
+        entry = (tool, {"command": what or tool}, f"{self.round}:{data['id']}")
+        with self.lock:
+            if data["id"] in self.open:
+                return  # the stream told it twice
+            self.open[data["id"]] = entry
+        # Nothing but the action's name to show: no Allow in the chat for what the owner cannot read.
+        threading.Thread(target=self.wait, args=(data["id"], entry, bool(what)), daemon=True).start()
+
+    def waiting(self, listed) -> None:
+        """Requests that were open before the stream was: asked now, as if they had just come."""
+        try:
+            for request in (listed.get("data") if isinstance(listed, dict) else listed) or []:
+                if isinstance(request, dict) and request.get("id") and request.get("sessionID") == self.id:
+                    self.ask(request)
+        except Exception:
+            log.debug("opencode mirror: open requests not read", exc_info=True)
+
+    def wait(self, request: str, entry: tuple, whole: bool = True) -> None:
+        try:
+            tool, tool_input, rid = entry
+            decision = chat_mirror.ask(self.wolts_dir, self.session, tool, tool_input, request=rid, whole=whole)
+            with self.lock:
+                still = self.open.get(request) is entry and self.open.pop(request)  # not the one listed again
+            if decision and still:  # once only, never "always"
+                self.reply(request, "once" if decision == "allow" else "reject")
+        except Exception:
+            log.debug("opencode mirror: permission wait failed", exc_info=True)
+
+    def close(self, request=None) -> None:
+        """Someone answered `request`; with none named, the stream is over and every open request goes."""
+        with self.lock:
+            gone = [self.open.pop(r) for r in ([request] if request in self.open else [] if request is not None
+                                               else list(self.open))]
+            if request is None:
+                self.round += 1
+        for tool, tool_input, rid in gone:  # off this thread: the page may be slow, and this one reads the engine
+            threading.Thread(target=chat_mirror.settled, args=(self.wolts_dir, self.session, tool, tool_input, rid),
+                             daemon=True).start()
+
+
+def _opencode_events(plan: dict):
+    """The server's event stream, one decoded event at a time, until it closes."""
+    import base64
+    auth = base64.b64encode(f"opencode:{plan['password']}".encode()).decode()
+    request = urllib.request.Request(f"http://127.0.0.1:{plan['port']}/api/event",
+                                     headers={"Authorization": f"Basic {auth}", "Accept": "text/event-stream"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=3600) as stream:
+        for line in stream:
+            if line.startswith(b"data:"):
+                try:
+                    yield json.loads(line[5:])
+                except ValueError:
+                    continue
+
+
+def observe_opencode(plan: dict, session_id: str, alive) -> None:
+    """Hand the session's turns and permission requests to chat_mirror for as long as its backend lives. The
+    stream is only held while the lodge has the mirror on; one that drops is opened again after a capped pause."""
+    def reply(request: str, decision: str) -> None:
+        _opencode_api(plan, "POST", f"/api/session/{session_id}/permission/{request}/reply", {"decision": decision})
+    mirror, pause = OpencodeMirror(session_id, reply=reply), BACKOFF
+    while alive():
+        if not chat_mirror.active(mirror.wolts_dir):
+            time.sleep(5)
+            continue
+        try:
+            mirror.waiting(_opencode_api(plan, "GET", f"/api/session/{session_id}/permission"))
+            for event in _opencode_events(plan):
+                pause = BACKOFF
+                mirror.take(event)
+                if not chat_mirror.active(mirror.wolts_dir):
+                    break
+        except Exception:
+            log.debug("opencode observer: stream ended", exc_info=True)
+        mirror.close()  # nothing is heard of them while the stream is down: the terminal answers
+        time.sleep(pause)
+        pause = min(pause * 2, BACKOFF_CAP)
 
 
 def _wait(check, seconds: float):
@@ -350,6 +666,8 @@ def main(argv: list[str]) -> int:
         elif harness == "opencode" and session:
             write_ready(directory, {"kind": native["kind"], "attempt": attempt, "port": plan["port"],
                                     "password": plan["password"], "session_id": session})
+            threading.Thread(target=observe_opencode, args=(plan, session, lambda: backend.poll() is None),
+                             daemon=True).start()
         return tui.wait()
     finally:
         finish()
