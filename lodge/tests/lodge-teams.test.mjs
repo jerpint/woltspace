@@ -192,10 +192,11 @@ test("a new team: a name, a lead, its members, and then its room", async (t) => 
   await click(button(host, "New team"));
   assert.equal(button(host, "Create team").disabled, true); // no name and no lead yet
   await type(host.querySelector('input[aria-label="Team name"]'), "  Writers ");
-  await click(button(within(host, "Lead"), "becky"));
-  await click(button(within(host, "Members"), "softie"));
+  await click(button(host, "becky")); // the first one tapped leads
+  await click(button(host, "softie"));
+  assert.match(within(host, "Members").textContent, /2 · lead becky/);
   await click(button(host, "Create team"));
-  assert.deepEqual(lodge.saved, [{ name: "Writers", lead: 2, members: [2, 3] }]); // the lead is always a member
+  assert.deepEqual(lodge.saved, [{ name: "Writers", lead: 2, members: [2, 3] }]);
   assert.equal(host.querySelector('[role="tab"][aria-selected="true"]').textContent, "Room");
   assert.ok(host.querySelector('textarea[aria-label="Message Writers"]'));
 });
@@ -205,10 +206,16 @@ test("a team's settings: what the lodge has, changed in one save; a refusal says
   await click(row(host, "Builders"));
   await click(host.querySelector('[role="tab"][data-key="settings"]'));
   assert.equal(host.querySelector('input[aria-label="Team name"]').value, "Builders");
-  assert.equal(button(within(host, "Lead"), "astre").getAttribute("aria-pressed"), "true");
-  await click(button(within(host, "Members"), "becky"));
+  assert.equal(button(host, "astre").getAttribute("aria-pressed"), "true");
+  assert.equal(button(host, "becky").getAttribute("aria-pressed"), "false");
+  await click(button(host, "becky"));
+  await click(button(host, "astre")); // the lead leaves: the next member leads
   await click(button(host, "Save team"));
-  assert.deepEqual(lodge.saved, [{ team_id: 7, name: "Builders", lead: 1, members: [1, 3, 2] }]);
+  assert.deepEqual(lodge.saved, [{ team_id: 7, name: "Builders", lead: 3, members: [3, 2] }]);
+  await click([...host.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Lead")[0]); // becky's
+  await click(button(host, "Save team"));
+  assert.equal(lodge.saved[1].lead, 2);
+  lodge.saved.length = 1;
   assert.match(host.textContent, /Saved\./);
   await type(host.querySelector('input[aria-label="Team name"]'), "refuse me");
   await click(button(host, "Save team"));
