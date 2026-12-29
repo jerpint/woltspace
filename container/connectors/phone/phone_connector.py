@@ -2587,8 +2587,17 @@ def said(c: dict, text: str, meta: dict | None = None, terminal: str = "", files
 CHAT_LOCKS = {}
 
 
+def _without_quoted_words(text: str) -> str:
+    """A quote reply (lodge/src/quotes.js) repeats a wolt's words; an @name among them addresses nobody."""
+    if not re.match(r'\[\d+ quote replies\]\n|Quote(?: from \S+)?: "', text):
+        return text
+    # the `Quote` line, then its further lines: indented three past the `1. ` inset, or blank
+    return re.sub(r'(?m)^(?:\d+\. Quote(?: from \S+)?: ".*(?:\n(?: {6}.*|$))*|Quote(?: from \S+)?: ".*(?:\n(?: {3}.*|$))*)',
+                  "", text)
+
+
 def _group_mentions(text: str) -> list[str]:
-    stripped = re.sub(r"`[^`\n]*`", " ", re.sub(r"```.*?(```|$)", " ", text or "", flags=re.S))
+    stripped = re.sub(r"`[^`\n]*`", " ", re.sub(r"```.*?(```|$)", " ", _without_quoted_words(text or ""), flags=re.S))
     stripped = "\n".join(line for line in stripped.split("\n") if not line.lstrip().startswith(">"))
     return [n.rstrip(".").lower() for n in re.findall(r"(?<![A-Za-z0-9_.@-])@([A-Za-z0-9][A-Za-z0-9_.-]*)", stripped)]
 
