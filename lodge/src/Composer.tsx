@@ -271,6 +271,7 @@ export function Composer({
     <div
       ref={root}
       data-composer
+      data-quotes-for={quoteFrom || undefined}
       className="relative bg-panel border-t border-line px-2.5 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))]"
       data-busy={text || files.length || quotes.length ? "" : undefined}
     >
@@ -475,7 +476,7 @@ export function Composer({
         </div>
       )}
       {quoteFrom && <ReplyToSelection chat={quoteFrom} onQuoted={goTo} />}
-      <QuoteBoxes chat={quoteFrom} quotes={quotes} onNext={goTo} onDone={() => box.current?.focus()} />
+      <QuoteBoxes chat={quoteFrom} quotes={quotes} wolts={wolts} onNext={goTo} onDone={() => box.current?.focus()} />
       {files.length > 0 && (
         <div className="flex gap-3 overflow-x-auto pt-2.5 pr-2.5 pb-2 pl-11">
           {files.map((x, i) => (

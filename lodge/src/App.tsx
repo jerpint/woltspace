@@ -87,6 +87,7 @@ import {
 } from "./Threads";
 import { Menu } from "./Menu";
 import { LodgeSettings } from "./LodgeSettings";
+import { ThemeWindow } from "./ThemeWindow";
 import { useLook } from "./look";
 import { elsewhere, framesOwn, wrapper } from "./Sealed";
 import { PageViewer } from "./Page";
@@ -211,13 +212,7 @@ function Gnaw({
               aria-label={`${w.display_name || w.wolt} is working: ${peek ? "peek at" : "open"} its terminal`}
               className={`${cls} cursor-pointer hover:border-acc`}
             >
-              <WorkingLore
-                wolt={w.wolt}
-                name={w.display_name}
-                creature={w.creature}
-                away={!!away[w.wolt]}
-                peek={!!peek}
-              />
+              <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
             </Press>
           ) : (
             <div key={w.wolt} className={cls}>
@@ -1954,6 +1949,7 @@ export function App() {
   const [appsOpen, setAppsOpen] = useState(false); // a lodge phone: the ⚡ tray's apps (an app opens in its own tab)
   const [wolves, setWolves] = useState<{ wolt?: string } | null>(null); // a lodge phone: the wolves sheet, optionally one wolt's own
   const [lodgeSettings, setLodgeSettings] = useState(false); // a lodge phone: the lodge's own settings sheet
+  const [colours, setColours] = useState(false); // and the colours window it opens
   const roots = main.filter((m) => replies.has(m.id) || m.kind === "human" || m.kind === "wolt");
   const [only, setOnly] = useState(""); // a lodge phone: the new chat is a DM with this wolt
   const toWolt = (w: string) => {
@@ -3416,7 +3412,14 @@ export function App() {
             setLodgeSettings(false);
             startChat(text, { [wolt]: true }, {});
           }}
+          onColours={() => {
+            setLodgeSettings(false);
+            setColours(true);
+          }}
         />
+      )}
+      {colours && (
+        <ThemeWindow describe={{ wolts: state.members.wolts, main: state.main }} onClose={() => setColours(false)} />
       )}
       {wolves && <WolvesSheet wolts={state.members.wolts} focusWolt={wolves.wolt} onClose={() => setWolves(null)} />}
       {starting && (

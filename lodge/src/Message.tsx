@@ -35,6 +35,7 @@ import { useVoicePeaks } from "./voicePeaks";
 import { Markdown } from "./Markdown";
 import { Reactable, Reactions, type Reaction } from "./React";
 import { QuoteCard } from "./ui/QuoteCard";
+import { QuoteBy } from "./QuoteBy";
 import { readQuoted } from "./quotes.js";
 
 // How a page reaches its room. Components never call a server themselves: the app hands them this door.
@@ -85,6 +86,7 @@ function Words({ text, ctx, wrap }: { text: string; ctx: Ctx; wrap?: boolean }) 
       {quoted.quotes.map((q, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a sent message never changes its order
         <div key={i} data-quoted className="rounded-field border border-line bg-paper px-3 py-1.5">
+          {q.by && <QuoteBy wolt={q.by} wolts={ctx.wolts} />}
           <div className="text-small text-dim line-clamp-2">“{q.text}”</div>
           {q.answer && (
             <div className="mt-0.5 whitespace-pre-wrap">
@@ -607,7 +609,8 @@ export function Message({
   // a message you decide on: it offers choices, or says a terminal waits for you. Its code is shown folded, all in view.
   const decides = ask.options.length > 0 || m.meta?.via === "notify (terminal)";
   // an agent's words can be quoted back to it, from the message box of the chat they are in
-  const quotable = m.kind === "wolt" ? { "data-quotable": m.thread || m.id, "data-quote-n": m.n } : {};
+  const quotable =
+    m.kind === "wolt" ? { "data-quotable": m.thread || m.id, "data-quote-n": m.n, "data-quote-by": m.wolt } : {};
   // a lodge phone: which session of the wolt wrote this, small, beside the time (its full name on hover or in Info)
   const wrote = !human ? m.meta?.from || m.meta?.session || "" : "",
     wroteShort = m.wolt ? wrote.replace(`${m.wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : wrote;

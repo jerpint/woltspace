@@ -2,7 +2,7 @@
 // how long an idle session stays up, and the lodge's flags, to read. Each choice saves as it is made. The calls are
 // in tend.ts; a wolt's own settings are on its card (WoltSettings.tsx).
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { Palette, X } from "lucide-react";
 import { Section } from "./ui/parts";
 import { Button, IconButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
@@ -10,6 +10,7 @@ import { EngineIcon } from "./ui/EngineIcon";
 import { Grabber, Sheet } from "./ui/Sheet";
 import { LodgeConnectors } from "./LodgeConnectors";
 import type { Wolt } from "./room";
+import { THEMES, useTheme } from "./themes";
 import { fetchLodgeSettings, saveLodgeSetting, type LodgeSettingsData, type LodgeSettingsPatch } from "./tend";
 
 const field =
@@ -38,9 +39,12 @@ export const idleWords = (seconds: number) => {
 
 // a wolt can walk you through a connector's setup: the lodge's wolts, and how to start a chat with one
 type Asking = { wolts?: Wolt[]; onAsk?: (wolt: string, text: string) => void };
+// the colours have their own window (ThemeWindow.tsx): it shows them on the page itself, so this sheet makes way
+type Colours = { onColours?: () => void };
 
 // the sheet's own part: what it reads from the lodge and the choices on it
-export function LodgeSettingsBody({ wolts, onAsk }: Asking = {}) {
+export function LodgeSettingsBody({ wolts, onAsk, onColours }: Asking & Colours = {}) {
+  const worn = useTheme();
   const [data, setData] = useState<LodgeSettingsData | null | false>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -72,6 +76,14 @@ export function LodgeSettingsBody({ wolts, onAsk }: Asking = {}) {
   const customOk = Number.isInteger(Number(amount)) && Number(amount) >= 1 && seconds <= 8760 * HOUR;
   return (
     <div className="px-4 pb-6">
+      {onColours && (
+        <Section title="Colours" aside="this device">
+          <p className={help}>A theme, or colours of your own. Each has a light and a dark version.</p>
+          <Pill size="lg" icon={<Palette size={16} className="text-acc" />} onClick={onColours}>
+            {THEMES.find((t) => t.id === worn)?.name || "your own"}
+          </Pill>
+        </Section>
+      )}
       {data === null ? (
         <p className="mt-4 text-small text-dim">…</p>
       ) : data === false ? (
@@ -250,7 +262,7 @@ export function LodgeSettingsBody({ wolts, onAsk }: Asking = {}) {
   );
 }
 
-export function LodgeSettings({ onClose, wolts, onAsk }: { onClose: () => void } & Asking) {
+export function LodgeSettings({ onClose, wolts, onAsk, onColours }: { onClose: () => void } & Asking & Colours) {
   return (
     <Sheet
       label="Lodge settings"
@@ -267,7 +279,7 @@ export function LodgeSettings({ onClose, wolts, onAsk }: { onClose: () => void }
         </div>
       )}
     >
-      {() => <LodgeSettingsBody wolts={wolts} onAsk={onAsk} />}
+      {() => <LodgeSettingsBody wolts={wolts} onAsk={onAsk} onColours={onColours} />}
     </Sheet>
   );
 }

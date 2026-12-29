@@ -298,7 +298,7 @@ test("state 1 (no reply yet): working line is tappable and opens the bound sessi
   assert.ok(row, "expected working line in chat");
   assert.equal(row.tagName, "BUTTON", "working line renders as a button, not a plain div or new-tab link");
   assert.equal(row.getAttribute("aria-label"), "alpha is working: peek at its terminal");
-  assert.match(row.textContent, /peek ›$/, "a row that opens something says so");
+  assert.doesNotMatch(row.textContent, /peek/, "the peek is what a tap does; the row needs no label for it");
   await click(row);
   const look = document.querySelector('iframe[title="alpha\'s terminal, a peek"]');
   assert.ok(look, "a tap opens the small window first");
@@ -468,7 +468,6 @@ test("state 4 (group chat, other wolt, and no terminal): stays a plain div with 
   assert.ok(groupRow, "expected working line in group chat");
   assert.equal(groupRow.tagName, "DIV", "group chat working line stays a plain div");
   assert.equal(groupRow.getAttribute("data-tap"), null);
-  assert.doesNotMatch(groupRow.textContent, /peek/, "a row that opens nothing promises nothing");
   assert.ok(!groupRow.className.includes("cursor-pointer"));
   await click(groupRow);
   assert.equal(windowOpened.length, 0);

@@ -21,6 +21,7 @@ for (const key of [
 ])
   Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true });
 globalThis.requestAnimationFrame = (f) => setTimeout(f);
+dom.window.setTimeout = setTimeout; // so that clearTimeout knows its timers
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 const { createRoot } = await import("react-dom/client");
@@ -31,6 +32,8 @@ const vite = await createServer({
 });
 const { Composer } = await vite.ssrLoadModule("/src/Composer.tsx");
 const store = await vite.ssrLoadModule("/src/quoteStore.ts");
+const { Reactable } = await vite.ssrLoadModule("/src/React.tsx");
+const { BACK_EDGE, REPLY_AT } = await vite.ssrLoadModule("/src/swipeReply.ts");
 await vite.close();
 
 const quote = (text, more) => ({ id: text, text, answer: "", n: 1, at: 0, occurrence: 0, ...more });
@@ -72,6 +75,21 @@ test("a sent reply is read back for the chat, and look-alikes are left as they a
     assert.equal(readQuoted(typed), null);
     assert.equal(previewText(typed), typed);
   }
+});
+
+test("a quote says which wolt wrote it, so a group chat knows who is answered", () => {
+  const pip = quote("Cache it", { by: "pip", answer: "yes" });
+  const moss = quote("Drop it", { by: "moss", n: 2, answer: "no" });
+  assert.equal(composeQuoted([pip], ""), 'Quote from pip: "Cache it"\nReply: yes');
+  const sent = composeQuoted([pip, moss], "");
+  assert.equal(
+    sent,
+    '[2 quote replies]\n\n1. Quote from pip: "Cache it"\n   Reply: yes\n\n2. Quote from moss: "Drop it"\n   Reply: no',
+  );
+  assert.deepEqual(
+    readQuoted(sent).quotes.map((q) => q.by),
+    ["pip", "moss"],
+  );
 });
 
 test("a bare quote is nothing to send, and a long one is cut", () => {
@@ -154,4 +172,78 @@ test("removing down to one quote moves its answer into the message box", async (
   await press(host.querySelectorAll('[aria-label="Remove quote"]')[1]);
   assert.equal(host.querySelector("textarea[data-answer]"), null);
   assert.equal(host.querySelector("textarea").value, "typed already");
+});
+
+// one finger over a wolt's message, inside a chat that has its own swipe (App.tsx, swipe back)
+async function swipe(t, { from, to, down = 0, kind = "wolt" }) {
+  const back = [];
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const m = { id: "m1", thread: "t1", n: 4, kind, wolt: "pip", text: "Shall I cache it?", at: 1 };
+  const ctx = { react() {}, wolts: [], people: [], me: "o@x", all: [], seen: {} };
+  const words = React.createElement("p", null, m.text);
+  await act(async () =>
+    root.render(
+      React.createElement(
+        "div",
+        { onTouchStart: () => back.push("start") },
+        React.createElement(Reactable, { m, ctx, mine: false }, words),
+      ),
+    ),
+  );
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  const el = host.querySelector("p");
+  const touch = (type, x, y) =>
+    act(async () => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      e.touches = type === "touchend" ? [] : [{ clientX: x, clientY: y }];
+      el.dispatchEvent(e);
+    });
+  await touch("touchstart", from, 100);
+  await touch("touchmove", from + (to - from) / 2, 100 + down / 2);
+  await touch("touchmove", to, 100 + down);
+  await touch("touchend");
+  return back;
+}
+const far = BACK_EDGE + 20 + REPLY_AT;
+
+test("swiping a wolt's message quotes it and goes to the message box, and the chat stays open", async (t) => {
+  const host = await box(t, []);
+  assert.deepEqual(await swipe(t, { from: BACK_EDGE + 10, to: far }), [], "the chat's swipe back never sees it");
+  const [q] = store.quotesFor("t1");
+  assert.deepEqual([q.text, q.by, q.n], ["Shall I cache it?", "pip", 4]);
+  assert.match(host.querySelector("[data-pending-quote]").textContent, /pip/);
+  assert.equal(document.activeElement, host.querySelector("textarea"));
+});
+
+test("a second swipe goes to that quote's own field", async (t) => {
+  const host = await box(t, []);
+  await act(async () => {
+    store.addQuote("t1", 1, "first", "moss");
+  });
+  await swipe(t, { from: BACK_EDGE + 10, to: far });
+  assert.equal(document.activeElement, host.querySelectorAll("textarea[data-answer]")[1]);
+});
+
+test("a swipe from the edge of the screen, and one on a person's message, are left to swipe back", async (t) => {
+  await box(t, []);
+  assert.deepEqual(await swipe(t, { from: BACK_EDGE - 1, to: far }), ["start"]);
+  assert.deepEqual(await swipe(t, { from: BACK_EDGE + 10, to: far, kind: "human" }), ["start"]);
+  assert.equal(store.quotesFor("t1").length, 0);
+});
+
+test("with no message box to quote into, the whole message still swipes back", async (t) => {
+  assert.deepEqual(await swipe(t, { from: BACK_EDGE + 10, to: far }), ["start"]);
+});
+
+test("a short swipe, a scroll and a swipe to the left quote nothing", async (t) => {
+  await box(t, []);
+  await swipe(t, { from: BACK_EDGE + 10, to: BACK_EDGE + 40 });
+  await swipe(t, { from: BACK_EDGE + 10, to: far, down: 200 });
+  await swipe(t, { from: 300, to: 100 });
+  assert.equal(store.quotesFor("t1").length, 0);
 });

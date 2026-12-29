@@ -1,6 +1,7 @@
 export type Quote = {
   id: string;
   text: string;
+  by?: string; // the wolt whose words they are
   answer: string;
   n: number; // the message's place in the chat
   at: number; // where in the message the passage starts
@@ -14,6 +15,6 @@ export declare function inReadingOrder(quotes: Quote[]): Quote[];
 export declare function composeQuoted(quotes: Quote[], text: string): string;
 export declare function readQuoted(
   message: string,
-): { quotes: { text: string; answer: string; occurrence: number }[]; also: string } | null;
+): { quotes: { text: string; answer: string; occurrence: number; by: string }[]; also: string } | null;
 export declare function previewText(message: string): string;
 export declare function hasAnswer(quotes: Quote[], text: string): boolean;

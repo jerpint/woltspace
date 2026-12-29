@@ -19,16 +19,17 @@ export const inReadingOrder = (quotes) => [...quotes].sort((a, b) => a.n - b.n |
 // The message that is sent is numbered and labelled, so the agent can't run one answer into the next:
 //   [2 quote replies]
 //
-//   1. Quote: "their words"
+//   1. Quote from pip: "their words"
 //      Reply: yours
 //
 //   Also: anything else
+// The name is the wolt that wrote the words: in a group chat every wolt reads this, and only one of them is answered.
 // One quote has no header and no number. A second line of a quote or an answer is indented past its label.
 
 const block = (q, number) => {
   const inset = number ? "   " : "";
   const more = (s) => s.replace(/\n/g, `\n${inset}   `);
-  const words = `Quote: "${more(q.text)}"${q.occurrence ? ` (occurrence ${q.occurrence})` : ""}`;
+  const words = `Quote${q.by ? ` from ${q.by}` : ""}: "${more(q.text)}"${q.occurrence ? ` (occurrence ${q.occurrence})` : ""}`;
   const lines = [number ? `${number}. ${words}` : words];
   if (q.answer) lines.push(`${inset}Reply: ${more(q.answer)}`);
   return lines.join("\n");
@@ -53,7 +54,7 @@ export function composeQuoted(quotes, text) {
 
 /** A sent message taken apart again, so the chat can draw it clean. Null for anything not written exactly as above. */
 export function readQuoted(message) {
-  if (!/^(\[\d+ quote replies\]\n|Quote: ")/.test(message)) return null;
+  if (!/^(\[\d+ quote replies\]\n|Quote(?: from \S+)?: ")/.test(message)) return null;
   const many = message.startsWith("[");
   const inset = many ? "   " : "";
   const quotes = [];
@@ -61,9 +62,11 @@ export function readQuoted(message) {
     field = null,
     blanks = 0;
   for (const line of many ? message.split("\n").slice(1) : message.split("\n")) {
-    const head = many ? line.match(/^\d+\. Quote: "(.*)$/) : line.match(/^Quote: "(.*)$/);
+    const head = many
+      ? line.match(/^\d+\. Quote(?: from (\S+))?: "(.*)$/)
+      : line.match(/^Quote(?: from (\S+))?: "(.*)$/);
     if (head) {
-      quotes.push({ text: head[1], answer: "", occurrence: 0 });
+      quotes.push({ text: head[2], answer: "", occurrence: 0, by: head[1] || "" });
       field = "text";
     } else if (quotes.length && line.startsWith(`${inset}Reply: `)) {
       quotes.at(-1).answer = line.slice(inset.length + 7);
