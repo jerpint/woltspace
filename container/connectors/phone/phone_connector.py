@@ -579,6 +579,14 @@ def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | 
     if spec in {s["name"] for s in earlier}:
         code, resp = resume_session(wolt, spec)
         return (200, spec) if code == 200 else (code, resp)
+    code, row = lookup_session(spec)
+    if code == 502:
+        return 502, {"error": "the lodge isn't answering"}
+    if row and row["wolt"] == wolt:
+        if _is_live_session(row):
+            return 200, spec
+        code, resp = resume_session(wolt, spec)
+        return (200, spec) if code == 200 else (code, resp)
     return 404, {"error": "no such session"}
 
 
@@ -1082,6 +1090,32 @@ def wolt_site(wolt, page=""):
 _status_cache = (0, {})
 
 
+_SESSION_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+
+def _is_live_session(row: dict) -> bool:
+    return row.get("status") == "running" and row.get("alive") is not False
+
+
+def lookup_session(name: str) -> tuple[int, dict | None]:
+    """Exact-name lookup via GET /sessions/{name} when a session falls off the capped lodge view."""
+    if not isinstance(name, str) or not _SESSION_NAME_RE.fullmatch(name):
+        return 404, None
+    try:
+        with urllib.request.urlopen(
+            f"{LODGE_API}/sessions/{urllib.parse.quote(name, safe='')}",
+            timeout=3,
+        ) as r:
+            d = json.load(r)
+    except urllib.error.HTTPError as e:
+        return (404, None) if e.code == 404 else (502, None)
+    except Exception:
+        return 502, None
+    if isinstance(d, dict) and d.get("name") == name and isinstance(d.get("wolt"), str) and bool(d["wolt"]):
+        return 200, d
+    return 404, None
+
+
 def wolt_sessions(wolt="", earlier=False, *, auto_resumable_only=False):
     """A lodge phone: live sessions on the host's own lodge (for one wolt, or all wolts when `wolt` is empty).
     With earlier, the ones that are not running any more instead: the newest the lodge still lists, to resume."""
@@ -1110,7 +1144,7 @@ def wolt_sessions(wolt="", earlier=False, *, auto_resumable_only=False):
     out = []
     for x in (d if isinstance(d, list) else d.get("sessions", [])):
         row_wolt = str(x.get("wolt") or "")
-        live = x.get("status") == "running" and x.get("alive") is not False
+        live = _is_live_session(x)
         if (not wolt or row_wolt == wolt) and row_wolt and isinstance(x.get("name"), str) and live is not earlier:
             if auto_resumable_only and not _can_auto_resume(x):
                 continue
@@ -1472,6 +1506,13 @@ def open_session_chat(name, wolt=None, thread=None):
             return 502, {"error": "the lodge isn't answering"}
         found = next((s for s in earlier if s["name"] == name), None)
     if not found:
+        code, row = lookup_session(name)
+        if code == 502:
+            return 502, {"error": "the lodge isn't answering"}
+        if row:
+            found = row
+            is_live = _is_live_session(row)
+    if not found:
         return 404, {"error": "no such session"}
     row_wolt = found["wolt"]
     if expected_wolt and row_wolt != expected_wolt:
@@ -1594,13 +1635,17 @@ def lodge_change(path, timeout, failed, body=None):
 def resume_session(wolt, name):
     """A lodge phone: its owner wakes one of a wolt's earlier sessions. Only a session the lodge lists as that wolt's
     own and not running; it comes back with its work, as a live session to talk to."""
-    if not isinstance(wolt, str) or not wolt:
+    if not isinstance(wolt, str) or not wolt or not isinstance(name, str) or not _SESSION_NAME_RE.fullmatch(name):
         return 404, {"error": "no such earlier session"}
     earlier = wolt_sessions(wolt, earlier=True)
     if earlier is None:
         return 502, {"error": "the lodge isn't answering"}
-    if not isinstance(name, str) or name not in {s["name"] for s in earlier}:
-        return 404, {"error": "no such earlier session"}
+    if name not in {s["name"] for s in earlier}:
+        code, row = lookup_session(name)
+        if code == 502:
+            return 502, {"error": "the lodge isn't answering"}
+        if not row or row["wolt"] != wolt or _is_live_session(row):
+            return 404, {"error": "no such earlier session"}
     code, said = lodge_change(f"/sessions/{urllib.parse.quote(name, safe='')}/resume", 40, "the lodge could not resume it")
     return code, ({"ok": True} if code == 200 else said)
 
