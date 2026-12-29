@@ -59,6 +59,7 @@ Tell the human:
 > - **Account / Cloudflare Tunnel: Edit**
 > - **Zone / DNS: Edit** (scoped to your domain)
 > - **Account / Access: Apps and Policies: Edit** (for the login in Step 5)
+> - **Account / Access: Organizations, Identity Providers, and Groups: Read** (so `woltspace access setup` can read your team's name)
 >
 > Also grab your **Account ID** and **Zone ID** from the Cloudflare dashboard → your domain → Overview page (right sidebar).
 
@@ -155,7 +156,11 @@ CLOUDFLARE_TUNNEL_URL=https://<subdomain>.<domain>
 
 Do this before the tunnel runs, in Step 7 or at the lodge's next restart. Without it, anyone with the address can use the lodge and its terminal.
 
-This adds email OTP login at Cloudflare's edge — unauthenticated requests never reach the lodge.
+This adds a login at Cloudflare's edge — unauthenticated requests never reach the lodge.
+
+**How people sign in there.** A new Zero Trust organization offers one login method, "Cloudflare", and only to members of the Cloudflare account. That is enough for an owner who signs in with their Cloudflare account's email. Emailed codes, which guests need, are a second method, **One-time PIN**, and it is off until the human turns it on in the [Cloudflare dashboard](https://dash.cloudflare.com/): **Zero Trust → Integrations → Identity providers → Add new identity provider → One-time PIN** (older dashboards: **Settings → Authentication → Login methods**). You cannot do it for them: the token from Step 2 only reads login methods, and Cloudflare answers 403 when it tries to add one.
+
+> **One-time PIN turns on for every Access application whose login methods are not limited**, the Lodge's own included. The policies still decide who gets in. To have emailed codes on `*.<domain>` only, first limit the other applications to their chosen login method (**Zero Trust → Access → Applications → the application → Login methods**), then turn it on.
 
 Ask the human for their email address, then:
 
@@ -176,7 +181,7 @@ APP_RESULT=$(curl -s -X POST \
 
 APP_ID=$(echo "$APP_RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['id'])")
 
-# Create policy allowing the user's email via OTP
+# Create policy allowing the user's email
 curl -s -X POST \
   "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps/$APP_ID/policies" \
   -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
@@ -192,15 +197,17 @@ curl -s -X POST \
 Then make the lodge check the same login itself, so a paused or mis-scoped Access rule never opens it (works with the lodge stopped; the running lodge picks it up on the next request):
 
 ```bash
-LODGE_AUD=$(echo "$APP_RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['aud'])")
-TEAM_DOMAIN=$(curl -s "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/access/organizations" \
-  -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
-  | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['auth_domain'])")
-woltspace access set --team-domain "$TEAM_DOMAIN" --lodge-aud "$LODGE_AUD" --owner-email "<user-email>"
+# Reads the team, the login and the owner's email from Cloudflare. --now: the tunnel
+# is not up yet, so there is no sign-in to wait for.
+woltspace access setup --now
 woltspace access show   # the block as saved; on the host, `woltspace doctor` also reports remote-access
 ```
 
-From then on a remote request without the owner's Access token gets 403 (websockets close 1008); `localhost` keeps working. `woltspace access clear` undoes it.
+From then on a remote request without the owner's Access token gets 403 (websockets close 1008); `localhost` keeps working. `woltspace access clear` undoes it; it refuses while an app has guests, because without the setting they could reach the whole Lodge.
+
+**On a lodge that is already open**, run `woltspace access setup` without `--now`. The setting is then on trial for 10 minutes beside the old one: the human opens the Lodge and signs in, and that sign-in puts it in force. Until then nothing changes, so a wrong value locks nobody out. If the login lets in several emails or a whole domain, the command changes nothing and asks for `--owner-email`: ask the human which email they sign in with. `woltspace access set` takes the values by hand.
+
+**Locked out** (the human signs in at Cloudflare and still gets a 403): run `woltspace access setup --owner-email "<the email they sign in with>"` from any session, for example one they reach over Telegram or Slack, and ask them to open the Lodge again within 10 minutes. If it still refuses, `woltspace access show` says which email signed in and which one the setting has. **Ask your human whether that address is theirs, and change the setting only after a yes.** It can be anyone Cloudflare let through, and whoever the setting names can open the whole Lodge.
 
 To add more users later, see `add-access.md` (or load the woltspace cloudflare skill again and pick "add a person"). More identity providers (GitHub, Google) can be added from **Cloudflare Zero Trust → Access → Applications**.
 
@@ -208,40 +215,9 @@ To add more users later, see `add-access.md` (or load the woltspace cloudflare s
 
 If the user wants public apps to be served at `{app-name}.{domain}` (e.g. `corework.woltspace.com`), set up wildcard subdomain routing. This is a one-time addition to the named tunnel.
 
-**Add wildcard DNS:**
+> **One lodge per domain for `*`:** a `*` wildcard DNS record can point to only one tunnel, so it can serve only one lodge per domain. A second lodge on the same domain needs individual per-app DNS + tunnel ingress rules instead of `*` (or its own domain), and should **reuse the existing `*.<domain>` Access login** — creating a second `*.<domain>` Access application causes sharing to refuse.
 
-```bash
-curl -s -X POST \
-  "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/dns_records" \
-  -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
-  -H "Content-Type: application/json" \
-  --data "{
-    \"type\": \"CNAME\",
-    \"name\": \"*\",
-    \"content\": \"$TUNNEL_ID.cfargotunnel.com\",
-    \"proxied\": true
-  }"
-```
-
-**Add wildcard ingress rule.** This replaces the full tunnel config — include ALL existing rules plus the wildcard. The wildcard must come AFTER specific hostnames (first match wins):
-
-```bash
-curl -s -X PUT \
-  "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
-  -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
-  -H "Content-Type: application/json" \
-  --data "{
-    \"config\": {
-      \"ingress\": [
-        {\"hostname\": \"<subdomain>.<domain>\", \"service\": \"http://localhost:7777\"},
-        {\"hostname\": \"*.<domain>\", \"service\": \"http://localhost:7777\"},
-        {\"service\": \"http_status:404\"}
-      ]
-    }
-  }"
-```
-
-**Add wildcard Access policy** (recommended — without this, app subdomains are open to anyone):
+**1. Add wildcard Access policy first** (before opening any route — without this, app subdomains are open to anyone as soon as DNS and ingress are live):
 
 ```bash
 APP_RESULT=$(curl -s -X POST \
@@ -268,14 +244,51 @@ curl -s -X POST \
   }"
 ```
 
-The auth cookie is scoped to `.{domain}`, so logging in once (at the lodge or any app) covers all subdomains. After this, any app with `"public": true` in `woltspace.json` is automatically accessible at `{app-name}.{domain}`.
-
-To share one private app with a person or a whole domain (no `"public": true`), let the lodge check the apps login too, then name the guests. The guest also needs to be allowed by the wildcard policy above (add their email or domain to it):
+**2. Add wildcard ingress rule.** This replaces the full tunnel config — include ALL existing rules plus the wildcard. The wildcard must come AFTER specific hostnames (first match wins):
 
 ```bash
-woltspace access set --apps-aud "$(echo "$APP_RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['aud'])")"
+curl -s -X PUT \
+  "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
+  -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  -H "Content-Type: application/json" \
+  --data "{
+    \"config\": {
+      \"ingress\": [
+        {\"hostname\": \"<subdomain>.<domain>\", \"service\": \"http://localhost:7777\"},
+        {\"hostname\": \"*.<domain>\", \"service\": \"http://localhost:7777\"},
+        {\"service\": \"http_status:404\"}
+      ]
+    }
+  }"
+```
+
+**3. Add wildcard DNS:**
+
+```bash
+curl -s -X POST \
+  "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/dns_records" \
+  -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
+  -H "Content-Type: application/json" \
+  --data "{
+    \"type\": \"CNAME\",
+    \"name\": \"*\",
+    \"content\": \"$TUNNEL_ID.cfargotunnel.com\",
+    \"proxied\": true
+  }"
+```
+
+The auth cookie is scoped to `.{domain}`, so logging in once (at the lodge or any app) covers all subdomains. After this, every app has its own address, `{app-name}.{domain}`, and `woltspace app access <app>` says who can open it there. This login also stands in front of an app with a public link: visitors have to sign in.
+
+To share one private app with a person or a whole domain (no `"public": true`), let the lodge check the apps login too, then name the guests:
+
+```bash
+woltspace access setup --now   # again: now it finds the apps login too. Is the Lodge already open? Leave --now out.
 woltspace app share <app> --to friend@example.com   # or --to @example.org, --revoke <entry>, --list
 ```
+
+`app share` lets the guest in at Cloudflare as well, then prints the link to send. It keeps one policy of its own on the apps login, `woltspace-guests <lodge-host>` (e.g. `woltspace-guests your-lodge.example.com`), with the guests of all apps on that lodge, and touches no other. It needs the access setting in force and a token with **Access: Apps and Policies: Edit**; without them it shares nothing and says what is missing. `--revoke` closes the lodge first, so the guest is out even if Cloudflare fails. An owner who keeps Cloudflare's rules by hand adds `--lodge-only`.
+
+Guests need a login method they can use, usually One-time PIN (Step 5). While `*.<domain>` offers only the login for members of the Cloudflare account, `app share` invites nobody and says what to turn on. A token without **Access: Organizations, Identity Providers, and Groups: Read** still shares, but cannot check this: the command then says so, and the human has to look in the dashboard. The guide to give your human: `$WOLTSPACE_DIR/docs/share-an-app.md`.
 
 The app receives the verified login as an `X-Woltspace-Verified-Email` header only when the lodge let the request in by its Access token (not for public apps, local hosts, or the owner's cookie handoff); a header of that name sent by the browser is always removed.
 
@@ -296,7 +309,7 @@ curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" "https://<subdomain>.<d
 
 Only a `302` to an address on `cloudflareaccess.com` proves the login. A `403` proves nothing: while `WOLTSPACE_PUBLIC_TUNNEL` is `false`, the lodge does not know its public address and gives everyone a `403`, login or not. On any other answer stop the test tunnel at once, redo Step 5, then test again.
 
-Tell the human to visit the URL in their browser. They'll see a login page: enter their email, then the OTP code. After it they get `untrusted request host`. That is right for now: the lodge lets them in after the restart below.
+Tell the human to visit the URL in their browser. They'll see a login page: sign in with Cloudflare, or with an emailed code if One-time PIN is on (Step 5). After it they get `untrusted request host`. That is right for now: the lodge lets them in after the restart below.
 
 Then stop the test tunnel. Only if the test gave that `302`, set `WOLTSPACE_PUBLIC_TUNNEL=true` in `$WOLTSPACE_WOLTS_DIR/.env` (many lodges have `false` there). Until then it stays `false`. The lodge uses the named tunnel from its next restart. A value exported in the shell that starts the lodge wins over the file.
 

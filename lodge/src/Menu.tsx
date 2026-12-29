@@ -11,10 +11,11 @@ import {
   Hammer,
   Plus,
   X,
-  Home as HomeIcon,
   Map as MapIcon,
   MessageCircle,
   PawPrint,
+  Settings,
+  SquareTerminal,
   Squirrel,
   UserPlus,
 } from "lucide-react";
@@ -50,6 +51,8 @@ export function Menu({
   onEveryone,
   guestAgents,
   nav,
+  onSettings,
+  onShell,
 }: {
   // a lodge phone on a phone: the rail's places. "wolves" is left out for a shared room, which has none
   nav?: {
@@ -58,6 +61,8 @@ export function Menu({
     waiting: number;
     lodge?: boolean;
   };
+  onSettings?: () => void; // a lodge phone: the lodge's own settings, in a sheet
+  onShell?: () => void; // a lodge phone: a shell on the lodge's machine, over the page
   open: boolean;
   panel: React.RefObject<HTMLElement | null>;
   scrim: React.RefObject<HTMLDivElement | null>;
@@ -107,7 +112,6 @@ export function Menu({
               {(
                 [
                   ["chats", "Messages", MessageCircle],
-                  ["home", "Home", HomeIcon],
                   ["wolts", "Wolts", PawPrint],
                   ["map", "The lodge map", MapIcon],
                   ["apps", "Apps", Hammer],
@@ -145,6 +149,30 @@ export function Menu({
           </button>
           <OtherRooms row={row} />
           <div className={sec}>This room</div>
+          {onSettings && (
+            <MenuRow
+              lead={<Settings size={20} className="text-acc" />}
+              onClick={() => {
+                close();
+                onSettings();
+              }}
+              aside={<ChevronRight size={20} className="text-acc" />}
+            >
+              Lodge settings<small className="block text-xs text-dim">Engines, models, idle sessions, connectors</small>
+            </MenuRow>
+          )}
+          {onShell && (
+            <MenuRow
+              lead={<SquareTerminal size={20} className="text-acc" />}
+              onClick={() => {
+                close();
+                onShell();
+              }}
+              aside={<ChevronRight size={20} className="text-acc" />}
+            >
+              Terminal<small className="block text-xs text-dim">A shell on the lodge's machine</small>
+            </MenuRow>
+          )}
           <InstallRow />
           {!relayRoom && (
             <MenuRow
@@ -193,18 +221,6 @@ export function Menu({
                 </small>
               </span>
             </div>
-          )}
-          {!relayRoom && (
-            <MenuRow
-              lead={<Squirrel size={20} className="text-acc" />}
-              onClick={() => {
-                close();
-                onAgent();
-              }}
-              aside={<ChevronRight size={20} className="text-acc" />}
-            >
-              Add an agent<small className="block text-xs text-dim">An invite for your wolt or any AI agent</small>
-            </MenuRow>
           )}
           {relayRoom && guestAgents !== undefined && (relayHost || guestAgents) && (
             <MenuRow

@@ -105,3 +105,116 @@ export async function makeWolt(
   if (!r.ok || !d) return { error: d?.error || "The lodge couldn't make it." };
   return { wolt: d.wolt || name, session: d.session || "", thread: d.thread || "" };
 }
+
+// The lodge's own settings (LodgeSettings.tsx): the default engine, the model each size of wolt starts on, how long
+// an idle session stays up, and the lodge's flags, to read.
+export type LodgeHarness = Harness & { tier_picker: boolean };
+export type LodgeFlag = { title: string; flag: string; state: string; source: string; note: string };
+export type LodgeSettingsData = {
+  default: string;
+  harnesses: LodgeHarness[];
+  idle_timeout_seconds: number | null; // null: an idle session is never closed
+  flags: LodgeFlag[] | null; // null: the lodge could not report them
+};
+export type LodgeSettingsPatch =
+  | { harness: string }
+  | { tier: { harness: string; size: "raccoon" | "beaver" | "otter"; model: string } }
+  | { idle_timeout_seconds: number | null };
+export async function fetchLodgeSettings(): Promise<LodgeSettingsData | null> {
+  try {
+    const r = await fetch("/api/lodge/settings");
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+export async function saveLodgeSetting(settings: LodgeSettingsPatch): Promise<{ ok: true } | { error: string }> {
+  const r = await send("/api/lodge/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ settings }),
+  });
+  if (!r) return { error: "Can't reach the lodge." };
+  const data = await r.json().catch(() => ({}));
+  return r.ok ? { ok: true } : { error: data.error || "That didn't save." };
+}
+
+// The lodge's connectors (LodgeConnectors.tsx): its address, and the chat apps and other connectors it runs.
+export type LodgeConnector = { name: string; enabled: boolean; state: string; error: string };
+export type LodgeConnectorsData = {
+  address: { mode: string; url: string }; // mode: "off", "quick" (a temporary address) or "named" (a permanent one)
+  connectors: LodgeConnector[];
+};
+export async function fetchLodgeConnectors(): Promise<LodgeConnectorsData | null> {
+  try {
+    const r = await fetch("/api/lodge/connectors");
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+// The connector this page talks through cannot answer for its own restart: an error then says nothing.
+export async function restartLodgeConnector(name: string): Promise<{ ok: true } | { error: string }> {
+  const r = await send("/api/lodge/connectors/restart", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!r) return { error: "Can't reach the lodge." };
+  const data = await r.json().catch(() => ({}));
+  return r.ok ? { ok: true } : { error: data.error || "That didn't restart." };
+}
+
+// The lodge's teams (LodgeTeams.tsx). These three are the lodge's own calls, answered by its server and not by
+// the page's connector: who may read a room or change a team is the lodge's decision, made on the request itself.
+export type TeamMember = { wolt: string; role: "lead" | "member"; mailbox_id?: number };
+export type Team = { team_id: number; name: string; lead: string | null; members?: TeamMember[] };
+export type TeamSettings = {
+  team: { team_id: number; name: string; lead: number | null; members: Required<TeamMember>[] } | null;
+  options: { mailbox_id: number; wolt: string }[]; // the wolts a team may name
+};
+export type TeamMode = "quiet" | "lead" | "selected" | "team";
+export type TeamPost = {
+  id: number;
+  parent_id: number | null;
+  created_at: number;
+  author: string;
+  source: string;
+  text: string;
+  mode: TeamMode;
+  queued: number;
+  received?: string[];
+};
+export type TeamRoom = { posts: TeamPost[]; members: Required<TeamMember>[] };
+export type TeamPostBody = {
+  team_id: number;
+  submission_id: string; // 32 hex: the same one again is the same post, never a second
+  text: string;
+  mode: TeamMode;
+  parent_id: number | null;
+  selected: number[];
+};
+// what came back: the answer, or the status it was refused with (0: no answer at all) and what the lodge said
+export type TeamAnswer<T> = { ok: true; data: T } | { ok: false; status: number; detail: Record<string, unknown> };
+async function teams<T>(url: string, body?: unknown): Promise<TeamAnswer<T>> {
+  try {
+    const r = await fetch(url, {
+      cache: "no-store",
+      redirect: "error",
+      ...(body === undefined
+        ? {}
+        : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    const data = await r.json().catch(() => ({}));
+    return r.ok ? { ok: true, data } : { ok: false, status: r.status, detail: data };
+  } catch {
+    return { ok: false, status: 0, detail: {} };
+  }
+}
+export const fetchTeams = () => teams<{ teams: Team[] }>("/api/teams/directory");
+export const fetchTeamSettings = (id?: number) =>
+  teams<TeamSettings>(id ? `/api/teams/settings?team_id=${id}` : "/api/teams/settings");
+export const saveTeam = (body: { team_id?: number; name: string; lead: number; members: number[] }) =>
+  teams<TeamSettings>("/api/teams/settings", body);
+export const fetchTeamRoom = (id: number) => teams<TeamRoom>(`/api/teams/room?team_id=${id}`);
+export const postToTeam = (body: TeamPostBody) => teams<{ post: TeamPost }>("/api/teams/room", body);

@@ -16,8 +16,7 @@ The screen has three layouts, by the width of the window:
 
 - **Places.** Messages, Home, Wolts, the lodge map, Apps and Wolves (scheduled jobs). On a phone they are in
   the ☰ menu: tap ☰ or drag right from the left edge. On a wider screen they are icons on the left.
-- **Home** shows the chats waiting on you and the wolts working now. Tap one to open it. On a wide screen
-  "Back to classic lodge" opens the earlier home page.
+- **Home** shows the chats waiting on you and the wolts working now. Tap one to open it.
 - **The list of chats** has running chats first and older ones under "Recent". Tap a section's title to fold it.
   On a phone, pull the list down to refresh it.
 - **Search** at the top of the list finds chats, and wolts you have no chat with yet.
@@ -118,9 +117,9 @@ list, reply with the number. `/new` does not work here, as each chat keeps its o
 
 ## Apps and scheduled jobs
 
-- **Apps** lists the lodge's apps. Tap one to open it. Its ⋯ has Start, Stop, Restart and Logs, and under "Reach" who
-  can open it: only this computer, your Tailscale network, or Cloudflare. "Share" makes a link that opens it for
-  anyone who has it, until "Stop sharing". What each choice means: [the apps skill](../container/skills/apps/SKILL.md).
+- **Apps** lists the lodge's apps. Tap one to open it. Its ⋯ has Start, Stop, Restart and Logs, and
+  "Access": Private, Shared (with people you invite by email), Public, Local only, and Tailscale. What each choice
+  means and needs: [the apps skill](../container/skills/apps/SKILL.md#who-can-open-an-app).
 - **Wolves** are scheduled jobs. "Schedule a wolf" asks which wolt, when, and what to do. Each job has Run now, Edit,
   Remove (with Undo) and its recent runs. More: [Scheduling](scheduling.md).
 
@@ -130,6 +129,18 @@ First make the lodge reachable from the phone, for example [over Tailscale](tail
 
 - **Install it.** ☰, "Install Lodge". On an iPhone: Share, then Add to Home Screen, in Safari. On a Mac with Safari:
   File, Add to Dock. No such row means the browser can't install it, or you are already in the installed app.
+- **Lodge settings.** ☰, "Lodge settings"; on a wide screen, the gear among the places. The default engine, the
+  model each size of wolt starts on, and how long an idle session stays up. Each choice saves as you make it and
+  applies to new sessions. The lodge's flags are listed below, to read.
+- **Connectors.** In Lodge settings: the lodge's address and each chat app, with its state. "Set up with a wolt" and
+  "Fix with a wolt" start a chat with a wolt that guides you through it; "Restart" restarts that connector alone.
+- **Teams.** The Wolts screen has a switch at the top, Wolts or Teams. Make a team from a name, a lead and members, and change them under "Team
+  settings". A team's room holds its posts and replies. Before you send, choose who is woken: Quiet (nobody), Wake
+  lead (the usual choice), Selected, or Whole team. Teams need `teams.discovery` on, and rooms `inbox.enabled`:
+  [the team skill](../container/skills/setup-team/SKILL.md) sets both.
+- **Terminal.** ☰, "Terminal"; on a wide screen, the terminal among the places. A shell on the lodge's machine, or
+  in its container, over the app. Anyone who can open the lodge can use it, so think of that before you
+  [share the lodge](../container/skills/cloudflare/SKILL.md).
 - **Notifications.** ☰, Notifications, "turn on"; on a wide screen they are in the command menu. An iPhone needs the
   app on the home screen first. You get one when a wolt writes while the app is not on screen, and tapping it
   opens that message.

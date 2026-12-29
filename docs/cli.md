@@ -53,7 +53,9 @@ machine. More: [Native and container](native-and-container.md).
 | `wolt delete` | remove an archived wolt for good |
 | `creature list`, `add`, `rm`, `assign` | [custom creatures](custom-creatures.md) |
 | `app start`, `stop`, `restart`, `logs` | run one of the lodge's apps, or read its log |
-| `app share`, `app keeper` | let someone open an app, or give it to another wolt ([apps](../container/skills/apps/SKILL.md)) |
+| `app access` | who can open each app, what is in the way, and how to change it ([apps](../container/skills/apps/SKILL.md#who-can-open-an-app)) |
+| `app share` | invite people to an app by email, or take them off |
+| `app keeper` | give an app to another wolt |
 | `wolf list`, `add`, `set`, `rm`, `run`, `runs` | [scheduled jobs](../container/skills/wolf/SKILL.md) |
 | `seed create`, `inspect`, `install` | [share wolts](colony-seeds.md) |
 
@@ -63,7 +65,7 @@ machine. More: [Native and container](native-and-container.md).
 | --- | --- |
 | `transcription show`, `set`, `clear` | who writes down voice notes ([voice](voice.md)) |
 | `speech show`, `set`, `clear` | who speaks for your wolts ([voice](voice.md)) |
-| `access show`, `set`, `clear` | the login in front of a Cloudflare tunnel ([Cloudflare](../container/skills/cloudflare/SKILL.md)) |
+| `access setup`, `show`, `set`, `clear` | the login in front of a Cloudflare tunnel; `setup` reads the values from Cloudflare, and a new setting waits 10 minutes for a sign-in that proves it ([Cloudflare](../container/skills/cloudflare/SKILL.md)) |
 | `whatsapp setup` | set up [WhatsApp](whatsapp-agent-platform.md) in a private terminal |
 | `dig grant`, `list`, `revoke`, `connect` | [work on another machine](digging.md) |
 | `backup`, `restore`, `restore-sessions` | [backup](backup.md) |
