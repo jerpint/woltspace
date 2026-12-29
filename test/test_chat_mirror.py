@@ -175,6 +175,27 @@ WAKE = ("<task-notification>\n<summary>Stop hook feedback</summary>\n</task-noti
         " Fetch your inbox (`woltspace inbox fetch`).\n\n&lt;/system-reminder&gt;\n</system-reminder>")
 
 
+HANDOFF = ('<agent-message from="a123456789abcdef0">\n'
+           '[Subagent hand-back] The report follows:\n    done\n</agent-message>')
+
+
+def test_subagent_handoff_does_not_start_an_owner_turn(tmp_path):
+    side, prompt, stop = _side(tmp_path)
+    for text in (HANDOFF, HANDOFF + "\n" + WAKE, WAKE + "\n" + HANDOFF):
+        prompt(text)
+        stop("internal follow-up")
+    assert side.chats.lines == []
+
+
+def test_owner_can_quote_or_discuss_an_agent_message(tmp_path):
+    side, prompt, _ = _side(tmp_path)
+    said = ["explain " + HANDOFF, HANDOFF + " please review", HANDOFF.removesuffix("\n</agent-message>"),
+            '<agent-message from="example">hello</agent-message>']
+    for text in said:
+        prompt(text)
+    assert [text for _, text in side.chats.lines] == said
+
+
 def test_a_wake_note_in_two_parts_is_the_engines(tmp_path):
     side, prompt, _ = _side(tmp_path)
     prompt(WAKE)
