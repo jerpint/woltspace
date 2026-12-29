@@ -72,6 +72,70 @@ async def _ensure_session(name: str, cwd: Path) -> None:
         raise PtyBridgeError("could not create the main tmux session")
 
 
+async def _tmux_read(*args: str, cwd: Path) -> str:
+    tmux = shutil.which("tmux")
+    if not tmux:
+        raise PtyBridgeError("tmux is not installed")
+    child_env = dict(os.environ)
+    child_env.pop("TMUX", None)
+    process = await asyncio.create_subprocess_exec(
+        tmux,
+        *args,
+        cwd=cwd,
+        env=child_env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    out, _ = await process.communicate()
+    return out.decode(errors="replace").strip() if process.returncode == 0 else ""
+
+
+def _pane(name: str) -> str:
+    """The active pane of exactly this session, never one whose name starts the same."""
+    if SESSION_NAME.fullmatch(name) is None:
+        raise PtyBridgeError("invalid session name")
+    return f"={name}:"
+
+
+async def scroll_state(name: str, cwd: Path) -> dict | None:
+    """Where the session's active pane stands in its scrollback.
+
+    ``history`` is the lines above the screen, ``up`` how many of them the view
+    is scrolled by. A program on the alternate screen keeps its own scrollback,
+    which tmux cannot see, so it reports none.
+    """
+    line = await _tmux_read(
+        "display-message", "-p", "-t", _pane(name),
+        "#{history_size},#{scroll_position},#{pane_height},#{alternate_on}",
+        cwd=cwd,
+    )
+    try:
+        history, up, rows, alternate = line.split(",")
+        own = alternate == "1"
+        return {"history": 0 if own else int(history), "up": int(up or 0), "rows": int(rows)}
+    except ValueError:
+        return None
+
+
+async def scroll_to(name: str, up: int, cwd: Path) -> None:
+    """Show the pane ``up`` lines above its live screen; 0 returns to it."""
+    pane = _pane(name)
+    state = await scroll_state(name, cwd)
+    if state is None:
+        return
+    up = max(0, min(up, state["history"]))
+    mode = await _tmux_read("display-message", "-p", "-t", pane, "#{pane_mode}", cwd=cwd)
+    if mode not in ("", "copy-mode"):
+        return  # a chooser or a clock: not ours to move or close
+    if up == 0:
+        if mode:
+            await _tmux("send-keys", "-t", pane, "-X", "cancel", cwd=cwd)
+        return
+    if not mode:
+        await _tmux("copy-mode", "-e", "-t", pane, cwd=cwd)
+    await _tmux("send-keys", "-t", pane, "-X", "goto-line", str(up), cwd=cwd)
+
+
 def _set_winsize(fd: int, cols: int, rows: int) -> None:
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
@@ -152,6 +216,10 @@ async def attach_tmux(name: str, cwd: Path) -> TmuxAttachment:
     tmux = shutil.which("tmux")
     if not tmux:  # `_ensure_session` already names this; keep type narrowing honest.
         raise PtyBridgeError("tmux is not installed")
+    # Without tmux's mouse the browser turns the wheel into up and down arrows,
+    # which walk the prompt history instead of scrolling. Set on this session
+    # only: other tmux sessions on the machine keep their own setting.
+    await _tmux("set-option", "-t", _pane(name), "mouse", "on", cwd=cwd)
 
     master_fd, slave_fd = pty.openpty()
     # A fresh PTY is 0x0; give tmux a sane size until the browser's first

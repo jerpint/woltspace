@@ -1,0 +1,123 @@
+"""The Lodge page's update offer: what the daily check turns into, and what the owner's tap may start."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+CONNECTOR_PATH = ROOT / "container" / "connectors" / "phone" / "phone_connector.py"
+
+
+@pytest.fixture
+def mod(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("phone_connector_update_offer_mod", CONNECTOR_PATH)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "DATA", tmp_path)
+    return module
+
+
+def _answers(monkeypatch, mod, payload, code=0):
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        out = payload if isinstance(payload, str) else json.dumps(payload)
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    return seen
+
+
+def test_a_release_on_the_installed_line_is_offered_for_a_direct_install(mod, monkeypatch):
+    seen = _answers(monkeypatch, mod, {"ok": True, "installed": "0.6.8", "target": "0.6.9", "update_available": True,
+                                      "release_notes": "https://elsewhere.example/x", "newer_line": "0.7.0"})
+    assert mod.check_update() == {
+        "installed": "0.6.8", "target": "0.6.9", "direct": True,
+        "notes": "https://github.com/jerpint/woltspace/releases/tag/v0.6.9",  # built here, never taken from the answer
+    }
+    assert seen[0][1:] == ["-m", "woltspace", "update", "--check", "--json"]
+
+
+def test_a_newer_line_alone_is_shown_but_never_installed_from_the_page(mod, monkeypatch):
+    _answers(monkeypatch, mod, {"ok": True, "installed": "0.6.8", "target": "0.6.8", "update_available": False,
+                                "newer_line": "0.7.0"})
+    info = mod.check_update()
+    assert info == {"installed": "0.6.8", "target": "0.7.0", "direct": False,
+                    "notes": "https://github.com/jerpint/woltspace/releases/tag/v0.7.0"}
+    mod._update["info"] = info
+    assert mod.start_update("0.7.0")[0] == 409
+
+
+@pytest.mark.parametrize("payload", [
+    {"ok": True, "installed": "0.6.8", "target": "0.6.8", "update_available": False, "newer_line": None},
+    {"ok": False, "error": "container/external lodges must be updated by host tooling"},
+    {"ok": True, "installed": "0.6.8", "target": "0.6.9; rm -rf", "update_available": True},
+    "not json",
+    [],
+])
+def test_nothing_newer_a_host_updated_lodge_and_a_bad_answer_offer_nothing(mod, monkeypatch, payload):
+    _answers(monkeypatch, mod, payload)
+    assert mod.check_update() is None
+
+
+def test_a_check_that_cannot_run_offers_nothing(mod, monkeypatch):
+    def run(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 60)
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    assert mod.check_update() is None
+
+
+class _Run:
+    def __init__(self, code=None):
+        self.code = code
+
+    def poll(self):
+        return self.code
+
+
+def test_the_tap_installs_only_the_release_on_offer_and_only_once(mod, monkeypatch):
+    started = []
+
+    def popen(argv, **kwargs):
+        started.append((argv, kwargs))
+        return _Run()
+
+    monkeypatch.setattr(mod.subprocess, "Popen", popen)
+    assert mod.start_update("0.6.9")[0] == 409  # nothing on offer yet
+    mod._update["info"] = {"installed": "0.6.8", "target": "0.6.9", "notes": "n", "direct": True}
+    assert mod.start_update("0.6.10")[0] == 409  # another release than the one shown
+    assert mod.start_update(None)[0] == 409
+    assert started == []
+    assert mod.start_update("0.6.9") == (202, {"ok": True, "target": "0.6.9"})
+    argv, kwargs = started[0]
+    assert argv[1:] == ["-m", "woltspace", "update", "--version", "0.6.9", "--yes", "--json"]
+    assert kwargs["start_new_session"] is True  # it outlives the lodge's stop, which takes this program down
+    assert mod.update_offer()["running"] is True
+    assert mod.start_update("0.6.9")[0] == 409  # already running
+    assert len(started) == 1
+
+
+def test_a_failed_install_says_why_and_can_be_tried_again(mod, monkeypatch, tmp_path):
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda argv, **kwargs: _Run())
+    mod._update["info"] = {"installed": "0.6.8", "target": "0.6.9", "notes": "n", "direct": True}
+    mod._update["run"] = _Run(1)
+    (tmp_path / "update.log").write_text(json.dumps({"ok": False, "error": "lodge state is 'degraded'; resolve it before updating"}))
+    offer = mod.update_offer()
+    assert "running" not in offer
+    assert offer["error"] == "lodge state is 'degraded'; resolve it before updating"
+    (tmp_path / "update.log").write_text("")
+    assert mod.update_offer()["error"] == "the update did not finish"
+    assert mod.start_update("0.6.9")[0] == 202
+
+
+def test_no_offer_means_no_field_for_the_page(mod):
+    mod._update["info"] = None
+    assert mod.update_offer() is None

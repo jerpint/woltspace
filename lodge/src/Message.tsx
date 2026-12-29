@@ -35,6 +35,7 @@ import { useVoicePeaks } from "./voicePeaks";
 import { Markdown } from "./Markdown";
 import { Reactable, Reactions, type Reaction } from "./React";
 import { QuoteCard } from "./ui/QuoteCard";
+import { readQuoted } from "./quotes.js";
 
 // How a page reaches its room. Components never call a server themselves: the app hands them this door.
 export type PageDoor = {
@@ -56,6 +57,7 @@ export type Ctx = {
   openOrigin?: (page: string) => void;
   busy?: (place: string) => Wolt[];
   openTerminal?: (place: string, wolt: string) => (() => void) | undefined;
+  peek?: (place: string, wolt: string, dive: () => void) => ((row: Element) => void) | undefined; // a small window first, then `dive`
   freshChat?: (place: string) => boolean;
   rows?: boolean;
   compact?: boolean;
@@ -75,7 +77,29 @@ const time = (at: number) => new Date(at * 1000).toLocaleTimeString([], { hour: 
 function Words({ text, ctx, wrap }: { text: string; ctx: Ctx; wrap?: boolean }) {
   const names = useMemo(() => mentionNames(ctx.wolts, ctx.people), [ctx.wolts, ctx.people]); // same rule as the @ picker (mentions.js)
   // markdown, like the classic page and then some (Markdown.tsx): links, lists, tables, code, quotes, headings, and @tags
-  return <Markdown text={text} names={names} wrap={wrap} />;
+  // a reply to quoted words is sent numbered and labelled for the agent; in the chat it is each quote with your answer
+  const quoted = readQuoted(text);
+  if (!quoted) return <Markdown text={text} names={names} wrap={wrap} />;
+  return (
+    <div className="flex flex-col gap-2 whitespace-normal">
+      {quoted.quotes.map((q, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a sent message never changes its order
+        <div key={i} data-quoted className="rounded-field border border-line bg-paper px-3 py-1.5">
+          <div className="text-small text-dim line-clamp-2">“{q.text}”</div>
+          {q.answer && (
+            <div className="mt-0.5 whitespace-pre-wrap">
+              <Markdown text={q.answer} names={names} />
+            </div>
+          )}
+        </div>
+      ))}
+      {quoted.also && (
+        <div className="whitespace-pre-wrap">
+          <Markdown text={quoted.also} names={names} />
+        </div>
+      )}
+    </div>
+  );
 }
 
 // A round play button, a waveform that fills as it plays, and the length. The bars are the note's real loudness,
@@ -582,6 +606,8 @@ export function Message({
     human || m.audio ? { text: m.text || "", options: [] as string[], notes: [] as string[] } : splitAsk(m.text); // a wolt's last line may offer choices
   // a message you decide on: it offers choices, or says a terminal waits for you. Its code is shown folded, all in view.
   const decides = ask.options.length > 0 || m.meta?.via === "notify (terminal)";
+  // an agent's words can be quoted back to it, from the message box of the chat they are in
+  const quotable = m.kind === "wolt" ? { "data-quotable": m.thread || m.id, "data-quote-n": m.n } : {};
   // a lodge phone: which session of the wolt wrote this, small, beside the time (its full name on hover or in Info)
   const wrote = !human ? m.meta?.from || m.meta?.session || "" : "",
     wroteShort = m.wolt ? wrote.replace(`${m.wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : wrote;
@@ -591,7 +617,7 @@ export function Message({
   const avatar = human ? personAvatar(who.name, who.color, worn.people[m.email!]) : woltFace(m.wolt, m.creature);
   const readers = mine ? ctx.seen[m.id] || [] : [];
   const solid: CSSProperties = mine
-    ? { backgroundColor: tint(ctx.person(ctx.me).color, 0.82) }
+    ? { backgroundColor: tint(own(ctx.person(ctx.me).color), 0.82) }
     : !human
       ? {
           backgroundColor: tint(woltColor(m.wolt, ctx.wolts), WASH),
@@ -635,8 +661,8 @@ export function Message({
                 mine ? (firstOfRun ? "rounded-tr-chip" : "") : firstOfRun ? "rounded-tl-chip" : ""
               }`}
               style={{
-                background: tint(voice, mine ? 0.8 : human ? 0.86 : WASH),
-                borderColor: tint(voice, 0.6),
+                background: tint(mine ? own(voice) : voice, mine ? 0.8 : human ? 0.86 : WASH),
+                borderColor: tint(mine ? own(voice) : voice, 0.6),
               }}
             >
               {!mine && firstOfRun && (
@@ -688,7 +714,10 @@ export function Message({
                   <Voice m={m} ctx={ctx} />
                 </div>
               ) : ask.text ? (
-                <div className="text-chat leading-[1.45] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                <div
+                  {...quotable}
+                  className="text-chat leading-[1.45] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                >
                   <Words text={ask.text} ctx={ctx} wrap={decides} />
                 </div>
               ) : null}
@@ -797,7 +826,10 @@ export function Message({
               {m.audio ? (
                 <Voice m={m} ctx={ctx} />
               ) : ask.text ? (
-                <div className="text-reading leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                <div
+                  {...quotable}
+                  className="text-reading leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                >
                   <Words text={ask.text} ctx={ctx} wrap={decides} />
                 </div>
               ) : null}
@@ -873,7 +905,7 @@ const LIT: Record<string, string> = {
   "#3f8a3a": "#6dfa5c",
   "#c4531e": "#ff7a45",
 };
-const lit = (hex: string) => LIT[hex.toLowerCase()] || mix(hex, "#ffffff", 0.42);
+const lit = (hex: string) => (hex.startsWith("var(") ? hex : LIT[hex.toLowerCase()] || mix(hex, "#ffffff", 0.42));
 // in the dark a bubble's fill stays calm and only its edge is lit
 const inDark = (hex: string, t: number) => (t > 0.7 ? hex : lit(hex));
 export const tint = (hex: string, t: number) =>
@@ -886,7 +918,12 @@ export const voiceInk = (hex: string) => (mixes ? `light-dark(${hex}, ${lit(hex)
 // a wolt's own colour inside a drawn picture (the ring round its face)
 export const ring = (hex: string) => (look() === "dark" ? lit(hex) : hex);
 // the disc behind a wolt's face is inside a drawn picture, where tokens don't reach: whoever draws one calls useLook()
-export const plate = (hex: string) => (look() === "dark" ? mix(lit(hex), "#1f1711", 0.84) : mix(hex, "#ffffff", 0.78));
+// with a theme on the disc stays pale in the dark too, so a wolt is as clear by night as by day
+const themed = () => typeof document !== "undefined" && !!document.documentElement.dataset?.theme;
+// your own bubble: your colour in the lodge's look, the buttons' colour under a theme of your own
+const own = (hex: string) => (themed() && mixes ? "var(--color-acc)" : hex);
+export const plate = (hex: string) =>
+  look() === "dark" && !themed() ? mix(lit(hex), "#1f1711", 0.84) : mix(hex, "#ffffff", 0.78);
 
 export function mix(hex: string, to: string, t: number) {
   // blend a colour toward white, so text stays readable on it

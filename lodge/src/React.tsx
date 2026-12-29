@@ -90,7 +90,8 @@ export function Reactable({ m, ctx, mine, children }: { m: Msg; ctx: Ctx; mine: 
         const t = e.touches[0],
           a = (e.target as HTMLElement).closest?.("a[href]"),
           link = a?.getAttribute("href") || undefined;
-        if (!link && (e.target as HTMLElement).closest?.("button, audio, video, input, [data-tap]")) return;
+        if (!link && (e.target as HTMLElement).closest?.("button, audio, video, input, [data-tap], [data-quotable]"))
+          return;
         stop();
         fired.current = false;
         held.current = {
@@ -130,6 +131,9 @@ export function Reactable({ m, ctx, mine, children }: { m: Msg; ctx: Ctx; mine: 
           e.preventDefault();
           return;
         } // a computer keeps its own link menu
+        // a phone holding an agent's words is selecting them: its own handles and menu
+        if (!window.matchMedia?.("(hover: hover)").matches && (e.target as HTMLElement).closest("[data-quotable]"))
+          return;
         e.preventDefault();
         if (window.matchMedia?.("(hover: hover)").matches) setOpen({ at: "pop" });
       }}

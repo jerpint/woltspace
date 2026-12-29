@@ -92,6 +92,7 @@ jobs:
           test/test_vulture_connector.py
           test/test_session_expiry.py
           test/test_session_runtime.py
+          test/test_tui_scroll.py
           test/test_wolf_connector.py
           test/test_skills_sync.py
           test/test_session_target_api.py

@@ -111,6 +111,8 @@ Rules:
 - A token name is never both a colour and a font size, or a colour and a shadow (`text-x` and `shadow-x` would be
   ambiguous); `tests/theme.test.mjs` checks this and duplicate names.
 - Name a token by what it is for, not by its value, so it still reads right when a theme changes the value.
+- The preset themes are in `src/themes.css` (picked in `src/themes.ts`): each has a light and a dark block over the same
+  token names, and `tests/themes.test.mjs` holds them to the contrast pairs.
 - `public/theme-tokens.json` lists the tokens a theme may change (colours, type sizes, radii; not layers, shadows or
   fonts), with their kind, bounds and default. After adding or changing a token run `node scripts/theme-tokens.mjs`;
   `tests/theme.test.mjs` fails while the list is out of date.

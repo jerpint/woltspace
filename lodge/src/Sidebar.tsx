@@ -1,12 +1,14 @@
 // The chats on a computer screen: one column on the left, like Slack or Messages. Your wolts on top (gnawing as they do
 // everywhere), then the chats sorted by what they need from you: the ones waiting on you, the ones a wolt is working in,
 // then the rest. The phone keeps its own home; this only shows at 900px and wider.
+import { previewText } from "./quotes.js";
 import { useMemo, useRef, useState, type ReactNode } from "react"; // home: a lodge phone's home (Home.tsx), in place of the room's lists
 import { Menu as MenuIcon, Plus, Search } from "lucide-react";
 import { GentleButton } from "./GentleButton";
 import { woltColor, woltFace, type Ctx, tint, voiceInk, plate, ring } from "./Message";
 import { useLook } from "./look";
 import { LookButton } from "./LookButton";
+import { ThemeButton } from "./ThemeButton";
 import { Button } from "./ui/Button";
 import type { Msg, State } from "./room";
 import { personAvatar, verbs, woltAvatar } from "./sprites";
@@ -22,7 +24,7 @@ type Item = { id: string; r: Msg; list: Msg[]; last: Msg; n: number; why: string
 
 const preview = (m: Msg) =>
   (
-    (m.text && m.text.replace(/\*\*|`/g, "")) ||
+    (m.text && previewText(m.text).replace(/\*\*|`/g, "")) ||
     (m.files?.length ? "📎 " + m.files.map((f) => f.name).join(", ") : m.audio ? "🎤 voice note" : "")
   ).replace(/\s+/g, " ");
 const short = (s: string) => s.replace(/ ago$/, "").replace("just now", "now");
@@ -222,6 +224,7 @@ export function Sidebar({
           <span className="text-dim">~/</span>
           {title}
         </div>
+        <ThemeButton describe={state.lodge ? { wolts: state.members.wolts, main: state.main } : undefined} />
         <LookButton />
       </div>
       {home ? (

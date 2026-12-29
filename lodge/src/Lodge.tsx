@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { woltColor, woltFace, type Ctx, voiceInk } from "./Message";
 import { LookButton } from "./LookButton";
+import { ThemeButton } from "./ThemeButton";
 import { GentleButton } from "./GentleButton";
 import { mood } from "./WoltStrip";
 import { threadTitle } from "./Threads";
@@ -1211,6 +1212,7 @@ export function LodgeHome({
   return (
     <div className={narrow ? "w-full bg-home" : "flex-1 h-full overflow-y-auto bg-home"}>
       <div
+        data-home
         className={
           narrow
             ? "relative min-h-[calc(100dvh-52px)] overflow-hidden flex flex-col items-center px-4 pb-10"
@@ -1218,6 +1220,10 @@ export function LodgeHome({
         }
       >
         <LodgeScene />
+        <ThemeButton
+          className="absolute top-3 right-14 z-10"
+          describe={state.lodge ? { wolts: state.members.wolts, main: state.main } : undefined}
+        />
         <LookButton className="absolute top-3 right-3 z-10" />
         <h1
           className={`lodge-title relative z-[1] ${narrow ? "mt-8 text-[34px]" : "mt-[11vh] text-[44px]"} mb-1.5 leading-[1.1] text-ink text-center`}

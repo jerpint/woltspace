@@ -13,6 +13,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="shellphone">
 <meta name="theme-color" content="#f5f1e8">
+<!-- the preset theme before the first paint, by the same rule as src/themes.ts -->
+<script>try{var t=localStorage.getItem("theme")}catch(e){}if(/^[a-z-]+$/.test(t||"")&&!/^\/lodge-embed/.test(location.pathname))document.documentElement.dataset.theme=t;if(t==="custom")try{var m=JSON.parse(localStorage.getItem("theme-custom")).vars,c=function(v){return Object.keys(v).filter(function(n){return/^color-[a-z-]+$/.test(n)&&/^#[0-9a-f]{3,8}$/i.test(v[n])}).map(function(n){return"--"+n+":"+v[n]}).join(";")},s=document.createElement("style");s.id="custom-theme";s.textContent=':root[data-theme="custom"]{'+c(m.light)+'}:root[data-theme="custom"][data-look="dark"]{'+c(m.dark)+"}";document.head.append(s)}catch(e){}</script>
 <!-- light or dark before the first paint, by the same rule as src/look.ts -->
 <script>try{var l=localStorage.getItem("look")}catch(e){}if(!/^\/lodge-embed/.test(location.pathname)&&(l==="dark"||l!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches)){document.documentElement.dataset.look="dark";document.querySelector('meta[name="theme-color"]').content="#17120d"}</script>
 <style>:root[data-look="dark"]{--splash:#17120d;--splash-ink:#ff5a2b;color-scheme:dark}</style>

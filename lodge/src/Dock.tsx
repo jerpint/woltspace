@@ -457,7 +457,7 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
   const shownLink = (showTerm && link) || d.lodgeLink || null;
   const lineDown = shownLink && shownLink.state !== "connected" ? shownLink : null;
   const talk = (
-    <div className="relative flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
+    <div data-talk className="relative flex-1 min-w-0 min-h-0 flex flex-col bg-paper text-ink">
       {/* one line at the head of a chat: who and what is on the other end, the switch to its terminal, a menu. A group,
           which has no one session, keeps the plain switch line. */}
       {!oneLine && toggle}
@@ -538,7 +538,11 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
       )}
     </div>
   );
-  const box2 = showTerm ? null : <div className="flex-none relative border-t border-line">{d.composer(chat)}</div>; // in the terminal you type into the terminal itself  // the message box, the whole width of the tab: under the chat and under its side
+  const box2 = showTerm ? null : (
+    <div data-composer className="flex-none relative border-t border-line">
+      {d.composer(chat)}
+    </div>
+  ); // in the terminal you type into the terminal itself  // the message box, the whole width of the tab: under the chat and under its side
   if (!wolt)
     return (
       <div className="h-full min-h-0 flex flex-col">

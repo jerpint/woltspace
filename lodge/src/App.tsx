@@ -28,6 +28,7 @@ import { iosApp } from "./iosApp";
 import { withNewChats } from "./newChats";
 import { woltAvatar } from "./sprites";
 import { WorkingLore } from "./WorkingLore";
+import { PeekWindow } from "./PeekWindow";
 import { Press } from "./ui/Press";
 import { DOCK_MIN, MEDIUM_MIN, place as placeOf, terminalFor, type From } from "./opener";
 import { setSide, useSide } from "./side";
@@ -44,6 +45,7 @@ import { WolvesSheet } from "./Wolves";
 import { AddAgentSheet } from "./AddAgent";
 import { ToSheet } from "./NewChat";
 import { chatsByWolt, type Chat } from "./Home";
+import { UpdateOffer } from "./UpdateOffer";
 import { SessionsList } from "./SessionsList";
 import {
   ChatContinuationFooter,
@@ -91,7 +93,8 @@ import { PageViewer } from "./Page";
 import opening from "./opening.png";
 import { roomPages } from "./roomPages";
 import { ShareButton } from "./Share";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, PanelRight } from "lucide-react";
+import { PlacesBar, type Place } from "./PlacesBar";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, PanelRight, PanelLeft } from "lucide-react";
 const Dock = lazy(() => import("./Dock")); // the dock (dockview): its library loads only on a wide screen
 import { usePush } from "./push";
 
@@ -192,8 +195,10 @@ function Gnaw({
       )}
       {!starting &&
         on.map((w) => {
-          // one width whatever the line says, so it stays put under a finger; a tap opens the wolt's terminal where there is one
-          const open = ctx.openTerminal?.(place, w.wolt);
+          // one width whatever the line says, so it stays put under a finger; a tap peeks at the wolt's terminal where the page can frame it, else opens it
+          const go = ctx.openTerminal?.(place, w.wolt); // the map's popup opens it its own way
+          const peek = go && ctx.peek?.(place, w.wolt, go);
+          const open = peek ?? go;
           const cls =
             "gnaw-row flex-[0_1_300px] min-w-0 flex items-center gap-1.5 pl-[3px] pr-[9px] py-[3px] bg-panel-glass border border-line rounded-lg font-mono font-semibold text-xs text-left whitespace-nowrap no-underline";
           return open ? (
@@ -201,12 +206,18 @@ function Gnaw({
               key={w.wolt}
               press="none"
               data-tap
-              onClick={open}
+              onClick={(e) => (peek ? peek(e.currentTarget) : go?.())}
               title={`${w.display_name || w.wolt}'s terminal`}
-              aria-label={`${w.display_name || w.wolt} is working: open its terminal`}
+              aria-label={`${w.display_name || w.wolt} is working: ${peek ? "peek at" : "open"} its terminal`}
               className={`${cls} cursor-pointer hover:border-acc`}
             >
-              <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
+              <WorkingLore
+                wolt={w.wolt}
+                name={w.display_name}
+                creature={w.creature}
+                away={!!away[w.wolt]}
+                peek={!!peek}
+              />
             </Press>
           ) : (
             <div key={w.wolt} className={cls}>
@@ -702,6 +713,18 @@ export function LinkPill({ link, bare }: { link: TermLink | null; bare?: boolean
 }
 // A terminal over the whole page, where there is no tab to frame it in (a phone, a narrow window): a bar with the way
 // back, the session and how its connection stands, and the terminal under it, as tall as what the keyboard leaves.
+const TERM_HEAD = 49; // TerminalOver's top bar, in px
+// A dock chat shows its terminal where the chat is now, grown by the message box, which steps aside for it.
+function paneSize(row: Element) {
+  const talk = row.closest("[data-talk]");
+  const chat = talk && [...talk.children].find((c) => c.contains(row));
+  if (!chat) return undefined;
+  let tab = talk.parentElement;
+  while (tab && !tab.querySelector(":scope > [data-composer]")) tab = tab.parentElement;
+  const composer = tab?.querySelector(":scope > [data-composer]")?.getBoundingClientRect().height ?? 0;
+  const { width, height } = chat.getBoundingClientRect();
+  return width ? { w: width, h: height + composer } : undefined;
+}
 // `name`: whose terminal it is when it is no wolt's (the lodge's own shell); the way back is then just "Back"
 function TerminalOver({ url, wolt, name, onClose }: { url: string; wolt: string; name?: string; onClose: () => void }) {
   const [link, setLink] = useState<TermLink | null>(null),
@@ -1713,6 +1736,17 @@ export function App() {
       if (!chat || chat.group || chat.wolt !== wolt || !chatTerm(place, wolt).link) return undefined;
       return () => openTerminal(place, wolt, "chat");
     },
+    peek: (place, wolt, dive) => {
+      if (!chatTerm(place, wolt).frame) return undefined;
+      return (row) => {
+        // the size "dive in" would draw the terminal at: a dock chat's own pane, else the whole page under its top bar
+        const size = (dockRef.current && paneSize(row)) || {
+          w: window.innerWidth,
+          h: (window.visualViewport?.height ?? window.innerHeight) - TERM_HEAD,
+        };
+        setPeeking({ place, wolt, dive, size });
+      };
+    },
     // who's working where ("" the main chat, else a thread); a room that doesn't say where: everywhere, as before
     busy: (place: string) =>
       state.members.wolts.filter((w) =>
@@ -1787,7 +1821,7 @@ export function App() {
   // the list of chats is a pane you can collapse while a chat is open: its own button, Messages on the rail, or ⌘K brings it back
   const [listShut, setListShut] = useState(() => {
     try {
-      return localStorage.getItem("lodge-list-shut") === "1";
+      return localStorage.getItem("lodge-sidebar") === "0"; // the dock's own setting
     } catch {
       return false;
     }
@@ -1795,11 +1829,23 @@ export function App() {
   const shutList = (to: boolean) => {
     setListShut(to);
     try {
-      localStorage.setItem("lodge-list-shut", to ? "1" : "0");
+      localStorage.setItem("lodge-sidebar", to ? "0" : "1");
     } catch {
       /* fine */
     }
   };
+  useEffect(() => {
+    // the dock may have changed it since: read it again as the window changes size
+    const on = () => {
+      try {
+        setListShut(localStorage.getItem("lodge-sidebar") === "0");
+      } catch {
+        /* fine */
+      }
+    };
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
   const closeTab = (id: string) => {
     const at = tabs.indexOf(id),
       rest = tabs.filter((x) => x !== id);
@@ -1892,6 +1938,12 @@ export function App() {
   // person or a wolt: it starts one, and the answers go under it.
   const [starting, setStarting] = useState(false);
   const [termOver, setTermOver] = useState<{ url: string; wolt: string; name?: string } | null>(null); // a terminal over the whole page (phone, narrow window)
+  const [peeking, setPeeking] = useState<{
+    place: string;
+    wolt: string;
+    dive: () => void;
+    size: { w: number; h: number };
+  } | null>(null); // a look at one first (PeekWindow)
   const [sessions, setSessions] = useState<{ wolt: string; current: string; terminal?: string } | null>(null); // draft page-quote session picker
   const [newSessionModal, setNewSessionModal] = useState<{
     wolt: string;
@@ -2991,6 +3043,7 @@ export function App() {
           <Composer
             key={chatKey || "main"}
             draft={thread || "main"}
+            quoteFrom={thread}
             wolts={tagWolts}
             people={state.members.people}
             working={state.working || {}}
@@ -3287,6 +3340,18 @@ export function App() {
   // the sheets a chat's message box opens (sessions, apps) and the recorder: the usual desk and the dock both show them
   const sheets = (
     <>
+      {peeking && chatTerm(peeking.place, peeking.wolt).frame && (
+        <PeekWindow
+          name={woltName(peeking.wolt, state.members.wolts)}
+          frame={chatTerm(peeking.place, peeking.wolt).frame}
+          size={peeking.size}
+          onClose={() => setPeeking(null)}
+          onDive={() => {
+            setPeeking(null);
+            peeking.dive();
+          }}
+        />
+      )}
       {termOver && (
         <TerminalOver url={termOver.url} wolt={termOver.wolt} name={termOver.name} onClose={() => setTermOver(null)} />
       )}
@@ -3487,6 +3552,7 @@ export function App() {
             <Composer
               key={slot}
               draft={c.id}
+              quoteFrom={c.id}
               wolts={state.members.wolts.filter((w) => (c.group || [c.wolt]).includes(w.wolt))}
               people={state.members.people}
               working={state.working || {}}
@@ -3513,32 +3579,91 @@ export function App() {
     );
   };
 
+  const phoneNav = !twoPane
+    ? {
+        at: thread ? "" : mob,
+        go: (to: Place) => {
+          setMenu(false);
+          if (to === "map") {
+            openLodgeMap();
+            return;
+          }
+          if (to === "apps") {
+            setAppsOpen(true);
+            return;
+          }
+          if (to === "wolves") {
+            setWolves({});
+            return;
+          }
+          setThread("");
+          setMob(to);
+        },
+        waiting: chatsByWolt(roots, replies, state, seen).filter((c) => c.fresh && c.last.kind === "wolt").length,
+        lodge: state.lodge,
+      }
+    : undefined;
   const room = (
-    <div className="h-full flex relative bg-paper" {...menuSwipe.screen}>
+    <div
+      className={`h-full flex relative bg-paper ${phoneNav && !thread ? "pb-[calc(48px+env(safe-area-inset-bottom))]" : ""}`}
+      {...menuSwipe.screen}
+    >
       <div className="flex-1 min-h-0 min-w-0 flex relative">
         {/* on a phone the chat list stays underneath an open chat, so swiping the chat away shows where you're going */}
+        {/* 900 to 1099 wide, under the dock's width: the desk's own bar, as the dock shows it, the chat list inside.
+            Put away (its button), it leaves its places as a narrow column. */}
         {lodgeDesk && (
-          <Rail
-            at={thread ? "messages" : spot}
-            waiting={chatsByWolt(roots, replies, state, seen).filter((c) => c.fresh && c.last.kind === "wolt").length}
-            onHome={() => {
-              setThread("");
-              place("home");
-            }}
-            onMessages={() => {
-              if (thread) shutList(!listShut);
-              else place("messages");
-            }}
-            onWolts={() => {
-              setThread("");
-              place("wolts");
-            }}
-            onApps={() => setAppsOpen(true)}
-            onWolves={state.lodge ? () => setWolves({}) : undefined}
-            onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
-            onShell={lodgeShell}
-            onMenu={() => setMenu(!menu)}
-          />
+          <>
+            <div data-pinned={listShut ? undefined : ""} className="lodge-rail-slot">
+              <Rail
+                at={thread ? "messages" : spot}
+                waiting={
+                  chatsByWolt(roots, replies, state, seen).filter((c) => c.fresh && c.last.kind === "wolt").length
+                }
+                onHome={() => {
+                  setThread("");
+                  place("home");
+                }}
+                onMessages={() => {
+                  if (thread || spot === "messages") shutList(!listShut);
+                  else place("messages");
+                }}
+                onWolts={() => {
+                  setThread("");
+                  place("wolts");
+                }}
+                onApps={() => setAppsOpen(true)}
+                onWolves={state.lodge ? () => setWolves({}) : undefined}
+                onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
+                onShell={lodgeShell}
+                onMenu={() => setMenu(!menu)}
+                pinned={!listShut}
+                list={
+                  <DeskList
+                    state={state}
+                    ctx={ctx}
+                    chats={deskChats}
+                    current={thread}
+                    onOpen={open}
+                    onOpenSession={(wolt, name) => void openSession(wolt, name)}
+                    onNew={() => setStarting(true)}
+                    onWolt={toWolt}
+                    onHello={hello}
+                    fill
+                  />
+                }
+              />
+            </div>
+            <span className="lodge-bar-show">
+              <IconButton
+                size="sm"
+                press="none"
+                label={listShut ? "Show sidebar" : "Hide sidebar"}
+                icon={<PanelLeft size={16} aria-hidden />}
+                onClick={() => shutList(!listShut)}
+              />
+            </span>
+          </>
         )}
         {!roomy ? (
           <>
@@ -3576,25 +3701,7 @@ export function App() {
               </div>
             )}
           </>
-        ) : lodgeDesk ? (
-          (() => {
-            if (thread ? listShut : spot !== "messages") return null;
-            return (
-              <DeskList
-                state={state}
-                ctx={ctx}
-                chats={deskChats}
-                current={thread}
-                onCollapse={thread ? () => shutList(true) : undefined}
-                onOpen={open}
-                onOpenSession={(wolt, name) => void openSession(wolt, name)}
-                onNew={() => setStarting(true)}
-                onWolt={toWolt}
-                onHello={hello}
-              />
-            );
-          })()
-        ) : (
+        ) : lodgeDesk ? null : (
           <Sidebar
             home={homeView}
             onInvite={() => setInviting(true)}
@@ -3699,7 +3806,18 @@ export function App() {
       </div>
       {sheets}
       {mobPage && !twoPane && !thread && (
-        <div className="fixed inset-0 z-page overflow-y-auto overscroll-contain bg-paper">{mobPage}</div>
+        <div className="fixed inset-0 z-page overflow-y-auto overscroll-contain bg-paper pb-16">{mobPage}</div>
+      )}
+      {/* on a phone-sized screen the places stay in sight; an open chat has the whole screen, and its back arrow */}
+      {!loading && phoneNav && !thread && (
+        <PlacesBar
+          at={phoneNav.at}
+          go={phoneNav.go}
+          waiting={phoneNav.waiting}
+          wolves={phoneNav.lodge}
+          onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
+          onShell={lodgeShell}
+        />
       )}
       {!loading && !twoPane && (
         <LodgeMap
@@ -3734,33 +3852,7 @@ export function App() {
         onEveryone={() => setThread("")}
         onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
         onShell={lodgeShell}
-        nav={
-          !twoPane
-            ? {
-                at: thread ? "" : mob,
-                go: (to) => {
-                  setMenu(false);
-                  if (to === "map") {
-                    openLodgeMap();
-                    return;
-                  }
-                  if (to === "apps") {
-                    setAppsOpen(true);
-                    return;
-                  }
-                  if (to === "wolves") {
-                    setWolves({});
-                    return;
-                  }
-                  setThread("");
-                  setMob(to);
-                },
-                waiting: chatsByWolt(roots, replies, state, seen).filter((c) => c.fresh && c.last.kind === "wolt")
-                  .length,
-                lodge: state.lodge,
-              }
-            : undefined
-        }
+        nav={phoneNav}
         main={state.main}
         looks={state.looks}
         faces={state.faces}
@@ -3821,10 +3913,17 @@ export function App() {
       {!sheet && pageView(false)}
     </div>
   );
+  // the update bar sits above the app, chats included; the frame is always there, so the bar arriving remounts nothing
+  const framed = (view: React.ReactNode) => (
+    <div className="h-full flex flex-col">
+      <UpdateOffer update={state.update} release={state.release} />
+      <div className="flex-1 min-h-0">{view}</div>
+    </div>
+  );
   // a page opened in a tab of its own (#page=ID): just the page, sealed as in the chat, its board saved to the room
   // the dock: a lodge phone on a wide screen
   if (!loading && wide && !pageTab)
-    return (
+    return framed(
       <div className="h-full">
         {!loading && (
           <Suspense fallback={null}>
@@ -3867,7 +3966,7 @@ export function App() {
             />
           </Suspense>
         )}
-      </div>
+      </div>,
     );
   if (pageTab)
     return (
@@ -3877,5 +3976,5 @@ export function App() {
         )}
       </div>
     );
-  return room;
+  return framed(room);
 }
