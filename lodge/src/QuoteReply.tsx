@@ -6,9 +6,20 @@ import { createPortal } from "react-dom";
 import { Reply, X } from "lucide-react";
 import { Button, IconButton } from "./ui/Button";
 import { addQuote, answerQuote, dropQuote } from "./quoteStore";
+import { QuoteBy } from "./QuoteBy";
 import type { Quote } from "./quotes.js";
+import type { Wolt } from "./room";
 
-type Picked = { n: number; words: string; whole: string; before: string; range: Range; left: number; top: number };
+type Picked = {
+  n: number;
+  by?: string;
+  words: string;
+  whole: string;
+  before: string;
+  range: Range;
+  left: number;
+  top: number;
+};
 
 // the selection, when all of it is inside one message of this chat
 function picked(chat: string): Picked | null {
@@ -32,6 +43,7 @@ function picked(chat: string): Picked | null {
   const dock = composer?.getBoundingClientRect();
   return {
     n: Number(message.dataset.quoteN) || 0,
+    by: message.dataset.quoteBy,
     words,
     whole: message.textContent || "",
     before: lead.toString(),
@@ -86,7 +98,7 @@ export function ReplyToSelection({ chat, onQuoted }: { chat: string; onQuoted: (
         onPointerDown={(e) => e.preventDefault()}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
-          const id = addQuote(chat, at.n, at.words, at);
+          const id = addQuote(chat, at.n, at.words, at.by, at);
           window.getSelection()?.removeAllRanges();
           setAt(null);
           if (id) onQuoted(id);
@@ -123,11 +135,13 @@ export function useFoldedAnswer(chat: string, quotes: Quote[], text: string, set
 export function QuoteBoxes({
   chat,
   quotes,
+  wolts,
   onNext,
   onDone,
 }: {
   chat: string;
   quotes: Quote[];
+  wolts: Wolt[];
   onNext: (id: string) => void; // Enter: on to the next quote's field
   onDone: () => void; // Enter on the last one: to the message box
 }) {
@@ -138,8 +152,9 @@ export function QuoteBoxes({
       {quotes.map((q, i) => (
         <div key={q.id} data-pending-quote className="rounded-field border border-line bg-paper px-3 py-2">
           <div className="flex items-start gap-2">
-            <blockquote className="m-0 flex-1 min-w-0 pl-2.5 border-0 border-l-2 border-acc text-small leading-snug text-ink-soft break-words whitespace-pre-wrap line-clamp-2">
-              {q.text}
+            <blockquote className="m-0 flex-1 min-w-0 pl-2.5 border-0 border-l-2 border-acc text-small leading-snug text-ink-soft break-words whitespace-pre-wrap">
+              {q.by && <QuoteBy wolt={q.by} wolts={wolts} />}
+              <div className="line-clamp-2">{q.text}</div>
             </blockquote>
             <IconButton
               press="none"

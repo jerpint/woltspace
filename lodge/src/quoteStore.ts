@@ -30,6 +30,7 @@ export function addQuote(
   chat: string,
   n: number,
   words: string,
+  by?: string, // the wolt that wrote them
   from?: { whole: string; before: string; range: Range },
 ) {
   const text = clipQuote(words);
@@ -37,6 +38,7 @@ export function addQuote(
   const q: Quote = {
     id: `q${++last}`,
     text,
+    by,
     answer: "",
     n,
     at: from?.before.length || 0,

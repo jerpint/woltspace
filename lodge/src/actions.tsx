@@ -22,7 +22,7 @@ export const MESSAGE_ACTIONS: Entry[] = [
     const chat = m.thread || m.id;
     const words = m.kind === "wolt" ? m.text : "";
     if (!words || !canQuote(chat)) return null;
-    return { id: "quote", label: "Quote", icon: <Reply size={19} />, run: () => addQuote(chat, m.n, words) };
+    return { id: "quote", label: "Quote", icon: <Reply size={19} />, run: () => addQuote(chat, m.n, words, m.wolt) };
   },
   // an agent's terminal (host only: the room sends links to the host alone): the agent's session on the host's own lodge
   (m, ctx) => {
