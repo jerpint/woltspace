@@ -17,7 +17,7 @@ Ask the user which task they need, then read the matching sub-doc and follow it 
 | User intent | Sub-doc | When to use |
 |-------------|---------|-------------|
 | First-time tunnel + Access setup | `setup.md` | No named tunnel yet, or `CLOUDFLARE_TUNNEL_TOKEN` is unset in `$WOLTSPACE_WOLTS_DIR/.env`. |
-| Add a person to an existing app | `add-access.md` | Tunnel + Access already configured. Granting an email access to the lodge, the wildcard, or one specific subdomain. |
+| Add a person to an existing app | `add-access.md` | Tunnel + Access already configured. Granting an email access to the lodge, the wildcard, or one specific subdomain. To invite someone to an app, use `woltspace app share` instead. |
 | Remove a person from an app | `remove-access.md` | Revoking a previously-granted email. |
 
 Quick check for which state the user is in:
@@ -38,7 +38,8 @@ echo "ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-NOT SET}"
 
 - All sub-docs are **idempotent** — safe to re-run. If something is already in place, validate and skip.
 - The shared `.env` lives at `$WOLTSPACE_WOLTS_DIR/.env`, in Docker and native lodges alike. Every Cloudflare API call reads from there.
-- Required token permissions for the API token: **Cloudflare Tunnel: Edit**, **DNS: Edit** (scoped to the user's zone), **Access: Apps and Policies: Edit**.
+- Required token permissions for the API token: **Cloudflare Tunnel: Edit**, **DNS: Edit** (scoped to the user's zone), **Access: Apps and Policies: Edit**, **Access: Organizations, Identity Providers, and Groups: Read**.
+- Who can open an app, and what each choice needs, is one table in the woltspace apps skill, "Who can open an app". `woltspace app access <app>` says what holds now and what is in the way.
 - Cloudflare Access free tier is 50 users per application. Each lodge or wildcard is one application; the limit doesn't stack across them.
 - The Access auth cookie is scoped to `.{domain}`, so a user who logs into one subdomain stays logged in across every app they have access to for the session duration.
 - Valid `session_duration` values: `30m`, `6h`, `12h`, `24h`, `168h`, `730h` (1 month is the max on the free plan).

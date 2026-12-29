@@ -489,8 +489,27 @@ function renderApps() {
     const body = lodgeElement('div', 'app-card-body');
     const top = lodgeElement('div', 'app-card-top');
     top.appendChild(lodgeElement('span', 'app-emoji', p.emoji || '📦'));
-    const topRight = lodgeElement('div', 'ma-topright');
-    topRight.appendChild(lodgeElement('span', 'ma-share', '🔒 Just me'));
+    const topRight = lodgeElement('div', 'ma-topright tag-subline');
+    const cfOn = Boolean(p.cloudflare_on || p.sharing), tsOn = Boolean(p.tailnet_on);
+    const shares = Array.isArray(p.shares) ? p.shares : [], guests = shares.length || p.guests || 0;
+    const cardTags = !cfOn && !tsOn ? [['Local only', 'local']] : [];
+    if (cfOn) {
+      cardTags.push(p.sharing ? ['Public', 'public'] : guests > 0 ? [`Shared · ${guests}`, 'ok'] : ['Private', 'ok']);
+      const st = p.access_status || 'unset';
+      const cfBad = !p.tunnel_domain ? '' : st === 'invalid' ? 'Sign-in damaged' : p.dns_ok === false ? 'No address yet' : (st !== 'ok' || !p.access_ready) ? 'Cloudflare · 1 step' : '';
+      cardTags.push(cfBad ? [cfBad, 'warn'] : ['Cloudflare', 'ok']);
+    }
+    if (tsOn) cardTags.push(['Tailscale', 'ok']);
+    cardTags.forEach(([txt, tone]) => {
+      const badge = lodgeElement('span', `access-tag sm ${tone}`);
+      if (tone === 'warn' || tone === 'ok') {
+        const ic = lodgeElement('i', 'tag-glyph', tone === 'warn' ? '⚠' : '✓');
+        ic.setAttribute('aria-hidden', 'true');
+        badge.appendChild(ic);
+      }
+      badge.appendChild(lodgeElement('span', '', txt));
+      topRight.appendChild(badge);
+    });
     const statusElement = lodgeElement('div', `app-status ${status}`, status);
     statusElement.prepend(lodgeElement('div', 'app-status-dot'));
     topRight.appendChild(statusElement); top.appendChild(topRight); body.appendChild(top);

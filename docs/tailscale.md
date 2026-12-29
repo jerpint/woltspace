@@ -76,16 +76,16 @@ own there. It gets a port instead: the app's own port from its
 `https://my-mac.tail1234.ts.net:4006`.
 
 Apps are off there by default. Each app is turned on by itself, and this
-is separate from its Cloudflare switch (`cloudflare`, set with
-`POST /apps/<name>/cloudflare`): an app can be on one, both or neither. With
-both off it is local only and opens on this machine alone.
+is separate from its Cloudflare switch (on for the owner until
+it is turned off): an app can be on one, both or neither. With both off it
+opens on this machine alone. All the choices:
+[the apps skill](../container/skills/apps/SKILL.md#who-can-open-an-app).
 
 The easy way: tell a wolt "put the corework app on Tailscale". By hand, for
 an app on port 4006 and a lodge on port 7777:
 
 ```bash
-curl -X POST http://localhost:7777/apps/corework/tailnet \
-  -H 'Content-Type: application/json' -d '{"on": true}'
+woltspace app access corework --tailnet
 tailscale serve --bg --https=4006 7777   # the app's port outside, the lodge's port inside
 tailscale funnel status                  # every line should say "(tailnet only)"
 ```
