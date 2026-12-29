@@ -8,6 +8,7 @@ import { shortSessionTag } from "./sessionsListModel";
 import { fetchHarnesses, type Harness } from "./tend";
 import { Button, IconButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
+import { EngineIcon } from "./ui/EngineIcon";
 import { Grabber, Sheet } from "./ui/Sheet";
 
 const TIERS = ["raccoon", "beaver", "otter"] as const;
@@ -116,6 +117,7 @@ export function NewSessionModelSheet({
                   {picker.harnesses.map((h) => (
                     <Pill
                       key={h.id}
+                      icon={<EngineIcon h={h} />}
                       on={h.id === activeHarness}
                       disabled={busy}
                       onClick={() => {
@@ -124,7 +126,7 @@ export function NewSessionModelSheet({
                         setFreeform("");
                       }}
                     >
-                      {`${h.emoji ? `${h.emoji} ` : ""}${h.label}${h.experimental ? " · exp" : ""}`}
+                      {`${h.label}${h.experimental ? " · exp" : ""}`}
                     </Pill>
                   ))}
                 </div>
