@@ -2374,6 +2374,7 @@ UPDATE_EVERY = 24 * 3600
 # `run` is the install the owner started, `ran` the release it was started for, `attempt` how many were started: an
 # install belongs to its own release, whatever a later check says is on offer.
 _update = {"info": None, "run": None, "ran": None, "attempt": 0, "asked": 0.0}
+UPDATE_SINCE = int(time.time() * 1000)  # this run of the program: its count of installs starts again with it
 _update_lock = threading.Lock()
 
 
@@ -2439,6 +2440,7 @@ def update_offer() -> dict | None:
             except (OSError, ValueError):
                 pass
             offer["error"] = (error or "the update did not finish")[:300]
+    offer["since"] = UPDATE_SINCE
     if attempt:
         offer["attempt"] = attempt  # the page that started one waits for the state that knows about it
     return offer
@@ -2461,7 +2463,7 @@ def start_update(version) -> tuple[int, dict]:
         except OSError as exc:
             return 500, {"error": f"could not start the update: {exc}"}
         _update["ran"], _update["attempt"] = dict(info), _update["attempt"] + 1
-        return 202, {"ok": True, "target": info["target"], "attempt": _update["attempt"]}
+        return 202, {"ok": True, "target": info["target"], "attempt": _update["attempt"], "since": UPDATE_SINCE}
 
 
 

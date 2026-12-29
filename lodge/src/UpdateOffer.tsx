@@ -3,7 +3,7 @@
 // line installs from here, on the second tap. One on a newer line has migration notes: it is shown with its notes and
 // no button. The one on the chat list can be put away (✕): that is remembered on this device for that release only,
 // and the menu keeps offering it.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowUpCircle, X } from "lucide-react";
 import { Button, IconButton } from "./ui/Button";
 import { GentleButton } from "./GentleButton";
@@ -11,16 +11,18 @@ import { send, type State } from "./room";
 
 export type Update = NonNullable<State["update"]>;
 
-// The lodge counts the installs it started. A page that started one is told its number, and waits for a state that
-// knows about it before it believes what the state says: an older state is still about the try before.
-export async function startUpdate(version: string): Promise<{ error: string; attempt?: number }> {
+// The lodge counts the installs it started, from each time its own program starts (`since`). A page that started one
+// is told its number, and waits for a state that knows about it before it believes what the state says: an older
+// state is still about the try before. A state from a program that started again knows nothing of it, and is believed.
+export async function startUpdate(version: string): Promise<{ error: string; attempt?: number; since?: number }> {
   const r = await send("/api/update", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ version }),
   });
   const said = r ? await r.json().catch(() => null) : null;
-  if (r?.ok) return { error: "", attempt: said && typeof said.attempt === "number" ? said.attempt : undefined };
+  const num = (v: unknown) => (typeof v === "number" ? v : undefined);
+  if (r?.ok) return { error: "", attempt: num(said?.attempt), since: num(said?.since) };
   return { error: (said && typeof said.error === "string" && said.error) || "The lodge did not answer." };
 }
 
@@ -37,22 +39,26 @@ function putAway(): string {
 export function UpdateOffer({ update, dismissible }: { update?: Update; dismissible?: boolean }) {
   const [open, setOpen] = useState(false);
   const [away, setAway] = useState(putAway);
-  const [sending, setSending] = useState(false);
-  const [pending, setPending] = useState(0); // the install this page started, by the lodge's count; 0 for none
+  const [sending, setSending] = useState(""); // the release whose install is being asked for right now
+  // the install this page started: the lodge's count of it, and which run of the lodge's program counted it
+  const [pending, setPending] = useState<{ attempt: number; since?: number } | null>(null);
   const [error, setError] = useState("");
   // another release than the one this card was about: it starts closed, and needs its own first tap
   const [shown, setShown] = useState(update?.target);
   if (update && shown !== update.target) {
     setShown(update.target);
     setOpen(false);
-    setPending(0);
+    setPending(null);
     setError("");
   }
+  const offered = useRef(update?.target); // what is on offer when a late answer comes back
+  offered.current = update?.target;
   if (!update) return null;
   const known = update.attempt ?? 0;
   // once the state knows about this page's install, the state is the truth: it runs, or it failed and says why
-  const running = sending || !!update.running || pending > known;
-  const failed = error || (pending > known ? "" : update.error) || "";
+  const waiting = !!pending && pending.since === update.since && pending.attempt > known;
+  const running = sending === update.target || !!update.running || waiting;
+  const failed = error || (waiting ? "" : update.error) || "";
   // an install that is running is always shown: the page is about to go away for a minute
   if (dismissible && !running && away === update.target) return null;
   const dismiss = () => {
@@ -64,12 +70,14 @@ export function UpdateOffer({ update, dismissible }: { update?: Update; dismissi
     }
   };
   const go = async () => {
+    const target = update.target;
     setError("");
-    setSending(true);
-    const said = await startUpdate(update.target);
-    setSending(false);
+    setSending(target);
+    const said = await startUpdate(target);
+    setSending((now) => (now === target ? "" : now));
+    if (offered.current !== target) return; // the answer is about a release this card no longer shows
     if (said.error) setError(said.error);
-    else setPending(said.attempt ?? known + 1);
+    else setPending({ attempt: said.attempt ?? known + 1, since: said.since ?? update.since });
   };
   return (
     <section aria-label="Woltspace update" className="flex-none m-3 rounded-card border border-line bg-panel">

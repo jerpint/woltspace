@@ -98,6 +98,7 @@ export type State = {
     running?: boolean;
     error?: string;
     attempt?: number;
+    since?: number;
   };
   terminal_here?: boolean; // the room is the lodge itself: its terminal page is at this page's own address
   read?: Record<string, number>; // a room that keeps read marks: per chat, the last message number you saw (any device)

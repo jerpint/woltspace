@@ -96,7 +96,7 @@ def test_the_tap_installs_only_the_release_on_offer_and_only_once(mod, monkeypat
     assert mod.start_update("0.6.10")[0] == 409  # another release than the one shown
     assert mod.start_update(None)[0] == 409
     assert started == []
-    assert mod.start_update("0.6.9") == (202, {"ok": True, "target": "0.6.9", "attempt": 1})
+    assert mod.start_update("0.6.9") == (202, {"ok": True, "target": "0.6.9", "attempt": 1, "since": mod.UPDATE_SINCE})
     argv, kwargs = started[0]
     assert argv[1:] == ["-m", "woltspace", "update", "--version", "0.6.9", "--yes", "--json"]
     assert kwargs["start_new_session"] is True  # it outlives the lodge's stop, which takes this program down
@@ -127,9 +127,9 @@ def test_a_running_install_stays_shown_as_its_own_release_whatever_a_later_check
     mod._update["info"] = dict(a)
     assert mod.start_update("0.6.9")[0] == 202
     mod._update["info"] = None  # the daily check came back with nothing
-    assert mod.update_offer() == {**a, "running": True, "attempt": 1}
+    assert mod.update_offer() == {**a, "running": True, "attempt": 1, "since": mod.UPDATE_SINCE}
     mod._update["info"] = dict(b)  # or with another release
-    assert mod.update_offer() == {**a, "running": True, "attempt": 1}
+    assert mod.update_offer() == {**a, "running": True, "attempt": 1, "since": mod.UPDATE_SINCE}
     assert mod.start_update("0.6.10")[0] == 409  # one install at a time
 
 

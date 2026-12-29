@@ -177,3 +177,53 @@ test("another release than the one the card was about starts closed, with nothin
   assert.equal(pill.getAttribute("aria-expanded"), "false");
   assert.equal(named(host, "Update now"), undefined, "the new release needs its own first tap");
 });
+
+function card(t) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  return { host, show: (u) => act(async () => root.render(React.createElement(UpdateOffer, { update: u }))) };
+}
+
+test("a lodge program that started again knows nothing of the install: its state is believed", async (t) => {
+  answer = () => new Response(JSON.stringify({ ok: true, attempt: 1, since: 100 }), { status: 202 });
+  t.after(() => {
+    answer = () => new Response(JSON.stringify({ ok: true }), { status: 202 });
+  });
+  const update = { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true, since: 100 };
+  const { host, show } = card(t);
+  await show(update);
+  await click(host.querySelector("button[aria-expanded]"));
+  await click(named(host, "Update now"));
+  assert.match(host.textContent, /Updating…/);
+  await show({ ...update, since: 200 }); // the install rolled back: same release on offer, a new count
+  assert.doesNotMatch(host.textContent, /Updating…/);
+  assert.ok(named(host, "Update now"), "the button is back");
+});
+
+test("an answer that comes back after the offer changed says nothing about the new release", async (t) => {
+  let settle;
+  answer = () => new Promise((done) => (settle = done));
+  t.after(() => {
+    answer = () => new Response(JSON.stringify({ ok: true }), { status: 202 });
+  });
+  const update = { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true, since: 100 };
+  const { host, show } = card(t);
+  await show(update);
+  await click(host.querySelector("button[aria-expanded]"));
+  await click(named(host, "Update now"));
+  assert.match(host.textContent, /Updating…/);
+  await show({ ...update, target: "0.6.10" });
+  assert.equal(host.querySelector("button[aria-expanded]").textContent.trim(), "Update to 0.6.10");
+  await act(async () =>
+    settle(new Response(JSON.stringify({ error: "that release is not on offer here" }), { status: 409 })),
+  );
+  await click(host.querySelector("button[aria-expanded]"));
+  assert.doesNotMatch(host.textContent, /Last try failed/);
+  assert.doesNotMatch(host.textContent, /Updating…/);
+  assert.ok(named(host, "Update now"));
+});
