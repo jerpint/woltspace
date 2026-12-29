@@ -670,7 +670,7 @@ def remote_access_check(layout: RuntimeLayout) -> DoctorCheck | None:
         settings = access_settings.load(access_settings.config_path(layout.wolts_dir))
     except access_settings.AccessInvalid as exc:
         base = DoctorCheck("remote-access", "warn", f"{exc}: remote requests refused",
-                           "woltspace access set (all flags) or woltspace access clear")
+                           "woltspace access setup, or woltspace access clear")
     else:
         if settings is not None:
             base = DoctorCheck("remote-access", "pass", "remote callers need the owner's Access token "
@@ -678,8 +678,11 @@ def remote_access_check(layout: RuntimeLayout) -> DoctorCheck | None:
         else:
             tunnel, _ = tunnel_flag.resolve(os.environ, layout.wolts_dir / ".env", default=layout.isolation != "host")
             if tunnel:
-                base = DoctorCheck("remote-access", "warn", "tunnel on, lodge checks no Access token itself",
-                                   "woltspace access set (cloudflare skill)")
+                trial = {"pending": "; a new setting waits for the owner's sign-in",
+                         "expired": "; a new setting ran out without the owner's sign-in"}.get(
+                             access_settings.status(access_settings.config_path(layout.wolts_dir)), "")
+                base = DoctorCheck("remote-access", "warn", f"tunnel on, lodge checks no Access token itself{trial}",
+                                   "woltspace access setup, then open the Lodge and sign in")
 
     if ts_result and ts_result[0] == "warn":
         if base is None:
