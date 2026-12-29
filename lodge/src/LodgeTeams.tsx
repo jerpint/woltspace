@@ -174,7 +174,7 @@ function TeamForm({
         {without > 0 && (
           <p className={`mt-2 ${note}`}>
             {without} more {without === 1 ? "wolt has" : "wolts have"} no inbox yet, so a team can't name{" "}
-            {without === 1 ? "it" : "them"}. A wolt gets its inbox with its first mail.
+            {without === 1 ? "it" : "them"}. A wolt gets its inbox when it starts a session.
           </p>
         )}
       </Section>
