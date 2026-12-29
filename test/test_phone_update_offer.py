@@ -96,11 +96,12 @@ def test_the_tap_installs_only_the_release_on_offer_and_only_once(mod, monkeypat
     assert mod.start_update("0.6.10")[0] == 409  # another release than the one shown
     assert mod.start_update(None)[0] == 409
     assert started == []
-    assert mod.start_update("0.6.9") == (202, {"ok": True, "target": "0.6.9"})
+    assert mod.start_update("0.6.9") == (202, {"ok": True, "target": "0.6.9", "attempt": 1})
     argv, kwargs = started[0]
     assert argv[1:] == ["-m", "woltspace", "update", "--version", "0.6.9", "--yes", "--json"]
     assert kwargs["start_new_session"] is True  # it outlives the lodge's stop, which takes this program down
     assert mod.update_offer()["running"] is True
+    assert mod.update_offer()["attempt"] == 1
     assert mod.start_update("0.6.9")[0] == 409  # already running
     assert len(started) == 1
 
@@ -116,6 +117,35 @@ def test_a_failed_install_says_why_and_can_be_tried_again(mod, monkeypatch, tmp_
     (tmp_path / "update.log").write_text("")
     assert mod.update_offer()["error"] == "the update did not finish"
     assert mod.start_update("0.6.9")[0] == 202
+
+
+def test_a_running_install_stays_shown_as_its_own_release_whatever_a_later_check_says(mod, monkeypatch):
+    run = _Run()
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda argv, **kwargs: run)
+    a = {"installed": "0.6.8", "target": "0.6.9", "notes": "a", "direct": True}
+    b = {"installed": "0.6.8", "target": "0.6.10", "notes": "b", "direct": True}
+    mod._update["info"] = dict(a)
+    assert mod.start_update("0.6.9")[0] == 202
+    mod._update["info"] = None  # the daily check came back with nothing
+    assert mod.update_offer() == {**a, "running": True, "attempt": 1}
+    mod._update["info"] = dict(b)  # or with another release
+    assert mod.update_offer() == {**a, "running": True, "attempt": 1}
+    assert mod.start_update("0.6.10")[0] == 409  # one install at a time
+
+
+def test_a_failure_is_not_said_about_another_release(mod, monkeypatch, tmp_path):
+    run = _Run()
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda argv, **kwargs: run)
+    mod._update["info"] = {"installed": "0.6.8", "target": "0.6.9", "notes": "a", "direct": True}
+    assert mod.start_update("0.6.9")[0] == 202
+    run.code = 1
+    (tmp_path / "update.log").write_text(json.dumps({"ok": False, "error": "no network"}))
+    assert mod.update_offer()["error"] == "no network"
+    mod._update["info"] = {"installed": "0.6.8", "target": "0.6.10", "notes": "b", "direct": True}
+    offer = mod.update_offer()
+    assert offer["target"] == "0.6.10" and "error" not in offer and "running" not in offer
+    mod._update["info"] = None
+    assert mod.update_offer() is None
 
 
 def test_no_offer_means_no_field_for_the_page(mod):

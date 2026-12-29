@@ -2371,7 +2371,9 @@ def page_activity(conn):
 # a day. The page shows what it said. The owner's tap runs the same command the owner could type; a release on a
 # newer line (X.Y) carries migration notes, so it is only shown, never installed from here.
 UPDATE_EVERY = 24 * 3600
-_update = {"info": None, "run": None, "asked": 0.0}
+# `run` is the install the owner started, `ran` the release it was started for, `attempt` how many were started: an
+# install belongs to its own release, whatever a later check says is on offer.
+_update = {"info": None, "run": None, "ran": None, "attempt": 0, "asked": 0.0}
 _update_lock = threading.Lock()
 
 
@@ -2417,15 +2419,19 @@ def watch_updates(wait: float = 60):
 def update_offer() -> dict | None:
     """What the page shows: the newer release, whether its install is running, and why the last one failed."""
     with _update_lock:
-        info, run = _update["info"], _update["run"]
-    if not info:
+        info, run, ran, attempt = _update["info"], _update["run"], _update["ran"], _update["attempt"]
+    code = run.poll() if run is not None else 0
+    if run is not None and code is None:
+        # an install that is running is shown as its own release, even when a later check offers another or none
+        offer = dict(ran or info or {})
+        if not offer:
+            return None
+        offer["running"] = True
+    elif not info:
         return None
-    offer = dict(info)
-    if run is not None:
-        code = run.poll()
-        if code is None:
-            offer["running"] = True
-        elif code:
+    else:
+        offer = dict(info)
+        if code and (ran or info).get("target") == info["target"]:  # a failure is said about its own release only
             error = ""
             try:
                 last = json.loads((DATA / "update.log").read_text())
@@ -2433,6 +2439,8 @@ def update_offer() -> dict | None:
             except (OSError, ValueError):
                 pass
             offer["error"] = (error or "the update did not finish")[:300]
+    if attempt:
+        offer["attempt"] = attempt  # the page that started one waits for the state that knows about it
     return offer
 
 
@@ -2452,7 +2460,8 @@ def start_update(version) -> tuple[int, dict]:
                     stdout=log, stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(DATA))
         except OSError as exc:
             return 500, {"error": f"could not start the update: {exc}"}
-    return 202, {"ok": True, "target": info["target"]}
+        _update["ran"], _update["attempt"] = dict(info), _update["attempt"] + 1
+        return 202, {"ok": True, "target": info["target"], "attempt": _update["attempt"]}
 
 
 

@@ -122,3 +122,58 @@ test("the one on the chat list is put away for that release only; the menu's has
   assert.equal(running.querySelector("button[aria-expanded]").textContent.trim(), "Updating…");
   assert.equal(running.querySelector('button[aria-label="Not now"]'), null);
 });
+
+test("an install that fails after it was accepted says why on the same card, and can be tried again", async (t) => {
+  asked.length = 0;
+  let attempt = 0;
+  answer = () => new Response(JSON.stringify({ ok: true, attempt: ++attempt }), { status: 202 });
+  t.after(() => {
+    answer = () => new Response(JSON.stringify({ ok: true }), { status: 202 });
+  });
+  const update = { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const show = (u) => act(async () => root.render(React.createElement(UpdateOffer, { update: u })));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  await show(update);
+  await click(host.querySelector("button[aria-expanded]"));
+  await click(named(host, "Update now"));
+  assert.match(host.textContent, /Updating…/);
+  await show({ ...update }); // a state from before the tap: still this page's install
+  assert.match(host.textContent, /Updating…/);
+  await show({ ...update, attempt: 1, running: true });
+  assert.match(host.textContent, /Updating…/);
+  await show({ ...update, attempt: 1, error: "lodge state is 'degraded'" });
+  assert.match(host.textContent, /Last try failed: lodge state is 'degraded'/);
+  assert.ok(named(host, "Update now"), "the button is back");
+  await click(named(host, "Update now"));
+  assert.equal(asked.length, 2);
+  assert.match(host.textContent, /Updating…/, "the old failure is not shown over the new try");
+  assert.doesNotMatch(host.textContent, /Last try failed/);
+  await show({ ...update, attempt: 2, error: "no network" });
+  assert.match(host.textContent, /Last try failed: no network/);
+});
+
+test("another release than the one the card was about starts closed, with nothing carried over", async (t) => {
+  const update = { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const show = (u) => act(async () => root.render(React.createElement(UpdateOffer, { update: u })));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  await show({ ...update, attempt: 1, error: "no network" });
+  await click(host.querySelector("button[aria-expanded]"));
+  assert.match(host.textContent, /Last try failed: no network/);
+  await show({ ...update, target: "0.6.10", attempt: 1 });
+  const pill = host.querySelector("button[aria-expanded]");
+  assert.equal(pill.textContent.trim(), "Update to 0.6.10");
+  assert.equal(pill.getAttribute("aria-expanded"), "false");
+  assert.equal(named(host, "Update now"), undefined, "the new release needs its own first tap");
+});

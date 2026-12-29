@@ -11,15 +11,17 @@ import { send, type State } from "./room";
 
 export type Update = NonNullable<State["update"]>;
 
-export async function startUpdate(version: string): Promise<string> {
+// The lodge counts the installs it started. A page that started one is told its number, and waits for a state that
+// knows about it before it believes what the state says: an older state is still about the try before.
+export async function startUpdate(version: string): Promise<{ error: string; attempt?: number }> {
   const r = await send("/api/update", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ version }),
   });
-  if (r?.ok) return "";
   const said = r ? await r.json().catch(() => null) : null;
-  return (said && typeof said.error === "string" && said.error) || "The lodge did not answer.";
+  if (r?.ok) return { error: "", attempt: said && typeof said.attempt === "number" ? said.attempt : undefined };
+  return { error: (said && typeof said.error === "string" && said.error) || "The lodge did not answer." };
 }
 
 const PUT_AWAY_KEY = "lodge-update-put-away"; // the release this device said "not now" to
@@ -35,11 +37,22 @@ function putAway(): string {
 export function UpdateOffer({ update, dismissible }: { update?: Update; dismissible?: boolean }) {
   const [open, setOpen] = useState(false);
   const [away, setAway] = useState(putAway);
-  const [started, setStarted] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState(0); // the install this page started, by the lodge's count; 0 for none
   const [error, setError] = useState("");
+  // another release than the one this card was about: it starts closed, and needs its own first tap
+  const [shown, setShown] = useState(update?.target);
+  if (update && shown !== update.target) {
+    setShown(update.target);
+    setOpen(false);
+    setPending(0);
+    setError("");
+  }
   if (!update) return null;
-  const running = started || !!update.running;
-  const failed = error || update.error || "";
+  const known = update.attempt ?? 0;
+  // once the state knows about this page's install, the state is the truth: it runs, or it failed and says why
+  const running = sending || !!update.running || pending > known;
+  const failed = error || (pending > known ? "" : update.error) || "";
   // an install that is running is always shown: the page is about to go away for a minute
   if (dismissible && !running && away === update.target) return null;
   const dismiss = () => {
@@ -52,12 +65,11 @@ export function UpdateOffer({ update, dismissible }: { update?: Update; dismissi
   };
   const go = async () => {
     setError("");
-    setStarted(true);
-    const problem = await startUpdate(update.target);
-    if (problem) {
-      setStarted(false);
-      setError(problem);
-    }
+    setSending(true);
+    const said = await startUpdate(update.target);
+    setSending(false);
+    if (said.error) setError(said.error);
+    else setPending(said.attempt ?? known + 1);
   };
   return (
     <section aria-label="Woltspace update" className="flex-none m-3 rounded-card border border-line bg-panel">
