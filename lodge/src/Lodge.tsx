@@ -12,7 +12,6 @@ import {
   Hammer,
   Menu as MenuIcon,
   List,
-  Mail,
   MessageCircle,
   PanelLeftClose,
   PanelRightClose,
@@ -57,7 +56,6 @@ export function Rail({
   onApps,
   onWolves,
   onMenu,
-  onInbox,
   onSettings,
   list,
   pinned,
@@ -71,7 +69,6 @@ export function Rail({
   onApps: () => void;
   onWolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   onMenu?: () => void; // a menu of its own, where the page has one. The desk has none: what it would open is the search box (⌘K)
-  onInbox?: () => void; // a lodge phone: the mail waiting for its wolts, in a sheet
   onSettings?: () => void; // a lodge phone: the lodge's own settings, in a sheet
   list?: ReactNode; // the chat list: narrow, the bar shows its faces; wide, all of it
   pinned?: boolean; // shown, beside the page; else the bar is put away and takes no room
@@ -109,9 +106,6 @@ export function Rail({
     { key: "apps", label: "Apps", title: "Apps", icon: <Hammer size={17} />, on: false, go: onApps },
     ...(onWolves
       ? [{ key: "wolves", label: "Wolves", title: "Wolves", icon: <AlarmClock size={17} />, on: false, go: onWolves }]
-      : []),
-    ...(onInbox
-      ? [{ key: "inbox", label: "Inbox", title: "Inbox", icon: <Mail size={17} />, on: false, go: onInbox }]
       : []),
     ...(onSettings
       ? [

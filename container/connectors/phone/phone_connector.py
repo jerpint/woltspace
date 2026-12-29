@@ -1232,47 +1232,6 @@ def lodge_settings():
     return 200, {**picked, "idle_timeout_seconds": idle, "flags": flags}
 
 
-def lodge_inbox(wolt="", before=""):
-    """A lodge phone: its owner reads the mail waiting for the lodge's wolts, as the lodge's own Inbox page shows it.
-    Each wolt's counts, and one page of messages with their text (all wolts, or one). Reading only: nothing is
-    fetched, acknowledged, released or woken. `off` when the lodge keeps no inbox."""
-    if wolt and not known_wolt(wolt):
-        return 404, {"error": "no such wolt"}
-    if before and not (before.isascii() and before.isdigit() and len(before) < 20):
-        return 400, {"error": "that page marker doesn't look right"}
-    q = urllib.parse.urlencode({k: v for k, v in (("wolt", wolt), ("before", before)) if v})
-    got = []
-    for path in ("/inbox/summary", "/inbox/messages" + ("?" + q if q else "")):
-        try:
-            with urllib.request.urlopen(LODGE_API + path, timeout=8) as r:
-                got.append(json.load(r))
-        except urllib.error.HTTPError as e:
-            try:
-                why = json.load(e).get("error")
-            except Exception:
-                why = None
-            if why == "inbox_disabled":
-                return 200, {"off": True, "wolts": [], "messages": [], "next": None}
-            return 502, {"error": "the lodge isn't answering"}
-        except Exception:
-            return 502, {"error": "the lodge isn't answering"}
-    summary, page = got
-    if not isinstance(summary, dict) or not isinstance(page, dict):
-        return 502, {"error": "the lodge isn't answering"}
-    count = lambda w, k: w[k] if isinstance(w.get(k), int) and not isinstance(w[k], bool) else 0
-    wolts = [{"wolt": w["wolt"][:64], "from_you": count(w, "queued_human"), "from_agents": count(w, "queued_agent"),
-              "being_read": count(w, "claimed"), "held": count(w, "held"),
-              "oldest": w["oldest_queued_at"] if isinstance(w.get("oldest_queued_at"), (int, float)) else None}
-             for w in (summary.get("wolts") or [])[:500] if isinstance(w, dict) and isinstance(w.get("wolt"), str)]
-    messages = [{"seq": m["seq"] if isinstance(m.get("seq"), int) else 0, "sender": str(m.get("sender") or "")[:120],
-                 "human": bool(m.get("human")), "state": str(m.get("state") or "")[:20],
-                 "at": m["at"] if isinstance(m.get("at"), (int, float)) else 0, "text": str(m.get("text") or "")[:20000]}
-                for m in (page.get("messages") or [])[:200] if isinstance(m, dict)]
-    nxt = page.get("next")
-    return 200, {"off": False, "now": time.time(), "wolts": wolts, "messages": messages,
-                 "next": str(nxt) if isinstance(nxt, int) and not isinstance(nxt, bool) else None}
-
-
 _CONNECTOR_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _NOT_CHAT_APPS = ("wolf", "vulture")  # the lodge's own helpers: scheduled jobs and its watcher, not ways to reach it
 
@@ -3791,9 +3750,6 @@ class Page(http.server.BaseHTTPRequestHandler):
                 return self.answer(502, {"error": "the lodge isn't answering"}) if picked is None else self.answer(200, picked)
             if url.path == "/api/lodge/settings":
                 code, response = lodge_settings()
-                return self.answer(code, response)
-            if url.path == "/api/lodge/inbox":
-                code, response = lodge_inbox(q.get("wolt", [""])[0], q.get("before", [""])[0])
                 return self.answer(code, response)
             if url.path == "/api/lodge/connectors":
                 code, response = lodge_connectors()

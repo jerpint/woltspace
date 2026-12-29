@@ -1248,7 +1248,6 @@ export default function Dock({
   newChat,
   apps,
   wolves,
-  inbox,
   settings,
   push,
   ...data
@@ -1259,7 +1258,6 @@ export default function Dock({
   newChat: () => void;
   apps: () => void;
   wolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
-  inbox?: () => void; // a lodge phone: the inbox sheet
   settings?: () => void; // a lodge phone: the lodge's settings sheet
   push: Push;
   bridge: MutableRefObject<{
@@ -1681,7 +1679,6 @@ export default function Dock({
               onMap={() => setOver("map")}
               onApps={apps}
               onWolves={wolves}
-              onInbox={inbox}
               onSettings={settings}
               pinned={list}
               list={
