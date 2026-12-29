@@ -6,6 +6,9 @@
 # Credentials are copied from shared on first run (not symlinked — Claude Code
 # replaces files atomically on re-auth, which breaks symlinks).
 
+# Wolts keep memory in wolt/memory/ on both native and container launches.
+export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
+
 if [ "${WOLTSPACE_ISOLATION:-external}" = "host" ]; then
     # Native mode inherits the user's real HOME and harness authentication.
     # Wolt identity is injected in the prepared boot prompt; this wrapper must

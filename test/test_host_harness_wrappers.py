@@ -348,3 +348,22 @@ def test_wagy_sessions_starting_together_never_link_inside_the_mount(tmp_path):
     for home in homes:
         assert (home / ".gemini").is_dir() and not (home / ".gemini").is_symlink()
         assert (home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").read_text() == "tok"
+
+
+@pytest.mark.parametrize("isolation", ["host", "external"])
+def test_wclaude_disables_auto_memory_even_if_parent_enables_it(tmp_path, isolation):
+    probe = tmp_path / "claude"
+    probe.write_text('#!/bin/sh\necho "$CLAUDE_CODE_DISABLE_AUTO_MEMORY"\n')
+    probe.chmod(0o755)
+    result = subprocess.check_output(
+        [ROOT / "container/bin/wclaude"],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "WOLTSPACE_ISOLATION": isolation,
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0",
+        },
+        text=True,
+    )
+    assert result.strip() == "1"
