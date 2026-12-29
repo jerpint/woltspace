@@ -21,6 +21,7 @@ import {
   Search,
   Settings,
   SquarePen,
+  SquareTerminal,
   Users,
   X,
   Map as MapIcon,
@@ -59,6 +60,7 @@ export function Rail({
   onWolves,
   onMenu,
   onSettings,
+  onShell,
   list,
   pinned,
 }: {
@@ -72,6 +74,7 @@ export function Rail({
   onWolves?: () => void; // a lodge phone: the wolves sheet, left out for a shared room, which has none
   onMenu?: () => void; // a menu of its own, where the page has one. The desk has none: what it would open is the search box (⌘K)
   onSettings?: () => void; // a lodge phone: the lodge's own settings, in a sheet
+  onShell?: () => void; // a lodge phone: a shell on the lodge's machine, over the page
   list?: ReactNode; // the chat list: narrow, the bar shows its faces; wide, all of it
   pinned?: boolean; // shown, beside the page; else the bar is put away and takes no room
 }) {
@@ -118,6 +121,18 @@ export function Rail({
             icon: <Settings size={17} />,
             on: false,
             go: onSettings,
+          },
+        ]
+      : []),
+    ...(onShell
+      ? [
+          {
+            key: "shell",
+            label: "Terminal",
+            title: "Terminal",
+            icon: <SquareTerminal size={17} />,
+            on: false,
+            go: onShell,
           },
         ]
       : []),

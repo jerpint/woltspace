@@ -702,7 +702,8 @@ export function LinkPill({ link, bare }: { link: TermLink | null; bare?: boolean
 }
 // A terminal over the whole page, where there is no tab to frame it in (a phone, a narrow window): a bar with the way
 // back, the session and how its connection stands, and the terminal under it, as tall as what the keyboard leaves.
-function TerminalOver({ url, wolt, onClose }: { url: string; wolt: string; onClose: () => void }) {
+// `name`: whose terminal it is when it is no wolt's (the lodge's own shell); the way back is then just "Back"
+function TerminalOver({ url, wolt, name, onClose }: { url: string; wolt: string; name?: string; onClose: () => void }) {
   const [link, setLink] = useState<TermLink | null>(null),
     [tall, setTall] = useState(0);
   useEffect(() => {
@@ -722,7 +723,7 @@ function TerminalOver({ url, wolt, onClose }: { url: string; wolt: string; onClo
   return (
     <div
       role="dialog"
-      aria-label={`${wolt}'s terminal`}
+      aria-label={`${name || wolt}'s terminal`}
       className="fixed inset-x-0 top-0 flex flex-col bg-terminal animate-[fadein_.15s_ease-out]"
       style={{ height: tall ? `${tall}px` : "100dvh", zIndex: "var(--z-index-dialog)" }}
     >
@@ -733,10 +734,10 @@ function TerminalOver({ url, wolt, onClose }: { url: string; wolt: string; onClo
           className="flex-none h-9 pl-1 pr-2.5 inline-flex items-center gap-0.5 rounded-full border-0 bg-transparent text-acc font-semibold text-ui cursor-pointer active:opacity-70"
         >
           <ChevronLeft size={20} />
-          Chat
+          {name ? "Back" : "Chat"}
         </button>
         <b className="flex-1 min-w-0 truncate font-mono text-small text-ink-soft" title={session}>
-          {session.replace(`${wolt}-`, "").replace(/-[0-9a-f]{6}$/, "")}
+          {name ? "terminal · the lodge's machine" : session.replace(`${wolt}-`, "").replace(/-[0-9a-f]{6}$/, "")}
         </b>
         <LinkPill link={link} />
       </div>
@@ -1890,7 +1891,7 @@ export function App() {
   // Home as the chats: no main chat to talk in. Every thread is a chat, and so is every message said in the main chat, by a
   // person or a wolt: it starts one, and the answers go under it.
   const [starting, setStarting] = useState(false);
-  const [termOver, setTermOver] = useState<{ url: string; wolt: string } | null>(null); // a terminal over the whole page (phone, narrow window)
+  const [termOver, setTermOver] = useState<{ url: string; wolt: string; name?: string } | null>(null); // a terminal over the whole page (phone, narrow window)
   const [sessions, setSessions] = useState<{ wolt: string; current: string; terminal?: string } | null>(null); // draft page-quote session picker
   const [newSessionModal, setNewSessionModal] = useState<{
     wolt: string;
@@ -2828,6 +2829,11 @@ export function App() {
   // never beside a terminal framed from this page's own address: a site framed with its scripts could send its frame
   // to a wolt's site here, which the lock then lets through, and that site would reach this page
   const termHere = state.terminal_here && framesOwn ? location.origin : "";
+  // a lodge phone: the lodge's own shell (its `main` terminal), framed over the page where the lodge frames terminals
+  const lodgeShell =
+    state.lodge && termHere
+      ? () => setTermOver({ url: `${termHere}/tui?session=main&view=terminal`, wolt: "", name: "the lodge" })
+      : undefined;
   const lodgeBase = wrapper.on && !termHere ? elsewhere(state.lodge_url) : "";
   // (termHere, above: the lodge's own page, its terminal page at this address, and a lock that lets it frame that)
   const chatTerm = (id: string, wolt: string) =>
@@ -3281,7 +3287,9 @@ export function App() {
   // the sheets a chat's message box opens (sessions, apps) and the recorder: the usual desk and the dock both show them
   const sheets = (
     <>
-      {termOver && <TerminalOver url={termOver.url} wolt={termOver.wolt} onClose={() => setTermOver(null)} />}
+      {termOver && (
+        <TerminalOver url={termOver.url} wolt={termOver.wolt} name={termOver.name} onClose={() => setTermOver(null)} />
+      )}
       {newSessionModal && (
         <NewSessionModelSheet
           wolt={newSessionModal.wolt}
@@ -3528,6 +3536,7 @@ export function App() {
             onApps={() => setAppsOpen(true)}
             onWolves={state.lodge ? () => setWolves({}) : undefined}
             onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
+            onShell={lodgeShell}
             onMenu={() => setMenu(!menu)}
           />
         )}
@@ -3724,6 +3733,7 @@ export function App() {
         onAgent={() => setAdding(true)}
         onEveryone={() => setThread("")}
         onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
+        onShell={lodgeShell}
         nav={
           !twoPane
             ? {
@@ -3841,6 +3851,7 @@ export function App() {
               apps={() => setAppsOpen(true)}
               wolves={state.lodge ? () => setWolves({}) : undefined}
               settings={state.lodge ? () => setLodgeSettings(true) : undefined}
+              shell={lodgeShell}
               push={push}
               toWolt={toWolt}
               openSession={(w, name) => void openSession(w, name)}
