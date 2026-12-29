@@ -64,8 +64,7 @@ from .pty_bridge import (
     PtyBridgeError,
     PtyTextDecoder,
     attach_tmux,
-    scroll_state,
-    scroll_to,
+    leave_scroll,
 )
 
 # Session spawning — shared with bot
@@ -3898,9 +3897,10 @@ async def tui_proxy(ws: WebSocket):
             pass
         return
 
-    sending = asyncio.Lock()  # terminal output and scroll answers share the socket
+    scrolled = False  # the wheel may have left the pane in tmux's scrollback
 
     async def client_to_pty():
+        nonlocal scrolled
         while True:
             data = await ws.receive_text()
             if data.startswith("{"):
@@ -3909,17 +3909,15 @@ async def tui_proxy(ws: WebSocket):
                     if message.get("type") == "resize":
                         attachment.resize(int(message["cols"]), int(message["rows"]))
                         continue
-                    if message.get("type") == "scroll":
-                        if "up" in message:
-                            await scroll_to(tmux_name, int(message["up"]), WOLTS_DIR)
-                        state = await scroll_state(tmux_name, WOLTS_DIR)
-                        if state is not None:
-                            # A binary frame, so the page never prints it as terminal text.
-                            async with sending:
-                                await ws.send_bytes(json.dumps(state).encode())
-                        continue
                 except (ValueError, TypeError, KeyError, json.JSONDecodeError):
                     pass
+            # Typing while scrolled up goes back to the live screen first, or tmux reads the keys itself.
+            # Mouse and focus reports are not typing.
+            if data.startswith("\x1b[<64;"):
+                scrolled = True
+            elif scrolled and not data.startswith(("\x1b[<", "\x1b[I", "\x1b[O")):
+                await leave_scroll(tmux_name, WOLTS_DIR)
+                scrolled = False
             await attachment.write(data)
 
     async def pty_to_client():
@@ -3929,13 +3927,11 @@ async def tui_proxy(ws: WebSocket):
             if not data:
                 tail = decoder.feed(b"", final=True)
                 if tail:
-                    async with sending:
-                        await ws.send_text(tail)
+                    await ws.send_text(tail)
                 return
             text = decoder.feed(data)
             if text:
-                async with sending:
-                    await ws.send_text(text)
+                await ws.send_text(text)
 
     tasks = {
         asyncio.create_task(client_to_pty()),

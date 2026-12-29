@@ -97,43 +97,12 @@ def _pane(name: str) -> str:
     return f"={name}:"
 
 
-async def scroll_state(name: str, cwd: Path) -> dict | None:
-    """Where the session's active pane stands in its scrollback.
-
-    ``history`` is the lines above the screen, ``up`` how many of them the view
-    is scrolled by. A program on the alternate screen keeps its own scrollback,
-    which tmux cannot see, so it reports none.
-    """
-    line = await _tmux_read(
-        "display-message", "-p", "-t", _pane(name),
-        "#{history_size},#{scroll_position},#{pane_height},#{alternate_on}",
-        cwd=cwd,
-    )
-    try:
-        history, up, rows, alternate = line.split(",")
-        own = alternate == "1"
-        return {"history": 0 if own else int(history), "up": int(up or 0), "rows": int(rows)}
-    except ValueError:
-        return None
-
-
-async def scroll_to(name: str, up: int, cwd: Path) -> None:
-    """Show the pane ``up`` lines above its live screen; 0 returns to it."""
+async def leave_scroll(name: str, cwd: Path) -> None:
+    """Back to the live screen, if the pane is showing its scrollback."""
     pane = _pane(name)
-    state = await scroll_state(name, cwd)
-    if state is None:
-        return
-    up = max(0, min(up, state["history"]))
     mode = await _tmux_read("display-message", "-p", "-t", pane, "#{pane_mode}", cwd=cwd)
-    if mode not in ("", "copy-mode"):
-        return  # a chooser or a clock: not ours to move or close
-    if up == 0:
-        if mode:
-            await _tmux("send-keys", "-t", pane, "-X", "cancel", cwd=cwd)
-        return
-    if not mode:
-        await _tmux("copy-mode", "-e", "-t", pane, cwd=cwd)
-    await _tmux("send-keys", "-t", pane, "-X", "goto-line", str(up), cwd=cwd)
+    if mode == "copy-mode":  # a chooser or a clock is not ours to close
+        await _tmux("send-keys", "-t", pane, "-X", "cancel", cwd=cwd)
 
 
 def _set_winsize(fd: int, cols: int, rows: int) -> None:
