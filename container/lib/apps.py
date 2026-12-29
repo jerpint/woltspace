@@ -16,7 +16,6 @@ import os
 import signal
 import subprocess
 import time
-from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 
@@ -96,7 +95,7 @@ class WoltspaceApp(BaseModel):
     public: bool = Field(default=False, description="Whether this app should be publicly shared via tunnel")
     tailnet: bool = Field(default=False, description="Whether this app answers on the lodge's opted-in names, at its own port")
     wolt_button: bool = Field(default=False, description="Whether the app's pages may show the wolt button, which opens the Lodge chat (private apps only)")
-    cloudflare: bool | None = Field(default=None, description="Whether this app answers on the lodge's Cloudflare tunnel domain (null/absent = legacy rule)")
+    cloudflare: bool | None = Field(default=None, description="Whether this app answers on the lodge's Cloudflare tunnel domain (null/absent = yes, for its owner)")
 
     @field_validator("public", "tailnet", "wolt_button", mode="before")
     @classmethod
@@ -107,7 +106,7 @@ class WoltspaceApp(BaseModel):
     @field_validator("cloudflare", mode="before")
     @classmethod
     def _cloudflare_flag(cls, value):
-        """Null stays null (the legacy rule); a mistyped value is off, never null."""
+        """Null stays null (nobody set it); a mistyped value is off, never null."""
         return None if value is None else flag_parse.enabled(value, False)
 
     def manifest(self) -> dict:
@@ -619,17 +618,13 @@ class AppPolicyError(RuntimeError):
     """Refused by the app's own switch or by a restored copy, not by a failure."""
 
 
-def app_cloudflare_enabled(app: WoltspaceApp, guests: Sequence[str] = ()) -> bool:
+def app_cloudflare_enabled(app: WoltspaceApp) -> bool:
     """Whether an app answers on the tunnel domain at all, for its owner included.
 
     The one place the rule lives. An app nobody has set (`cloudflare` null or
-    absent) is on only if it was already shared, publicly or with `guests`.
+    absent) answers its owner there; only a switch set to off is "Local only".
     """
-    if is_restored_copy() or app.cloudflare is False:
-        return False
-    if app.cloudflare is True:
-        return True
-    return bool((app.public and SHARING_ENABLED) or guests)
+    return app.cloudflare is not False and not is_restored_copy()
 
 
 def set_app_cloudflare(name: str, on: bool) -> WoltspaceApp:
@@ -657,13 +652,6 @@ def set_app_cloudflare(name: str, on: bool) -> WoltspaceApp:
         if state and (state.get("tunnel_pid") or state.get("tunnel_url")):
             _end_share(name, state)
     return updated
-
-
-def keep_app_on_cloudflare(name: str) -> None:
-    """Write the switch down for an app still on the legacy rule. A set switch stays as it is."""
-    with edit_json(app_dir(name) / MANIFEST, allow_missing=False) as data:
-        if data.get("cloudflare") is None:
-            data["cloudflare"] = True
 
 
 # --- Sharing (cloudflared tunnels) ---
@@ -819,11 +807,14 @@ def unshare_app(name: str) -> bool:
     """Stop the cloudflared tunnel for an app.
 
     Sets public=false in woltspace.json.
-    Returns True if a tunnel was running and stopped.
+    Returns True if a tunnel was running and stopped, or the app was still marked public.
     """
+    was_public = bool((app := get_app(name)) and app.public)
     state = _read_state(name)
     if not state:
-        return False
+        if was_public:  # it would be shared again at its next start
+            _set_public(name, False)
+        return was_public
 
     tunnel_pid = state.get("tunnel_pid")
     had_tunnel_url = bool(state.get("tunnel_url"))
@@ -836,7 +827,7 @@ def unshare_app(name: str) -> bool:
     # Persist public=false in woltspace.json
     _set_public(name, False)
 
-    return bool(stopped or tunnel_pid is not None or had_tunnel_url)
+    return bool(stopped or tunnel_pid is not None or had_tunnel_url or was_public)
 
 
 def unshare_all_apps() -> list[str]:
@@ -867,18 +858,13 @@ def unshare_all_apps() -> list[str]:
 def _set_public(name: str, public: bool) -> None:
     """Update the public field in an app's woltspace.json.
 
-    An app still on the legacy rule was on Cloudflare because it was public, so
-    its switch is written down as on: ending the share leaves it to its owner
-    there. A switch that is off stays off, and refuses `public`.
+    A Cloudflare switch that is off stays off, and refuses `public`.
     """
     try:
         with edit_json(app_dir(name) / MANIFEST, allow_missing=False) as data:
             switch = data.get("cloudflare")
             if public and switch is not None and not flag_parse.enabled(switch, False):
                 raise AppPolicyError(CLOUDFLARE_OFF)
-            was_public = flag_parse.enabled(data.get("public"), False) and SHARING_ENABLED
-            if switch is None and (public or was_public):
-                data["cloudflare"] = True
             data["public"] = public
     except (FileNotFoundError, SettingsCorruptError, OSError):
         pass

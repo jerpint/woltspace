@@ -77,6 +77,7 @@ buttons: merge it | show me first | wait
 - A chat stays with its session. If you write into a chat that belongs to another session of your wolt,
   your message is shown under your session's name and the chat does not move to you.
 - In a group chat you get the lines written since your last turn above the new message.
+- Send only `/rename NAME` on a chat's route to give that chat a name, `/rename -` for its first name back.
 
 ## Opening a group
 

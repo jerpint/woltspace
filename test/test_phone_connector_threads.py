@@ -148,6 +148,7 @@ def test_messages_session_resolution_and_state_maps(phone_env, monkeypatch):
 
     monkeypatch.setattr(mod, "wolt_sessions", fake_sessions)
     monkeypatch.setattr(mod, "resume_session", fake_resume)
+    monkeypatch.setattr(mod, "lookup_session", lambda name: (404, None))
 
     # Absent / "new" preserves fresh_opener path (no next bound).
     code, m_new = req("POST", "/api/messages", {"who": {"alpha": "in"}, "text": "hello new"})

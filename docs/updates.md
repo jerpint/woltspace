@@ -87,7 +87,7 @@ Normal uv resolution and cache behavior applies. A failed replacement can leave 
 
 The npm `@woltspace/tui` has independent versions. Update it separately after reviewing its release notes and minimum lodge version.
 
-External/container deployments are updated through host container tooling, not with native lifecycle commands inside the container. Source and pip installs use the workflow for their installation method.
+External/container deployments are updated through host container tooling, not with native lifecycle commands inside the container: see [run a lodge in a container](containers.md#update). Source and pip installs use the workflow for their installation method.
 
 Validate genuine transitions in a disposable lodge before updating a live lodge.
 

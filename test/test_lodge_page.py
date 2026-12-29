@@ -280,7 +280,7 @@ class TestThePagesCallsAreWrittenDown:
         assert answered == lodge
         assert not (room | server) & answered
         declared = (self.ROOT / "server" / "app.py").read_text()
-        assert all(f'@app.get("{call}")' in declared for call in server)
+        assert server and all(f'("{call}"' in declared for call in server)  # a route of the lodge's, any method
 
 
 def test_a_shadowed_local_folder_is_reported_once_a_process(tmp_path, caplog):

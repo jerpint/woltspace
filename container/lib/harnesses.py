@@ -32,6 +32,7 @@ import threading
 import time
 from pathlib import Path
 
+import chat_mirror
 from env_compat import get_env
 from settings_files import edit_json, settings_section
 from session_runtime import RuntimeHandle, get_runtime
@@ -1092,16 +1093,33 @@ def _engine_on_path(binary: str) -> bool:
     return shutil.which(binary) is not None
 
 
+# Written by the Dockerfile, root-owned: the engines this image was built with.
+IMAGE_ENGINES_FILE = Path("/etc/woltspace/engines")
+
+
+def _image_engines() -> set[str]:
+    """The engines in this container image. Images built before the file existed carry all."""
+    try:
+        return set(IMAGE_ENGINES_FILE.read_text().strip().split(","))
+    except OSError:
+        return {"all"}
+
+
 def harness_install_problem(name: str | None, *, isolation: str) -> str:
     """Why `name` cannot start here, or "" when it can.
 
     A native lodge resolves the binary on the owner's PATH. A container
-    bundles its engines, so only engines marked native-only are refused there.
+    bundles its engines, so only engines marked native-only are refused there,
+    and those an image built with a WOLTSPACE_ENGINES list left out.
     """
     entry = get_harness(name)
     if isolation != "host":
         if entry.get("native_only"):
             return f'{entry["label"]} requires a native Woltspace lodge.'
+        # Claude Code is in every image.
+        if not {"all", resolve_harness(name)} & {*_image_engines(), "claude"}:
+            return (f'{entry["label"]} is not in this lodge\'s image. '
+                    "Rebuild it with WOLTSPACE_ENGINES=all to add it.")
         return ""
     binary = entry.get("binary") or resolve_harness(name)
     if _engine_on_path(binary):
@@ -1536,9 +1554,38 @@ def build_command(harness: str | None, mode: str, native: dict | None = None, **
     """
     entry = get_harness(harness)
     command = entry["command"](entry, mode, **kwargs)
-    if not native or mode == "login":
+    if mode == "login":
         return command
-    return _with_native(resolve_harness(harness), command, native)
+    if native:
+        command = _with_native(resolve_harness(harness), command, native)
+    if resolve_harness(harness) == "claude":
+        command = _with_chat_mirror(command, native, kwargs.get("session_name", ""), kwargs.get("prompt", ""))
+    elif native and kwargs.get("session_name") and kwargs.get("prompt"):
+        # No hooks to add, but the opening prompt is still the lodge's words: whatever watches this engine's
+        # turns (chat_mirror.report) must not show it as the owner's.
+        chat_mirror.typed(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"), kwargs["session_name"], kwargs["prompt"])
+    return command
+
+
+def _with_chat_mirror(command: str, native: dict | None, session: str = "", prompt: str = "") -> str:
+    """Add the hooks that show the terminal in the Lodge chat (chat_mirror.py), when the lodge has them on.
+
+    Claude takes one --settings file, so they join the native attempt's own where there is one.
+    """
+    wolts_dir = get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts")
+    if not chat_mirror.active(wolts_dir):
+        return command
+    if session and prompt:  # the opening prompt is the lodge's words, not the owner's
+        chat_mirror.typed(wolts_dir, session, prompt)
+    parts = shlex.split(command)
+    if native:
+        chat_mirror.settings_file(wolts_dir, Path(native["addr"]) / "settings.json")
+        return command
+    start = next((i for i, part in enumerate(parts) if Path(part).name in ("claude", "wclaude")), None)
+    if start is None:
+        return command
+    parts[start + 1:start + 1] = ["--settings", str(chat_mirror.settings_file(wolts_dir))]
+    return " ".join(shlex.quote(p) for p in parts)
 
 
 def _with_native(harness: str, command: str, native: dict) -> str:

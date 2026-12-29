@@ -5,19 +5,7 @@ import { ChevronDown } from "lucide-react";
 import { fetchHarnesses, type Harness } from "./tend";
 import { Press } from "./ui/Press";
 import { Pill } from "./ui/Pill";
-
-// the lodge's own line icon for each engine, built into the app and tinted with the text around it
-const ICONS = import.meta.glob<string>("../../public/static/engines/*.svg", {
-  eager: true,
-  query: "?url",
-  import: "default",
-});
-function EngineIcon({ h }: { h: Harness }) {
-  const url = ICONS[`../../public${h.icon}`];
-  if (!url) return h.emoji ? <span aria-hidden="true">{h.emoji}</span> : null;
-  const mask = `url("${url}") center / contain no-repeat`;
-  return <span aria-hidden="true" className="w-4 h-4 flex-none bg-current" style={{ mask, WebkitMask: mask }} />;
-}
+import { EngineIcon } from "./ui/EngineIcon";
 
 // `harness` and `model` are "" while they are the lodge's own choice
 export type Engine = { harness: string; model: string };

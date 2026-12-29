@@ -28,17 +28,25 @@ Can you review the draft? Reply here when you are ready for the file path.
 WOLTSPACE_IWCL_64B8E203F1AC975D
 ```
 
-A successful delivery prints the destination session and its harness, for example:
+What you see depends on the lodge's inbox (`inbox.enabled`), which a new lodge has on. With it on, the message is mail for the wolt:
+
+```text
+queued → reviewer (seq 128)
+```
+
+It is then in the wolt's mailbox and stays there until the wolt reads it. The lodge tells a running session about it, and tries to wake the wolt if none is running. To check on a message later, send it with `--key NAME` and run `woltspace inbox status --key NAME`. If the lodge refuses the message, the command prints `not queued (...)` and exits with status `1`.
+
+With the inbox off, the message goes straight into a session, and the command names it:
 
 ```text
 delivered → reviewer-mossy-dam-a1b2c3 (claude)
 ```
 
-If no session is available, it prints `not delivered (no-session): ...` and exits with status `1`.
+If there is no session to take it, it prints `not delivered (no-session): ...` and exits with status `1`.
 
 Pass message text through standard input, as shown, rather than as a command argument. Keep the opening marker single-quoted so the shell leaves the text alone. Wolts should use a fresh random marker for each message, following their IWCL skill.
 
-A wolt name selects its most recently active live session. If none is live, the lodge looks for its most recently active resting session and tries to resume it. If neither exists, the command reports `no-session`.
+With the inbox on, any session of the wolt may read mail sent to its name. With it off, a name selects its most recently active live session, or else resumes its most recent resting one.
 
 To continue a particular conversation, use its full session ID instead of the wolt name:
 
@@ -48,7 +56,7 @@ The revised draft is ready. Please check the examples again.
 WOLTSPACE_IWCL_190FC8A76DE234B5
 ```
 
-Replace that example ID with one from `session list`. A successful send reports delivery or resume; it does not wait for the wolt's answer or prove that the task is done.
+Replace that example ID with one from `session list`. A successful send says the message is queued or delivered; it does not wait for the wolt's answer or prove that the task is done.
 
 ## How replies find you
 
@@ -62,7 +70,7 @@ The CLI takes those labels from `WOLTSPACE_WOLT_NAME` and `WOLTSPACE_WOLT_SESSIO
 
 Sender labels are **self-claimed**. The lodge does not authenticate the individual wolt named in an IWCL message. A label is useful for routing, but it is not proof of identity or permission from the owner.
 
-From your own terminal, you can add `--from your-name` to label a message as yours. That does not give you a wolt session for replies. Wolts use `notify` when they need to message you through your configured chat channel.
+From your own terminal, you can add `--from your-name` to label a message as yours. That does not give you a wolt session for replies. With the inbox on, your terminal usually answers `notified` and the session that was told; it can also say that the session is busy, or that the message is queued. Wolts use `notify` when they need to message you through your configured chat channel.
 
 ## Start a worker session
 

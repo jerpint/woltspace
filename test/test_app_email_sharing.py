@@ -52,7 +52,7 @@ def notes(tmp_path, monkeypatch, key):
     monkeypatch.setattr(lodge.tunnel_mgr, "_tunnel_domain", "example.org")
     monkeypatch.setattr(access, "_client", lambda issuer: SimpleNamespace(
         get_signing_key_from_jwt=lambda t: SimpleNamespace(key=key.public_key())))
-    monkeypatch.setattr(access, "_fetch_down_until", 0.0)
+    monkeypatch.setattr(access, "_fetch_down_until", {})
     import apps
     monkeypatch.setattr(apps, "running_app", lambda name: {"port": 45999} if name == "notes" else None)
     monkeypatch.setattr(apps, "WOLTS_DIR", tmp_path)
@@ -195,15 +195,14 @@ def test_websocket_needs_a_token_and_the_apps_own_origin(notes, sign, monkeypatc
 def test_share_routes_and_cli(notes, monkeypatch, capsys):
     lodge_dir, _ = notes
     client = TestClient(lodge.app, base_url="http://localhost:7777")
-    assert client.put("/apps/notes/shares", json={"shares": ["nope"]}).status_code == 422
-    assert client.put("/apps/notes/shares", json={"shares": ["Dana@example.org"]}).json()["shares"] == [
+    assert client.put("/apps/notes/shares", json={"shares": ["nope"], "lodge_only": True}).status_code == 422
+    assert client.put("/apps/notes/shares", json={"shares": ["Dana@example.org"], "lodge_only": True}).json()["shares"] == [
         "dana@example.org"]
     assert client.get("/apps/notes/shares").json()["shares"] == ["dana@example.org"]
 
     ctl = _ctl(client, monkeypatch)
-    for argv in (["app", "share", "notes", "--to", "@Partner.org"], ["app", "share", "notes", "--revoke",
-                                                                     "dana@example.org"]):
-        ctl(argv)
+    for argv in (["--to", "@Partner.org"], ["--revoke", "dana@example.org"]):
+        ctl(["app", "share", "notes", "--lodge-only", *argv])
     assert app_sharing.shares(lodge_dir, "notes") == ["@partner.org"]
 
 
@@ -281,3 +280,15 @@ def test_shares_survive_a_backup_round_trip_and_wait_for_the_restored_mark(tmp_p
     assert app_sharing.shares(restored, "notes") == []
     (restored / RESTORED_MARKER).unlink()
     assert app_sharing.shares(restored, "notes") == ["dana@example.org"]
+
+
+def test_an_apps_own_address_keeps_working_for_its_owner(notes, sign):
+    """A home-screen link or a bookmark goes straight to the app's address, not through the Lodge."""
+    lodge_dir, seen = notes
+    (lodge_dir / "apps" / "notes" / "woltspace.json").write_text(json.dumps(
+        {"name": "notes", "keeper": "wolt-a", "port": 45999}))  # as a new app is written: no switch
+    app = TestClient(lodge.app, base_url="https://notes.example.org", follow_redirects=False)
+    for arrival in ("none", "cross-site"):  # typed or tapped; back from Cloudflare's sign-in
+        got = app.get("/day/3?view=week", headers={"Cf-Access-Jwt-Assertion": sign(), "Sec-Fetch-Site": arrival})
+        assert (got.status_code, got.text) == (200, "ok")
+    assert app.get("/", headers={"Cf-Access-Jwt-Assertion": sign("dana@example.org")}).status_code == 403
