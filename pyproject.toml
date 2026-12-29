@@ -1,6 +1,6 @@
 [project]
 name = "woltspace"
-version = "0.6.8"
+version = "0.6.9"
 description = "A persistent lodge for local AI agent sessions"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -27,6 +27,8 @@ dependencies = [
     "pyjwt[crypto]>=2.15.1",
     # Notifications from the Lodge page to a phone's home screen.
     "pywebpush>=2,<3",
+    # Opus encoding for native Gemini TTS voice notes (cp311-abi3 wheels).
+    "av==18.1.1",
 ]
 
 [project.scripts]
@@ -58,12 +60,7 @@ packages = ["src/woltspace"]
 "public" = "woltspace/_bundle/public"
 "template" = "woltspace/_bundle/template"
 "templates" = "woltspace/_bundle/templates"
-"docs/updates.md" = "woltspace/_bundle/docs/updates.md"
-"docs/shared-skills.md" = "woltspace/_bundle/docs/shared-skills.md"
-"docs/colony-seeds.md" = "woltspace/_bundle/docs/colony-seeds.md"
-"docs/digging-v0.md" = "woltspace/_bundle/docs/digging-v0.md"
-"docs/slack-dm-agent-mvp.md" = "woltspace/_bundle/docs/slack-dm-agent-mvp.md"
-"docs/sandboxed-adapter-callbacks.md" = "woltspace/_bundle/docs/sandboxed-adapter-callbacks.md"
+"docs" = "woltspace/_bundle/docs"
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -74,11 +71,6 @@ include = [
     "/template",
     "/templates",
     "/README.md",
-    "/docs/updates.md",
-    "/docs/shared-skills.md",
-    "/docs/colony-seeds.md",
-    "/docs/digging-v0.md",
-    "/docs/slack-dm-agent-mvp.md",
-    "/docs/sandboxed-adapter-callbacks.md",
+    "/docs/**/*.md",
     "/LICENSE",
 ]

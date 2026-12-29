@@ -1,5 +1,7 @@
 # Wolt digging: product model and experimental roadmap
 
+> Want to use digging? Read [dig into another machine](digging.md). This page is the design behind it, and ideas that are not built yet.
+
 Digging is a Woltspace feature that lets a wolt request a temporary guest work
 session in another colony. Woltspace Wire is only the authenticated, encrypted
 transport. Pairing colonies does not grant remote execution.

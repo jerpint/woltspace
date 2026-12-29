@@ -22,6 +22,7 @@ from transcription_settings import (
     SettingsInvalid,
     _loopback,
     check_base_url,
+    check_gemini_model,
     config_path,
     read_config,
     write_section,
@@ -30,22 +31,46 @@ from transcription_settings import (
 DEFAULT_MODEL = "gpt-4o-mini-tts"
 DEFAULT_VOICE = "alloy"
 INSTRUCTIONS_MAX_CHARS = 500
+API_DEFAULTS = {
+    "speech": {
+        "base_url": DEFAULT_BASE_URL,
+        "model": DEFAULT_MODEL,
+        "voice": DEFAULT_VOICE,
+        "key_env": DEFAULT_KEY_ENV,
+    },
+    "gemini": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "model": "gemini-3.8-flash-tts",
+        "voice": "Kore",
+        "key_env": "GEMINI_API_KEY",
+    },
+}
+APIS = tuple(API_DEFAULTS)
+OPENAI_BUILTIN_VOICES = frozenset({
+    "alloy", "ash", "ballad", "coral", "echo", "fable",
+    "nova", "onyx", "sage", "shimmer", "verse", "marin", "cedar",
+})
 
 __all__ = [
-    "DEFAULT_MODEL", "DEFAULT_VOICE", "SettingsInvalid", "SpeechSettings",
-    "check_base_url", "config_path", "load_settings", "parse_wolt_speech", "read_section", "save_section", "save_settings",
+    "APIS", "API_DEFAULTS", "DEFAULT_MODEL", "DEFAULT_VOICE", "OPENAI_BUILTIN_VOICES",
+    "SettingsInvalid", "SpeechSettings", "check_base_url", "config_path",
+    "load_settings", "parse_wolt_speech", "read_section", "resolve_voice",
+    "save_section", "save_settings",
 ]
 
 
 @dataclass(frozen=True)
 class SpeechSettings:
-    """Where spoken messages are made: one OpenAI-style speech endpoint.
+    """Where spoken messages are made: an OpenAI-style or Gemini speech endpoint.
 
-    `base_url` must be https, or http to this machine only. `key_env` names
-    the variable in the lodge's `.env` holding the key; empty means the server
-    needs none. The trust boundary is the one `transcription` describes.
+    `api` is "speech" (OpenAI-style `/audio/speech`) or "gemini"
+    (`generateContent` with `AUDIO` modality). `base_url` must be https, or
+    http to this machine only. `key_env` names the variable in the lodge's
+    `.env` holding the key; empty means the server needs none. The trust
+    boundary is the one `transcription` describes.
     """
 
+    api: str = "speech"
     base_url: str = DEFAULT_BASE_URL
     model: str = DEFAULT_MODEL
     voice: str = DEFAULT_VOICE
@@ -53,6 +78,8 @@ class SpeechSettings:
 
     @property
     def endpoint(self) -> str:
+        if self.api == "gemini":
+            return f"{self.base_url}/models/{self.model}:generateContent"
         return self.base_url + "/audio/speech"
 
     @property
@@ -65,33 +92,50 @@ class SpeechSettings:
     @classmethod
     def parse(cls, section: object, *, model: str = DEFAULT_MODEL,
               voice: str = DEFAULT_VOICE) -> "SpeechSettings":
-        """`model` and `voice` are the defaults for keys the section leaves out."""
+        """`model` and `voice` are the defaults for keys the section leaves out (speech API only)."""
         if section is None:
             section = {}
         if not isinstance(section, dict):
             raise SettingsInvalid("speech must be an object")
-        unknown = set(section) - {"base_url", "model", "voice", "key_env"}
+        unknown = set(section) - {"api", "base_url", "model", "voice", "key_env"}
         if unknown:
             raise SettingsInvalid(f"unknown speech keys: {', '.join(sorted(unknown))}")
-        base_url = section.get("base_url", DEFAULT_BASE_URL)
+        api = section.get("api", "speech")
+        if api not in APIS:
+            raise SettingsInvalid(f"api must be one of {', '.join(APIS)}")
+        defaults = API_DEFAULTS[api]
+        base_url = section.get("base_url", defaults["base_url"])
         if not isinstance(base_url, str):
             raise SettingsInvalid("base_url must be a string")
         base_url = base_url.strip().rstrip("/")
         check_base_url(base_url)
-        model = section.get("model", model)
-        if not isinstance(model, str) or not _MODEL_RE.match(model):
+        default_model = model if api == "speech" else defaults["model"]
+        model = section.get("model", default_model)
+        if api == "gemini":
+            model = check_gemini_model(model)
+        elif not isinstance(model, str) or not _MODEL_RE.match(model):
             raise SettingsInvalid("model must be a model name")
-        voice = section.get("voice", voice)
+        default_voice = voice if api == "speech" else defaults["voice"]
+        voice = section.get("voice", default_voice)
         if not isinstance(voice, str) or not _MODEL_RE.match(voice):
             raise SettingsInvalid("voice must be a voice name")
-        key_env = section.get("key_env", DEFAULT_KEY_ENV)
+        key_env = section.get("key_env", defaults["key_env"])
         if not isinstance(key_env, str) or (key_env and not _KEY_ENV_RE.match(key_env)):
             raise SettingsInvalid("key_env must be an environment variable name, or empty")
-        return cls(base_url=base_url, model=model, voice=voice, key_env=key_env)
+        return cls(api=api, base_url=base_url, model=model, voice=voice, key_env=key_env)
 
     def as_config(self) -> dict:
-        return {"base_url": self.base_url, "model": self.model, "voice": self.voice,
-                "key_env": self.key_env}
+        return {"api": self.api, "base_url": self.base_url, "model": self.model,
+                "voice": self.voice, "key_env": self.key_env}
+
+
+def resolve_voice(settings: SpeechSettings, wolt_voice: str | None) -> str:
+    """Resolve the voice for a wolt, falling back to lodge voice for OpenAI presets on Gemini."""
+    if not wolt_voice:
+        return settings.voice
+    if settings.api == "gemini" and wolt_voice.lower() in OPENAI_BUILTIN_VOICES:
+        return settings.voice
+    return wolt_voice
 
 
 def parse_wolt_speech(section: object) -> dict:

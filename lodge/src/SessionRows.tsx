@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 // Presentational row pieces for SessionsList: clean 1:1 chats, groups, active sessions, and earlier sessions.
 import { Play } from "lucide-react";
 import { preview, type Chat } from "./Home";
-import { woltColor, woltFace, type Ctx } from "./Message";
+import { woltColor, woltFace, type Ctx, voiceInk } from "./Message";
 import { cleanChatPreview, sessionAgo, type ChatLifecycle, type EnrichedSession } from "./sessionsListModel";
 import { Button } from "./ui/Button";
 import { Dot, type DOT } from "./ui/parts";
@@ -240,7 +240,7 @@ export function DirectChatRow({
         <span className="flex items-baseline gap-2 min-w-0">
           <b
             className={`flex-none font-mono font-bold ${nameSize} truncate`}
-            style={{ color: woltColor(chat.wolt, ctx.wolts) }}
+            style={{ color: voiceInk(woltColor(chat.wolt, ctx.wolts)) }}
           >
             {chat.wolt}
           </b>
@@ -323,7 +323,7 @@ export function LiveSessionRow({
       />
       <span className="flex-1 min-w-0">
         <span className="flex items-baseline gap-2 min-w-0">
-          <b className={`flex-none font-mono font-bold ${nameSize} truncate`} style={{ color }}>
+          <b className={`flex-none font-mono font-bold ${nameSize} truncate`} style={{ color: voiceInk(color) }}>
             {item.session.wolt}
           </b>
           <span className="min-w-0 truncate font-mono text-small text-dim">{item.tag}</span>
@@ -387,7 +387,7 @@ export function EarlierSessionRow({
           <span className="flex items-baseline gap-2">
             <b
               className={`font-mono font-bold ${nameSize} truncate`}
-              style={{ color: woltColor(item.session.wolt, ctx.wolts) }}
+              style={{ color: voiceInk(woltColor(item.session.wolt, ctx.wolts)) }}
             >
               {item.session.wolt}
             </b>

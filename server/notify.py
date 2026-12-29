@@ -441,11 +441,18 @@ async def _spoken(speech: _Speech, sender: Plugin, adapter: str, wolt: str = "")
             "speech_not_configured",
             f"the speech settings in woltspace.json are unusable ({exc}); send the message as text",
         ) from None
-    # A wolt's own voice goes to any server; its hint is an OpenAI field.
+    # A wolt's own voice goes to any server (OpenAI presets fall back on Gemini);
+    # its hint is an OpenAI field.
     wolt_speech = _wolt_speech(wolt)
-    if settings.base_url != speech_settings.DEFAULT_BASE_URL:
+    if settings.api != "speech" or settings.base_url != speech_settings.DEFAULT_BASE_URL:
         wolt_speech.pop("instructions", None)
-    api_key = dotenv_env(settings.key_env) if settings.key_env else ""
+    api_key = ""
+    if settings.key_env:
+        api_key = dotenv_env(settings.key_env)
+        if not api_key:
+            import transcription_settings as stt
+
+            api_key = stt.read_env_key(WOLTS_DIR, settings.key_env)
     if settings.key_env and not api_key:
         raise SpeechError(
             "speech_not_configured",
@@ -461,12 +468,13 @@ async def _spoken(speech: _Speech, sender: Plugin, adapter: str, wolt: str = "")
     except OSError:
         pass  # not ours to change; the audio is 0600 either way
     path = OUTBOX_DIR / speech.entry_id
+    voice = speech_settings.resolve_voice(settings, wolt_speech.get("voice"))
     size = await synthesize(
         speech.text, sender.speech_format, path, api_key=api_key,
-        model=settings.model, voice=wolt_speech.get("voice", settings.voice),
+        model=settings.model, voice=voice,
         max_bytes=sender.max_attachment_bytes,
         url=settings.endpoint, key_env=settings.key_env, local=settings.local,
-        instructions=wolt_speech.get("instructions"),
+        instructions=wolt_speech.get("instructions"), api=settings.api,
     )
     filename, content_type = SPEECH_FILES[sender.speech_format]
     return Attachment(path, filename, size, content_type, "voice")

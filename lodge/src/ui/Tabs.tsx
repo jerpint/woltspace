@@ -44,7 +44,7 @@ export function Tabs({
             aria-controls={id ? `${id}-panel` : undefined}
             tabIndex={on ? 0 : -1}
             onClick={() => onPick(t.key)}
-            className={`px-2.5 py-1 rounded-control border-0 font-mono text-small cursor-pointer truncate ${on ? "bg-white text-ink shadow-seg" : "bg-transparent text-dim hover:text-ink"}`}
+            className={`px-2.5 py-1 rounded-control border-0 font-mono text-small cursor-pointer truncate ${on ? "bg-surface text-ink shadow-seg" : "bg-transparent text-dim hover:text-ink"}`}
           >
             {t.label}
             {t.count ? ` · ${t.count}` : ""}

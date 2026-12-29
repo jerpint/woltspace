@@ -29,6 +29,7 @@ import hashlib
 import base64
 import html.parser
 import http.client
+import select
 import socket
 import http.server
 import json
@@ -51,7 +52,11 @@ _LIB_DIR = str(Path(__file__).resolve().parents[2] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
+import chat_mirror
 import page_origin
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mirror import Mirror
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 log = logging.getLogger("phone_connector")
@@ -574,6 +579,14 @@ def resolve_session_target(wolt: str, session_spec: object) -> tuple[int, str | 
     if spec in {s["name"] for s in earlier}:
         code, resp = resume_session(wolt, spec)
         return (200, spec) if code == 200 else (code, resp)
+    code, row = lookup_session(spec)
+    if code == 502:
+        return 502, {"error": "the lodge isn't answering"}
+    if row and row["wolt"] == wolt:
+        if _is_live_session(row):
+            return 200, spec
+        code, resp = resume_session(wolt, spec)
+        return (200, spec) if code == 200 else (code, resp)
     return 404, {"error": "no such session"}
 
 
@@ -1077,6 +1090,32 @@ def wolt_site(wolt, page=""):
 _status_cache = (0, {})
 
 
+_SESSION_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+
+def _is_live_session(row: dict) -> bool:
+    return row.get("status") == "running" and row.get("alive") is not False
+
+
+def lookup_session(name: str) -> tuple[int, dict | None]:
+    """Exact-name lookup via GET /sessions/{name} when a session falls off the capped lodge view."""
+    if not isinstance(name, str) or not _SESSION_NAME_RE.fullmatch(name):
+        return 404, None
+    try:
+        with urllib.request.urlopen(
+            f"{LODGE_API}/sessions/{urllib.parse.quote(name, safe='')}",
+            timeout=3,
+        ) as r:
+            d = json.load(r)
+    except urllib.error.HTTPError as e:
+        return (404, None) if e.code == 404 else (502, None)
+    except Exception:
+        return 502, None
+    if isinstance(d, dict) and d.get("name") == name and isinstance(d.get("wolt"), str) and bool(d["wolt"]):
+        return 200, d
+    return 404, None
+
+
 def wolt_sessions(wolt="", earlier=False, *, auto_resumable_only=False):
     """A lodge phone: live sessions on the host's own lodge (for one wolt, or all wolts when `wolt` is empty).
     With earlier, the ones that are not running any more instead: the newest the lodge still lists, to resume."""
@@ -1105,7 +1144,7 @@ def wolt_sessions(wolt="", earlier=False, *, auto_resumable_only=False):
     out = []
     for x in (d if isinstance(d, list) else d.get("sessions", [])):
         row_wolt = str(x.get("wolt") or "")
-        live = x.get("status") == "running" and x.get("alive") is not False
+        live = _is_live_session(x)
         if (not wolt or row_wolt == wolt) and row_wolt and isinstance(x.get("name"), str) and live is not earlier:
             if auto_resumable_only and not _can_auto_resume(x):
                 continue
@@ -1170,7 +1209,7 @@ def set_look(wolt, look):
 _PICKER_TIERS = ("raccoon", "beaver", "otter")
 
 
-def harnesses_for_picker():
+def harnesses_for_picker(lodge_wide=False):
     """A lodge phone: the engines a wolt can run on, for the card's Settings. Only what a picker draws: id, label,
     emoji, icon, whether its model is free text, its catalog of model id+label, and the model each of the three
     sizes gets when nothing is pinned (the lodge's own per-tier default, so the card can say what is in force)."""
@@ -1194,8 +1233,104 @@ def harnesses_for_picker():
                     "catalog": catalog[:300],
                     "models": {tier: str(models[tier])[:160] for tier in _PICKER_TIERS
                                if isinstance(models.get(tier), str) and models[tier]}})
+        if lodge_wide:  # the lodge's Settings also says which engines take a model for each size
+            out[-1]["tier_picker"] = bool(h.get("tier_model_picker"))
     default = d.get("default")
     return {"default": default[:40] if isinstance(default, str) else "", "harnesses": out}
+
+
+_IDLE_MAX = 8760 * 3600
+
+
+def lodge_settings():
+    """A lodge phone: what the lodge's Settings screen draws. The engines and the default one, the model each size
+    of wolt starts on, how long an idle session stays up (None: for ever), and the lodge's flags, to read. The
+    flags are left out (None) when the lodge cannot report them; the rest still shows."""
+    picked = harnesses_for_picker(lodge_wide=True)
+    if picked is None:
+        return 502, {"error": "the lodge isn't answering"}
+    try:
+        with urllib.request.urlopen(LODGE_API + "/settings/session-expiry", timeout=5) as r:
+            idle = json.load(r).get("idle_timeout_seconds")
+    except Exception:
+        return 502, {"error": "the lodge isn't answering"}
+    if not (idle is None or (isinstance(idle, int) and not isinstance(idle, bool))):
+        return 502, {"error": "the lodge isn't answering"}
+    try:
+        with urllib.request.urlopen(f"{LODGE_API}/api/flags", timeout=5) as r:
+            report = json.load(r)
+        flags = [{k: str(row.get(k) or "")[:300] for k in ("title", "flag", "state", "source", "note")}
+                 for row in report["rows"][:200] if isinstance(row, dict)]
+    except Exception:
+        flags = None
+    return 200, {**picked, "idle_timeout_seconds": idle, "flags": flags}
+
+
+_CONNECTOR_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+_NOT_CHAT_APPS = ("wolf", "vulture")  # the lodge's own helpers: scheduled jobs and its watcher, not ways to reach it
+
+
+def lodge_connectors():
+    """A lodge phone: what the Connectors part of the lodge's Settings draws. The lodge's address (off, a temporary
+    one or a permanent one), and each connector the lodge runs: its name, whether it is switched on, its state and
+    its last error. Never a command, a path, a process id or a log."""
+    try:
+        with urllib.request.urlopen(LODGE_API + "/tunnel", timeout=5) as r:
+            tunnel = json.load(r)
+        with urllib.request.urlopen(LODGE_API + "/health", timeout=5) as r:
+            health = json.load(r)
+    except Exception:
+        return 502, {"error": "the lodge isn't answering"}
+    if not isinstance(tunnel, dict) or not isinstance(health, dict):
+        return 502, {"error": "the lodge isn't answering"}
+    rows = health.get("connectors") if isinstance(health.get("connectors"), list) else []
+    return 200, {
+        "address": {"mode": str(tunnel.get("mode") or "off")[:20], "url": str(tunnel.get("url") or "")[:300]},
+        "connectors": [{"name": c["name"][:64], "enabled": bool(c.get("enabled")),
+                        "state": str(c.get("state") or "")[:40], "error": str(c.get("error") or "")[:300]}
+                       for c in rows[:50] if isinstance(c, dict) and isinstance(c.get("name"), str)
+                       and c["name"] not in _NOT_CHAT_APPS]}
+
+
+def restart_lodge_connector(name):
+    """A lodge phone: its owner restarts one connector, as the lodge's own Connectors page does. It then runs the
+    code and settings on disk; the lodge stays up. Restarting this very connector cuts the answer short."""
+    if not (isinstance(name, str) and _CONNECTOR_NAME.fullmatch(name)) or name in _NOT_CHAT_APPS:
+        return 400, {"error": "that connector name doesn't look right"}
+    code, said = lodge_change(f"/connectors/{urllib.parse.quote(name, safe='')}/restart", 30, "the lodge could not restart it")
+    return code, ({"ok": True} if code == 200 else said)
+
+
+def set_lodge_settings(patch):
+    """A lodge phone: its owner changes one lodge-wide setting, as the lodge's own Settings page does: the default
+    engine, the model one size of wolt starts on with one engine, or how long an idle session stays up. The lodge
+    checks the value and keeps it in woltspace.json; this only bounds and hands the one change over."""
+    if not isinstance(patch, dict) or len(patch) != 1:
+        return 400, {"error": "one setting at a time: an engine, a model for a size, or the idle time"}
+    failed = "the lodge would not take that setting"
+    if "harness" in patch:
+        harness = patch["harness"]
+        if not (isinstance(harness, str) and _HARNESS_ID.fullmatch(harness)):
+            return 400, {"error": "that engine id doesn't look right"}
+        return lodge_change("/harness/default", 10, failed, {"harness": harness})
+    if "tier" in patch:
+        tier = patch["tier"]
+        if not isinstance(tier, dict) or set(tier) != {"harness", "size", "model"}:
+            return 400, {"error": "a model for a size is an engine, a size and a model"}
+        if not (isinstance(tier["harness"], str) and _HARNESS_ID.fullmatch(tier["harness"])):
+            return 400, {"error": "that engine id doesn't look right"}
+        if tier["size"] not in _PICKER_TIERS:
+            return 400, {"error": "a size is raccoon, beaver or otter"}
+        if not (isinstance(tier["model"], str) and _MODEL_ID.fullmatch(tier["model"])):
+            return 400, {"error": "that model id doesn't look right"}
+        return lodge_change("/harness/tiers", 10, failed, {"harness": tier["harness"], "tiers": {tier["size"]: tier["model"]}})
+    if "idle_timeout_seconds" in patch:
+        idle = patch["idle_timeout_seconds"]
+        if idle is not None and not (isinstance(idle, int) and not isinstance(idle, bool)
+                                     and 3600 <= idle <= _IDLE_MAX and idle % 3600 == 0):
+            return 400, {"error": "the idle time is a whole number of hours, from 1 hour to 365 days, or never"}
+        return lodge_change("/settings/session-expiry", 10, failed, {"idle_timeout_seconds": idle})
+    return 400, {"error": "one setting at a time: an engine, a model for a size, or the idle time"}
 
 
 def wolt_memory(wolt):
@@ -1271,23 +1406,34 @@ def set_wolt_settings(wolt, patch):
 
 
 def lodge_creatures():
-    """What a new wolt can be: the lodge's own list (its three sizes, then its custom creatures), ids and emoji only."""
+    """What a new wolt can be: the lodge's own list (its three sizes, then its custom creatures): id, emoji, and the
+    size it behaves like (a size is its own), so the form can say which model it gets."""
     try:
         with urllib.request.urlopen(f"{LODGE_API}/creatures", timeout=5) as r:
             d = json.load(r)
-        return [{"id": str(c["id"]), "emoji": str(c.get("emoji") or "")} for c in [*d.get("sizes", []), *d.get("custom", [])]
-                if isinstance(c, dict) and isinstance(c.get("id"), str)]
+        return [{"id": str(c["id"]), "emoji": str(c.get("emoji") or ""), "size": str(c.get("size") or c["id"])}
+                for c in [*d.get("sizes", []), *d.get("custom", [])] if isinstance(c, dict) and isinstance(c.get("id"), str)]
     except Exception:
         return None
 
 
-def create_wolt(name, kind):
-    """A lodge phone: its owner makes a new wolt, as the lodge's own new-wolt page does. The lodge checks the name and
-    the creature, makes the wolt and starts its first session; what it says is wrong comes back as the error."""
+def create_wolt(name, kind, harness=None, model=None):
+    """A lodge phone: its owner makes a new wolt, as the lodge's own new-wolt page does. The lodge checks the name, the
+    creature and, when chosen, the engine and model; it makes the wolt and starts its first session; what it says is
+    wrong comes back as the error. No engine chosen follows the lodge default; no model, the size's usual one."""
     if not isinstance(name, str) or not name.strip() or len(name) > 60 or not isinstance(kind, str) or not kind.strip():
         return 400, {"error": "a new wolt needs a name and a creature"}
+    if harness is not None and (not isinstance(harness, str) or len(harness) > 40):
+        return 400, {"error": "that engine isn't one the lodge knows"}
+    if model is not None and (not isinstance(model, str) or len(model) > 160):
+        return 400, {"error": "that model isn't one the lodge knows"}
+    body = {"name": name.strip(), "type": kind.strip().lower()}
+    if harness and harness.strip():
+        body["harness"] = harness.strip()
+    if model and model.strip():
+        body["model"] = model.strip()
     req = urllib.request.Request(f"{LODGE_API}/sessions/new/create", method="POST", headers={"Content-Type": "application/json"},
-                                 data=json.dumps({"name": name.strip(), "type": kind.strip().lower()}).encode())
+                                 data=json.dumps(body).encode())
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             d = json.load(r)
@@ -1456,6 +1602,13 @@ def open_session_chat(name, wolt=None, thread=None):
             return 502, {"error": "the lodge isn't answering"}
         found = next((s for s in earlier if s["name"] == name), None)
     if not found:
+        code, row = lookup_session(name)
+        if code == 502:
+            return 502, {"error": "the lodge isn't answering"}
+        if row:
+            found = row
+            is_live = _is_live_session(row)
+    if not found:
         return 404, {"error": "no such session"}
     row_wolt = found["wolt"]
     if expected_wolt and row_wolt != expected_wolt:
@@ -1557,12 +1710,12 @@ def mark_read(marks):
     return 200, {"ok": True, "read": kept}
 
 
-def lodge_change(path, timeout, failed, body=None):
-    """Ask the lodge for one change (a POST, with `body` as JSON when there is one). Its own refusal comes back in its own words, with its
+def lodge_change(path, timeout, failed, body=None, method="POST"):
+    """Ask the lodge for one change (POST by default, or PUT, with `body` as JSON when there is one). Its own refusal comes back in its own words, with its
     own 4xx; anything else is a 502 and `failed`."""
     data, headers = (b"", {}) if body is None else (json.dumps(body).encode(), {"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(urllib.request.Request(LODGE_API + path, data=data, headers=headers, method="POST"), timeout=timeout) as r:
+        with urllib.request.urlopen(urllib.request.Request(LODGE_API + path, data=data, headers=headers, method=method), timeout=timeout) as r:
             said = json.load(r)
     except urllib.error.HTTPError as e:
         try:
@@ -1578,13 +1731,17 @@ def lodge_change(path, timeout, failed, body=None):
 def resume_session(wolt, name):
     """A lodge phone: its owner wakes one of a wolt's earlier sessions. Only a session the lodge lists as that wolt's
     own and not running; it comes back with its work, as a live session to talk to."""
-    if not isinstance(wolt, str) or not wolt:
+    if not isinstance(wolt, str) or not wolt or not isinstance(name, str) or not _SESSION_NAME_RE.fullmatch(name):
         return 404, {"error": "no such earlier session"}
     earlier = wolt_sessions(wolt, earlier=True)
     if earlier is None:
         return 502, {"error": "the lodge isn't answering"}
-    if not isinstance(name, str) or name not in {s["name"] for s in earlier}:
-        return 404, {"error": "no such earlier session"}
+    if name not in {s["name"] for s in earlier}:
+        code, row = lookup_session(name)
+        if code == 502:
+            return 502, {"error": "the lodge isn't answering"}
+        if not row or row["wolt"] != wolt or _is_live_session(row):
+            return 404, {"error": "no such earlier session"}
     code, said = lodge_change(f"/sessions/{urllib.parse.quote(name, safe='')}/resume", 40, "the lodge could not resume it")
     return code, ({"ok": True} if code == 200 else said)
 
@@ -1625,16 +1782,18 @@ def unarchive_wolt(wolt):
 
 # what an owner may do to an app: seconds to wait
 APP_CHANGES = {"start": 40, "stop": 20, "restart": 60, "share": 45, "unshare": 20,
-               "tailnet_on": 20, "tailnet_off": 20, "cloudflare_on": 20, "cloudflare_off": 20, "local": 20}
+               "tailnet_on": 20, "tailnet_off": 20, "cloudflare_on": 20, "cloudflare_off": 20, "local": 20,
+               "invite": 90, "revoke": 90, "sync_shares": 90, "clear_shares": 90}
 # the changes to where an app answers: the lodge's switches each one sets
 _APP_REACH = {"tailnet_on": {"tailnet": True}, "tailnet_off": {"tailnet": False},
               "cloudflare_on": {"cloudflare": True}, "cloudflare_off": {"cloudflare": False},
               "local": {"cloudflare": False, "tailnet": False}}
+_ACCESS_STATES = ("ok", "pending", "expired", "unset", "invalid")
 
 
-def change_app(name, change):
+def change_app(name, change, entry=None):
     """A lodge phone: its owner starts, stops, restarts or shares one of the lodge's apps, takes its public link
-    back, or changes where it answers. Only an app the lodge lists, only these changes; the app's new line for the tray comes back."""
+    back, invites or removes a guest, or changes where it answers. Only an app the lodge lists, only these changes."""
     apps = lodge_apps()
     if apps is None:
         return 502, {"error": "the lodge isn't answering"}
@@ -1643,15 +1802,33 @@ def change_app(name, change):
     if change not in APP_CHANGES:
         return 400, {"error": "an app can be started, stopped, restarted, shared or unshared, or have where it answers changed"}
     app, wait = f"/apps/{urllib.parse.quote(name, safe='')}", APP_CHANGES[change]
-    if change in _APP_REACH:  # every switch is tried, so one refusal does not leave the other open
+    if change in ("invite", "revoke"):
+        who = entry.strip() if isinstance(entry, str) else ""
+        if not who or len(who) > 254:
+            return 422, {"error": "Enter an email (sam@example.com) or @domain (@example.org)."}
+        key = "add" if change == "invite" else "remove"
+        done = [lodge_change(f"{app}/shares", wait, "the lodge could not update who is invited", {key: who}, method="PUT")]
+    elif change == "sync_shares":
+        done = [lodge_change(f"{app}/shares", wait, "the lodge could not sync Cloudflare invites", {"sync": True}, method="PUT")]
+    elif change == "clear_shares":
+        done = [lodge_change(f"{app}/shares", wait, "the lodge could not clear who is invited", {"shares": []}, method="PUT")]
+    elif change in _APP_REACH:  # every switch is tried, so one refusal does not leave the other open
         done = [lodge_change(f"{app}/{switch}", wait, "the lodge could not change where it answers", {"on": on})
                 for switch, on in _APP_REACH[change].items()]
     else:
         done = [lodge_change(f"{app}/{change}", wait, f"the lodge could not {change} it")]
     for code, said in done:
         if code != 200:
+            if any(c == 200 for c, _ in done) and isinstance(said, dict):
+                fresh = next((a for a in lodge_apps() or [] if a["name"] == name), None)
+                if fresh is not None:
+                    return code, {**said, "app": fresh}
             return code, said
-    return 200, {"ok": True, "app": next((a for a in lodge_apps() or [] if a["name"] == name), None)}
+    out = {"ok": True, "app": next((a for a in lodge_apps() or [] if a["name"] == name), None)}
+    warning = str(done[-1][1].get("warning") or "")[:300] if done and isinstance(done[-1][1], dict) else ""
+    if warning:
+        out["warning"] = warning
+    return 200, out
 
 
 def app_logs(name):
@@ -1683,6 +1860,9 @@ def lodge_apps():
             continue
         path = str(x.get("url") or "")
         port, guests = x.get("configured_port") or x.get("port"), x.get("guests")
+        raw_shares = x.get("shares") if isinstance(x.get("shares"), list) else []
+        app_url = str(x.get("app_url") or "")[:300]
+        status = x.get("access_status")
         out.append({"name": str(x["name"])[:60], "description": str(x.get("description") or "")[:200], "emoji": str(x.get("emoji") or "")[:8],
                     "keeper": str(x.get("keeper") or "")[:60], "running": bool(x.get("running")),
                     "shared": str(x.get("tunnel_url") or "")[:300] if x.get("sharing") else "",
@@ -1690,7 +1870,15 @@ def lodge_apps():
                     "path": path if re.fullmatch(r"/app/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/", path) else "",
                     "port": port if type(port) is int and 1 <= port <= 65535 else 0,
                     "cloudflare": bool(x.get("cloudflare_on")), "tailnet": bool(x.get("tailnet_on")),
-                    "guests": max(0, min(guests, 1000)) if type(guests) is int else 0})
+                    "local_locked": x.get("cloudflare") is False and not bool(x.get("tailnet_on")),
+                    "guests": max(0, min(guests, 1000)) if type(guests) is int else 0,
+                    "shares": [str(s)[:254] for s in raw_shares[:100] if isinstance(s, str) and s],
+                    "tunnel_domain": str(x.get("tunnel_domain") or "")[:120],
+                    "app_url": app_url if app_url.startswith("https://") else "",
+                    "access_status": status if status in _ACCESS_STATES else "unset",
+                    "access_ready": bool(x.get("access_ready")),
+                    "dns_ok": x["dns_ok"] if isinstance(x.get("dns_ok"), bool) else None,
+                    "sharing_enabled": x.get("sharing_enabled") is not False})
     return sorted(out, key=lambda a: (not a["running"], a["name"]))
 
 
@@ -2660,12 +2848,26 @@ async def watch_opener(thread: str, event: str) -> None:
     expire_opener(thread, event)
 
 
+def lodge_root() -> Path:
+    return DATA.resolve().parents[1]  # <wolts>/.space/phone
+
+
+def mirror() -> Mirror | None:
+    """The terminal's side of the chats, when the lodge has it switched on."""
+    return Mirror(sys.modules[__name__], lodge_root()) if chat_mirror.active(lodge_root()) else None
+
+
 async def hand_in(c: dict, m: dict) -> None:
     if c.get("members"):
         await group_delivery(c, m, m.get("wolt", "") if m.get("kind") == "wolt" else "")
         return
     if not member_now(c):  # left or removed since this was queued: dropped, not sent
         return
+    session = c.get("session")
+    text = str(m.get("text") or "").strip()
+    if session and text and not c.get("parent") and not m.get("audio") and not m.get("files") and (side := mirror()):
+        if await asyncio.to_thread(side.answer, c, session, text):  # it answered the terminal's permission dialog
+            return
     lock = CHAT_LOCKS.setdefault(c["thread"], asyncio.Lock())
     async with lock:
         now = time.time()
@@ -3622,6 +3824,12 @@ class Page(http.server.BaseHTTPRequestHandler):
             if url.path == "/api/harnesses":
                 picked = harnesses_for_picker()
                 return self.answer(502, {"error": "the lodge isn't answering"}) if picked is None else self.answer(200, picked)
+            if url.path == "/api/lodge/settings":
+                code, response = lodge_settings()
+                return self.answer(code, response)
+            if url.path == "/api/lodge/connectors":
+                code, response = lodge_connectors()
+                return self.answer(code, response)
             if url.path == "/api/wolt/memory":
                 code, response = wolt_memory(q.get("wolt", [""])[0])
                 return self.answer(code, response)
@@ -3676,11 +3884,40 @@ class Page(http.server.BaseHTTPRequestHandler):
                 page = page.replace(locked, b"content=\"frame-src 'self'\"")
         return self.answer(200, page, mimetypes.guess_type(file.name)[0] or "application/octet-stream")
 
+    def hooked(self):
+        """A session's hook (chat_mirror_hook.py). The lodge never forwards this path, so only a program that can
+        open the owner-only socket reaches it; a browser's request is refused all the same."""
+        if self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site"):
+            return self.answer(403, {"error": "not for a browser"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 < length <= 1_000_000:
+                raise ValueError
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError
+        except ValueError:
+            return self.answer(400, {"error": "invalid event"})
+        decision = side.event(data, self.hung_up) if (side := mirror()) else None
+        try:
+            return self.answer(200, {"ok": True, **({"decision": decision} if decision else {})})
+        except OSError:  # the hook is gone: nobody to tell
+            pass
+
+    def hung_up(self) -> bool:
+        """The caller closed its end: a hook the engine stopped because the terminal said no."""
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
+
     def do_POST(self):
         try:
             self.rfile = Unread(self.rfile, max(0, int(self.headers.get("Content-Length") or 0)))
         except ValueError:
             return self.answer(400, {"error": "invalid length"})
+        if urllib.parse.urlsplit(self.path).path == "/hook/mirror":
+            return self.hooked()
         if not (self.known() and self.ours()):
             return self.answer(403, {"error": "only the phone's own page may change things"})
         if self.headers.get("Sec-Fetch-Site") != "same-origin":
@@ -3844,7 +4081,7 @@ class Page(http.server.BaseHTTPRequestHandler):
             code, response = join_running(data.get("wolt"))
             return self.answer(code, response)
         if url.path == "/api/wolts/new" and isinstance(data, dict):
-            code, response = create_wolt(data.get("name"), data.get("creature"))
+            code, response = create_wolt(data.get("name"), data.get("creature"), data.get("harness"), data.get("model"))
             return self.answer(code, response)
         if url.path == "/api/sessions/stop" and isinstance(data, dict):
             code, response = stop_session(str(data.get("wolt") or ""), data.get("name"))
@@ -3862,7 +4099,7 @@ class Page(http.server.BaseHTTPRequestHandler):
             code, response = unarchive_wolt(data.get("wolt"))
             return self.answer(code, response)
         if url.path == "/api/apps/change" and isinstance(data, dict):
-            code, response = change_app(data.get("name"), data.get("change"))
+            code, response = change_app(data.get("name"), data.get("change"), data.get("entry"))
             return self.answer(code, response)
         if url.path == "/api/wolves/add" and isinstance(data, dict):
             code, response = wolf_add(data)
@@ -3878,6 +4115,12 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, response)
         if url.path == "/api/look" and isinstance(data, dict):
             code, response = set_look(data.get("wolt"), data.get("look"))
+            return self.answer(code, response)
+        if url.path == "/api/lodge/connectors/restart" and isinstance(data, dict):
+            code, response = restart_lodge_connector(data.get("name"))
+            return self.answer(code, response)
+        if url.path == "/api/lodge/settings" and isinstance(data, dict):
+            code, response = set_lodge_settings(data.get("settings"))
             return self.answer(code, response)
         if url.path == "/api/wolts/settings" and isinstance(data, dict):
             code, response = set_wolt_settings(data.get("wolt"), data.get("settings"))

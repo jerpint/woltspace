@@ -82,4 +82,4 @@ removes only Woltspace-owned links on next refresh, not wolt-owned overrides.
 Platform upgrades leave shared workflow instructions alone; the generated notice
 is maintained during refresh. They remain part of lodge
 data backups, which does not make them a distributed skill collection.
-For details, read `docs/shared-skills.md` under `install_root` from `woltspace paths`.
+For details, read `$WOLTSPACE_DIR/docs/shared-skills.md`.

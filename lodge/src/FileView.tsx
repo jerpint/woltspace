@@ -104,7 +104,7 @@ export function FileView({ f, onClose }: { f: FileInfo; onClose: () => void }) {
           icon={<Download size={19} />}
         />
       </div>
-      <div className="flex-1 min-h-0 overflow-auto overscroll-contain bg-white">
+      <div className="flex-1 min-h-0 overflow-auto overscroll-contain bg-surface">
         {error ? (
           <p className="p-5 text-acc text-sm">{error}</p>
         ) : !body ? (

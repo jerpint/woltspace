@@ -138,10 +138,7 @@ const SCREENS = [
   // the desk's own rail button) hangs the headless browser outright in this harness — the embedded map on the
   // medium-width home screen renders fine, so it is not Pixi/WebGL itself, just the full-screen open path. Confirmed
   // by hand, not chased further — see REPORT.md.
-  // The new-wolt sheet (NewWoltSheet, NewWolt.tsx) is left out for the same reason, with no way around it this
-  // time: its only opener is the "Make a new wolt" button drawn on LodgeMap.tsx itself (local `making` state,
-  // nothing lifted to App.tsx) — no command-menu entry, no Home/Wolts button, no hash/query route. Reaching it
-  // means opening the map first. See REPORT.md, Pass 3.
+  // The new-wolt window (NewWolt.tsx) opens from the egg on the wolts page; no picture of it is taken here yet.
   {
     // the wolves sheet (WolvesSheet, Wolves.tsx): the ☰ menu's row on a phone, the rail's own icon on a desk
     name: "wolves",
@@ -213,9 +210,8 @@ const SCREENS = [
     name: "add-agent",
     on: "390,1000",
     go: async (page, w) => {
-      await tap(page, w, page.getByRole("button", { name: "Menu", exact: true }));
-      // same deal: a trailing help line is part of the row's accessible name
-      await tap(page, w, page.getByRole("button", { name: /^Add an agent/ }));
+      // in a lodge the phone menu has no row for it: the ＋ beside the wolts opens it
+      await tap(page, w, page.getByRole("button", { name: "Add an agent", exact: true }));
       await page.getByRole("dialog", { name: "Add an agent" }).waitFor();
     },
   },
@@ -261,7 +257,7 @@ async function openWoltCard(page, w) {
     await tap(page, w, page.getByRole("button", { name: /^rocky:/ }).first());
   } else {
     await tap(page, w, page.getByRole("button", { name: "Wolts", exact: true }));
-    const wolts = page.getByRole("heading", { name: "your wolts" }).locator("xpath=..");
+    const wolts = page.getByRole("heading", { name: "your wolts" }).locator("xpath=../..");
     await wolts.waitFor();
     // the wolts page's own tile, scoped away from any other "rocky" button still around on the page
     await tap(page, w, wolts.getByRole("button", { name: "rocky" }));

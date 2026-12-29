@@ -2,6 +2,8 @@
 
 Revoke a previously-granted email's access to one app, the lodge, or the wildcard.
 
+**Someone invited with `woltspace app share`** is taken off with `woltspace app share <app> --revoke <email>`, once per app; `woltspace app access` lists every app with its guests. Do not edit a policy named `woltspace-guests <lodge-host>` (e.g. `woltspace-guests your-lodge.example.com`) by hand: the next share or revoke writes it again from that lodge's lists.
+
 Removing a policy is instant at the edge — the next request from that email gets the login page and fails to authenticate. Existing browser sessions stay valid until their `session_duration` expires; if the revocation is urgent, also revoke the user's session in **Zero Trust → My Team → Users**.
 
 ## Step 1: Gather info
@@ -15,7 +17,7 @@ If you're not sure where the email currently has access, list every Access app a
 ## Step 2: Check env
 
 ```bash
-source /workspace/wolts/.env
+source "$WOLTSPACE_WOLTS_DIR/.env"
 echo "API_TOKEN=${CLOUDFLARE_API_TOKEN:+SET}"
 echo "ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-NOT SET}"
 ```
@@ -27,7 +29,7 @@ If either is missing, the named tunnel hasn't been set up yet — point the user
 List Access apps and their policies. This is verbose by design — show the user every policy that includes the target email so they can confirm which ones to remove.
 
 ```bash
-source /workspace/wolts/.env
+source "$WOLTSPACE_WOLTS_DIR/.env"
 EMAIL="<email>"
 
 curl -s "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps" \
@@ -57,7 +59,7 @@ Show the matching rows to the user and ask which policy (or policies) to delete.
 For each policy the user confirmed:
 
 ```bash
-source /workspace/wolts/.env
+source "$WOLTSPACE_WOLTS_DIR/.env"
 APP_ID="<app_id>"
 POLICY_ID="<policy_id>"
 

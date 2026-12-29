@@ -154,7 +154,7 @@ export function Reactable({ m, ctx, mine, children }: { m: Msg; ctx: Ctx; mine: 
           <div
             role="menu"
             aria-label="React to this message"
-            className="flex items-center gap-0.5 rounded-full bg-white border border-line shadow-pop px-1.5 py-1"
+            className="flex items-center gap-0.5 rounded-full bg-surface border border-line shadow-pop px-1.5 py-1"
           >
             {emojis(false)}
           </div>
@@ -162,7 +162,7 @@ export function Reactable({ m, ctx, mine, children }: { m: Msg; ctx: Ctx; mine: 
             <div
               role="menu"
               aria-label="Message actions"
-              className="min-w-[200px] rounded-xl bg-white border border-line shadow-pop py-1"
+              className="min-w-[200px] rounded-xl bg-surface border border-line shadow-pop py-1"
             >
               {acts.map((a) => (
                 <ActionRow key={a.id} a={a} done={close} small />
@@ -241,7 +241,7 @@ function LinkLifted({ rect, url, onClose }: { rect: DOMRect; url: string; onClos
       >
         <div
           aria-hidden
-          className="max-w-full rounded-2xl bg-white px-4 py-2.5 text-lead leading-[22px] text-acc break-all shadow-float"
+          className="max-w-full rounded-2xl bg-surface px-4 py-2.5 text-lead leading-[22px] text-acc break-all shadow-float"
         >
           {url}
         </div>
@@ -250,7 +250,7 @@ function LinkLifted({ rect, url, onClose }: { rect: DOMRect; url: string; onClos
           aria-label="Link actions"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className="min-w-[240px] rounded-2xl bg-white shadow-float py-2"
+          className="min-w-[240px] rounded-2xl bg-surface shadow-float py-2"
         >
           {linkActions(url).map((a) => (
             <ActionRow key={a.id} a={a} done={onClose} />
@@ -298,7 +298,7 @@ function Lifted({
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           style={{ top: top - BAR - GAP, ...side }}
-          className="absolute flex items-center gap-0.5 rounded-full bg-white shadow-float px-1.5 py-1.5 animate-[pop_.18s_ease-out]"
+          className="absolute flex items-center gap-0.5 rounded-full bg-surface shadow-float px-1.5 py-1.5 animate-[pop_.18s_ease-out]"
         >
           {bar}
         </div>
@@ -317,7 +317,7 @@ function Lifted({
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           style={{ top: top + height + GAP, ...side }}
-          className="absolute min-w-[220px] rounded-2xl bg-white shadow-float py-2 animate-[fadein_.18s_ease-out]"
+          className="absolute min-w-[220px] rounded-2xl bg-surface shadow-float py-2 animate-[fadein_.18s_ease-out]"
         >
           {actions.map((a) => (
             <ActionRow key={a.id} a={a} done={onClose} />
@@ -352,7 +352,7 @@ export function Reactions({ m, ctx, mine }: { m: Msg; ctx: Ctx; mine: boolean })
           e.stopPropagation();
           setOpen(true);
         }}
-        className={`inline-flex items-center gap-0.5 h-6 px-1.5 rounded-full border text-ui leading-none cursor-pointer shadow-hairline ${list.some((r) => r.who === me) ? "bg-acc-mine border-acc" : "bg-white border-line"}`}
+        className={`inline-flex items-center gap-0.5 h-6 px-1.5 rounded-full border text-ui leading-none cursor-pointer shadow-hairline ${list.some((r) => r.who === me) ? "bg-acc-mine border-acc" : "bg-surface border-line"}`}
       >
         {by.slice(0, 3).map(([emoji]) => (
           <span key={emoji}>{emoji}</span>
@@ -403,7 +403,7 @@ function ReactedSheet({ m, ctx, onClose }: { m: Msg; ctx: Ctx; onClose: () => vo
       type="button"
       onClick={() => setOnly(key)}
       aria-pressed={sel === key}
-      className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-reading leading-none cursor-pointer ${sel === key ? "bg-acc-mine border-acc" : "bg-white border-line"}`}
+      className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-reading leading-none cursor-pointer ${sel === key ? "bg-acc-mine border-acc" : "bg-surface border-line"}`}
     >
       {label}
       <span className="font-mono text-small text-dim">{n}</span>
@@ -415,7 +415,7 @@ function ReactedSheet({ m, ctx, onClose }: { m: Msg; ctx: Ctx; onClose: () => vo
       onClose={onClose}
       kind="card"
       layer="context"
-      className="w-full max-h-[70vh] [@media(min-width:900px)]:w-[400px] [@media(min-width:900px)]:max-h-[60vh] flex flex-col bg-white rounded-t-pane [@media(min-width:900px)]:rounded-sheet shadow-float pb-[calc(12px+var(--sab,0px))] animate-[pop_.18s_ease-out]"
+      className="w-full max-h-[70vh] [@media(min-width:900px)]:w-[400px] [@media(min-width:900px)]:max-h-[60vh] flex flex-col bg-surface rounded-t-pane [@media(min-width:900px)]:rounded-sheet shadow-float pb-[calc(12px+var(--sab,0px))] animate-[pop_.18s_ease-out]"
     >
       <div className="mx-auto mt-2 w-10 h-1 rounded-full bg-line [@media(min-width:900px)]:hidden" />
       <div className="px-5 pt-3 pb-2 text-[20px] font-semibold">
@@ -482,7 +482,7 @@ function InfoSheet({ m, onClose }: { m: Msg; onClose: () => void }) {
       onClose={onClose}
       kind="card"
       layer="context"
-      className="w-full max-h-[70vh] [@media(min-width:900px)]:w-[440px] flex flex-col bg-white rounded-t-pane [@media(min-width:900px)]:rounded-sheet shadow-float pb-[calc(12px+var(--sab,0px))] animate-[pop_.18s_ease-out]"
+      className="w-full max-h-[70vh] [@media(min-width:900px)]:w-[440px] flex flex-col bg-surface rounded-t-pane [@media(min-width:900px)]:rounded-sheet shadow-float pb-[calc(12px+var(--sab,0px))] animate-[pop_.18s_ease-out]"
     >
       <div className="mx-auto mt-2 w-10 h-1 rounded-full bg-line [@media(min-width:900px)]:hidden" />
       <div className="px-5 pt-3 pb-2 text-[20px] font-semibold">Info</div>

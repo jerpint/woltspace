@@ -180,7 +180,7 @@ Tell the person:
 
 1. Open the lodge in the browser and start a chat with the team lead, by its name ("open maestro").
 2. Give it one task, with the repository's address if there is one. Start small.
-3. The team lead mails the others. Their sessions start on their own and can be watched in the lodge. There is no team chat screen: the team lead's chat is the place to talk.
+3. The team lead mails the others. Their sessions start on their own and can be watched in the lodge. The team lead's chat is the place to talk. The team also has a room on the lodge's Teams page (`/teams`), where the person can post to the lead, to some members or to everyone.
 
 Suggest a first task that uses every role, so a bad login or key shows early.
 
@@ -191,7 +191,7 @@ Suggest a first task that uses every role, so a bad login or key shows early.
 - **An engineer refuses to work in the team folder.** The lodge's general rules say to stay in your own folder. The wolt's own rules make an exception for the team folder, but a careful model may still want to hear it from the person. One line in its session settles it.
 - **An OpenCode wolt wants to search the web.** Setup turns OpenCode's web search off, because its first use stops on a question in the terminal and it sends queries to outside search services. If the person wants it, set `websearch` in that wolt's `opencode.json` and answer the question once in its session.
 - **The provider refuses a call.** Look at the plan's limits: some cap how many requests run at once.
-- **`setup.py` fails after a woltspace update.** Woltspace has no command to make a team yet, so the script calls the lodge's internal team code. That can change between versions.
+- **`setup.py` fails after a woltspace update.** Woltspace has no command to make a team yet (only the form on the Teams page), so the script calls the lodge's internal team code. That can change between versions.
 
 ## Undo
 

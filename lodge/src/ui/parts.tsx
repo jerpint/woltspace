@@ -22,7 +22,7 @@ export function Chip({ icon, children, title }: { icon?: ReactNode; children: Re
   return (
     <span
       title={title}
-      className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full border border-line bg-white font-mono text-caption font-semibold text-ink whitespace-nowrap"
+      className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full border border-line bg-surface font-mono text-caption font-semibold text-ink whitespace-nowrap"
     >
       {icon}
       {children}
@@ -48,7 +48,7 @@ export function Action({
     <Press
       onClick={onClick}
       disabled={disabled}
-      className={`flex-1 min-w-0 flex flex-col items-center gap-0.5 py-2 px-1 rounded-card border font-mono text-caption font-semibold cursor-pointer disabled:opacity-50 ${main ? "bg-acc border-acc text-white" : "bg-white border-line text-ink"}`}
+      className={`flex-1 min-w-0 flex flex-col items-center gap-0.5 py-2 px-1 rounded-card border font-mono text-caption font-semibold cursor-pointer disabled:opacity-50 ${main ? "bg-acc border-acc text-white" : "bg-surface border-line text-ink"}`}
     >
       {icon}
       <span className="truncate max-w-full">{label}</span>

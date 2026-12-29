@@ -465,7 +465,10 @@ class TestShippedManifest:
             head = (d / "SKILL.md").read_text().split("---")[1]
             names = [line.split(":", 1)[1].strip()
                      for line in head.splitlines() if line.startswith("name:")]
-            assert names == [d.name], f"{d.name}: frontmatter name {names}"
+            # The guide is also installed outside a lodge (`npx skills add`), under its
+            # frontmatter name: a skill called plain "guide" would say nothing there.
+            expected = "woltspace-guide" if d.name == "guide" else d.name
+            assert names == [expected], f"{d.name}: frontmatter name {names}"
 
     def test_hold_ships_and_says_when_to_use_it(self):
         """Every engine reads a skill's description in its skill list: that line

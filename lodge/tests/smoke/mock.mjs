@@ -291,6 +291,14 @@ export function mockLodge(root, at = Date.now()) {
         fixed: false,
       });
     if (req.method === "GET" && url.pathname === "/api/apps") return json({ apps });
+    if (req.method === "GET" && url.pathname === "/api/creatures")
+      return json({
+        creatures: [
+          { id: "otter", emoji: "🦦" },
+          { id: "beaver", emoji: "🦫" },
+          { id: "raccoon", emoji: "🦝" },
+        ],
+      });
     // a wolt's card Settings: two engines, one of them free-text, so both model pickers render
     if (req.method === "GET" && url.pathname === "/api/harnesses")
       return json({

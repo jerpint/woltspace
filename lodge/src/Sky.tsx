@@ -1,8 +1,9 @@
 // The sky behind everyone, from Lauren's home scene (her branch's Scene.tsx): a pixel sky by day, at sunset and by
 // night, with a sun or a moon, clouds or stars, a meadow, a big pine on the left and, by night, a campfire on the right.
-// It follows this phone's clock (and its dark mode); the little sun or moon switches it by hand, and that choice stays
+// It follows this phone's clock (and the page's dark look); the little sun or moon switches it by hand, and that choice stays
 // on this phone until it agrees with the clock again.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { look } from "./look";
 import { stillOffscreen } from "./still";
 
 const art = import.meta.glob("./scene/*.png", { eager: true, query: "?inline", import: "default" }) as Record<
@@ -37,7 +38,7 @@ const SKIES: Record<Sky, { top: string; low: string; ground: string; edge: strin
 };
 const byClock = (): Sky => {
   const h = new Date().getHours(),
-    dark = typeof matchMedia !== "undefined" && matchMedia("(prefers-color-scheme: dark)").matches;
+    dark = look() === "dark";
   return dark || h < 7 || h >= 19 ? "night" : h >= 17 ? "sunset" : "day";
 };
 const picked = (): Sky | null => {

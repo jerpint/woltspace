@@ -103,7 +103,8 @@ lists in the host `woltspace` launcher.
 | `WOLTSPACE_ENTRYPOINT` | Truthy only in the process launched as the platform entrypoint. A guest — a stray `serve`, a smoke test, an agent poking around — must not claim the data root, the tunnel, or the bot token. | `layout.is_entrypoint`, every connector plan in `channels.py` | unset (guest) |
 | `WOLTSPACE_INSTANCE_ID` | Identifies one control plane, so tunnel state and ownership records can say who wrote them. | `supervisor.py`, `server/app.py`, `server/tunnel.py` | assigned per start |
 | `WOLTSPACE_ALLOW_SHARED_DATA_ROOT` | Opt out of the refusal to start a second control plane on a data root another one already owns. | `doctor.py` | unset (refuse) |
-| `WOLTSPACE_CONFIG` | Path override for `woltspace.json`. | `src/woltspace/config.py` | `<data root>/woltspace.json` |
+| `WOLTSPACE_CONFIG` | Another place for the connector settings file. See "The two settings files" below. | `src/woltspace/config.py` | `<data root>/.space/platform/config.json` |
+| `WOLTSPACE_DIG_SSH_CONFIG` | The SSH config file `woltspace dig` uses. See `docs/digging-v0.md`. | `src/woltspace/dig.py` | ssh's own |
 | `WOLTSPACE_BACKUP_AGE_RECIPIENT` | An age public key. When set, `woltspace backup` writes one `.tar.gz.age` encrypted to it, `.env` files and `config.json` inside; `age` must be on `PATH` or the backup fails. See `docs/backup.md`. | `src/woltspace/backup.py` | unset (plain archive, secrets withheld) |
 
 ## Connectors and surfaces
@@ -112,6 +113,9 @@ lists in the host `woltspace` launcher.
 |---|---|---|---|
 | `WOLTSPACE_PUBLIC_TUNNEL` | Whether to run a tunnel at all. With a Cloudflare token and URL it runs the named, Access-gated tunnel; with neither it runs a throwaway public URL. `true` in any case turns it on; `false` or empty turns it off; any other value is off, with a startup warning. An exported value, even empty, beats the data root's `.env`. The launcher decides once and hands the server an explicit `true` or `false`. | `tunnel_flag.py` (the rule), `server/tunnel.py`, `supervisor.py`, `lifecycle.py`, `container_entrypoint.py`, the `woltspace` launcher | `false` for a server started directly; a new lodge seeds `false` in `.env`; an existing container lodge without the key keeps the launcher's `true` until 0.7; `false` natively |
 | `WOLTSPACE_ALLOWED_HOSTS` | Extra host names the lodge answers to, besides localhost and its tunnel, e.g. a Tailscale name. Exact names, comma separated; wildcards are ignored. An app turned on for these names answers there at its own port. See `docs/tailscale.md`. | `server/app.py` | unset |
+| `WOLTSPACE_SITE_SHELL` | The menu and built-in pages on every wolt's site. See `container/skills/site/SKILL.md`. | `container/lib/site_shell.py` | on |
+| `WOLTSPACE_PAGE_LODGE_CHAT` | `false` turns off "Ask in thread" on site pages for the whole lodge. See `docs/lodge-app.md`. | `container/lib/site_shell.py` | on, once `page_lodge_chat.enabled` is |
+| `WOLTSPACE_TEAMS_OWNER_HOST` | The only address where team rooms and settings can be used, by its verified owner. See `docs/web-pages.md`. | `server/teams_owner.py` | unset |
 | `WOLTSPACE_TUI_BIN` | Path to the terminal cockpit binary. | `src/woltspace/tui.py` | resolved from `PATH` |
 | `WOLTSPACE_WOLF` | Enable or disable the cron scheduler connector. | `channels.py` | enabled for the entrypoint |
 | `WOLTSPACE_VULTURE` | Enable or disable the session reaper connector (closes idle sessions, cleans up dead ones). | `channels.py` | enabled for the entrypoint |
@@ -119,6 +123,29 @@ lists in the host `woltspace` launcher.
 | `WOLTSPACE_USER` | Display name for the human in the cockpit. `HUMAN_NAME` is honoured as a second-choice source. | `tui/src/ui/App.js` | the OS username |
 | `WOLTSPACE_TMUX_BIN` | `tmux` binary, for a host that keeps it somewhere unusual. | `container/lib/runtime_context.py`, `session_runtime.py` | `tmux` |
 | `WOLTSPACE_PS_BIN` | `ps` binary, same reason. | `container/lib/runtime_context.py`, `container/lib/tunnel.py` | `ps` |
+
+### The two settings files
+
+Some settings are not variables but keys in a file. `woltspace flags` shows what each one is now.
+
+`<data root>/woltspace.json` is read each time it is needed. The defaults below apply when a key is missing. A new
+lodge, native or Docker, gets a file with the inbox, its native hints and teams on, 8 hours before an idle session
+rests, and `auto` for what sessions may do:
+
+| key | what it does | default |
+|---|---|---|
+| `inbox.enabled` | the lodge inbox: mail waits for a wolt | off |
+| `inbox.native_hints` | tell a running session through its engine's own hooks that mail waits | off |
+| `teams.discovery` | the Teams page, and wolts knowing their teams | off |
+| `conversation_log.enabled` | keep a history of messages (`docs/conversation-history.md`) | off |
+| `page_lodge_chat.enabled` | "Ask in thread" on site pages (`docs/lodge-app.md`) | off |
+| `sessions.idle_timeout_seconds` | when an idle session rests, in whole hours; `null` is never | one day |
+| `sessions.default_execution_policy` | what new sessions may do without asking: `prompt`, `auto` or `bypass` | the runtime's own |
+| `sessions.archive` | keep every session's transcript (`docs/backup.md`) | off |
+| `transcription`, `speech` | who hears and who speaks (`docs/voice.md`) | OpenAI |
+
+`<data root>/.space/platform/config.json` holds the connectors, under `channels.NAME`: `enabled`, and what each
+one needs to log in. A change applies after `woltspace restart`. It holds tokens, so keep it private.
 
 ## Host launcher and image build
 
@@ -141,6 +168,7 @@ by the platform runtime.
 | `WOLTSPACE_PYPI_VERSION` | Build arg: the `woltspace` version the image installs. | `container/Dockerfile` | the release being built |
 | `WOLTSPACE_TUI_VERSION` | Build arg: the `@woltspace/tui` version the image installs. The tui declares the minimum `woltspace` version it needs; woltspace does not check the tui's version, so the two are installed and upgraded on their own. | `container/Dockerfile` | the release being built |
 | `WOLTSPACE_NODE_SUDO` | Build arg: `false` builds an image where `node` cannot become root (no sudoers rule, no `sudo`). A session can then no longer `apt-get install`, nor install into the root-owned global npm/uv dirs; bake such tools into the image. The launcher reads it from the launching shell, else from a `WOLTSPACE_ENV_FILE` outside the data root; never from the data root's `.env`, which the container can write. Unset, a fresh `init` or a build with no local image builds `false`; any other build keeps the current image's label (no label: `true`). The label lives on `WOLTSPACE_IMAGE` (default `woltspace`): a second lodge on the same machine must set its own `WOLTSPACE_IMAGE`, or its fresh `init` rebuilds the shared image without sudo and the first lodge loses sudo at its next start. The image records the value as the label `woltspace.node_sudo`; when it says `false`, the launcher runs the container with `--security-opt no-new-privileges`, so no setuid binary can raise a process's privileges either. | `container/Dockerfile`, the host launcher | `false` on a fresh `init` or with no image, else the image's label, else `true` |
+| `WOLTSPACE_ENGINES` | Build arg: which engines the image carries, `all` or a comma-separated list of `codex`, `opencode`, `pi`, `hermes`, `antigravity` (Claude Code is always in; `claude` on its own is the smallest image). No spaces or empty entries. Fewer engines make a smaller image: Claude Code alone takes about 2 GB less than all six. Read from the launching shell; when unset, a rebuild keeps the current image's choice, and an image without one gets `all`. A fresh `init` starts over with `all`. The choice lives on `WOLTSPACE_IMAGE` (default `woltspace`): a second lodge on the same machine must set its own `WOLTSPACE_IMAGE`, or its `init` replaces the first lodge's image and its engines. The image records the choice in `/etc/woltspace/engines`, which is what the lodge reads; setting the variable on a running container changes nothing. A wolt set to an engine the image lacks is refused with a message until you rebuild with it. | the host launcher, `container/Dockerfile` | `all` |
 | `WOLTSPACE_CLAUDE_MANAGED_SETTINGS` | Build arg: a path inside the build context (the checkout for `--local`, `container/` otherwise) installed as `/etc/claude-code/managed-settings.json`, root-owned 0644: the Claude Code settings no user or project file can override. Must be valid JSON. Passed through from the launching shell on every build. | `container/Dockerfile`, the host launcher | unset (none) |
 | `HOST_UID` / `HOST_GID` | The host user the container's `node` user is matched to, so files a wolt writes are readable on the host. | `container_entrypoint.run_root_phase` | the invoking user |
 
@@ -265,7 +293,7 @@ These keep the names their own platform gave them, and are configured in
 **Chat platforms** — `ENABLE_TELEGRAM_BOT`, `TELEGRAM_BOT_TOKEN`,
 `TELEGRAM_ALLOWED_USERS`, `TELEGRAM_CHAT_ID`, `ENABLE_SLACK_BOT`,
 `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_OWNER_USER`,
-`SLACK_NOTIFY_CHANNEL`. Read by
+`SLACK_NOTIFY_CHANNEL`, `ENABLE_WHATSAPP_AGENT`, `WHATSAPP_AGENT_TOKEN`. Read by
 `src/woltspace/channels.py` when planning connectors, by the Telegram
 connector (`container/connectors/telegram/`) and by the Slack adapter in
 `container/bot/`. A customized Telegram is a connector folder of its own under
@@ -282,36 +310,15 @@ Slack. Text is not held to these lists.
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` are passed through
 to litellm and the image generator.
 
-**Voice** — `OPENAI_API_KEY` is also the key that transcribes a voice note the
-human sends (by default: `woltspace.json` `transcription`, set with
-`woltspace transcription set`, picks any OpenAI-style endpoint, its model and
-the variable holding its key) and speaks a message a wolt sends with
-`notify --speak`.
-The spoken message goes to `woltspace.json` `speech`, set with
-`woltspace speech set`: any OpenAI-style `/audio/speech` endpoint (OpenAI by
-default, or a speech model on this machine over `http://127.0.0.1`), its
-model, its voice and the variable holding its key (`--no-key` for a local
-server). `OPENAI_TTS_MODEL` (default `gpt-4o-mini-tts`) and `OPENAI_TTS_VOICE`
-(default `alloy`) still pick the model and the voice when `speech` leaves them
-out. Read by `server/notify.py` on every spoken message; with OpenAI, each one
-is an API request billed to that key.
-A wolt may speak in its own voice: `"speech": {"voice": "coral", "instructions":
-"Speak slowly."}` in its `wolt/wolt.json`, both keys optional. The wolt is the
-sending session's; its voice comes before the lodge's, and `instructions` (at
-most 500 characters, sent only when set) is a hint on how to speak. Server,
-model and key stay the lodge's. The voice must be one the lodge's speech server
-knows (`coral` is OpenAI's); one it refuses sends the message as text. The
-hint goes to OpenAI only.
-For both on the lodge's own machine, [Wocal](https://github.com/woltspace/wocal)
-is one local server with both endpoints, added as an app (Apple Silicon Macs,
-native lodges); its readme walks a wolt through pointing `transcription` and
-`speech` at it.
+**Voice** — `OPENAI_API_KEY` or `GEMINI_API_KEY`, `OPENAI_TTS_MODEL` and
+`OPENAI_TTS_VOICE`: see [Voice](voice.md).
 
 **Harnesses** — `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`,
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR` and the
 `XDG_*` directories. Located by `container/lib/harness_auth.py`, carried into
 sessions by `_SESSION_ENV_KEYS` in `container/lib/session_runtime.py`, and set
-per wolt by the `container/bin/w*` wrappers.
+per wolt by the `container/bin/w*` wrappers. Signing in to a
+container lodge: [stay signed in](containers.md#stay-signed-in).
 
 **Cloudflare** — `CLOUDFLARE_TUNNEL_TOKEN` and `CLOUDFLARE_TUNNEL_URL` run a
 named, Access-gated tunnel; `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and

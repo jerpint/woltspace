@@ -2,9 +2,9 @@
 // its hall. A tap on a wolt opens its card (or its chat, without onCard). ⤢ makes it fill the window; Esc or ⤡ brings it back. Pixi only loads
 // when the map is first scrolled near, so the home opens as fast as before.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, Maximize2, Minimize2, Home as HomeIcon, Plus, Scan } from "lucide-react";
-import { NewWoltSheet } from "./NewWolt";
-import { woltColor } from "./Message";
+import { ChevronLeft, Maximize2, Minimize2, Home as HomeIcon, Scan } from "lucide-react";
+import { useLook } from "./look";
+import { voiceInk, woltColor } from "./Message";
 import { worn } from "./hats";
 import { woltSprite } from "./sprites";
 import { HARNESS, MODEL } from "./Profile";
@@ -45,7 +45,6 @@ export function LodgeMap({
     [near, setNear] = useState(!!tab),
     [ready, setReady] = useState(false),
     [failed, setFailed] = useState(false);
-  const [making, setMaking] = useState(false); // a lodge phone: the new-wolt form, over the map
 
   // leaving the map: the button, Esc, the phone's own back (a history step), or a tap on a wolt (its chat opens)
   const leave = () => {
@@ -86,6 +85,7 @@ export function LodgeMap({
             name: w.wolt,
             sprite: woltSprite(w.creature || "raccoon", worn.wolts[w.wolt]),
             color: woltColor(w.wolt),
+            ink: voiceInk(woltColor(w.wolt)),
             kind: w.creature || "raccoon",
             drive: drive || undefined,
             st: (state.working?.[w.wolt] ? "working" : waiting ? "waiting" : "idle") as MapWolt["st"],
@@ -100,6 +100,14 @@ export function LodgeMap({
     [state, chats],
   );
   const key = JSON.stringify(wolts);
+  // night on the map: in the dark look always, else by the clock, as before
+  const dark = useLook() === "dark",
+    hour = new Date().getHours(),
+    night = dark || hour >= 19 || hour < 6,
+    air = night ? "bg-[#080720]" : "bg-[#cfe3ee]";
+  useEffect(() => {
+    if (ready) world.current?.night(night);
+  }, [night, ready]);
 
   // load Pixi only once the map comes near the screen
   useEffect(() => {
@@ -119,7 +127,7 @@ export function LodgeMap({
     let gone = false,
       w: World | null = null;
     import("./map/world")
-      .then((m) => m.mountWorld(box.current!, (name) => pick.current(name)))
+      .then((m) => m.mountWorld(box.current!, (name) => pick.current(name), night))
       .then((made) => {
         if (gone) {
           made.destroy();
@@ -182,9 +190,9 @@ export function LodgeMap({
     <section
       className={
         tab
-          ? "relative h-full w-full bg-[#cfe3ee]"
+          ? `relative h-full w-full ${air}`
           : full
-            ? `fixed inset-0 ${overlay ? "z-overlay" : "z-50"} bg-[#cfe3ee]`
+            ? `fixed inset-0 ${overlay ? "z-overlay" : "z-50"} ${air}`
             : compact
               ? "relative w-full px-3 pb-4"
               : "relative w-full max-w-[1100px] mx-auto px-6 pb-10"
@@ -212,7 +220,9 @@ export function LodgeMap({
       >
         <div ref={box} className="absolute inset-0" />
         {!ready && (
-          <div className="absolute inset-0 grid place-items-center font-mono text-ui text-[#5c6f7d] bg-[#cfe3ee]">
+          <div
+            className={`absolute inset-0 grid place-items-center font-mono text-ui ${night ? "text-[#a9a6cf]" : "text-[#5c6f7d]"} ${air}`}
+          >
             {failed ? "the map didn't load" : "walking to the lodge…"}
           </div>
         )}
@@ -239,12 +249,6 @@ export function LodgeMap({
             <Scan size={14} />
             all
           </button>
-          {state.lodge && !compact && (
-            <button type="button" className={btn} title="Make a new wolt" onClick={() => setMaking(true)}>
-              <Plus size={14} />
-              new wolt
-            </button>
-          )}
           {!overlay && !tab && (
             <button
               type="button"
@@ -258,7 +262,6 @@ export function LodgeMap({
             </button>
           )}
         </div>
-        {making && <NewWoltSheet onClose={() => setMaking(false)} onMade={(w) => onWolt(w)} />}
       </div>
     </section>
   );

@@ -1,6 +1,7 @@
 // Everyone in the room at a glance, at the top of the chats: the people, and every wolt: who is gnawing on something, who is idle,
 // who is paused or out of reach, and which one is the room's main agent.
-import { mix, woltColor } from "./Message";
+import { woltColor, voiceInk, plate, ring } from "./Message";
+import { useLook } from "./look";
 import { useEffect, useRef } from "react";
 import type { State, Wolt } from "./room";
 import { personAvatar, verbs, woltAvatar } from "./sprites";
@@ -47,6 +48,7 @@ export function WoltStrip({
     );
   const people = only ? [] : state.members.people;
   const [sky, flip] = useSky();
+  useLook(); // the discs behind the faces are drawn for the look
   // a busy wolt chews through its lines of lore, a new one every few seconds, like it does in the chats
   const anyBusy = wolts.some((w) => mood(w, state).busy);
   const tick = useTick(open && anyBusy);
@@ -84,7 +86,7 @@ export function WoltStrip({
     >
       <span
         className="max-w-full truncate font-mono font-bold text-ui px-2 py-px rounded-full bg-map-label shadow-[0_1px_2px_#0003]"
-        style={{ color }}
+        style={{ color: voiceInk(color) }}
       >
         {name}
         {star && (
@@ -183,9 +185,9 @@ export function WoltStrip({
                 "w:" + w.wolt,
                 woltAvatar(
                   w.creature,
-                  woltColor(w.wolt, state.members.wolts),
+                  ring(woltColor(w.wolt, state.members.wolts)),
                   worn.wolts[w.wolt],
-                  mix(woltColor(w.wolt, state.members.wolts), "#ffffff", 0.78),
+                  plate(woltColor(w.wolt, state.members.wolts)),
                 ),
                 w.display_name || w.wolt,
                 woltColor(w.wolt, state.members.wolts),

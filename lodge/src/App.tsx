@@ -84,8 +84,11 @@ import {
   useSeen,
 } from "./Threads";
 import { Menu } from "./Menu";
+import { LodgeSettings } from "./LodgeSettings";
+import { useLook } from "./look";
 import { elsewhere, framesOwn, wrapper } from "./Sealed";
 import { PageViewer } from "./Page";
+import opening from "./opening.png";
 import { roomPages } from "./roomPages";
 import { ShareButton } from "./Share";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, PanelRight } from "lucide-react";
@@ -699,7 +702,8 @@ export function LinkPill({ link, bare }: { link: TermLink | null; bare?: boolean
 }
 // A terminal over the whole page, where there is no tab to frame it in (a phone, a narrow window): a bar with the way
 // back, the session and how its connection stands, and the terminal under it, as tall as what the keyboard leaves.
-function TerminalOver({ url, wolt, onClose }: { url: string; wolt: string; onClose: () => void }) {
+// `name`: whose terminal it is when it is no wolt's (the lodge's own shell); the way back is then just "Back"
+function TerminalOver({ url, wolt, name, onClose }: { url: string; wolt: string; name?: string; onClose: () => void }) {
   const [link, setLink] = useState<TermLink | null>(null),
     [tall, setTall] = useState(0);
   useEffect(() => {
@@ -719,7 +723,7 @@ function TerminalOver({ url, wolt, onClose }: { url: string; wolt: string; onClo
   return (
     <div
       role="dialog"
-      aria-label={`${wolt}'s terminal`}
+      aria-label={`${name || wolt}'s terminal`}
       className="fixed inset-x-0 top-0 flex flex-col bg-terminal animate-[fadein_.15s_ease-out]"
       style={{ height: tall ? `${tall}px` : "100dvh", zIndex: "var(--z-index-dialog)" }}
     >
@@ -730,10 +734,10 @@ function TerminalOver({ url, wolt, onClose }: { url: string; wolt: string; onClo
           className="flex-none h-9 pl-1 pr-2.5 inline-flex items-center gap-0.5 rounded-full border-0 bg-transparent text-acc font-semibold text-ui cursor-pointer active:opacity-70"
         >
           <ChevronLeft size={20} />
-          Chat
+          {name ? "Back" : "Chat"}
         </button>
         <b className="flex-1 min-w-0 truncate font-mono text-small text-ink-soft" title={session}>
-          {session.replace(`${wolt}-`, "").replace(/-[0-9a-f]{6}$/, "")}
+          {name ? "terminal · the lodge's machine" : session.replace(`${wolt}-`, "").replace(/-[0-9a-f]{6}$/, "")}
         </b>
         <LinkPill link={link} />
       </div>
@@ -1184,9 +1188,11 @@ function ThreadSheet({
   close,
   link,
   under,
+  nameInLine,
   children,
 }: {
-  under?: (rename: () => void) => React.ReactNode; // on a phone, a one-wolt chat's session line and its buttons: cells of this head, so there is one bar
+  under?: (rename: () => void, name?: string) => React.ReactNode; // on a phone, a one-wolt chat's session line and its buttons: cells of this head, so there is one bar
+  nameInLine?: boolean; // the line under draws the chat's name itself, so that the name and the line are one thing to tap
   link?: TermLink;
   back?: boolean;
   side?: { on: boolean; flip: () => void; label?: string };
@@ -1229,7 +1235,10 @@ function ThreadSheet({
         ) : (
           <i className="flex-none w-2.5 h-2.5 rounded-full" style={{ background: color }} />
         )}
-        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+        <div
+          hidden={!!under && !!nameInLine && !editing}
+          className={`min-w-0 flex-1 flex items-center gap-1.5 ${under ? "col-start-2 row-start-1" : ""}`}
+        >
           {editing ? (
             <input
               autoFocus
@@ -1248,7 +1257,7 @@ function ThreadSheet({
                 const v = e.currentTarget.value.trim();
                 if (v !== (name || "")) onRename?.(v);
               }}
-              className="w-full max-w-[520px] -ml-1.5 font-semibold text-reading text-ink rounded-md border border-acc bg-white px-1.5 py-0.5 outline-none"
+              className="w-full max-w-[520px] -ml-1.5 font-semibold text-reading text-ink rounded-md border border-acc bg-surface px-1.5 py-0.5 outline-none"
             />
           ) : (
             <>
@@ -1259,7 +1268,7 @@ function ThreadSheet({
                 disabled={!onRename}
                 title={onRename ? "Click to rename" : undefined}
                 onClick={() => setEditing(true)}
-                className="min-w-0 truncate -ml-1.5 px-1.5 py-0.5 rounded-md border border-transparent bg-transparent text-left font-semibold text-reading text-ink cursor-text enabled:hover:bg-white enabled:hover:border-line disabled:cursor-default transition-colors"
+                className="min-w-0 truncate -ml-1.5 px-1.5 py-0.5 rounded-md border border-transparent bg-transparent text-left font-semibold text-reading text-ink cursor-text enabled:hover:bg-surface enabled:hover:border-line disabled:cursor-default transition-colors"
               >
                 {name}
               </button>
@@ -1269,7 +1278,7 @@ function ThreadSheet({
             </>
           )}
         </div>
-        {under?.(() => setEditing(true))}
+        {under?.(() => setEditing(true), nameInLine && !editing ? name || "" : undefined)}
         {!under && link && link.state !== "connected" && <LinkPill link={link} bare />}{" "}
         {/* trouble also says its word, not colour alone */}
         {side && !under && (
@@ -1478,16 +1487,16 @@ function Offline({ missing, state }: { missing: boolean; state: PipeState }) {
 
 // Until the room's first answer: say so, instead of an empty chat. A failed fetch keeps retrying by itself and says so, with a button.
 // (index.html shows the same words before the script has even loaded.)
-const WAVES = `<style>.w1{animation:sp-in 0.8s steps(1) infinite}.w2{animation:sp-out 0.8s steps(1) infinite}@media (prefers-reduced-motion:reduce){.w1,.w2{animation:none}}@keyframes sp-in{0%{opacity:.15}20%{opacity:1}85%{opacity:.15}}@keyframes sp-out{0%{opacity:.15}45%{opacity:1}85%{opacity:.15}}</style><rect x="58" y="78" width="74" height="46" fill="#f5f1e8"/><g class="w1" fill="#c4531e"><rect x="87" y="106" width="16" height="8"/><rect x="79" y="114" width="8" height="8"/><rect x="103" y="114" width="8" height="8"/></g><g class="w2" fill="#c4531e"><rect x="79" y="82" width="32" height="8"/><rect x="71" y="90" width="8" height="8"/><rect x="111" y="90" width="8" height="8"/><rect x="63" y="98" width="8" height="8"/><rect x="119" y="98" width="8" height="8"/></g>`; // the icon's signal arcs, pulsing (same as index.html)
+const WAVES = `<style>.w1{animation:sp-in 0.8s steps(1) infinite}.w2{animation:sp-out 0.8s steps(1) infinite}@media (prefers-reduced-motion:reduce){.w1,.w2{animation:none}}@keyframes sp-in{0%{opacity:.15}20%{opacity:1}85%{opacity:.15}}@keyframes sp-out{0%{opacity:.15}45%{opacity:1}85%{opacity:.15}}</style><g class="w1" fill="currentColor"><rect x="87" y="106" width="16" height="8"/><rect x="79" y="114" width="8" height="8"/><rect x="103" y="114" width="8" height="8"/></g><g class="w2" fill="currentColor"><rect x="79" y="82" width="32" height="8"/><rect x="71" y="90" width="8" height="8"/><rect x="111" y="90" width="8" height="8"/><rect x="63" y="98" width="8" height="8"/><rect x="119" y="98" width="8" height="8"/></g>`; // the icon's signal arcs, pulsing (same as index.html)
 function Opening({ problem }: { problem: string }) {
   return (
     <div className="absolute inset-0 z-sheet bg-paper grid place-items-center px-8 text-center">
       <div>
         <div className="relative w-[120px] h-[120px] mx-auto mb-3">
-          <img src="/icon-512.png" alt="" className="w-full h-full [image-rendering:pixelated]" />
+          <img src={opening} alt="" className="w-full h-full [image-rendering:pixelated]" />
           <svg
             viewBox="0 0 512 512"
-            className="absolute inset-0 w-full h-full"
+            className="absolute inset-0 w-full h-full text-acc"
             dangerouslySetInnerHTML={{ __html: WAVES }}
           />
         </div>
@@ -1563,6 +1572,7 @@ export function App() {
     watch: (thread: string) => void;
   } | null>(null); // set while the dock is up: what opens in its tabs, sides and faces
   useFit();
+  useLook(); // the drawn faces are redone when the page turns light or dark
   const { state: told, msgs, setMsgs, error, setError, person, after, refresh, link: line } = useRoom();
   const state = useMemo(() => withNewChats(told, msgs), [told, msgs]);
   // the page's own line to the lodge, said the way a terminal says its connection: the pill in a chat's bar shows it
@@ -1881,7 +1891,7 @@ export function App() {
   // Home as the chats: no main chat to talk in. Every thread is a chat, and so is every message said in the main chat, by a
   // person or a wolt: it starts one, and the answers go under it.
   const [starting, setStarting] = useState(false);
-  const [termOver, setTermOver] = useState<{ url: string; wolt: string } | null>(null); // a terminal over the whole page (phone, narrow window)
+  const [termOver, setTermOver] = useState<{ url: string; wolt: string; name?: string } | null>(null); // a terminal over the whole page (phone, narrow window)
   const [sessions, setSessions] = useState<{ wolt: string; current: string; terminal?: string } | null>(null); // draft page-quote session picker
   const [newSessionModal, setNewSessionModal] = useState<{
     wolt: string;
@@ -1891,6 +1901,7 @@ export function App() {
   const [conflicts, setConflicts] = useState<Record<string, ConflictDraft>>({});
   const [appsOpen, setAppsOpen] = useState(false); // a lodge phone: the ⚡ tray's apps (an app opens in its own tab)
   const [wolves, setWolves] = useState<{ wolt?: string } | null>(null); // a lodge phone: the wolves sheet, optionally one wolt's own
+  const [lodgeSettings, setLodgeSettings] = useState(false); // a lodge phone: the lodge's own settings sheet
   const roots = main.filter((m) => replies.has(m.id) || m.kind === "human" || m.kind === "wolt");
   const [only, setOnly] = useState(""); // a lodge phone: the new chat is a DM with this wolt
   const toWolt = (w: string) => {
@@ -1992,6 +2003,7 @@ export function App() {
           ctx={ctx}
           chats={chatsByWolt(roots, replies, state, seen)}
           onWolt={card}
+          onMade={toWolt}
           strip={null}
         />
       </div>
@@ -2817,6 +2829,11 @@ export function App() {
   // never beside a terminal framed from this page's own address: a site framed with its scripts could send its frame
   // to a wolt's site here, which the lock then lets through, and that site would reach this page
   const termHere = state.terminal_here && framesOwn ? location.origin : "";
+  // a lodge phone: the lodge's own shell (its `main` terminal), framed over the page where the lodge frames terminals
+  const lodgeShell =
+    state.lodge && termHere
+      ? () => setTermOver({ url: `${termHere}/tui?session=main&view=terminal`, wolt: "", name: "the lodge" })
+      : undefined;
   const lodgeBase = wrapper.on && !termHere ? elsewhere(state.lodge_url) : "";
   // (termHere, above: the lodge's own page, its terminal page at this address, and a lock that lets it frame that)
   const chatTerm = (id: string, wolt: string) =>
@@ -3147,7 +3164,7 @@ export function App() {
         onClick={tray.flip}
       />
     ) : undefined;
-    const sessionBar = (bare: boolean, rename?: () => void) => (
+    const sessionBar = (bare: boolean, rename?: () => void, name?: string) => (
       <ChatSessionBar
         thread={thread}
         wolt={activeNow.w}
@@ -3162,6 +3179,7 @@ export function App() {
         onNewSession={() => setNewSessionModal({ wolt: activeNow.w, fromThread: thread, fromSession: activeNow.ses })}
         onOpenThread={open}
         bare={bare}
+        name={name}
         onRename={rename}
         link={bare && lodgeLink && lodgeLink.state !== "connected" ? <LinkPill link={lodgeLink} bare /> : undefined}
         extra={bare ? trayButton : undefined}
@@ -3181,9 +3199,10 @@ export function App() {
           setThread((t) => (t === was ? "" : t));
         }}
         side={tray}
+        nameInLine={oneBar}
         under={
           oneBar
-            ? (rename) => sessionBar(true, guestMe ? undefined : rename)
+            ? (rename, name) => sessionBar(true, guestMe ? undefined : rename, name)
             : groupBar
               ? (rename) => (
                   <GroupSeatsBar
@@ -3268,7 +3287,9 @@ export function App() {
   // the sheets a chat's message box opens (sessions, apps) and the recorder: the usual desk and the dock both show them
   const sheets = (
     <>
-      {termOver && <TerminalOver url={termOver.url} wolt={termOver.wolt} onClose={() => setTermOver(null)} />}
+      {termOver && (
+        <TerminalOver url={termOver.url} wolt={termOver.wolt} name={termOver.name} onClose={() => setTermOver(null)} />
+      )}
       {newSessionModal && (
         <NewSessionModelSheet
           wolt={newSessionModal.wolt}
@@ -3319,6 +3340,16 @@ export function App() {
           onOpen={(a) => {
             setAppsOpen(false);
             window.open(appLink(a), "_blank", "noopener");
+          }}
+        />
+      )}
+      {lodgeSettings && (
+        <LodgeSettings
+          onClose={() => setLodgeSettings(false)}
+          wolts={state.members.wolts}
+          onAsk={(wolt, text) => {
+            setLodgeSettings(false);
+            startChat(text, { [wolt]: true }, {});
           }}
         />
       )}
@@ -3504,6 +3535,8 @@ export function App() {
             }}
             onApps={() => setAppsOpen(true)}
             onWolves={state.lodge ? () => setWolves({}) : undefined}
+            onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
+            onShell={lodgeShell}
             onMenu={() => setMenu(!menu)}
           />
         )}
@@ -3614,6 +3647,7 @@ export function App() {
                 ctx={ctx}
                 chats={chatsByWolt(roots, replies, state, seen)}
                 onWolt={card}
+                onMade={toWolt}
                 strip={
                   <WoltStrip
                     left
@@ -3698,6 +3732,8 @@ export function App() {
         onThreads={() => setThread("")}
         onAgent={() => setAdding(true)}
         onEveryone={() => setThread("")}
+        onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
+        onShell={lodgeShell}
         nav={
           !twoPane
             ? {
@@ -3814,6 +3850,8 @@ export function App() {
               newChat={() => setStarting(true)}
               apps={() => setAppsOpen(true)}
               wolves={state.lodge ? () => setWolves({}) : undefined}
+              settings={state.lodge ? () => setLodgeSettings(true) : undefined}
+              shell={lodgeShell}
               push={push}
               toWolt={toWolt}
               openSession={(w, name) => void openSession(w, name)}

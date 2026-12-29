@@ -29,6 +29,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+import chat_mirror
 import lifecycle
 import lodge_db
 from env_compat import get_env
@@ -1041,7 +1042,10 @@ def _tmux_paste(target: str | dict | RuntimeHandle, text: str, settle: float = 0
     Claude drops one while it attaches pasted image paths — every harness
     entry keeps paste_settle=0.5.
     """
-    _runtime().paste(_runtime_handle(target), text, settle=settle)
+    handle = _runtime_handle(target)
+    # Noted first, so the chat mirror does not show the lodge's own line as the owner's.
+    chat_mirror.typed(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"), handle.woltspace_session_id, text)
+    _runtime().paste(handle, text, settle=settle)
 
 
 def _tmux_capture(target: str | dict | RuntimeHandle, start: str | None = "-30") -> str:

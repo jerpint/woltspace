@@ -31,7 +31,8 @@ def test_tunnel_status_has_public_shape(monkeypatch):
     monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_url", lambda: "https://lodge.example")
     monkeypatch.setattr(server_app.tunnel_mgr, "get_tunnel_mode", lambda: "named")
     response = TestClient(server_app.app, base_url="http://localhost:7777").get("/tunnel")
-    assert response.json() == {"mode": "named", "url": "https://lodge.example"}
+    assert response.json() == {"mode": "named", "url": "https://lodge.example", "tunnel_domain": "", "private_names": [],
+                               "access_status": "unset", "access_ready": False, "sharing_enabled": True}
 
 
 def test_keeper_update_is_atomic_and_updates_running_record(tmp_path, monkeypatch):
@@ -176,11 +177,15 @@ def test_app_cli_twins_only_call_api(capsys):
     assert "restart ok" in capsys.readouterr().out
 
 
-def test_ui_keeps_sharing_read_only_and_guards_terminal_resize():
+def test_ui_exposes_unified_app_reach_and_guards_terminal_resize():
     app_js = (ROOT / "public" / "static" / "app-page.js").read_text()
+    lodge_js = (ROOT / "public" / "static" / "lodge.js").read_text()
     terminal_js = (ROOT / "public" / "static" / "terminal.js").read_text()
-    assert "🔒 Just me" in app_js
-    assert "/share" not in app_js and "/unshare" not in app_js
+    assert "Sharing controls are parked" not in app_js
+    for term in ("Private", "Shared", "Public", "Cloudflare", "Tailscale", "Local only", "No address yet", "/shares"):
+        assert term in app_js
+    for stale in ("Just me", "Invited people", "Public link", "This computer only"):
+        assert stale not in app_js and stale not in lodge_js
     assert "offsetWidth<50" in terminal_js
     assert "term.cols>=20&&term.rows>=5" in terminal_js
     assert (ROOT / "public" / "static" / "SymbolsNerdFontMono-Regular.woff2").stat().st_size > 1000

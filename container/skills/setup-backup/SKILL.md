@@ -9,7 +9,7 @@ user_invocable: true
 Goal: one private bucket that holds the lodge's nightly backups, each one a
 single `woltspace-backup-<tag>.tar.gz.age` encrypted to the owner's age key,
 and a read-only token that can bring the lodge back on another machine. The
-full reference is `docs/backup.md` in the woltspace repo; this skill is the
+full reference is `$WOLTSPACE_DIR/docs/backup.md`; this skill is the
 guided path through it.
 
 ## Rules

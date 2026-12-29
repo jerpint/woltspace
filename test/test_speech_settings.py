@@ -178,7 +178,7 @@ async def test_notify_uses_openai_until_told_otherwise(spoken):
     assert spoken.calls[-1] == {
         "api_key": "sk-test", "model": "gpt-4o-mini-tts", "voice": "alloy", "max_bytes": 1024 * 1024,
         "url": "https://api.openai.com/v1/audio/speech", "key_env": "OPENAI_API_KEY", "local": False,
-        "instructions": None,
+        "instructions": None, "api": "speech",
     }
 
 
@@ -221,7 +221,7 @@ def test_the_cli_sets_shows_and_clears(tmp_path, monkeypatch, capsys):
     assert "http://127.0.0.1:8000/v1/audio/speech" in capsys.readouterr().out
     assert cli.main(["speech", "show", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["speech"] == {
-        "base_url": "http://127.0.0.1:8000/v1", "model": "pocket", "voice": "alba", "key_env": ""}
+        "api": "speech", "base_url": "http://127.0.0.1:8000/v1", "model": "pocket", "voice": "alba", "key_env": ""}
     assert cli.main(["speech", "set", "--voice", "marius"]) == 0          # merges
     assert load_settings(tmp_path / "woltspace.json").base_url == "http://127.0.0.1:8000/v1"
     assert cli.main(["speech", "clear"]) == 0
@@ -251,3 +251,54 @@ def test_the_cli_saves_only_what_it_is_told(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert cli.main(["speech", "show"]) == 0
     assert "OPENAI_TTS_VOICE" in capsys.readouterr().out
+
+
+def test_gemini_speech_settings_env_gate_and_voice_fallback(tmp_path):
+    from speech_settings import resolve_voice
+
+    path = tmp_path / "woltspace.json"
+    path.write_text(json.dumps({"speech": {"api": "gemini"}}))
+    # OPENAI_TTS_MODEL / OPENAI_TTS_VOICE overrides must NOT leak into Gemini
+    s = load_settings(path, model="tts-1", voice="nova")
+    assert (s.api, s.model, s.voice, s.key_env) == ("gemini", "gemini-3.8-flash-tts", "Kore", "GEMINI_API_KEY")
+    assert s.endpoint == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent"
+    assert resolve_voice(s, "alloy") == "Kore"
+    assert resolve_voice(s, "NOVA") == "Kore"
+    assert resolve_voice(s, "Puck") == "Puck"
+    assert resolve_voice(s, None) == "Kore"
+    with pytest.raises(SettingsInvalid):
+        SpeechSettings.parse({"api": "gemini", "model": "../bad"})
+
+
+@pytest.mark.asyncio
+async def test_notify_gemini_lodge_dotenv_and_wolt_voice_fallback(spoken, tmp_path):
+    spoken.config.write_text(json.dumps({"speech": {"api": "gemini"}}))
+    spoken.env.clear()
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=gem-live-key\n")
+    wolt_dir = tmp_path / "alpha" / "wolt"
+    wolt_dir.mkdir(parents=True)
+    (wolt_dir / "wolt.json").write_text(json.dumps({"speech": {"voice": "nova", "instructions": "whisper"}}))
+    sender = SimpleNamespace(speech_format="opus", max_attachment_bytes=1024 * 1024)
+    await notify._spoken(notify._Speech("hi", "d" * 32), sender, "telegram", wolt="alpha")
+    call = spoken.calls[-1]
+    assert call["api"] == "gemini"
+    assert call["api_key"] == "gem-live-key"
+    assert call["voice"] == "Kore"
+    assert call["instructions"] is None
+
+
+def test_cli_speech_api_switching_and_show(tmp_path, monkeypatch, capsys):
+    cli = _cli(monkeypatch, tmp_path)
+    path = tmp_path / "woltspace.json"
+    assert cli.main(["speech", "set", "--model", "tts-1-hd", "--voice", "nova"]) == 0
+    assert cli.main(["speech", "set", "--api", "gemini"]) == 0
+    assert json.loads(path.read_text())["speech"] == {"api": "gemini"}
+    s = load_settings(path)
+    assert (s.api, s.model, s.voice, s.key_env) == ("gemini", "gemini-3.8-flash-tts", "Kore", "GEMINI_API_KEY")
+    capsys.readouterr()
+    assert cli.main(["speech", "show"]) == 0
+    assert "OPENAI_TTS_" not in capsys.readouterr().out
+    assert cli.main(["speech", "set", "--voice", "Puck"]) == 0
+    assert load_settings(path).api == "gemini" and load_settings(path).voice == "Puck"
+    assert cli.main(["speech", "set", "--api", "gemini", "--base-url", "https://other.example/v1beta"]) == 1
+    assert "GEMINI_API_KEY is not sent" in capsys.readouterr().err

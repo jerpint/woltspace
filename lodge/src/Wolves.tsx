@@ -8,7 +8,7 @@ import { Button, IconButton, LinkButton } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { Section } from "./ui/parts";
 import type { Wolt } from "./room";
-import { woltColor } from "./Message";
+import { woltColor, voiceInk, ring } from "./Message";
 import { woltAvatar } from "./sprites";
 import { worn } from "./hats";
 import { NightSliver } from "./Sky";
@@ -297,7 +297,7 @@ export function WolvesSheet({
             return focusWolt ? (
               <div key={wolt}>{rows}</div>
             ) : (
-              <Section key={wolt} title={<span style={{ color: woltColor(wolt, wolts) }}>{wolt}</span>}>
+              <Section key={wolt} title={<span style={{ color: voiceInk(woltColor(wolt, wolts)) }}>{wolt}</span>}>
                 {rows}
               </Section>
             );
@@ -345,7 +345,7 @@ function WolfRow({
 }) {
   if (e.removed) {
     return (
-      <div className="rounded-2xl border border-line bg-white p-3 mb-2 text-small text-dim">
+      <div className="rounded-2xl border border-line bg-surface p-3 mb-2 text-small text-dim">
         Removed {e.wolt}'s wolf.{" "}
         <LinkButton tone="warm" onClick={onUndo}>
           Undo
@@ -367,9 +367,13 @@ function WolfRow({
   const ping = e.notify ? `pings ${e.notify === "telegram" ? "Telegram" : "Slack"}` : "";
   const meta = [next, ping].filter(Boolean).join(" · ");
   return (
-    <div className="rounded-2xl border border-line bg-white p-3 mb-2">
+    <div className="rounded-2xl border border-line bg-surface p-3 mb-2">
       <div className="flex items-center gap-2">
-        <img src={woltAvatar(creature, color, worn.wolts[e.wolt])} alt="" className="pixel block w-7 h-7 flex-none" />
+        <img
+          src={woltAvatar(creature, ring(color), worn.wolts[e.wolt])}
+          alt=""
+          className="pixel block w-7 h-7 flex-none"
+        />
         <div className="min-w-0 truncate font-mono text-ui-lg font-semibold">{scheduleWords(e, tz)}</div>
       </div>
       {e.prompt && (
