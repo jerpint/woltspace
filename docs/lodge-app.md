@@ -134,7 +134,7 @@ First make the lodge reachable from the phone, for example [over Tailscale](tail
   applies to new sessions. The lodge's flags are listed below, to read.
 - **Connectors.** In Lodge settings: the lodge's address and each chat app, with its state. "Set up with a wolt" and
   "Fix with a wolt" start a chat with a wolt that guides you through it; "Restart" restarts that connector alone.
-- **Teams.** "Teams" on the Wolts screen. Make a team from a name, a lead and members, and change them under "Team
+- **Teams.** The Wolts screen has a switch at the top, Wolts or Teams. Make a team from a name, a lead and members, and change them under "Team
   settings". A team's room holds its posts and replies. Before you send, choose who is woken: Quiet (nobody), Wake
   lead (the usual choice), Selected, or Whole team. Teams need `teams.discovery` on, and rooms `inbox.enabled`:
   [the team skill](../container/skills/setup-team/SKILL.md) sets both.

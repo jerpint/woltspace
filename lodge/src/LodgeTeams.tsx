@@ -1,4 +1,4 @@
-// A lodge phone: the lodge's teams, in a sheet opened from the Wolts screen. The list of teams, a team's room (posts,
+// A lodge phone: the lodge's teams, the other side of the Wolts screen's switch. The list of teams, a team's room (posts,
 // replies, and the choice of who a post wakes), and its settings (name, lead, members). The lodge's own server
 // answers these calls and decides who may: a room or a change it refuses is said so here, never worked around.
 import { useCallback, useEffect, useState } from "react";
@@ -8,7 +8,6 @@ import { Button, IconButton, LinkButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
 import { Tabs } from "./ui/Tabs";
 import { Face } from "./ui/Face";
-import { Grabber, Sheet } from "./ui/Sheet";
 import { woltFace } from "./Message";
 import type { Wolt } from "./room";
 import { field, Members, note, OWNER_ONLY, TeamRoom, type Faces } from "./TeamRoom";
@@ -191,7 +190,7 @@ function TeamForm({
 
 type At = { team: Team; tab: "room" | "settings" } | "new" | null;
 
-export function LodgeTeamsBody({ wolts, onTitle }: { wolts: Wolt[]; onTitle?: (title: string) => void }) {
+export function LodgeTeamsBody({ wolts }: { wolts: Wolt[] }) {
   const [teams, setTeams] = useState<Team[] | null | "off" | "owner" | "down">(null);
   const [at, setAt] = useState<At>(null);
   const [ownerOnly, setOwnerOnly] = useState(false); // the lodge refused a room or settings: only the roster shows
@@ -205,9 +204,6 @@ export function LodgeTeamsBody({ wolts, onTitle }: { wolts: Wolt[]; onTitle?: (t
   useEffect(() => {
     load();
   }, [load]);
-  useEffect(() => {
-    onTitle?.(at === "new" ? "NEW TEAM" : at ? at.team.name.toUpperCase() : "TEAMS");
-  }, [at, onTitle]);
   const refused = useCallback(() => setOwnerOnly(true), []);
   if (teams === null) return <p className={`px-4 mt-4 ${note}`}>…</p>;
   if (teams === "off")
@@ -241,6 +237,7 @@ export function LodgeTeamsBody({ wolts, onTitle }: { wolts: Wolt[]; onTitle?: (t
     return (
       <div className="px-4 pb-6">
         {back}
+        <b className="block mt-2 font-mono text-ui-lg text-ink">New team</b>
         {ownerOnly ? (
           <p className={`mt-4 ${note}`}>{OWNER_ONLY}</p>
         ) : (
@@ -261,6 +258,7 @@ export function LodgeTeamsBody({ wolts, onTitle }: { wolts: Wolt[]; onTitle?: (t
     return (
       <div className="px-4 pb-6">
         {back}
+        <b className="block mt-2 font-mono text-ui-lg text-ink">{team.name}</b>
         {ownerOnly ? (
           <>
             <p className={`mt-4 ${note}`}>{OWNER_ONLY}</p>
@@ -333,28 +331,5 @@ export function LodgeTeamsBody({ wolts, onTitle }: { wolts: Wolt[]; onTitle?: (t
         ))}
       </Section>
     </div>
-  );
-}
-
-export function LodgeTeams({ onClose, wolts }: { onClose: () => void; wolts: Wolt[] }) {
-  const [title, setTitle] = useState("TEAMS");
-  return (
-    <Sheet
-      label="Teams"
-      onClose={onClose}
-      z="var(--z-index-sheet)"
-      size="tall"
-      head={(bye) => (
-        <div className="flex-none px-4 pt-2 pb-2 border-b border-line">
-          <Grabber />
-          <div className="flex items-center gap-2">
-            <b className="flex-1 min-w-0 truncate font-mono text-ui text-dim tracking-wide">{title}</b>
-            <IconButton press="none" label="Close" size="md" icon={<X size={18} />} onClick={bye} />
-          </div>
-        </div>
-      )}
-    >
-      {() => <LodgeTeamsBody wolts={wolts} onTitle={setTitle} />}
-    </Sheet>
   );
 }
