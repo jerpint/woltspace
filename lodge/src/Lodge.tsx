@@ -1091,18 +1091,19 @@ export function WoltsPage({
             ]}
           />
         )}
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">
-            {view === "teams" ? "your teams" : "your wolts"}
-          </h1>
-          {state.lodge && view === "wolts" && <NewWoltButton onMade={onMade} />}
-        </div>
         {view === "teams" ? (
-          <div className="-mx-4 max-w-[640px]">
-            <LodgeTeamsBody wolts={state.members.wolts} />
+          <div className="-mx-4">
+            <LodgeTeamsBody
+              wolts={state.members.wolts}
+              title={<h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">your teams</h1>}
+            />
           </div>
         ) : (
           <>
+            <div className="flex items-center justify-between gap-3">
+              <h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">your wolts</h1>
+              {state.lodge && <NewWoltButton onMade={onMade} />}
+            </div>
             <p className="m-0 mt-1 mb-5 text-body text-ink-soft">
               {wolts.length} in the lodge · {wolts.filter((w) => mood(w, state).busy).length} working now
             </p>
