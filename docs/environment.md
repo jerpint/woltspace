@@ -317,7 +317,8 @@ to litellm and the image generator.
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR` and the
 `XDG_*` directories. Located by `container/lib/harness_auth.py`, carried into
 sessions by `_SESSION_ENV_KEYS` in `container/lib/session_runtime.py`, and set
-per wolt by the `container/bin/w*` wrappers.
+per wolt by the `container/bin/w*` wrappers. Signing in to a
+container lodge: [stay signed in](containers.md#stay-signed-in).
 
 **Cloudflare** — `CLOUDFLARE_TUNNEL_TOKEN` and `CLOUDFLARE_TUNNEL_URL` run a
 named, Access-gated tunnel; `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and

@@ -234,6 +234,7 @@ def test_open_session_chat_opens_or_creates_without_repointing_other_dm(phone, m
     code2, opened2 = phone.open_session_chat("softie-c-d-5678")
     assert code2 == 200 and opened2["created"] is False and opened2["thread"] == opened["thread"]
     # Unknown session returns 404 without mutating anything.
+    monkeypatch.setattr(phone, "lookup_session", lambda name: (404, None))
     assert phone.open_session_chat("softie-gone-one-0000")[0] == 404
 
 
@@ -1454,6 +1455,143 @@ def test_wolt_harnesses_route_when_the_lodge_is_quiet(door, monkeypatch):
     assert ask("GET", "/api/harnesses", Cookie=cookie)[0] == 502
 
 
+def test_lodge_settings_route_shows_what_the_settings_screen_draws(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    flags_up = [True]
+    def fetch(url, timeout):
+        if url.endswith("/harnesses"):
+            data = {"default": "claude", "harnesses": [
+                {"id": "claude", "label": "Claude", "tier_model_picker": True, "secret": "nope",
+                 "models": {"raccoon": "opus"}, "catalog": [{"id": "opus", "label": "Opus"}]},
+                {"id": "pi", "label": "Pi", "freeform_model": True}]}
+        elif url.endswith("/settings/session-expiry"):
+            data = {"idle_timeout_seconds": 14400}
+        elif url.endswith("/api/flags") and flags_up[0]:
+            data = {"coverage": "all", "rows": [{"scope": "lodge", "flag": "chat_mirror.enabled", "title": "Chat mirror",
+                                                 "state": "on", "source": "woltspace.json", "note": "", "read": "live",
+                                                 "informational": False}]}
+        else:
+            raise OSError("down")
+        return io.BytesIO(json.dumps(data).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    assert ask("GET", "/api/lodge/settings", **OTHER_SITE)[0] == 403
+    status, _, body = ask("GET", "/api/lodge/settings", Cookie=cookie)
+    got = json.loads(body)
+    assert status == 200
+    assert got["default"] == "claude" and got["idle_timeout_seconds"] == 14400
+    assert [(h["id"], h["tier_picker"]) for h in got["harnesses"]] == [("claude", True), ("pi", False)]
+    assert "secret" not in got["harnesses"][0]
+    assert got["flags"] == [{"title": "Chat mirror", "flag": "chat_mirror.enabled", "state": "on",
+                             "source": "woltspace.json", "note": ""}]
+    flags_up[0] = False  # no flag report: the rest still shows
+    status, _, body = ask("GET", "/api/lodge/settings", Cookie=cookie)
+    assert status == 200 and json.loads(body)["flags"] is None
+    # the picker a wolt's card draws is as it was: no lodge-wide field
+    assert "tier_picker" not in json.loads(ask("GET", "/api/harnesses", Cookie=cookie)[2])["harnesses"][0]
+
+
+def test_lodge_settings_route_when_the_lodge_is_quiet(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def dead(url, timeout):
+        raise OSError("down")
+    monkeypatch.setattr(phone.urllib.request, "urlopen", dead)
+    assert ask("GET", "/api/lodge/settings", Cookie=cookie)[0] == 502
+
+
+def test_lodge_settings_change_is_one_bounded_setting_at_a_time(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    sent = []
+    def fetch(req, timeout):
+        sent.append((req.get_method(), req.full_url, json.loads(req.data)))
+        return io.BytesIO(json.dumps({"ok": True}).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    change = lambda settings, **headers: ask("POST", "/api/lodge/settings", {"settings": settings}, Cookie=cookie, **headers)
+    assert change({"harness": "codex"}, **OTHER_SITE)[0] == 403
+    for bad in ({}, None, {"harness": "codex", "idle_timeout_seconds": None}, {"look": "hat"},
+                {"harness": "Not Valid!"}, {"harness": 7},
+                {"tier": {"harness": "claude", "size": "wolf", "model": "opus"}},
+                {"tier": {"harness": "claude", "size": "otter", "model": "../../etc"}},
+                {"tier": {"harness": "claude", "size": "otter"}},
+                {"idle_timeout_seconds": 60}, {"idle_timeout_seconds": 5400}, {"idle_timeout_seconds": True},
+                {"idle_timeout_seconds": 8761 * 3600}, {"idle_timeout_seconds": "3600"}):
+        assert change(bad)[0] == 400, bad
+    assert not sent  # none of the rejected changes reached the lodge
+    assert change({"harness": "codex"})[0] == 200
+    assert change({"tier": {"harness": "claude", "size": "otter", "model": "haiku"}})[0] == 200
+    assert change({"idle_timeout_seconds": 7200})[0] == 200
+    assert change({"idle_timeout_seconds": None})[0] == 200
+    lodge = "http://127.0.0.1:7777"
+    assert sent == [("POST", lodge + "/harness/default", {"harness": "codex"}),
+                    ("POST", lodge + "/harness/tiers", {"harness": "claude", "tiers": {"otter": "haiku"}}),
+                    ("POST", lodge + "/settings/session-expiry", {"idle_timeout_seconds": 7200}),
+                    ("POST", lodge + "/settings/session-expiry", {"idle_timeout_seconds": None})]
+
+
+def test_lodge_settings_change_when_the_lodge_refuses(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def refuse(req, timeout):
+        raise phone.urllib.error.HTTPError(req.full_url, 400, "bad", {}, io.BytesIO(json.dumps({"error": "unknown harness: nope"}).encode()))
+    monkeypatch.setattr(phone.urllib.request, "urlopen", refuse)
+    status, _, body = ask("POST", "/api/lodge/settings", {"settings": {"harness": "nope"}}, Cookie=cookie)
+    assert status == 400 and "unknown harness" in json.loads(body)["error"]
+
+
+def test_lodge_connectors_route_shows_states_and_nothing_about_the_machine(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    def fetch(url, timeout):
+        if url.endswith("/tunnel"):
+            data = {"mode": "named", "url": "https://lodge.example"}
+        elif url.endswith("/health"):
+            data = {"ok": True, "connectors": [
+                {"name": "phone", "enabled": True, "state": "running", "pid": 7, "command": ["python3", "x.py"],
+                 "cwd": "/home/me", "log": "/home/me/log", "error": None},
+                {"name": "slack", "enabled": False, "state": "stopped", "error": "no token"},
+                {"name": "wolf", "enabled": True, "state": "running"}, "junk", {"state": "running"}]}
+        else:
+            raise OSError("down")
+        return io.BytesIO(json.dumps(data).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    assert ask("GET", "/api/lodge/connectors", **OTHER_SITE)[0] == 403
+    status, _, body = ask("GET", "/api/lodge/connectors", Cookie=cookie)
+    assert status == 200
+    assert json.loads(body) == {
+        "address": {"mode": "named", "url": "https://lodge.example"},
+        "connectors": [{"name": "phone", "enabled": True, "state": "running", "error": ""},
+                       {"name": "slack", "enabled": False, "state": "stopped", "error": "no token"}]}
+    def dead(url, timeout):
+        raise OSError("down")
+    monkeypatch.setattr(phone.urllib.request, "urlopen", dead)
+    assert ask("GET", "/api/lodge/connectors", Cookie=cookie)[0] == 502
+
+
+def test_lodge_connector_restart_is_one_named_connector(door, monkeypatch):
+    phone, ask = door
+    cookie = log_in(phone, ask)
+    sent = []
+    def fetch(req, timeout):
+        sent.append((req.get_method(), req.full_url))
+        if req.full_url.endswith("/nope/restart"):
+            raise phone.urllib.error.HTTPError(req.full_url, 404, "no", {}, io.BytesIO(json.dumps({"error": "no connector named nope"}).encode()))
+        return io.BytesIO(json.dumps({"ok": True, "connector": {"name": "slack", "pid": 9, "command": ["x"]}}).encode())
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    restart = lambda name, **headers: ask("POST", "/api/lodge/connectors/restart", {"name": name}, Cookie=cookie, **headers)
+    assert restart("slack", **OTHER_SITE)[0] == 403
+    for bad in ("", None, 7, "../../etc", "Slack", "a/b", "wolf", "vulture"):
+        assert restart(bad)[0] == 400, bad
+    assert not sent  # none of the rejected names reached the lodge
+    status, _, body = restart("slack")
+    assert status == 200 and json.loads(body) == {"ok": True}  # the lodge's record of the process stays with the lodge
+    status, _, body = restart("nope")
+    assert status == 404 and "no connector named nope" in json.loads(body)["error"]
+    assert sent == [("POST", "http://127.0.0.1:7777/connectors/slack/restart"),
+                    ("POST", "http://127.0.0.1:7777/connectors/nope/restart")]
+
+
 def test_wolt_memory_route_is_only_a_wolt_of_this_phones(door, monkeypatch):
     phone, ask = door
     cookie = log_in(phone, ask)
@@ -2530,9 +2668,13 @@ def test_the_owner_resumes_only_an_earlier_session_of_that_wolt(phone, monkeypat
     asked = _asked_lodge(phone, monkeypatch, b'{"status": "running"}')
     assert phone.resume_session("softie", "softie-c-d-222222") == (200, {"ok": True})
     assert asked == [("POST", phone.LODGE_API + "/sessions/softie-c-d-222222/resume")]
-    for wolt, name in [("softie", "softie-a-b-123456"), ("softie", "commie-g-h-444444"), ("softie", "../stop"), ("softie", None), ("", "softie-c-d-222222")]:
+    for wolt, name in [("softie", "softie-a-b-123456"), ("softie", "commie-g-h-444444")]:
         assert phone.resume_session(wolt, name)[0] == 404
-    assert len(asked) == 1
+    before_invalid = len(asked)
+    for wolt, name in [("softie", "../stop"), ("softie", None), ("", "softie-c-d-222222")]:
+        assert phone.resume_session(wolt, name)[0] == 404
+    assert len(asked) == before_invalid
+    assert [call for call in asked if call[0] == "POST"] == [("POST", phone.LODGE_API + "/sessions/softie-c-d-222222/resume")]
     _asked_lodge(phone, monkeypatch, refuse=(409, "nothing to replay"))
     assert phone.resume_session("softie", "softie-c-d-222222") == (409, {"error": "nothing to replay"})
     _asked_lodge(phone, monkeypatch, refuse=(500, "boom"))
@@ -2559,8 +2701,10 @@ def test_the_owner_changes_only_a_listed_app_and_only_in_the_listed_ways(phone, 
     for change in plain:
         assert phone.change_app("notes", change) == (200, {"ok": True, "app": apps[0]})
     assert asked == [("POST", f"{phone.LODGE_API}/apps/notes/{change}") for change in plain]
-    assert sorted(phone.APP_CHANGES) == ["cloudflare_off", "cloudflare_on", "local", *plain[:4], "tailnet_off",
+    assert sorted(phone.APP_CHANGES) == ["clear_shares", "cloudflare_off", "cloudflare_on", "invite", "local",
+                                         "restart", "revoke", "share", "start", "stop", "sync_shares", "tailnet_off",
                                          "tailnet_on", "unshare"]
+    assert phone.APP_CHANGES["invite"] == 90 and phone.APP_CHANGES["revoke"] == 90 and phone.APP_CHANGES["clear_shares"] == 90
     assert phone.change_app("notes", "logs")[0] == 400 and phone.change_app("notes", "../../wolts/softie/archive")[0] == 400
     for name in ["other", "../notes", None, ""]:
         assert phone.change_app(name, "start")[0] == 404
@@ -2569,6 +2713,34 @@ def test_the_owner_changes_only_a_listed_app_and_only_in_the_listed_ways(phone, 
     assert phone.change_app("notes", "start") == (409, {"error": "notes is already running"})
     monkeypatch.setattr(phone, "lodge_apps", lambda: None)
     assert phone.change_app("notes", "start")[0] == 502
+
+
+def test_the_owner_invites_removes_and_syncs_app_guests_through_shares(phone, monkeypatch):
+    row = {"name": "notes", "shares": ["sam@example.com"], "guests": 1}
+    monkeypatch.setattr(phone, "lodge_apps", lambda: [row])
+    sent, reply_body = [], {"ok": True, "shares": ["sam@example.com"], "warning": ""}
+
+    def fetch(req, timeout=None):
+        sent.append((req.get_method(), req.full_url, json.loads(req.data)))
+        return _LodgeSays(json.dumps(reply_body).encode())
+
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    assert phone.change_app("notes", "invite", "  sam@example.com ") == (200, {"ok": True, "app": row})
+    reply_body["warning"] = "closed in the lodge, entry left at Cloudflare"
+    assert phone.change_app("notes", "revoke", "sam@example.com") == (
+        200, {"ok": True, "app": row, "warning": "closed in the lodge, entry left at Cloudflare"})
+    reply_body["warning"] = ""
+    assert phone.change_app("notes", "sync_shares") == (200, {"ok": True, "app": row})
+    assert phone.change_app("notes", "clear_shares") == (200, {"ok": True, "app": row})
+    assert sent == [
+        ("PUT", f"{phone.LODGE_API}/apps/notes/shares", {"add": "sam@example.com"}),
+        ("PUT", f"{phone.LODGE_API}/apps/notes/shares", {"remove": "sam@example.com"}),
+        ("PUT", f"{phone.LODGE_API}/apps/notes/shares", {"sync": True}),
+        ("PUT", f"{phone.LODGE_API}/apps/notes/shares", {"shares": []}),
+    ]
+    for bad in ("", "   ", None, 42, "x" * 255):
+        assert phone.change_app("notes", "invite", bad)[0] == 422
+    assert len(sent) == 4
 
 
 @pytest.mark.parametrize("change,switches", [
@@ -2592,7 +2764,29 @@ def test_the_owner_changes_where_an_app_answers(phone, monkeypatch, change, swit
     want = [(f"{phone.LODGE_API}/apps/notes/{switch}", "application/json", {"on": on}) for switch, on in switches]
     assert phone.change_app("notes", change) == (200, {"ok": True, "app": row}) and sent == want
     refuse[:] = ["still closing"]
-    assert phone.change_app("notes", change) == (409, {"error": "still closing"}) and sent == want * 2
+    partial_err = {"error": "still closing", "app": row} if len(switches) > 1 else {"error": "still closing"}
+    assert phone.change_app("notes", change) == (409, partial_err) and sent == want * 2
+    if len(switches) > 1:
+        refuse[:] = ["still closing"] * len(switches)
+        assert phone.change_app("notes", change) == (409, {"error": "still closing"}) and sent == want * 3
+
+
+def test_partial_local_failure_returns_refreshed_app_state(phone, monkeypatch):
+    """If Local only turns off Cloudflare (200) and Tailscale refuses (409), the refreshed partial row comes back."""
+    state = {"name": "notes", "cloudflare": True, "tailnet": True}
+    monkeypatch.setattr(phone, "lodge_apps", lambda: [dict(state)])
+
+    def fetch(req, timeout=None):
+        if req.full_url.endswith("/cloudflare"):
+            state["cloudflare"] = False
+            return _LodgeSays(b"{}")
+        raise phone.urllib.error.HTTPError(
+            req.full_url, 409, "no", {}, io.BytesIO(json.dumps({"error": "tailscale busy"}).encode())
+        )
+
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    code, said = phone.change_app("notes", "local")
+    assert code == 409 and said == {"error": "tailscale busy", "app": {"name": "notes", "cloudflare": False, "tailnet": True}}
 
 
 def test_an_apps_last_lines_are_read_only_for_a_listed_app(phone, monkeypatch):
@@ -2615,13 +2809,23 @@ def test_an_app_is_listed_with_its_path_and_its_public_link_only_while_shared(ph
 
 def test_an_app_is_listed_with_where_it_answers_and_the_tunnel_is_not_asked(phone, monkeypatch):
     rows = [{"name": "a", "configured_port": 4006, "port": None, "cloudflare": None, "cloudflare_on": True,
-             "tailnet": True, "tailnet_on": False, "guests": 2},
-            {"name": "b", "configured_port": 99999, "guests": 5000},
-            {"name": "c", "configured_port": True, "guests": "3"}]
+             "tailnet": True, "tailnet_on": False, "guests": 2, "shares": ["sam@example.com", "@team.org"],
+             "tunnel_domain": "example.test", "app_url": "https://a.example.test", "access_status": "ok",
+             "access_ready": True, "dns_ok": False, "sharing_enabled": False},
+            {"name": "b", "configured_port": 99999, "guests": 5000, "cloudflare": False,
+             "app_url": "http://not-https.example", "access_status": "weird", "dns_ok": True},
+            {"name": "c", "configured_port": True, "guests": "3", "shares": "bad", "dns_ok": "nope"}]
     monkeypatch.setattr(phone, "LODGE_URL", "")
     asked = _asked_lodge(phone, monkeypatch, json.dumps(rows).encode())
-    got = {a["name"]: (a["port"], a["cloudflare"], a["tailnet"], a["guests"]) for a in phone.lodge_apps()}
+    listed = {a["name"]: a for a in phone.lodge_apps()}
+    got = {k: (a["port"], a["cloudflare"], a["tailnet"], a["guests"]) for k, a in listed.items()}
     assert got == {"a": (4006, True, False, 2), "b": (0, False, False, 1000), "c": (0, False, False, 0)}
+    assert listed["a"]["shares"] == ["sam@example.com", "@team.org"]
+    assert listed["a"]["access_status"] == "ok" and listed["a"]["access_ready"] is True and listed["a"]["dns_ok"] is False
+    assert listed["a"]["sharing_enabled"] is False and listed["a"]["local_locked"] is False
+    assert listed["b"]["local_locked"] is True and listed["b"]["app_url"] == "" and listed["b"]["access_status"] == "unset"
+    assert listed["b"]["dns_ok"] is True and listed["c"]["dns_ok"] is None
+    assert listed["c"]["shares"] == [] and listed["c"]["sharing_enabled"] is True
     assert asked == [("GET", phone.LODGE_API + "/apps")]
 
 
@@ -3549,3 +3753,156 @@ def test_min_refresh_caps_unknown_lookups_and_group_open(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _mock_lodge_routes(phone, monkeypatch, routes):
+    """Mock urllib.request.urlopen by (method, path) -> (status, payload_or_exc)."""
+    calls = []
+
+    def fetch(req, timeout=None):
+        method = req.get_method() if hasattr(req, "get_method") else "GET"
+        url = req.full_url if hasattr(req, "full_url") else req
+        path = url[len(phone.LODGE_API):] if url.startswith(phone.LODGE_API) else url
+        calls.append((method, path))
+        outcome = routes.get((method, path))
+        if outcome is None:
+            raise phone.urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b'{"error":"not found"}'))
+        if isinstance(outcome, Exception):
+            raise outcome
+        status, payload = outcome
+        body = json.dumps(payload).encode() if not isinstance(payload, bytes) else payload
+        if status >= 400:
+            raise phone.urllib.error.HTTPError(url, status, "err", {}, io.BytesIO(body))
+        return _LodgeSays(body)
+
+    monkeypatch.setattr(phone.urllib.request, "urlopen", fetch)
+    return calls
+
+
+def test_session_lookup_fallback_older_stopped_session(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    calls = _mock_lodge_routes(phone, monkeypatch, {
+        ("GET", "/sessions/softie-old-1"): (200, {"name": "softie-old-1", "wolt": "softie", "status": "stopped"}),
+        ("POST", "/sessions/softie-old-1/resume"): (200, {"name": "softie-old-1", "status": "running"}),
+    })
+
+    assert phone.resolve_session_target("softie", "softie-old-1") == (200, "softie-old-1")
+    assert phone.resume_session("softie", "softie-old-1") == (200, {"ok": True})
+    code, opened = phone.open_session_chat("softie-old-1", wolt="softie")
+    assert code == 200 and opened["wolt"] == "softie" and opened["session"] == "softie-old-1" and opened["created"] is True
+    with phone.db() as conn:
+        first_msg = json.loads(conn.execute("select data from messages where id=?", (opened["thread"],)).fetchone()[0])["text"]
+    assert "was working" in first_msg
+    code2, opened2 = phone.open_session_chat("softie-old-1")
+    assert code2 == 200 and opened2["wolt"] == "softie" and opened2["thread"] == opened["thread"] and opened2["created"] is False
+    assert ("POST", "/sessions/softie-old-1/resume") in calls
+
+
+def test_session_lookup_fallback_wrong_wolt(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    calls = _mock_lodge_routes(phone, monkeypatch, {
+        ("GET", "/sessions/commie-old-1"): (200, {"name": "commie-old-1", "wolt": "commie", "status": "stopped"}),
+    })
+
+    assert phone.resolve_session_target("softie", "commie-old-1")[0] == 404
+    assert phone.resume_session("softie", "commie-old-1")[0] == 404
+    assert phone.open_session_chat("commie-old-1", wolt="softie")[0] == 404
+    assert not any(m == "POST" for m, _ in calls)
+
+
+def test_session_lookup_fallback_live_session(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    calls = _mock_lodge_routes(phone, monkeypatch, {
+        ("GET", "/sessions/softie-live-1"): (200, {"name": "softie-live-1", "wolt": "softie", "status": "running", "alive": True}),
+    })
+
+    assert phone.resolve_session_target("softie", "softie-live-1") == (200, "softie-live-1")
+    assert phone.resume_session("softie", "softie-live-1")[0] == 404
+    code, opened = phone.open_session_chat("softie-live-1", wolt="softie")
+    assert code == 200
+    with phone.db() as conn:
+        first_msg = json.loads(conn.execute("select data from messages where id=?", (opened["thread"],)).fetchone()[0])["text"]
+    assert "is working" in first_msg
+    assert not any(m == "POST" for m, _ in calls)
+
+
+def test_session_lookup_fallback_missing_session(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    _mock_lodge_routes(phone, monkeypatch, {})
+
+    assert phone.resolve_session_target("softie", "softie-missing-1")[0] == 404
+    assert phone.resume_session("softie", "softie-missing-1")[0] == 404
+    assert phone.open_session_chat("softie-missing-1", wolt="softie")[0] == 404
+
+
+def test_session_lookup_fallback_lodge_error(phone, monkeypatch):
+    monkeypatch.setattr(phone, "wolt_sessions", lambda wolt="", earlier=False, **k: [])
+    for outcome in [(500, {"error": "boom"}), phone.urllib.error.URLError("down")]:
+        _mock_lodge_routes(phone, monkeypatch, {("GET", "/sessions/softie-err-1"): outcome})
+        assert phone.resolve_session_target("softie", "softie-err-1")[0] == 502
+        assert phone.resume_session("softie", "softie-err-1")[0] == 502
+        assert phone.open_session_chat("softie-err-1", wolt="softie")[0] == 502
+
+
+def test_session_lookup_fallback_invalid_names_make_zero_requests(phone, monkeypatch):
+    calls = []
+    monkeypatch.setattr(phone, "wolt_sessions", lambda *a, **k: calls.append(("wolt_sessions", a, k)) or [])
+    monkeypatch.setattr(phone.urllib.request, "urlopen", lambda *a, **k: calls.append(("urlopen", a, k)))
+
+    for bad in ("../stop", None, ""):
+        assert phone.lookup_session(bad) == (404, None)
+        assert phone.resume_session("softie", bad)[0] == 404
+        assert phone.open_session_chat(bad)[0] == 400
+    assert phone.resolve_session_target("softie", "../stop")[0] == 400
+    assert phone.resolve_session_target("softie", None) == (200, "")
+    assert phone.resolve_session_target("softie", "") == (200, "")
+    assert calls == []
+
+
+def test_session_lookup_fallback_real_server_integration(phone, tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+    import sessions
+    import server.app as server_app
+
+    reg = sessions.SessionRegistry(tmp_path)
+    for index in range(12):
+        name = f"softie-old-{index}"
+        reg._write("softie", name, {
+            "name": name,
+            "wolt": "softie",
+            "status": "stopped",
+            "created_at": index + 1,
+            "last_activity": index + 1,
+            "runtime": {},
+        })
+
+    monkeypatch.setattr(server_app, "WOLTS_DIR", tmp_path)
+    monkeypatch.setattr(server_app, "get_idle_timeout", lambda: None)
+    monkeypatch.setattr(sessions, "_tmux_sessions", lambda: set())
+    monkeypatch.setattr(sessions, "sessions_with_agent_process", lambda: set())
+    resumed = []
+    monkeypatch.setattr(server_app, "resume_session", lambda name, prompt="": resumed.append(name) or {"name": name, "status": "running"})
+
+    client = TestClient(server_app.app, base_url="http://localhost:7777", client=("127.0.0.1", 50000))
+    lodge_view = client.get("/sessions?view=lodge").json()
+    assert "softie-old-0" not in {s["name"] for s in lodge_view["sessions"]}
+    assert client.get("/sessions/softie-old-0").status_code == 200
+
+    def via_client(req, timeout=None):
+        method = req.get_method() if hasattr(req, "get_method") else "GET"
+        url = req.full_url if hasattr(req, "full_url") else req
+        path = url[len(phone.LODGE_API):] if url.startswith(phone.LODGE_API) else url
+        data = req.data if hasattr(req, "data") else None
+        resp = client.request(method, path, content=data or b"")
+        if resp.status_code >= 400:
+            raise phone.urllib.error.HTTPError(url, resp.status_code, "err", {}, io.BytesIO(resp.content))
+        return _LodgeSays(resp.content)
+
+    monkeypatch.setattr(phone.urllib.request, "urlopen", via_client)
+    monkeypatch.setattr(phone, "LODGE_URL", "https://home.example.org")
+
+    code, opened = phone.open_session_chat("softie-old-0", wolt="softie")
+    assert code == 200 and opened["wolt"] == "softie" and opened["session"] == "softie-old-0"
+    assert phone.resume_session("softie", "softie-old-0") == (200, {"ok": True})
+    assert phone.resolve_session_target("softie", "softie-old-0") == (200, "softie-old-0")
+    assert resumed == ["softie-old-0", "softie-old-0"]

@@ -35,6 +35,7 @@ import { useVoicePeaks } from "./voicePeaks";
 import { Markdown } from "./Markdown";
 import { Reactable, Reactions, type Reaction } from "./React";
 import { QuoteCard } from "./ui/QuoteCard";
+import { QuoteBy } from "./QuoteBy";
 import { readQuoted } from "./quotes.js";
 
 // How a page reaches its room. Components never call a server themselves: the app hands them this door.
@@ -73,17 +74,18 @@ const IMAGE = /^(png|jpe?g|gif|webp|avif|heic|bmp)$/i,
   VIDEO = /^(mp4|mov|m4v|webm)$/i;
 const time = (at: number) => new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
-function Words({ text, ctx }: { text: string; ctx: Ctx }) {
+function Words({ text, ctx, wrap }: { text: string; ctx: Ctx; wrap?: boolean }) {
   const names = useMemo(() => mentionNames(ctx.wolts, ctx.people), [ctx.wolts, ctx.people]); // same rule as the @ picker (mentions.js)
   // markdown, like the classic page and then some (Markdown.tsx): links, lists, tables, code, quotes, headings, and @tags
   // a reply to quoted words is sent numbered and labelled for the agent; in the chat it is each quote with your answer
   const quoted = readQuoted(text);
-  if (!quoted) return <Markdown text={text} names={names} />;
+  if (!quoted) return <Markdown text={text} names={names} wrap={wrap} />;
   return (
     <div className="flex flex-col gap-2 whitespace-normal">
       {quoted.quotes.map((q, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a sent message never changes its order
         <div key={i} data-quoted className="rounded-field border border-line bg-paper px-3 py-1.5">
+          {q.by && <QuoteBy wolt={q.by} wolts={ctx.wolts} />}
           <div className="text-small text-dim line-clamp-2">“{q.text}”</div>
           {q.answer && (
             <div className="mt-0.5 whitespace-pre-wrap">
@@ -479,11 +481,13 @@ function Asks({
     .map((x) => x.text || "");
   const { open, picked } = askState(options, later),
     live = open && !!ctx.sayIn;
+  // Allow and Deny (mirror.py, each with its unseen code) are drawn alike: neither is a recommendation
+  const permission = options.some((o) => /^(allow|deny)(\u200b|\u200c|\u200d|\u2060){8}$/i.test(o));
   return (
     <div className="mt-2 mb-1 flex flex-col gap-1.5" role="group" aria-label="Choices">
       {options.map((o, i) => {
         const on = picked === o,
-          first = i === 0 && live;
+          first = i === 0 && live && !permission;
         return (
           <button
             key={o}
@@ -602,7 +606,10 @@ export function Message({
   const ask =
     human || m.audio ? { text: m.text || "", options: [] as string[], notes: [] as string[] } : splitAsk(m.text); // a wolt's last line may offer choices
   // an agent's words can be quoted back to it, from the message box of the chat they are in
-  const quotable = m.kind === "wolt" ? { "data-quotable": m.thread || m.id, "data-quote-n": m.n } : {};
+  const quotable =
+    m.kind === "wolt" ? { "data-quotable": m.thread || m.id, "data-quote-n": m.n, "data-quote-by": m.wolt } : {};
+  // a message you decide on: it offers choices, or says a terminal waits for you. Its code is shown folded, all in view.
+  const decides = ask.options.length > 0 || m.meta?.via === "notify (terminal)";
   // a lodge phone: which session of the wolt wrote this, small, beside the time (its full name on hover or in Info)
   const wrote = !human ? m.meta?.from || m.meta?.session || "" : "",
     wroteShort = m.wolt ? wrote.replace(`${m.wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : wrote;
@@ -713,7 +720,7 @@ export function Message({
                   {...quotable}
                   className="text-chat leading-[1.45] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
                 >
-                  <Words text={ask.text} ctx={ctx} />
+                  <Words text={ask.text} ctx={ctx} wrap={decides} />
                 </div>
               ) : null}
               {ask.options.length > 0 && (
@@ -825,7 +832,7 @@ export function Message({
                   {...quotable}
                   className="text-reading leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
                 >
-                  <Words text={ask.text} ctx={ctx} />
+                  <Words text={ask.text} ctx={ctx} wrap={decides} />
                 </div>
               ) : null}
               {ask.options.length > 0 && (

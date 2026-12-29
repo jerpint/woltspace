@@ -210,9 +210,8 @@ const SCREENS = [
     name: "add-agent",
     on: "390,1000",
     go: async (page, w) => {
-      await tap(page, w, page.getByRole("button", { name: "Menu", exact: true }));
-      // same deal: a trailing help line is part of the row's accessible name
-      await tap(page, w, page.getByRole("button", { name: /^Add an agent/ }));
+      // in a lodge the phone menu has no row for it: the ＋ beside the wolts opens it
+      await tap(page, w, page.getByRole("button", { name: "Add an agent", exact: true }));
       await page.getByRole("dialog", { name: "Add an agent" }).waitFor();
     },
   },

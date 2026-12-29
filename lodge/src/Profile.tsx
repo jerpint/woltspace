@@ -7,7 +7,7 @@ import { Sheet, Grabber } from "./ui/Sheet";
 import { Action, Actions, Chip, Row, Section, Dot } from "./ui/parts";
 import { Button, IconButton, LinkButton } from "./ui/Button";
 import { Face } from "./ui/Face";
-import { appLink, canOpenApp, type LodgeApp } from "./apps";
+import { appLink, appReachLabel, canOpenApp, type LodgeApp } from "./apps";
 import type { Wolt } from "./room";
 import { Play, Plus, Square, SquareTerminal, X } from "lucide-react";
 import { HatGrid, putFace, putLook } from "./HatShop";
@@ -690,13 +690,6 @@ function WoltMore({
 }
 
 // a lodge phone, further down the wolt's card: what it says it is, and the lodge apps it keeps (from the tray's list)
-const shortReach = (a: LodgeApp) => {
-  const cf = a.cloudflare || a.shared;
-  if (a.tailnet && cf) return a.shared ? "tailscale · public" : "tailscale · cf";
-  if (a.tailnet) return "tailscale";
-  if (cf) return a.shared ? "public" : "cloudflare";
-  return "local";
-};
 let appsOnce: Promise<LodgeApp[]> | null = null;
 let wolvesOnce: Promise<WolvesData | null> | null = null;
 function WoltAbout({ w, onWolves }: { w: Wolt; onWolves?: (wolt: string) => void }) {
@@ -755,7 +748,7 @@ function WoltAbout({ w, onWolves }: { w: Wolt; onWolves?: (wolt: string) => void
                   {a.name}
                 </>
               }
-              aside={`${a.running ? "up" : "down"} · ${shortReach(a)}`}
+              aside={`${a.running ? "up" : "down"} · ${appReachLabel(a)}`}
               onClick={canOpenApp(a) ? () => window.open(appLink(a), "_blank", "noopener") : undefined}
             />
           ))}
