@@ -180,7 +180,7 @@ test("the lodge's teams, each with who is on it", async (t) => {
   const host = await mount(t);
   assert.match(host.textContent, /Builders/);
   assert.match(host.textContent, /1 team in the lodge/);
-  assert.match(row(host, "Builders").textContent, /2 wolts · lead astre/);
+  assert.match(row(host, "Builders").textContent, /2 woltslead astre/);
   assert.deepEqual(
     [...row(host, "Builders").querySelectorAll("img")].length,
     2, // a face for each member

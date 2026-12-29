@@ -1095,7 +1095,6 @@ export function WoltsPage({
           <div className="-mx-4">
             <LodgeTeamsBody
               wolts={state.members.wolts}
-              ringOf={(w) => woltColor(w, ctx.wolts)}
               title={<h1 className="lodge-title m-0 text-[32px] leading-tight text-ink">your teams</h1>}
             />
           </div>

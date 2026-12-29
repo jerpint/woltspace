@@ -194,11 +194,9 @@ type At = { team: Team; tab: "room" | "settings" } | "new" | null;
 export function LodgeTeamsBody({
   wolts,
   title,
-  ringOf,
 }: {
   wolts: Wolt[];
   title?: ReactNode; // the page's heading, beside "New team" on the list of teams
-  ringOf?: (wolt: string) => string; // a wolt's own colour, for the frame of its face
 }) {
   const [teams, setTeams] = useState<Team[] | null | "off" | "owner" | "down">(null);
   const [at, setAt] = useState<At>(null);
@@ -322,7 +320,7 @@ export function LodgeTeamsBody({
           icon={
             <span className="flex -space-x-2 -ml-1">
               {wolts.slice(0, 3).map((w) => (
-                <Face key={w.wolt} src={face(w.wolt)} size="sm" ring={ringOf?.(w.wolt)} />
+                <Face key={w.wolt} src={face(w.wolt)} size="sm" />
               ))}
             </span>
           }
@@ -347,7 +345,7 @@ export function LodgeTeamsBody({
             >
               <span className="flex justify-center items-end -space-x-3 h-16">
                 {members.slice(0, 4).map((m, i) => (
-                  <Face key={m.wolt} src={face(m.wolt)} size={i ? "md" : "lg"} ring={ringOf?.(m.wolt)} />
+                  <Face key={m.wolt} src={face(m.wolt)} size={i ? "md" : "lg"} />
                 ))}
                 {members.length > 4 && (
                   <span className="relative w-9 h-9 grid place-items-center rounded-full border-2 border-line bg-paper font-mono text-meta text-dim">
@@ -357,11 +355,10 @@ export function LodgeTeamsBody({
               </span>
               <b className="block mt-2 truncate font-mono text-ui text-ink">{t.name}</b>
               <span className="block truncate font-mono text-meta text-dim">
-                {members.length
-                  ? `${members.length} ${members.length === 1 ? "wolt" : "wolts"} · lead ${t.lead || "not chosen"}`
-                  : t.lead
-                    ? `lead ${t.lead}`
-                    : "no active lead"}
+                {members.length} {members.length === 1 ? "wolt" : "wolts"}
+              </span>
+              <span className="block truncate font-mono text-meta text-dim">
+                {t.lead ? `lead ${t.lead}` : "no active lead"}
               </span>
             </Press>
           );
