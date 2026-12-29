@@ -94,6 +94,17 @@ function paint(custom: Custom, base: Values, look: Look, part: number) {
     const { c, h } = toLch(set.hex);
     all[name] = set.in === look ? set.hex : toHex({ l: toLch(base[name]).l, c, h }, alphaOf(base[name]));
   }
+  // buttons set by hand: the other accent layers (chosen rows, your own reaction) take its hue, keeping their lightness
+  const acc = custom.hand["color-acc"];
+  if (acc) {
+    const { c, h } = toLch(acc.hex);
+    const from = toLch(base["color-acc"]).c || 1;
+    for (const [name, hex] of Object.entries(base)) {
+      if (!name.startsWith("color-acc-") || custom.hand[name]) continue;
+      const to = toLch(hex);
+      all[name] = toHex({ l: to.l, c: (to.c * c) / from, h }, alphaOf(hex));
+    }
+  }
   // move what the page made, never what the person set
   for (const p of reads(all)) {
     if (p.got >= p.min) continue;

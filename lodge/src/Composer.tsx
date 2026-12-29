@@ -499,7 +499,7 @@ export function Composer({
               setSlashDismissed(open);
               box.current?.blur();
             }}
-            className="flex-none w-[42px] h-[42px] mb-0.5 rounded-full bg-acc grid place-items-center border-0 cursor-pointer shadow-[0_2px_6px_#c4531e55,inset_0_1px_0_#ffffff40]"
+            className="flex-none w-[42px] h-[42px] mb-0.5 rounded-full bg-acc grid place-items-center border-0 cursor-pointer shadow-[0_2px_6px_color-mix(in_srgb,var(--color-acc)_33%,transparent),inset_0_1px_0_#ffffff40]"
           >
             <Zap size={21} className="text-white" fill="currentColor" />
           </GentleButton>

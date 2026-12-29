@@ -331,8 +331,8 @@ body {
 @keyframes glow {
   50% {
     box-shadow:
-      0 0 0 1px #c4531e44,
-      0 2px 12px #c4531e22;
+      0 0 0 1px color-mix(in srgb, var(--color-acc) 27%, transparent),
+      0 2px 12px color-mix(in srgb, var(--color-acc) 13%, transparent);
   }
 }
 @keyframes step {

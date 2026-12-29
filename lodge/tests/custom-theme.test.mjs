@@ -65,3 +65,11 @@ test("writing set by hand so it can't be read is reported, not quietly changed",
   assert.ok(out.faint.light.some((p) => p.startsWith("color-ink on")));
   assert.deepEqual(out.faint.dark, []);
 });
+
+test("buttons set by hand carry their hue to the other accent layers", () => {
+  const { vars } = build({ ...plain(), hand: { "color-acc": { hex: "#ff3da8", in: "dark" } } }, base);
+  for (const look of ["light", "dark"]) {
+    assert.ok(vars[look]["color-acc-tab"]);
+    assert.notEqual(vars[look]["color-acc-tab"], base[look]["color-acc-tab"]);
+  }
+});

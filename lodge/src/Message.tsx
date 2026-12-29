@@ -591,7 +591,7 @@ export function Message({
   const avatar = human ? personAvatar(who.name, who.color, worn.people[m.email!]) : woltFace(m.wolt, m.creature);
   const readers = mine ? ctx.seen[m.id] || [] : [];
   const solid: CSSProperties = mine
-    ? { backgroundColor: tint(ctx.person(ctx.me).color, 0.82) }
+    ? { backgroundColor: tint(own(ctx.person(ctx.me).color), 0.82) }
     : !human
       ? {
           backgroundColor: tint(woltColor(m.wolt, ctx.wolts), WASH),
@@ -635,8 +635,8 @@ export function Message({
                 mine ? (firstOfRun ? "rounded-tr-chip" : "") : firstOfRun ? "rounded-tl-chip" : ""
               }`}
               style={{
-                background: tint(voice, mine ? 0.8 : human ? 0.86 : WASH),
-                borderColor: tint(voice, 0.6),
+                background: tint(mine ? own(voice) : voice, mine ? 0.8 : human ? 0.86 : WASH),
+                borderColor: tint(mine ? own(voice) : voice, 0.6),
               }}
             >
               {!mine && firstOfRun && (
@@ -873,7 +873,7 @@ const LIT: Record<string, string> = {
   "#3f8a3a": "#6dfa5c",
   "#c4531e": "#ff7a45",
 };
-const lit = (hex: string) => LIT[hex.toLowerCase()] || mix(hex, "#ffffff", 0.42);
+const lit = (hex: string) => (hex.startsWith("var(") ? hex : LIT[hex.toLowerCase()] || mix(hex, "#ffffff", 0.42));
 // in the dark a bubble's fill stays calm and only its edge is lit
 const inDark = (hex: string, t: number) => (t > 0.7 ? hex : lit(hex));
 export const tint = (hex: string, t: number) =>
@@ -888,6 +888,8 @@ export const ring = (hex: string) => (look() === "dark" ? lit(hex) : hex);
 // the disc behind a wolt's face is inside a drawn picture, where tokens don't reach: whoever draws one calls useLook()
 // with a theme on the disc stays pale in the dark too, so a wolt is as clear by night as by day
 const themed = () => typeof document !== "undefined" && !!document.documentElement.dataset?.theme;
+// your own bubble: your colour in the lodge's look, the buttons' colour under a theme of your own
+const own = (hex: string) => (themed() && mixes ? "var(--color-acc)" : hex);
 export const plate = (hex: string) =>
   look() === "dark" && !themed() ? mix(lit(hex), "#1f1711", 0.84) : mix(hex, "#ffffff", 0.78);
 

@@ -19,3 +19,13 @@ test("checked colours become a theme set in the light look; other names are left
   const made = fromColours({ "--color-acc": "#1f6f8b", "--color-go": "#ffffff" });
   assert.deepEqual(made.hand, { "color-acc": { hex: "#1f6f8b", in: "light" } });
 });
+
+test("a dark page colour makes them the dark look's colours", () => {
+  const made = fromColours({ "--color-paper": "#0d0221", "--color-acc": "#ff2a6d" });
+  assert.deepEqual(made.hand["color-acc"], { hex: "#ff2a6d", in: "dark" });
+});
+
+test("the wolt is given every name a dark set needs to pass the reading check, and they are kept", () => {
+  assert.match(ask("night"), /color-ink-soft, color-working-ink/);
+  assert.ok(fromColours({ "--color-ink-mid": "#ddddff" }).hand["color-ink-mid"]);
+});
