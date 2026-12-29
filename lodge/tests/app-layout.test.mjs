@@ -174,3 +174,25 @@ test("the phone tray remembers its page across an App remount", async () => {
     await app.close();
   }
 });
+
+test("on a phone the lodge's places sit along the bottom, and step aside for an open chat", async () => {
+  const bar = (app) => app.host.querySelector("[data-places-bar]");
+  let app = await render(390);
+  try {
+    assert.equal(!!bar(app), false, "an open chat has the whole screen");
+    await click(app.host.querySelector('[aria-label="Back to the chats"]'));
+    await act(async () => await new Promise((r) => setTimeout(r, 300)));
+    assert.equal(!!bar(app), true, "back on the list, the bar is there");
+    await click(bar(app).querySelector('[aria-label="Your wolts"]'));
+    assert.match(app.host.textContent, /your wolts/);
+    assert.equal(!!bar(app), true, "and it stays on the page it opened");
+  } finally {
+    await app.close();
+  }
+  app = await render(1000);
+  try {
+    assert.equal(!!bar(app), false, "a wider window has its own rail");
+  } finally {
+    await app.close();
+  }
+});

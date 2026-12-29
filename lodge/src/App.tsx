@@ -91,6 +91,7 @@ import { PageViewer } from "./Page";
 import opening from "./opening.png";
 import { roomPages } from "./roomPages";
 import { ShareButton } from "./Share";
+import { PlacesBar, type Place } from "./PlacesBar";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, PanelRight } from "lucide-react";
 const Dock = lazy(() => import("./Dock")); // the dock (dockview): its library loads only on a wide screen
 import { usePush } from "./push";
@@ -3513,8 +3514,35 @@ export function App() {
     );
   };
 
+  const phoneNav = !twoPane
+    ? {
+        at: thread ? "" : mob,
+        go: (to: Place) => {
+          setMenu(false);
+          if (to === "map") {
+            openLodgeMap();
+            return;
+          }
+          if (to === "apps") {
+            setAppsOpen(true);
+            return;
+          }
+          if (to === "wolves") {
+            setWolves({});
+            return;
+          }
+          setThread("");
+          setMob(to);
+        },
+        waiting: chatsByWolt(roots, replies, state, seen).filter((c) => c.fresh && c.last.kind === "wolt").length,
+        lodge: state.lodge,
+      }
+    : undefined;
   const room = (
-    <div className="h-full flex relative bg-paper" {...menuSwipe.screen}>
+    <div
+      className={`h-full flex relative bg-paper ${phoneNav && !thread ? "pb-[calc(48px+env(safe-area-inset-bottom))]" : ""}`}
+      {...menuSwipe.screen}
+    >
       <div className="flex-1 min-h-0 min-w-0 flex relative">
         {/* on a phone the chat list stays underneath an open chat, so swiping the chat away shows where you're going */}
         {lodgeDesk && (
@@ -3699,7 +3727,18 @@ export function App() {
       </div>
       {sheets}
       {mobPage && !twoPane && !thread && (
-        <div className="fixed inset-0 z-page overflow-y-auto overscroll-contain bg-paper">{mobPage}</div>
+        <div className="fixed inset-0 z-page overflow-y-auto overscroll-contain bg-paper pb-16">{mobPage}</div>
+      )}
+      {/* on a phone-sized screen the places stay in sight; an open chat has the whole screen, and its back arrow */}
+      {!loading && phoneNav && !thread && (
+        <PlacesBar
+          at={phoneNav.at}
+          go={phoneNav.go}
+          waiting={phoneNav.waiting}
+          wolves={phoneNav.lodge}
+          onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
+          onShell={lodgeShell}
+        />
       )}
       {!loading && !twoPane && (
         <LodgeMap
@@ -3734,33 +3773,7 @@ export function App() {
         onEveryone={() => setThread("")}
         onSettings={state.lodge ? () => setLodgeSettings(true) : undefined}
         onShell={lodgeShell}
-        nav={
-          !twoPane
-            ? {
-                at: thread ? "" : mob,
-                go: (to) => {
-                  setMenu(false);
-                  if (to === "map") {
-                    openLodgeMap();
-                    return;
-                  }
-                  if (to === "apps") {
-                    setAppsOpen(true);
-                    return;
-                  }
-                  if (to === "wolves") {
-                    setWolves({});
-                    return;
-                  }
-                  setThread("");
-                  setMob(to);
-                },
-                waiting: chatsByWolt(roots, replies, state, seen).filter((c) => c.fresh && c.last.kind === "wolt")
-                  .length,
-                lodge: state.lodge,
-              }
-            : undefined
-        }
+        nav={phoneNav}
         main={state.main}
         looks={state.looks}
         faces={state.faces}
