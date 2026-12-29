@@ -115,6 +115,14 @@ function TeamForm({
           className={`${field} block w-full h-9`}
         />
       </Section>
+      <div className="mt-3 flex items-center gap-3">
+        <Button tone="main" size="sm" disabled={busy || !name.trim() || !lead} onClick={save}>
+          {busy ? "Saving…" : id ? "Save team" : "Create team"}
+        </Button>
+        <span role="status" className={note}>
+          {said}
+        </span>
+      </div>
       <Section title="On the team" aside={on.length ? `${on.length} · tap Lead to choose the lead` : undefined}>
         {id && !lead && <p className="mb-2 text-label text-waiting-ink">No active team lead. Choose a lead to save.</p>}
         {on.length === 0 && <p className={note}>Nobody yet. Add wolts from the list below; the first one leads.</p>}
@@ -177,14 +185,6 @@ function TeamForm({
           </p>
         )}
       </Section>
-      <div className="mt-4 flex items-center gap-3">
-        <Button tone="main" size="sm" disabled={busy || !name.trim() || !lead} onClick={save}>
-          {busy ? "Saving…" : id ? "Save team" : "Create team"}
-        </Button>
-        <span role="status" className={note}>
-          {said}
-        </span>
-      </div>
     </>
   );
 }
