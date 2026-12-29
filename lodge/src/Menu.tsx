@@ -209,18 +209,6 @@ export function Menu({
               </span>
             </div>
           )}
-          {!relayRoom && (
-            <MenuRow
-              lead={<Squirrel size={20} className="text-acc" />}
-              onClick={() => {
-                close();
-                onAgent();
-              }}
-              aside={<ChevronRight size={20} className="text-acc" />}
-            >
-              Add an agent<small className="block text-xs text-dim">An invite for your wolt or any AI agent</small>
-            </MenuRow>
-          )}
           {relayRoom && guestAgents !== undefined && (relayHost || guestAgents) && (
             <MenuRow
               lead={<Squirrel size={20} className="text-acc" />}
