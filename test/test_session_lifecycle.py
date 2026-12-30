@@ -504,10 +504,11 @@ class TestStartSessionSiteAutoStart:
 
     @patch("sessions.subprocess.run")
     def test_prompt_passed_verbatim_to_tmux(self, mock_run, tmp_path):
-        """start_session() should pass the prompt to run-session.sh without appending start-chat.
+        """start_session() stages the prompt privately and passes only --prompt-key to tmux.
 
         run-session.sh is responsible for appending /woltspace:start-chat — Python must not duplicate it.
         """
+        import shlex
         self.sessions.start_session(
             wolt="testwolt",
             prompt="hello world",
@@ -515,11 +516,14 @@ class TestStartSessionSiteAutoStart:
         )
         # Find the tmux new-session call
         tmux_cmd = mock_run.call_args[0][0]
-        # The last arg is the shell command: run-session.sh <name> <dir> <prompt>
+        # The last arg is the shell command: env ... run-session.sh <name> --prompt-key <key>
         shell_cmd = tmux_cmd[-1]
-        # Prompt should appear exactly once, not duplicated or with start-chat appended
-        assert "hello world" in shell_cmd
+        assert "hello world" not in shell_cmd
         assert "/woltspace:start-chat" not in shell_cmd
+        tokens = shlex.split(shell_cmd)
+        key = tokens[tokens.index("--prompt-key") + 1]
+        staged = self.sessions._consume_launch_prompt(tmp_path, key)
+        assert staged == "hello world"
 
 
 # ---------------------------------------------------------------------------

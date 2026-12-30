@@ -160,29 +160,30 @@ class TestCreatureRouting:
 class TestCommandBuilding:
     """build_session_command must produce shell-safe commands."""
 
-    def test_simple_prompt(self):
+    def test_simple_prompt_key(self):
         from bot.core import build_session_command
-        cmd = build_session_command("test-1", "hello world")
-        assert "'hello world'" in cmd
+        cmd = build_session_command("test-1", "a1b2c3d4e5f60718")
+        assert shlex.split(cmd)[-3:] == ["test-1", "--prompt-key", "a1b2c3d4e5f60718"]
 
-    def test_shell_metacharacters(self):
+    def test_shell_metacharacters_quoted(self):
         from bot.core import build_session_command
         dangerous = "play gy!be; rm -rf /; $(whoami) `id`"
         cmd = build_session_command("test-2", dangerous)
-        # Must be in single quotes
-        assert "rm -rf" in cmd
+        # Every token is shell-quoted
+        assert shlex.split(cmd)[-2:] == ["--prompt-key", dangerous]
         assert "$(whoami)" not in cmd.replace(shlex.quote(dangerous), "")
 
     def test_resume_flag(self):
         from bot.core import build_session_command
-        cmd = build_session_command("test-3", "hello there", resume=True)
+        cmd = build_session_command("test-3", "a1b2c3d4e5f60718", resume=True)
         assert "--resume" in cmd
-        assert cmd.index("--resume") < cmd.index("'hello there'")
+        assert cmd.index("--resume") < cmd.index("--prompt-key")
 
     def test_empty_prompt(self):
         from bot.core import build_session_command
         cmd = build_session_command("test-4", "")
         assert cmd.rstrip().endswith("test-4")
+        assert "--prompt-key" not in cmd
 
     def test_script_path_with_space(self):
         # e.g. uv's default tool dir on macOS has a space in it.
@@ -190,8 +191,8 @@ class TestCommandBuilding:
         from bot.core import build_session_command
         script = Path("/opt/tool dir/woltspace/bin/run-session.sh")
         with patch.object(sessions, "RUN_SESSION_SCRIPT", script):
-            cmd = build_session_command("test-5", "hi")
-        assert shlex.split(cmd) == [str(script), "test-5", "hi"]
+            cmd = build_session_command("test-5", "a1b2c3d4e5f60718")
+        assert shlex.split(cmd) == [str(script), "test-5", "--prompt-key", "a1b2c3d4e5f60718"]
 
 
 # ---------------------------------------------------------------------------

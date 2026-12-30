@@ -534,8 +534,10 @@ print(json.dumps(args))
         assert wrapper == str(sessions.RUN_SESSION_SCRIPT)
         mode = "resume" if arguments and arguments[0] == "--resume" else "spawn"
         rest = arguments[1:] if mode == "resume" else arguments
-        prompt = rest[-1] if rest else ""
-        engine = sessions.prepare_session_command(name, mode, prompt)
+        if rest[:1] == ["--prompt-key"]:
+            engine = sessions.prepare_session_command(name, mode, prompt_key=rest[1])
+        else:
+            engine = sessions.prepare_session_command(name, mode)
         result = subprocess.run(
             shlex.split(engine),
             env={**env, "WOLTSPACE_WOLT_SESSION": name, "WOLTSPACE_WOLT_HOME": str(home)},
