@@ -1086,9 +1086,10 @@ async def request_origin_guard(request: Request, call_next):
 # Who may use the microphone and camera, and who may frame a page. The Lodge page
 # and its embedded chat record voice notes and take photos; a wolt's site page
 # frames that chat in its drawer, so it allows them for its own origin too. The
-# Lodge page frames nothing above it; a site page and the chat only their own
-# origin. Every other page of the lodge gets neither. Apps on their own
-# subdomain own their headers.
+# Lodge page may be framed by nobody; a site page and the chat only by their own
+# origin. Every other page of the lodge gets neither device, and only the lodge's
+# own origin may frame it, unless the answer already names who may (an app's
+# refusal card does). Apps on their own subdomain own their headers.
 _DEVICES_SELF = "microphone=(self), camera=(self)"
 _DEVICES_NONE = "microphone=(), camera=()"
 _FRAMED_BY_SELF = re.compile(r"/wolt/[^/]+/site(?:/.*)?|/lodge-embed/?")
@@ -1101,7 +1102,9 @@ def device_policy(path: str, csp: str | None) -> dict[str, str]:
     elif _FRAMED_BY_SELF.fullmatch(path):
         ancestors = "'self'"
     else:
-        return {"Permissions-Policy": _DEVICES_NONE}
+        named = any(d.split()[0].lower() == "frame-ancestors" for d in re.split("[;,]", csp or "") if d.strip())
+        return {"Permissions-Policy": _DEVICES_NONE,
+                "Content-Security-Policy": csp if named else "; ".join([*([csp] if csp else []), "frame-ancestors 'self'"])}
     kept = [d.strip() for d in (csp or "").split(";") if d.strip() and d.split()[0].lower() != "frame-ancestors"]
     return {"Permissions-Policy": _DEVICES_SELF,
             "Content-Security-Policy": "; ".join([*kept, f"frame-ancestors {ancestors}"])}
@@ -1112,7 +1115,8 @@ async def device_policy_headers(request: Request, call_next):
     response = await call_next(request)
     if _extract_app_subdomain(request.headers.get("host") or ""):
         return response
-    for name, value in device_policy(request.url.path, response.headers.get("content-security-policy")).items():
+    csp = ", ".join(response.headers.getlist("content-security-policy"))
+    for name, value in device_policy(request.url.path, csp).items():
         response.headers[name] = value
     return response
 
