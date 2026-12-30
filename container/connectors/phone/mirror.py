@@ -126,8 +126,12 @@ def validate_questions(tool_input: dict) -> list[dict] | None:
             if desc is not None and not isinstance(desc, str):
                 return None
             entry = {"label": visible(label)}
+            preview = opt.get("preview")
+            has_preview = isinstance(preview, str) and bool(preview.strip())
             if desc:
-                entry["description"] = visible(desc)
+                entry["description"] = f"{visible(desc)} (preview in terminal)" if has_preview else visible(desc)
+            elif has_preview:
+                entry["description"] = "Preview in terminal"
             clean_opts.append(entry)
         item = {"question": visible(prompt), "options": clean_opts, "multiSelect": bool(multi)}
         if header:
@@ -452,10 +456,11 @@ class Mirror:
         until = time.monotonic() + WAIT
         while not request.done.wait(0.5):
             if gone() or time.monotonic() > until:
+                request.done.set()
                 let_go(code)
                 break
         if not request.decision:
-            self.chats.patch_message(line["id"], question={**question_obj, "state": "closed"})
+            self.chats.close_question(c["thread"], code, line["id"])
         return request.decision
 
     def look(self, session: str) -> None:
