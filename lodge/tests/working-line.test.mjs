@@ -274,6 +274,13 @@ async function mountAt(t, width, stateOverrides, chatId = "c1") {
   return host;
 }
 
+// a tap on the working line: where the terminal can be framed it opens a peek first, and "dive in" goes all the way
+async function dive(row) {
+  await click(row);
+  const go = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === "dive in >_");
+  if (go) await click(go);
+}
+
 async function click(el) {
   assert.ok(el, "expected element to click");
   await act(async () => {
@@ -290,8 +297,16 @@ test("state 1 (no reply yet): working line is tappable and opens the bound sessi
   const row = phone.querySelector(".gnaw-row");
   assert.ok(row, "expected working line in chat");
   assert.equal(row.tagName, "BUTTON", "working line renders as a button, not a plain div or new-tab link");
-  assert.equal(row.getAttribute("aria-label"), "alpha is working: open its terminal");
+  assert.equal(row.getAttribute("aria-label"), "alpha is working: peek at its terminal");
+  assert.doesNotMatch(row.textContent, /peek/, "the peek is what a tap does; the row needs no label for it");
   await click(row);
+  const look = document.querySelector('iframe[title="alpha\'s terminal, a peek"]');
+  assert.ok(look, "a tap opens the small window first");
+  assert.equal(look.getAttribute("tabindex"), "-1", "to look at, not to type in");
+  assert.equal(phone.querySelector('iframe[title="alpha\'s terminal"]'), null, "the full terminal is one more step");
+  await click(document.querySelector('[role="dialog"] button[aria-label="Close"]'));
+  assert.equal(document.querySelector('[role="dialog"] iframe'), null, "closing leaves you in the chat");
+  await dive(row);
   assert.equal(windowOpened.length, 0, "does not open a new browser tab");
   const frame = phone.querySelector('iframe[title="alpha\'s terminal"]');
   assert.ok(frame, "opens framed terminal overlay on phone");
@@ -304,7 +319,7 @@ test("state 1 (no reply yet): working line is tappable and opens the bound sessi
   const dockRow = dock.querySelector(".gnaw-row");
   assert.ok(dockRow);
   assert.equal(dockRow.tagName, "BUTTON");
-  await click(dockRow);
+  await dive(dockRow);
   assert.equal(windowOpened.length, 0);
   assert.equal(dockOpened.length, 1);
   assert.deepEqual(dockOpened[0].s, { kind: "terminal", wolt: "alpha", thread: "c1" });
@@ -347,7 +362,7 @@ test("state 2 (session switched, no reply yet): working line opens the new sessi
   const row = host.querySelector(".gnaw-row");
   assert.ok(row);
   assert.equal(row.tagName, "BUTTON", "switched session with no reply yet is tappable");
-  await click(row);
+  await dive(row);
   assert.equal(windowOpened.length, 0);
   const frame = host.querySelector('iframe[title="alpha\'s terminal"]');
   assert.ok(frame);
@@ -384,7 +399,7 @@ test("messages name an old dead session while state.sessions names the new one (
   const phoneRow = phone.querySelector(".gnaw-row");
   assert.ok(phoneRow);
   assert.equal(phoneRow.tagName, "BUTTON");
-  await click(phoneRow);
+  await dive(phoneRow);
   assert.equal(windowOpened.length, 0);
   const frame = phone.querySelector('iframe[title="alpha\'s terminal"]');
   assert.ok(frame);
@@ -395,7 +410,7 @@ test("messages name an old dead session while state.sessions names the new one (
   const dockRow = dock.querySelector(".gnaw-row");
   assert.ok(dockRow);
   assert.equal(dockRow.tagName, "BUTTON");
-  await click(dockRow);
+  await dive(dockRow);
   assert.equal(windowOpened.length, 0);
   assert.equal(dockOpened.length, 1);
   assert.deepEqual(dockOpened[0].s, { kind: "terminal", wolt: "alpha", thread: "c1" });
@@ -427,7 +442,7 @@ test("state 3 (already replied): working line opens in-app via openTerminal inst
   assert.ok(row);
   assert.equal(row.tagName, "BUTTON", "no longer renders an <a target='_blank'>");
   assert.equal(row.getAttribute("href"), null);
-  await click(row);
+  await dive(row);
   assert.equal(windowOpened.length, 0, "does not open a second new browser tab at the public URL");
   const frame = host.querySelector('iframe[title="alpha\'s terminal"]');
   assert.ok(frame);
@@ -553,7 +568,7 @@ test("real Dock map popup: tapping the working line turns the popup to its termi
   const popRow = popup.querySelector(".gnaw-row");
   assert.ok(popRow, "working line rendered inside map popup");
   assert.equal(popRow.tagName, "BUTTON");
-  await click(popRow);
+  await dive(popRow);
 
   assert.equal(windowOpened.length, 0, "framed terminal does not open a browser tab");
   assert.ok(host.querySelector('[data-map-wolt="alpha"]'), "map stays on screen underneath popup");
@@ -577,7 +592,7 @@ test("real Dock map popup: tapping the working line turns the popup to its termi
   await click(host.querySelector('[aria-label="Messages"]'));
   assert.equal(host.querySelector(".map-pop"), null, "map closed when returning to Messages");
   assert.equal(host.querySelector('iframe[title="alpha\'s terminal"]'), null, "chat tab stayed on chat face");
-  await click(host.querySelector(".gnaw-row"));
+  await dive(host.querySelector(".gnaw-row"));
   assert.ok(host.querySelector('iframe[title="alpha\'s terminal"]'), "chat tab tap still flips chat tab to terminal");
 
   // 2) Unframeable terminal in map popup (term.frame empty): opens in browser window and keeps map & popup
@@ -622,7 +637,7 @@ test("real Dock map popup: tapping the working line turns the popup to its termi
   await click(host.querySelector('[data-map-wolt="alpha"]'));
   const popup2 = host.querySelector(".map-pop");
   assert.ok(popup2);
-  await click(popup2.querySelector(".gnaw-row"));
+  await dive(popup2.querySelector(".gnaw-row"));
   assert.equal(windowOpened.length, 1, "unframed terminal opens in new browser window");
   assert.equal(windowOpened[0].url, "https://public.lodge.example/tui?session=alpha-ext-999999");
   assert.ok(host.querySelector('[data-map-wolt="alpha"]'), "map stays on screen");

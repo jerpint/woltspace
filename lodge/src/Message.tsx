@@ -56,6 +56,7 @@ export type Ctx = {
   openOrigin?: (page: string) => void;
   busy?: (place: string) => Wolt[];
   openTerminal?: (place: string, wolt: string) => (() => void) | undefined;
+  peek?: (place: string, wolt: string, dive: () => void) => ((row: Element) => void) | undefined; // a small window first, then `dive`
   freshChat?: (place: string) => boolean;
   rows?: boolean;
   compact?: boolean;
