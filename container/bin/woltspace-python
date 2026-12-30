@@ -6,8 +6,8 @@
 # wheel owns through the `connectors` extra — PyJWT, python-dotenv — which no
 # ambient `python3` has.
 #
-# The image creates /usr/local/bin/woltspace-python as a symlink at build time,
-# so in the container this name has always resolved. Natively it resolved to
+# The image installs /usr/local/bin/woltspace-python as a wrapper for its venv.
+# In the container this name has always resolved. Natively it resolved to
 # nothing at all: every `woltspace-python` shebang in the bundle died with
 # `env: woltspace-python: No such file or directory`. That is how
 # `GH_TOKEN=$(gh-app-token) gh ...` came to run as whoever `gh` had stored
@@ -20,7 +20,7 @@
 #
 # Resolution order, first hit wins:
 #   1. $WOLTSPACE_PYTHON              — explicit override
-#   2. /usr/local/bin/woltspace-python — the image's own symlink
+#   2. /usr/local/bin/woltspace-python — the image's own wrapper
 #   3. <venv>/bin/python              — arithmetic from this script's location
 #   4. the interpreter in the `woltspace` console script's shebang
 #   5. a python3 that can import the wheel's dependencies
@@ -43,7 +43,7 @@ if [ -n "${WOLTSPACE_PYTHON:-}" ] && [ -x "${WOLTSPACE_PYTHON}" ]; then
   exec "${WOLTSPACE_PYTHON}" "$@"
 fi
 
-# 2. The image's symlink. Never this script — that would be a loop, and the
+# 2. The image's wrapper. Never this script — that would be a loop, and the
 #    comparison has to be made after resolving it: on an install where that
 #    path links back into the bundle rather than to the venv python, comparing
 #    the unresolved name would find no match and exec this file forever.

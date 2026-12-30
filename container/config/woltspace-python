@@ -1,0 +1,3 @@
+#!/bin/sh
+# Preserve the venv executable path so Python finds the adjacent pyvenv.cfg.
+exec /opt/woltspace/tools/woltspace/bin/python "$@"

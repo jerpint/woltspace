@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import sys
+import venv
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,6 +24,32 @@ sys.path.insert(0, str(ROOT / "container" / "lib"))
 
 from woltspace import container_entrypoint as boot  # noqa: E402
 from harnesses import build_command, platform_skill_invoke  # noqa: E402
+
+
+def test_image_alias_preserves_venv_for_shipped_shebang(tmp_path):
+    venv_dir = tmp_path / "uv-tools" / "woltspace"
+    venv.EnvBuilder(symlinks=True, with_pip=False).create(venv_dir)
+    image_bin = tmp_path / "image-bin"
+    image_bin.mkdir()
+    alias = image_bin / "woltspace-python"
+    wrapper = (ROOT / "container" / "config" / "woltspace-python").read_text()
+    alias.write_text(wrapper.replace("/opt/woltspace/tools", str(venv_dir.parent)))
+    alias.chmod(0o755)
+    bundle_bin = tmp_path / "bundle-bin"
+    bundle_bin.mkdir()
+    shim = bundle_bin / "woltspace-python"
+    shim.write_text((ROOT / "container" / "bin" / "woltspace-python").read_text().replace("/usr/local/bin/woltspace-python", str(alias)))
+    shim.chmod(0o755)
+    probe = bundle_bin / "probe"
+    probe.write_text("#!/usr/bin/env woltspace-python\nimport sys\nassert sys.prefix == sys.argv[1]\n"
+                     "assert sys.prefix != sys.base_prefix\nassert sys.argv[2:] == ['two words']\n")
+    probe.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": f"{bundle_bin}:{image_bin}:/usr/bin:/bin"}
+    for path in (alias, probe):
+        args = [str(path), str(probe)] if path == alias else [str(probe)]
+        result = subprocess.run([*args, str(venv_dir), "two words"], env=env,
+                                capture_output=True, text=True, timeout=15, check=False)
+        assert result.returncode == 0, result.stderr
 
 
 # ---------------------------------------------------------------------------
