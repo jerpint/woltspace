@@ -216,6 +216,36 @@ def test_a_dialog_that_only_the_terminal_can_answer_is_told_in_the_chat_once(tmp
     assert len(side.chats.lines) == 2 and "Allow creation of this file?" in side.chats.lines[1]
 
 
+@pytest.mark.parametrize("dialog", [AGY, "> 1. Yes\n  2. No\n\u2691 1 needs you"])  # the second: no words above its choices
+def test_a_dialog_the_chat_was_told_of_holds_its_messages_until_it_is_gone(tmp_path, monkeypatch, dialog):
+    import mirror
+    monkeypatch.setattr("mirror.LOOKS", (0.01,))
+    HOLDING.clear()
+    side = _notice(tmp_path, [dialog])
+    _settle(side)
+    chat = side.chats.chat_for_session("s")
+    assert side.held(chat, "s") and side.chats.lines[-1].startswith("Your message waits: ")
+    side.event({"session": "s", "hook_event_name": "PostToolUse", "tool_name": "", "tool_input": {}})  # another tool's end
+    assert side.held(chat, "s")
+    for kept in (mirror.TOOLS, mirror.MARKS, mirror.TOLD, HOLDING):  # the connector starts again
+        kept.clear()
+    side = Mirror(side.chats, tmp_path, lambda session: dialog)
+    assert side.held(chat, "s")
+    side.screen = lambda session: QUIET  # answered there, whichever way
+    assert not side.held(chat, "s") and not side.pending("s")
+    side.screen = lambda session: dialog  # nothing is remembered of it
+    assert not side.held(chat, "s")
+
+
+def test_a_dialog_nobody_has_told_of_yet_holds_the_chat_too(tmp_path, monkeypatch):
+    monkeypatch.setattr("mirror.LOOKS", (9,))
+    HOLDING.clear()
+    side = _notice(tmp_path, [AGY])
+    assert side.held(side.chats.chat_for_session("s"), "s") and not side.pending("s")
+    side.screen = lambda session: QUIET
+    assert not side.held(side.chats.chat_for_session("s"), "s")
+
+
 def test_a_tool_that_ran_without_a_dialog_says_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr("mirror.LOOKS", (0.01, 0.02, 0.03))
     side = _notice(tmp_path, [QUIET])

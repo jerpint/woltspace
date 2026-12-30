@@ -249,13 +249,14 @@ class Mirror:
 
     # -- permissions -----------------------------------------------------------------------
 
-    def pending(self, session: str, value: bool | None = None) -> bool:
-        """Whether a request is open in the session, kept so a restart of the connector forgets nothing."""
+    def pending(self, session: str, value: bool | str | None = None) -> bool | str:
+        """Whether a request is open in the session, kept so a restart of the connector forgets nothing. As text:
+        what the engine's status line says while its dialog waits (waiting_dialog)."""
         key = "permission:" + session
         with self.chats.LOCK, self.chats.db() as c:
             if value is None:
                 row = c.execute("select v from kv where k=?", (key,)).fetchone()
-                return bool(row and json.loads(row[0]))
+                return json.loads(row[0]) if row else False
             c.execute("insert or replace into kv values (?, ?)", (key, json.dumps(value)))
         return value
 
@@ -309,12 +310,14 @@ class Mirror:
                 before = at
                 if self.tools.get(session) != turn:
                     return
-                asked = waiting_dialog(self.screen(session), self.marks.get(session, ""))
+                mark = self.marks.get(session, "")
+                asked = waiting_dialog(self.screen(session), mark)
                 if asked is None:
                     empty += 1
                     if empty > 1:  # twice in a row: it is gone, not a screen caught while it was being drawn
                         self.told.pop(session, None)
                     continue
+                self.pending(session, mark)  # before the notice: a message typed now must not answer the dialog
                 c = self.chats.chat_for_session(session)
                 if c and self.told.get(session) != asked:
                     self.told[session] = asked
@@ -354,8 +357,14 @@ class Mirror:
     def only_the_terminal(self, session: str) -> bool:
         """A permission dialog on screen with no hook waiting on it: a restarted connector, a request without
         buttons, or one just answered. Looked at twice: a screen caught while it is drawn shows none."""
-        return self.pending(session) and any(shows_dialog(self.screen(session)) or time.sleep(LOOK_AGAIN)
-                                             for _ in range(2))
+        pending = self.pending(session)
+        # An engine with a mark is looked at also before watch() has seen its dialog.
+        mark = pending if isinstance(pending, str) else self.marks.get(session, "")
+
+        def up() -> bool:
+            screen = self.screen(session)
+            return bool(pending and shows_dialog(screen)) or waiting_dialog(screen, mark) is not None
+        return bool(pending or mark) and any(up() or time.sleep(LOOK_AGAIN) for _ in range(2))
 
     def decide(self, c: dict, session: str, behavior: str, code: str) -> None:
         request = WAITING.get(code)
