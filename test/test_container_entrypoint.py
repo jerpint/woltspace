@@ -154,7 +154,8 @@ def fake_tmux(tmp_path, monkeypatch):
         code = failures.get(tuple(command[:3]), 0)
         if code and kwargs.get("check"):
             raise subprocess.CalledProcessError(code, command)
-        return subprocess.CompletedProcess(command, code, b"", b"")
+        empty = "" if any(kwargs.get(k) for k in ("text", "universal_newlines", "encoding")) else b""
+        return subprocess.CompletedProcess(command, code, empty, empty)
 
     monkeypatch.setattr(boot.subprocess, "run", run)
     monkeypatch.setattr(boot, "HOME", tmp_path / "home")
