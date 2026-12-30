@@ -21,6 +21,7 @@ import socket
 import sys
 import time
 import re
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -30,7 +31,9 @@ HOOKS = ("UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop")  # Clau
 # What the connector takes: those, and a notice of ours that a dialog waits in a terminal (no hook of Claude's:
 # written into its settings, it stops the session at a settings error).
 EVENTS = (*HOOKS, "PermissionNotice")
-KEPT = 3600  # seconds a typed line is remembered: it may sit queued behind a long turn
+KEPT = 86400  # seconds a typed line is remembered: it may sit queued behind a permission held for a day
+MOST = 500  # typed lines kept for a session, the newest
+JOINED = 20  # characters a typed line needs to be looked for inside a prompt: a short "yes" is in many of the owner's
 UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
 
@@ -63,7 +66,8 @@ def _folder(wolts_dir: str | Path) -> Path:
 
 
 def _squash(text: str) -> str:
-    return " ".join(text.split())
+    """Words with single spaces, without the characters a terminal may drop on the way (controls, zero-width ones)."""
+    return " ".join("".join(x for x in text if x.isspace() or unicodedata.category(x) not in ("Cc", "Cf")).split())
 
 
 def _mark(text: str) -> str:
@@ -72,7 +76,8 @@ def _mark(text: str) -> str:
 
 @contextmanager
 def _lines(wolts_dir: str | Path, session: str):
-    """The session's typed lines, each [time, length, hash] and never the words, under a lock."""
+    """The session's typed lines, each [time, length, hash, hash of its first characters] and never the words, under
+    a lock."""
     path = _folder(wolts_dir) / f"typed-{UNSAFE.sub('-', session)}.json"
     with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
@@ -83,7 +88,7 @@ def _lines(wolts_dir: str | Path, session: str):
         yield lines
         file.seek(0)
         file.truncate()
-        file.write(json.dumps(lines))
+        file.write(json.dumps(lines[-MOST:]))
 
 
 def typed(wolts_dir: str | Path, session: str, text: str) -> None:
@@ -93,14 +98,15 @@ def typed(wolts_dir: str | Path, session: str, text: str) -> None:
         return
     try:
         with _lines(wolts_dir, session) as lines:
-            lines.append([time.time(), len(text), _mark(text)])
+            lines.append([time.time(), len(text), _mark(text), _mark(text[:JOINED])])
     except OSError:
         pass
 
 
 def lodge_typed(wolts_dir: str | Path, session: str, prompt: str) -> bool:
-    """True when the whole prompt is lines the lodge typed (one, or several the engine took together);
-    they are then forgotten. A prompt with anything else in it is left alone, so no words of the owner's are lost."""
+    """True when the prompt is lines the lodge typed (one, or several the engine took together), or has a long one
+    in it, joined to a half-typed draft or an engine's note. Those lines are then forgotten. A short line counts
+    only as the whole prompt, so no words of the owner's are lost to it."""
     rest = _squash(prompt)
     if not rest:
         return False
@@ -110,11 +116,30 @@ def lodge_typed(wolts_dir: str | Path, session: str, prompt: str) -> bool:
             found = next((x for x in left if (len(rest) == x[1] or rest[x[1]:x[1] + 1] == " ")
                           and _mark(rest[:x[1]]) == x[2]), None)
             if not found:
-                return False
+                break
             left.remove(found)
             rest = rest[found[1] + 1:]
+        if rest:
+            left = _without_joined(lines, _squash(prompt))
+        ours = len(left) < len(lines)
         lines[:] = left
-    return True
+    return ours
+
+
+def _without_joined(lines: list, prompt: str) -> list:
+    """`lines` without the long ones that stand in the prompt and end where a word ends. They may start anywhere:
+    a paste follows a draft without a space. Only where a line's first characters match is the whole of it
+    compared: a prompt can be a long paste."""
+    left, starts, at = list(lines), {x[3] for x in lines if len(x) > 3}, 0
+    while at + JOINED <= len(prompt):
+        found = None
+        if (start := _mark(prompt[at:at + JOINED])) in starts:
+            found = next((x for x in left if x[3:] == [start] and prompt[at + x[1]:at + x[1] + 1] in ("", " ")
+                          and _mark(prompt[at:at + x[1]]) == x[2]), None)
+        if found:
+            left.remove(found)
+        at += found[1] if found else 1
+    return left
 
 
 def _socket(wolts_dir: str | Path) -> Path:

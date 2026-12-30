@@ -7,6 +7,7 @@ import http.client
 import importlib.util
 import json
 import socket
+import sys
 import threading
 import uuid
 from pathlib import Path
@@ -22,6 +23,7 @@ def _load_connector():
     spec = importlib.util.spec_from_file_location("phone_connector_group_controls_mod", CONNECTOR_PATH)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # it hands itself to the mirror by its name
     spec.loader.exec_module(mod)
     return mod
 

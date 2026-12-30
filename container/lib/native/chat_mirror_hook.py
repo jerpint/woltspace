@@ -27,10 +27,13 @@ class Local(http.client.HTTPConnection):
 def main() -> None:
     session = os.environ.get("WOLTSPACE_WOLT_SESSION", "")
     event = json.load(sys.stdin)
-    if not session or event.get("agent_id"):  # a subagent's turn is not the session's
+    name, subagent = event.get("hook_event_name"), bool(event.get("agent_id"))
+    # A subagent's turn is not the session's, but its permission dialog comes up in the session's terminal.
+    if not session or (subagent and name not in ("PermissionRequest", "PostToolUse")):
         return
-    body = json.dumps({"session": session, **{k: event[k] for k in FIELDS if k in event}})
-    asking = event.get("hook_event_name") == "PermissionRequest"
+    body = json.dumps({"session": session, **{k: event[k] for k in FIELDS if k in event},
+                       **({"subagent": True} if subagent else {})})
+    asking = name == "PermissionRequest"
     # A page that listens but does not answer must not hold up a turn: this runs on every tool the session uses.
     connection = Local(sys.argv[1], 86395 if asking else 2)
     connection.request("POST", "/hook/mirror", body, {"Content-Type": "application/json"})

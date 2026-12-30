@@ -26,16 +26,18 @@ ENGINE = re.compile(
 )
 
 
-def engines_own(prompt: str) -> bool:
+LODGE = ("[message from ", "[spawned by ")  # how the lodge starts what one wolt sends another (lib/sessions.py)
+
+
+def not_the_owners(prompt: str) -> bool:
     """The whole prompt is the engine's: one wrapped block, or several in a row (a hook's wake note is a
-    task-notification followed by a system-reminder). A word of the owner's beside a block keeps it theirs."""
+    task-notification followed by a system-reminder). A word of the owner's beside a block keeps it theirs.
+    Or it is another wolt's message, alone or after such blocks."""
     at = 0
-    while at < len(prompt):
-        block = ENGINE.match(prompt, at)
-        if not block:
-            return False
+    while block := ENGINE.match(prompt, at):
         at = block.end()
-    return bool(prompt.strip())
+    rest = prompt[at:].strip()
+    return rest.startswith(LODGE) if rest else bool(prompt.strip())
 
 
 # A tap sends back only its button's words, so each button carries its request's code, in characters that do not show:
@@ -48,6 +50,13 @@ VIA_PUSH = "notify (terminal)"  # a line that starts with "notify" also sends a 
 RULE = re.compile(r"^\s*─{20,}\s*$")  # a plain rule: the one naming the session is below the dialog
 # What stays at the bottom of the screen when a long command has scrolled the dialog's question off the top.
 CHOICES = re.compile(r"1\.\s*yes\b.*esc\s*to\s*cancel", re.I | re.S)
+# A question of Claude's own (AskUserQuestion). Any number: with many answers the first is off the bottom lines.
+QUESTION = re.compile(r"\b\d\.\s+\S.*enter\s+to\s+select.*esc\s+to\s+cancel", re.I | re.S)
+# The end of a dialog Claude draws above its input box, while text is in there and for a moment after Enter. Its footer
+# is in the last lines before the box, with no blank line after it: the same words in an older answer are followed by one.
+ABOVE_BOX = re.compile(r"\b\d+\.\s+\S.*^\s*(?:send\s+or\s+clear\s+your\s+message\s+to\s+answer"
+                       r"|you\s+can\s+answer\s+in\s+a\s+moment)(?!.*\n\s*\n)", re.I | re.S | re.M)
+ELSEWHERE = {"AskUserQuestion": "A question", "ExitPlanMode": "A plan"}  # tools whose dialog only the terminal can answer
 WAIT = 86340  # seconds a permission request is held, about a day; the hook itself is given a little longer
 TERMINAL_ONLY = "The chat can't answer this request any more: answer it in the terminal."
 DRAWN = 3.0  # seconds a dialog is given to come up: after a request came in, and after one before it ended
@@ -59,7 +68,7 @@ MARKS: dict = {}  # session -> the words its engine's terminal shows while a dia
 TOLD: dict = {}  # session -> the dialog the chat was last told of, until it is gone from the screen
 WHOLE = 6000  # characters of a request the chat shows; a longer one gets no buttons, never a cut text with Allow
 TOOL_NAME = 100  # characters of a tool's name; a longer one is not shown whole either
-HOLDING: set = set()  # the sessions whose chat was told that its messages wait for a permission
+HOLDING: set = set()  # (thread, session) of each chat that was told that its messages wait for a permission
 TAPPED: dict = {}  # session -> (tool, input) of each call a tap allowed while the same call was asked twice
 SETTLED: dict = {}  # (session, the engine's id of a request) -> when its end was told, kept SETTLED_FOR seconds
 SETTLED_FOR = 600
@@ -130,13 +139,25 @@ def release(session: str, only=None, rid: str = "") -> None:
                 return  # one call ended, so one request: the same call asked again is another
 
 
+def over_input_box(lines: list[str]) -> list[str]:
+    """The lines above Claude's input box, so that no draft in it is read as a dialog; all of them without a box. The
+    box is what is between the last plain rule and the nearest one, a session's name in it or not, with a ❯ below it."""
+    last = max((i for i, line in enumerate(lines) if RULE.match(line)), default=0)
+    top = next((i for i in range(last - 1, -1, -1)
+                if re.match(r"\s*─{20,}", lines[i]) and lines[i + 1].lstrip().startswith("\u276f")), len(lines))
+    return lines[:top]
+
+
 def shows_dialog(screen: str) -> bool:
-    """A permission dialog is on screen: its question, or, with that scrolled away, its choices at the bottom."""
+    """A dialog is on screen: a permission's or a plan's question, or, with that scrolled away, its choices at the
+    bottom, or a question of Claude's own, or any of them above the input box."""
     bottom = "\n".join([line for line in screen.splitlines() if line.strip()][-12:])
     lines = screen.rstrip().splitlines()
     rules = [i for i, line in enumerate(lines) if RULE.match(line)]
-    below = "\n".join(lines[rules[-1]:]) if rules else ""
-    return "doyouwantto" in "".join(below.split()).lower() or bool(CHOICES.search(bottom))
+    below = "".join("".join(lines[rules[-1]:]).split()).lower() if rules else ""
+    above = "\n".join(over_input_box(lines)[-16:]).rstrip()
+    return ("doyouwantto" in below or "wouldyouliketoproceed" in below
+            or bool(CHOICES.search(bottom) or QUESTION.search(bottom) or ABOVE_BOX.search(above)))
 
 
 def waiting_dialog(screen: str, mark: str) -> str | None:
@@ -178,28 +199,31 @@ class Mirror:
         tool, tool_input = str(data.get("tool_name") or "a tool"), data.get("tool_input") or {}
         if name == "PermissionRequest":
             c = self.chats.chat_for_session(session)
-            if c and tool not in ("AskUserQuestion", "ExitPlanMode"):  # those dialogs are the terminal's
+            if c and tool not in ELSEWHERE:
                 return self.permission(c, session, tool, tool_input, gone, data.get("engine_settles") is True,
-                                       str(data.get("request_id") or ""), data.get("terminal_only") is True)
+                                       str(data.get("request_id") or ""), data.get("terminal_only") is True,
+                                       data.get("subagent") is True)
+            self.arm(session)  # no buttons, but a message from a group or a page must not answer the dialog
+            if c:
+                self.chats.said(c, f"{ELSEWHERE[tool]} is waiting in the terminal.", {"via": VIA_PUSH, "session": session})
             return
         if name == "PermissionNotice":
             waits = str(data.get("waits") or "").strip()
-            if waits and chat_mirror.permissions(self.wolts_dir) and self.chats.chat_for_session(session):
+            if waits and chat_mirror.permissions(self.wolts_dir):
                 self.marks[session] = waits
                 self.look(session)
             return
         self.tools[session] = self.tools.get(session, 0) + 1  # the turn moved on: a look that is going on gives up
-        if name != "PostToolUse":
-            self.told.pop(session, None)  # the turn ended or a new one began: no dialog is left
-        elif session in self.marks and chat_mirror.permissions(self.wolts_dir):
-            self.look(session)  # a tool ran: the dialog of the next one may come up now
         if name == "PostToolUse":
-            release(session, (tool, tool_input), str(data.get("request_id") or ""))
-        else:
-            release(session)
-        if name == "PostToolUse":
+            if session in self.marks and chat_mirror.permissions(self.wolts_dir):
+                self.look(session)  # a tool ran: the dialog of the next one may come up now
+            if data.get("subagent") is not True:  # a subagent's request never waits here: it is not the session's twin
+                release(session, (tool, tool_input), str(data.get("request_id") or ""))
             return  # one tool ended; another's dialog may still be up, so `pending` stays until held() has looked
-        self.pending(session, False)
+        if name == "Stop" or not self.still_asked(session):
+            self.told.pop(session, None)  # the turn ended or a new one began: no dialog is left
+            release(session)
+            self.pending(session, False)
         # Read whether or not a chat shows this session, so a noted line does not linger.
         prompt = str(data.get("prompt") or "").strip()
         ours = name == "UserPromptSubmit" and chat_mirror.lodge_typed(self.wolts_dir, session, prompt)
@@ -211,7 +235,7 @@ class Mirror:
             self.mark(session)  # its chat may open during this turn, on the session's own first message
             return
         if name == "UserPromptSubmit":
-            theirs = bool(prompt) and not ours and not engines_own(prompt)
+            theirs = bool(prompt) and not ours and not not_the_owners(prompt)
             self.started(session, theirs)
             if theirs:
                 owners = self.chats.owners()
@@ -269,19 +293,32 @@ class Mirror:
             c.execute("insert or replace into kv values (?, ?)", (key, json.dumps(value)))
         return value
 
+    def arm(self, session: str) -> None:
+        """A dialog comes up that nothing here waits on: held() reads the screen to know when it is over."""
+        UNTIL[session] = time.monotonic() + DRAWN
+        self.pending(session, True)
+
+    def still_asked(self, session: str) -> bool:
+        """A prompt typed in the terminal under an open dialog is only queued: the dialog is still to be answered."""
+        waiting = [r for r in list(WAITING.values()) if r.session == session]
+        if not waiting and not self.pending(session):
+            return False
+        return (any(r.settles for r in waiting) or time.monotonic() < UNTIL.get(session, 0)  # it may still be drawn
+                or self.only_the_terminal(session))
+
     def permission(self, c: dict, session: str, tool: str, tool_input: dict, gone, settles=False, rid="",
-                   terminal_only=False) -> str | None:
+                   terminal_only=False, subagent=False) -> str | None:
         detail, name = visible(operation(tool_input)), " ".join(visible(tool).replace("`", "'").split())
         # No Allow for what the chat cannot show in full: the owner would approve what they did not read.
-        buttons = not terminal_only and len(detail) <= WHOLE and len(name) <= TOOL_NAME
+        buttons = not terminal_only and not subagent and len(detail) <= WHOLE and len(name) <= TOOL_NAME
         if rid and (session, rid) in SETTLED:
             return None  # answered in the terminal before it got here
         asked = f"Permission needed: {name[:TOOL_NAME]}\n```\n"
         cut = detail[:1500].replace("```", "'''") + ("\n[... cut]" if len(detail) > 1500 else "")
-        only_there = f"{asked}{cut}\n```\nThis request is not shown in full here: answer it in the terminal."
-        if not buttons and not rid:  # nothing will say when it ends: held() reads the screen
-            UNTIL[session] = time.monotonic() + DRAWN
-            self.pending(session, True)  # before the notice: a chat message typed now must not reach the dialog
+        why = "A subagent asks this" if subagent else "This request is not shown in full here"
+        only_there = f"{asked}{cut}\n```\n{why}: answer it in the terminal."
+        if not buttons and not rid:  # nothing will say when it ends
+            self.arm(session)  # before the notice: a chat message typed now must not reach the dialog
             self.chats.said(c, only_there, {"via": VIA_PUSH, "session": session})
             return None
         with ISSUE:  # never the code of a request that is still open: it would take that request's place
@@ -353,19 +390,21 @@ class Mirror:
 
     def held(self, c: dict, session: str) -> bool:
         """True while a permission question is open: whatever is delivered then ends in Enter, which the dialog
-        reads as yes. The connector keeps the message and asks again; the chat is told once."""
+        reads as yes. The connector keeps the message and asks again; the chat is told once, a group too."""
         waiting = [r for r in list(WAITING.values()) if r.session == session]
         if not waiting and self.pending(session) and time.monotonic() < UNTIL.get(session, 0):
             return True  # too early to tell by the screen, or to tell the chat
         if not waiting and not self.only_the_terminal(session):
             if self.pending(session):
                 self.pending(session, False)
-            HOLDING.discard(session)
+            HOLDING.difference_update([told for told in list(HOLDING) if told[1] == session])
             return False
-        if session not in HOLDING:
-            HOLDING.add(session)
-            how = "Tap Allow or Deny, or answer" if any(r.buttons for r in waiting) else "Answer it"
-            self.say(c, session, f"Your message waits: a permission question is open. {how} in the terminal, "
+        told = (c.get("parent", c["thread"]), session)
+        if told not in HOLDING:
+            HOLDING.add(told)
+            tap = any(r.buttons for r in waiting) and not c.get("parent")  # the buttons are in the 1:1 chat
+            how = "Tap Allow or Deny, or answer" if tap else "Answer it"
+            self.say(c, session, f"Your message waits: a question is open in the terminal. {how} there, "
                                  "and the message is sent after that.")
         return True
 
