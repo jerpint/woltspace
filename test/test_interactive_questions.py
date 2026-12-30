@@ -130,6 +130,9 @@ class FakeChats:
     def patch_message(self, mid, **fields):
         self.patches.append((mid, fields))
 
+    def close_question(self, thread, code, mid=""):
+        self.patches.append((mid, {"question": {"code": code, "state": "closed"}}))
+
     def retext(self, mid, text):
         self.patches.append((mid, {"text": text}))
 
@@ -224,7 +227,7 @@ def test_subagent_ask_user_question_falls_back_to_terminal_only(tmp_path):
     res = side.event({
         "session": "s", "hook_event_name": "PermissionRequest",
         "tool_name": "AskUserQuestion", "tool_input": SAMPLE_INPUT, "subagent": True,
-    })
+    }, gone=lambda: True)
     assert res is None
     assert not WAITING
     assert side.pending("s") is True
@@ -538,3 +541,70 @@ def test_main_invokes_close_open_questions_on_startup(phone):
     import inspect
     src = inspect.getsource(phone.main)
     assert "close_open_questions()" in src
+
+
+def test_validate_questions_notes_option_preview_in_description():
+    raw = {
+        "questions": [{
+            "question": "Pick a layout?",
+            "options": [
+                {"label": "Compact", "description": "Single column", "preview": "+---+\n| A |\n+---+"},
+                {"label": "Wide", "preview": "+-----+-----+\n|  A  |  B  |\n+-----+-----+"},
+                {"label": "Plain", "description": "No preview", "preview": "   "},
+                {"label": "Odd", "preview": 123},
+            ],
+            "multiSelect": False,
+        }]
+    }
+    spec = validate_questions(raw)
+    assert spec is not None
+    opts = spec[0]["options"]
+    assert opts[0] == {"label": "Compact", "description": "Single column (preview in terminal)"}
+    assert opts[1] == {"label": "Wide", "description": "Preview in terminal"}
+    assert opts[2] == {"label": "Plain", "description": "No preview"}
+    assert opts[3] == {"label": "Odd"}
+    assert raw["questions"][0]["options"][0]["label"] == "Compact"
+
+
+def test_close_question_and_timeout_do_not_downgrade_answered_card(phone, monkeypatch):
+    side = phone.permissions_side()
+    got = []
+    allow_exit = threading.Event()
+    req = {"session": "alpha-s1", "hook_event_name": "PermissionRequest",
+           "tool_name": "AskUserQuestion", "tool_input": SAMPLE_INPUT}
+    t = threading.Thread(target=lambda: got.append(side.event(req, gone=allow_exit.is_set)), daemon=True)
+    t.start()
+    until = time.time() + 5
+    while (not WAITING or not WAITING[next(iter(WAITING))].mid) and time.time() < until:
+        time.sleep(0.01)
+    code = next(iter(WAITING))
+    req = WAITING[code]
+    mid = req.mid
+    # Simulate an answered card still in DB when Mirror.question() exits on gone() without decision.
+    with phone.LOCK, phone.db() as conn:
+        phone._set_question_state_conn(conn, "t1", code, "answered", mid)
+    allow_exit.set()
+    t.join(5)
+    assert got == [None] and req.done.is_set()
+    phone.close_question("t1", code, mid)
+    with phone.db() as conn:
+        d = json.loads(conn.execute("select data from messages where id=?", (mid,)).fetchone()[0])
+    assert d["question"]["state"] == "answered"
+
+
+def test_failed_append_does_not_restore_done_request(phone, monkeypatch):
+    from mirror import Request
+    code = "deadbeef01234567"
+    req = Request("alpha-s1", "AskUserQuestion", SAMPLE_INPUT, buttons=True, mid="")
+    WAITING[code] = req
+
+    def fail_after_done(*a, **kw):
+        req.done.set()
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(phone, "append", fail_after_done)
+    payload = {"thread": "t1", "cid": "fail-after-done",
+               "question_reply": {"code": code, "answers": [{"picked": [0]}, {"picked": [0]}]}}
+    with pytest.raises(sqlite3.OperationalError):
+        phone.handle_question_reply(payload, "owner@example.com")
+    assert code not in WAITING

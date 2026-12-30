@@ -3414,6 +3414,12 @@ def _set_question_state_conn(conn: sqlite3.Connection, thread: str, code: str, s
             _patch_message(conn, m, question={**q, "state": state})
 
 
+def close_question(thread: str, code: str, mid: str = "") -> None:
+    """Flip an open question card to closed without overwriting an answered one."""
+    with LOCK, db() as conn:
+        _set_question_state_conn(conn, thread, code, "closed", mid)
+
+
 def handle_question_reply(data: dict, me: str) -> tuple[int, dict]:
     """Validate and apply a structured AskUserQuestion reply from POST /api/messages."""
     if not me:
@@ -3499,7 +3505,8 @@ def handle_question_reply(data: dict, me: str) -> tuple[int, dict]:
                     also=lambda conn, _line: _set_question_state_conn(conn, thread, code, "answered", claimed.mid),
                 )
             except BaseException:
-                WAITING[code] = claimed
+                if not claimed.done.is_set():
+                    WAITING[code] = claimed
                 raise
             claimed.decision = {"behavior": "allow", "updatedInput": {**claimed.tool_input, "answers": raw_answers}}
             claimed.done.set()
