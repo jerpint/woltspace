@@ -38,9 +38,18 @@ def main() -> None:
     connection = Local(sys.argv[1], 86395 if asking else 2)
     connection.request("POST", "/hook/mirror", body, {"Content-Type": "application/json"})
     decision = json.loads(connection.getresponse().read() or b"{}").get("decision")
-    if asking and decision in ("allow", "deny"):
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
-                                                 "decision": {"behavior": decision}}}))
+    if asking:
+        out = None
+        if decision in ("allow", "deny"):
+            out = {"behavior": decision}
+        elif isinstance(decision, dict) and decision.get("behavior") in ("allow", "deny"):
+            out = {"behavior": decision["behavior"]}
+            if out["behavior"] == "allow" and isinstance(decision.get("updatedInput"), dict):
+                out["updatedInput"] = decision["updatedInput"]
+            elif out["behavior"] == "deny" and isinstance(decision.get("message"), str):
+                out["message"] = decision["message"]
+        if out is not None:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": out}}))
 
 
 if __name__ == "__main__":

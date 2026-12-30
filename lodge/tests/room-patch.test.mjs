@@ -39,3 +39,29 @@ test("an audio-only patch (no text) still works, unchanged from before this hook
   );
   assert.equal(patched.audio, "voice1.ogg");
 });
+
+test("a question patch updates a question card's state while keeping message text and metadata", () => {
+  const qMsg = {
+    n: 3,
+    id: "q1",
+    at: 2,
+    kind: "wolt",
+    text: "Question fallback",
+    meta: { via: "notify (terminal)", push: "question" },
+    question: {
+      code: "0123456789abcdef",
+      state: "open",
+      questions: [{ question: "Pick one?", options: [{ label: "A" }, { label: "B" }] }],
+    },
+  };
+  const nextQuestion = { ...qMsg.question, state: "closed" };
+  const patched = applyPatch(qMsg, {
+    n: 4,
+    id: "pq1",
+    at: 3,
+    kind: "patch",
+    of: "q1",
+    question: nextQuestion,
+  });
+  assert.deepEqual(patched, { ...qMsg, question: nextQuestion });
+});

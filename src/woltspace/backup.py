@@ -1695,10 +1695,23 @@ def _disarm_phone_db(wolts_dir: Path, report: dict) -> None:
                 kept = {k: v for k, v in data.items() if k not in _PHONE_TRANSIENT_CHAT_KEYS}
                 conn.execute("UPDATE chats SET data=? WHERE thread=?", (json.dumps(kept), thread))
                 disarmed += 1
+        questions_disarmed = 0
+        if "messages" in tables and {"id", "data"} <= _columns(conn, "messages"):
+            for mid, raw in conn.execute("SELECT id, data FROM messages").fetchall():
+                try:
+                    data = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                q = data.get("question") if isinstance(data, dict) else None
+                if isinstance(q, dict) and q.get("state") == "open":
+                    data["question"] = {**q, "state": "closed"}
+                    conn.execute("UPDATE messages SET data=? WHERE id=?", (json.dumps(data), mid))
+                    questions_disarmed += 1
         conn.execute("COMMIT")  # user_version as it was: the connector adds what a 0 file lacks, then stamps it
     # Closing the last connection folds a pre-snapshot archive's -wal and removes -wal/-shm.
     report["phone"] = {
         "chats": chats, "chats_disarmed": disarmed,
+        "questions_disarmed": questions_disarmed,
         "subscriptions_cleared": cleared.get("subscriptions", 0),
         "pushes_cleared": cleared.get("pushes", 0),
         "outbox_cleared": sum(cleared.get(t, 0) for t in _PHONE_OUTBOX_TABLES),
