@@ -436,3 +436,15 @@ export function useRoom() {
   const refresh = useCallback(() => ask.current(), []);
   return { state, msgs, setMsgs, error, setError, person, after, link, refresh };
 }
+
+export async function shellphone<T>(action: string, slug?: string, fields: Record<string, string> = {}): Promise<T> {
+  const response = await send("/api/shellphones", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, slug, ...fields }),
+  });
+  if (!response) throw Error("Lodge connection lost. Check the room before retrying.");
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || "Room unavailable");
+  return result;
+}

@@ -1,3 +1,4 @@
+import { Shellphones } from "./Shellphones";
 // A lodge phone on a wide screen: the lodge's dark rail down the left, and a home to land on when no chat is open.
 // The same panes as on a phone (chats, a chat, a page), only more of them side by side.
 import { NewWoltButton } from "./NewWolt";
@@ -1068,7 +1069,7 @@ export function WoltsPage({
   onWolt: (wolt: string) => void;
   onMade: (wolt: string) => void; // a new one was just made here: its chat
 }) {
-  const [view, setView] = useState<"wolts" | "teams">("wolts"); // a lodge phone: its wolts, or their teams
+  const [view, setView] = useState<"wolts" | "teams" | "shellphones">("wolts"); // a lodge phone: its wolts, or their teams
   const wolts = [...state.members.wolts].sort(
     (a, b) =>
       Number(mood(b, state).busy) - Number(mood(a, state).busy) ||
@@ -1082,16 +1083,19 @@ export function WoltsPage({
         {state.lodge && (
           <Switch
             className="mb-4"
-            label="Wolts or teams"
+            label="Lodge sections"
             value={view}
             onChange={setView}
             options={[
               { value: "wolts", label: "Wolts" },
               { value: "teams", label: "Teams" },
+              { value: "shellphones", label: "Shellphones" },
             ]}
           />
         )}
-        {view === "teams" ? (
+        {view === "shellphones" && state.lodge ? (
+          <Shellphones wolts={wolts} />
+        ) : view === "teams" ? (
           <div className="-mx-4">
             <LodgeTeamsBody
               wolts={state.members.wolts}
