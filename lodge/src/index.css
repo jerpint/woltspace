@@ -280,7 +280,8 @@ body {
   touch-action: manipulation;
 }
 /* On a phone, holding something opens our own menu (Copy is in it), so the phone's own text selection and long-press
-   callout stay out of the way; without this, iOS can select the whole screen under a held message. Typing still selects. */
+   callout stay out of the way; without this, iOS can select the whole screen under a held message. Typing still selects, and so do
+   an agent's words: holding them brings up the phone's own handles, to pick what to reply to. */
 @media (hover: none) {
   body {
     -webkit-user-select: none;
@@ -289,7 +290,8 @@ body {
   }
   input,
   textarea,
-  [contenteditable="true"] {
+  [contenteditable="true"],
+  [data-quotable] {
     -webkit-user-select: text;
     user-select: text;
     -webkit-touch-callout: default;
@@ -1177,4 +1179,15 @@ body {
   .egg-button:hover .egg-shut {
     animation: none;
   }
+}
+
+/* words picked to reply to stay lit while you write (QuoteReply.tsx): a soft wash of the accent under the usual text
+   colour, and a line to mark it: faint in the light, where the wash already shows, and stronger in the dark. */
+::highlight(lodge-quoted) {
+  background-color: color-mix(in srgb, var(--color-acc) 24%, transparent);
+  text-decoration: underline 1.5px color-mix(in srgb, var(--color-acc) 55%, transparent);
+}
+
+:root[data-look="dark"] ::highlight(lodge-quoted) {
+  text-decoration: underline 1.5px color-mix(in srgb, var(--color-acc) 70%, var(--color-ink));
 }

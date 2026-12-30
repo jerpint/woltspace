@@ -3023,6 +3023,7 @@ export function App() {
           <Composer
             key={chatKey || "main"}
             draft={thread || "main"}
+            quoteFrom={thread}
             wolts={tagWolts}
             people={state.members.people}
             working={state.working || {}}
@@ -3531,6 +3532,7 @@ export function App() {
             <Composer
               key={slot}
               draft={c.id}
+              quoteFrom={c.id}
               wolts={state.members.wolts.filter((w) => (c.group || [c.wolt]).includes(w.wolt))}
               people={state.members.people}
               working={state.working || {}}

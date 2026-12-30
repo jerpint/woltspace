@@ -35,6 +35,8 @@ import { useVoicePeaks } from "./voicePeaks";
 import { Markdown } from "./Markdown";
 import { Reactable, Reactions, type Reaction } from "./React";
 import { QuoteCard } from "./ui/QuoteCard";
+import { QuoteBy } from "./QuoteBy";
+import { readQuoted } from "./quotes.js";
 
 // How a page reaches its room. Components never call a server themselves: the app hands them this door.
 export type PageDoor = {
@@ -76,7 +78,30 @@ const time = (at: number) => new Date(at * 1000).toLocaleTimeString([], { hour: 
 function Words({ text, ctx, wrap }: { text: string; ctx: Ctx; wrap?: boolean }) {
   const names = useMemo(() => mentionNames(ctx.wolts, ctx.people), [ctx.wolts, ctx.people]); // same rule as the @ picker (mentions.js)
   // markdown, like the classic page and then some (Markdown.tsx): links, lists, tables, code, quotes, headings, and @tags
-  return <Markdown text={text} names={names} wrap={wrap} />;
+  // a reply to quoted words is sent numbered and labelled for the agent; in the chat it is each quote with your answer
+  const quoted = readQuoted(text);
+  if (!quoted) return <Markdown text={text} names={names} wrap={wrap} />;
+  return (
+    <div className="flex flex-col gap-2 whitespace-normal">
+      {quoted.quotes.map((q, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a sent message never changes its order
+        <div key={i} data-quoted className="rounded-field border border-line bg-paper px-3 py-1.5">
+          {q.by && <QuoteBy wolt={q.by} wolts={ctx.wolts} />}
+          <div className="text-small text-dim line-clamp-2">“{q.text}”</div>
+          {q.answer && (
+            <div className="mt-0.5 whitespace-pre-wrap">
+              <Markdown text={q.answer} names={names} />
+            </div>
+          )}
+        </div>
+      ))}
+      {quoted.also && (
+        <div className="whitespace-pre-wrap">
+          <Markdown text={quoted.also} names={names} />
+        </div>
+      )}
+    </div>
+  );
 }
 
 // A round play button, a waveform that fills as it plays, and the length. The bars are the note's real loudness,
@@ -581,6 +606,9 @@ export function Message({
     mine = human && m.email === ctx.me;
   const ask =
     human || m.audio ? { text: m.text || "", options: [] as string[], notes: [] as string[] } : splitAsk(m.text); // a wolt's last line may offer choices
+  // an agent's words can be quoted back to it, from the message box of the chat they are in
+  const quotable =
+    m.kind === "wolt" ? { "data-quotable": m.thread || m.id, "data-quote-n": m.n, "data-quote-by": m.wolt } : {};
   // a message you decide on: it offers choices, or says a terminal waits for you. Its code is shown folded, all in view.
   const decides = ask.options.length > 0 || m.meta?.via === "notify (terminal)";
   // a lodge phone: which session of the wolt wrote this, small, beside the time (its full name on hover or in Info)
@@ -689,7 +717,10 @@ export function Message({
                   <Voice m={m} ctx={ctx} />
                 </div>
               ) : ask.text ? (
-                <div className="text-chat leading-[1.45] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                <div
+                  {...quotable}
+                  className="text-chat leading-[1.45] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                >
                   <Words text={ask.text} ctx={ctx} wrap={decides} />
                 </div>
               ) : null}
@@ -798,7 +829,10 @@ export function Message({
               {m.audio ? (
                 <Voice m={m} ctx={ctx} />
               ) : ask.text ? (
-                <div className="text-reading leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                <div
+                  {...quotable}
+                  className="text-reading leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                >
                   <Words text={ask.text} ctx={ctx} wrap={decides} />
                 </div>
               ) : null}

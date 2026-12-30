@@ -201,6 +201,7 @@ export function EmbedChat() {
         <Composer
           key={`c:${compId}`}
           draft={`embed:${compId}`}
+          quoteFrom={c.view === "thread" ? c.threadId : ""}
           wolts={c.wObj ? [c.wObj] : c.state.members.wolts}
           people={c.state.members.people}
           working={c.state.working || {}}

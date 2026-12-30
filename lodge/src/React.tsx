@@ -3,8 +3,9 @@
 // A reaction reaches only the agent whose message it is (the room and connector see to that); nobody gets a notification.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Info, SmilePlus, SquareTerminal } from "lucide-react";
+import { Info, Reply, SmilePlus, SquareTerminal } from "lucide-react";
 import { ActionRow, linkActions, messageActions, type Action } from "./actions";
+import { useSwipeReply } from "./swipeReply";
 import { woltFace, type Ctx } from "./Message";
 import { Still } from "./Page";
 import { Dialog } from "./ui/Dialog";
@@ -32,6 +33,7 @@ export function Reactable({ m, ctx, mine, children }: { m: Msg; ctx: Ctx; mine: 
   const held = useRef<{ t: number; x: number; y: number } | null>(null),
     box = useRef<HTMLDivElement>(null),
     fired = useRef(false);
+  const swipe = useSwipeReply(m, box);
   const can = !!ctx.react && !m.pending && !m.failed && m.id !== m.cid && (m.kind === "human" || m.kind === "wolt");
   useEffect(() => {
     if (!open || open.at !== "pop") return;
@@ -87,10 +89,12 @@ export function Reactable({ m, ctx, mine, children }: { m: Msg; ctx: Ctx; mine: 
       className="relative group/react min-w-0 max-w-full [@media(hover:none)]:select-none [-webkit-touch-callout:none]"
       data-react-own
       onTouchStart={(e) => {
+        swipe.start(e);
         const t = e.touches[0],
           a = (e.target as HTMLElement).closest?.("a[href]"),
           link = a?.getAttribute("href") || undefined;
-        if (!link && (e.target as HTMLElement).closest?.("button, audio, video, input, [data-tap]")) return;
+        if (!link && (e.target as HTMLElement).closest?.("button, audio, video, input, [data-tap], [data-quotable]"))
+          return;
         stop();
         fired.current = false;
         held.current = {
@@ -105,18 +109,24 @@ export function Reactable({ m, ctx, mine, children }: { m: Msg; ctx: Ctx; mine: 
         };
       }}
       onTouchMove={(e) => {
+        swipe.move(e);
         const t = e.touches[0],
           h = held.current;
         if (h && Math.hypot(t.clientX - h.x, t.clientY - h.y) > 10) stop();
       }}
       onTouchEnd={() => {
         stop();
+        if (fired.current) swipe.cancel();
+        else swipe.end();
         if (fired.current)
           setTimeout(() => {
             fired.current = false;
           }, 400);
       }}
-      onTouchCancel={stop}
+      onTouchCancel={() => {
+        stop();
+        swipe.cancel();
+      }}
       onClickCapture={(e) => {
         if (fired.current) {
           fired.current = false;
@@ -130,11 +140,21 @@ export function Reactable({ m, ctx, mine, children }: { m: Msg; ctx: Ctx; mine: 
           e.preventDefault();
           return;
         } // a computer keeps its own link menu
+        // a phone holding an agent's words is selecting them: its own handles and menu
+        if (!window.matchMedia?.("(hover: hover)").matches && (e.target as HTMLElement).closest("[data-quotable]"))
+          return;
         e.preventDefault();
         if (window.matchMedia?.("(hover: hover)").matches) setOpen({ at: "pop" });
       }}
     >
       {children}
+      {/* a swipe uncovers it: what letting go will do (swipeReply.ts) */}
+      <span
+        aria-hidden="true"
+        className="absolute top-1/2 -left-11 -mt-4 size-8 grid place-items-center rounded-full bg-wash-strong text-ink pointer-events-none opacity-(--reply,0) scale-(--reply,0)"
+      >
+        <Reply size={17} />
+      </span>
       <button
         type="button"
         data-tap
