@@ -76,11 +76,66 @@ WAITING: dict = {}  # a button's hidden code -> the Request its hook is waiting 
 
 
 class Request:
-    def __init__(self, session: str, tool: str, tool_input: dict, settles: bool = False, rid: str = "", buttons=True):
+    def __init__(self, session: str, tool: str, tool_input: dict, settles: bool = False, rid: str = "", buttons=True,
+                 mid: str = ""):
         self.session, self.tool, self.tool_input, self.rid = session, tool, tool_input, rid  # rid: the engine's id
         self.buttons = buttons  # without them only the terminal can answer it, and the chat's messages wait
         self.settles = settles  # its engine says when the terminal answered: the screen is not read for it
+        self.mid = mid  # message id of the posted card, when patched on answer/close
         self.done, self.decision = threading.Event(), None
+
+
+def validate_questions(tool_input: dict) -> list[dict] | None:
+    """Validate AskUserQuestion tool_input['questions'] and return visible-sanitized specs, or None."""
+    if not isinstance(tool_input, dict):
+        return None
+    questions = tool_input.get("questions")
+    if not isinstance(questions, list) or not (1 <= len(questions) <= 4):
+        return None
+    try:
+        if len(json.dumps(questions, ensure_ascii=False)) > WHOLE:
+            return None
+    except (TypeError, ValueError):
+        return None
+    seen, out = set(), []
+    for q in questions:
+        if not isinstance(q, dict):
+            return None
+        prompt = q.get("question")
+        if not isinstance(prompt, str) or not prompt.strip() or prompt in seen:
+            return None
+        seen.add(prompt)
+        header = q.get("header")
+        if header is not None and not isinstance(header, str):
+            return None
+        multi = q.get("multiSelect", False)
+        if multi is not None and not isinstance(multi, bool):
+            return None
+        opts = q.get("options")
+        if not isinstance(opts, list) or not (1 <= len(opts) <= 6):
+            return None
+        clean_opts, seen_labels = [], set()
+        for opt in opts:
+            if not isinstance(opt, dict):
+                return None
+            label = opt.get("label")
+            if not isinstance(label, str) or not label.strip() or label in seen_labels:
+                return None
+            seen_labels.add(label)
+            desc = opt.get("description")
+            if desc is not None and not isinstance(desc, str):
+                return None
+            entry = {"label": visible(label)}
+            if desc:
+                entry["description"] = visible(desc)
+            clean_opts.append(entry)
+        item = {"question": visible(prompt), "options": clean_opts, "multiSelect": bool(multi)}
+        if header:
+            item["header"] = visible(header)
+        out.append(item)
+    if len(json.dumps(out, ensure_ascii=False)) > WHOLE:
+        return None
+    return out
 
 
 def operation(tool_input: dict) -> str:
@@ -115,6 +170,18 @@ def let_go(code: str) -> Request | None:
     return WAITING.pop(code, None)
 
 
+def _matches_only(request: Request, only) -> bool:
+    if only is None:
+        return True
+    tool, tool_input = only
+    if request.tool != tool:
+        return False
+    if tool == "AskUserQuestion":
+        qs = tool_input.get("questions") if isinstance(tool_input, dict) else None
+        return qs is None or request.tool_input.get("questions") == qs
+    return request.tool_input == tool_input
+
+
 def release(session: str, only=None, rid: str = "") -> None:
     """Let the session's waiting hooks go without a decision: the terminal has moved on. With the engine's id
     for a request, that one alone: two requests may ask the same thing. The id is kept a while, for a request
@@ -132,7 +199,7 @@ def release(session: str, only=None, rid: str = "") -> None:
     for code, request in list(WAITING.items()):
         if request.session != session:
             continue
-        if (request.rid == rid) if rid else (only is None or only == (request.tool, request.tool_input)):
+        if (request.rid == rid) if rid else _matches_only(request, only):
             let_go(code)
             request.done.set()
             if only and not rid:
@@ -203,9 +270,25 @@ class Mirror:
                 return self.permission(c, session, tool, tool_input, gone, data.get("engine_settles") is True,
                                        str(data.get("request_id") or ""), data.get("terminal_only") is True,
                                        data.get("subagent") is True)
+            if (c and tool == "AskUserQuestion" and data.get("subagent") is not True
+                    and data.get("terminal_only") is not True
+                    and (spec_questions := validate_questions(tool_input)) is not None):
+                return self.question(c, session, tool_input, spec_questions, gone,
+                                     data.get("engine_settles") is True, str(data.get("request_id") or ""))
             self.arm(session)  # no buttons, but a message from a group or a page must not answer the dialog
             if c:
-                self.chats.said(c, f"{ELSEWHERE[tool]} is waiting in the terminal.", {"via": VIA_PUSH, "session": session})
+                if tool == "ExitPlanMode":
+                    plan = tool_input.get("plan") if isinstance(tool_input, dict) else None
+                    if isinstance(plan, str) and plan.strip():
+                        clean = visible(plan)
+                        preview = clean[:3000] + ("\n[... full plan in terminal]" if len(clean) > 3000 else "")
+                        text = f"A plan is waiting in the terminal:\n```\n{preview.replace('```', chr(39) * 3)}\n```"
+                    else:
+                        text = "A plan is waiting in the terminal."
+                    self.chats.said(c, text, {"via": VIA_PUSH, "session": session, "push": "plan"})
+                else:
+                    self.chats.said(c, f"{ELSEWHERE[tool]} is waiting in the terminal.",
+                                    {"via": VIA_PUSH, "session": session, "push": "question"})
             return
         if name == "PermissionNotice":
             waits = str(data.get("waits") or "").strip()
@@ -220,8 +303,14 @@ class Mirror:
             if data.get("subagent") is not True:  # a subagent's request never waits here: it is not the session's twin
                 release(session, (tool, tool_input), str(data.get("request_id") or ""))
             return  # one tool ended; another's dialog may still be up, so `pending` stays until held() has looked
-        if name == "Stop" or not self.still_asked(session):
-            self.told.pop(session, None)  # the turn ended or a new one began: no dialog is left
+        if name == "Stop":
+            has_buttons = any(r.session == session and r.buttons for r in list(WAITING.values()))
+            if has_buttons or not self.only_the_terminal(session):
+                self.told.pop(session, None)  # the turn ended: no dialog is left
+                release(session)
+                self.pending(session, False)
+        elif not self.still_asked(session):
+            self.told.pop(session, None)  # a new turn began: no dialog is left
             release(session)
             self.pending(session, False)
         # Read whether or not a chat shows this session, so a noted line does not linger.
@@ -342,6 +431,33 @@ class Mirror:
             self.chats.retext(line["id"], f"{shown}This request is no longer open here.")  # its buttons go
         return request.decision
 
+    def question(self, c: dict, session: str, tool_input: dict, spec_questions: list[dict], gone,
+                 settles=False, rid="") -> dict | None:
+        if rid and (session, rid) in SETTLED:
+            return None
+        with ISSUE:
+            code = secrets.token_hex(CODE // 2)
+            while code in WAITING:
+                code = secrets.token_hex(CODE // 2)
+            request = WAITING[code] = Request(session, "AskUserQuestion", tool_input, settles, rid, buttons=True)
+        if rid and (session, rid) in SETTLED:
+            WAITING.pop(code, None)
+            return None
+        self.pending(session, True)
+        question_obj = {"code": code, "state": "open", "questions": spec_questions}
+        fallback = "\n".join(q["question"] for q in spec_questions)
+        line = self.chats.said(c, fallback, {"via": VIA_PUSH, "session": session, "push": "question"},
+                               extra={"question": question_obj})
+        request.mid = line["id"]
+        until = time.monotonic() + WAIT
+        while not request.done.wait(0.5):
+            if gone() or time.monotonic() > until:
+                let_go(code)
+                break
+        if not request.decision:
+            self.chats.patch_message(line["id"], question={**question_obj, "state": "closed"})
+        return request.decision
+
     def look(self, session: str) -> None:
         self.tools[session] = turn = self.tools.get(session, 0) + 1
         threading.Thread(target=self.watch, args=(session, turn), daemon=True).start()
@@ -402,10 +518,15 @@ class Mirror:
         told = (c.get("parent", c["thread"]), session)
         if told not in HOLDING:
             HOLDING.add(told)
-            tap = any(r.buttons for r in waiting) and not c.get("parent")  # the buttons are in the 1:1 chat
-            how = "Tap Allow or Deny, or answer" if tap else "Answer it"
-            self.say(c, session, f"Your message waits: a question is open in the terminal. {how} there, "
-                                 "and the message is sent after that.")
+            in_dm = not c.get("parent")
+            if in_dm and any(r.tool == "AskUserQuestion" for r in waiting):
+                msg = ("Your message waits: a question is open in the terminal. "
+                       "Answer the question above, or in the terminal, and the message is sent after that.")
+            else:
+                tap = any(r.buttons for r in waiting) and in_dm  # the buttons are in the 1:1 chat
+                how = "Tap Allow or Deny, or answer" if tap else "Answer it"
+                msg = f"Your message waits: a question is open in the terminal. {how} there, and the message is sent after that."
+            self.say(c, session, msg)
         return True
 
     def only_the_terminal(self, session: str) -> bool:

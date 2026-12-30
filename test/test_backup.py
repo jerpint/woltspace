@@ -2215,7 +2215,7 @@ def test_restore_keeps_the_chats_and_disarms_what_would_act(wolts, fake_age, tmp
         assert _rows(db, f"SELECT count(*) FROM {table}") == [(0,)], table
     assert _rows(db, "SELECT k FROM kv ORDER BY k") == [("guide:alpha",), ("read",), ("vapid",)]
     assert restored.disarmed["phone"] == {
-        "chats": 2, "chats_disarmed": 1, "subscriptions_cleared": 1, "pushes_cleared": 1,
+        "chats": 2, "chats_disarmed": 1, "questions_disarmed": 0, "subscriptions_cleared": 1, "pushes_cleared": 1,
         "outbox_cleared": len(PHONE_OUTBOX)}
     assert any("lodge chats restored: 2 chat(s)" in line for line in backup_mod.restore_lines(restored))
     # The connector itself opens and reads the copy.
@@ -2225,6 +2225,27 @@ def test_restore_keeps_the_chats_and_disarms_what_would_act(wolts, fake_age, tmp
     assert phone.chat("t2") == {"thread": "t2", "wolt": "beta", "session": "beta-s1"}
     with phone.db() as conn:
         assert conn.execute("pragma user_version").fetchone() == (1,)
+
+
+def test_restore_disarms_open_question_cards_and_keeps_history(wolts, fake_age, tmp_path):
+    writer, reader = _live_phone_db(wolts)
+    open_q = {"id": "q1", "kind": "wolt", "thread": "t1", "text": "Pick one",
+              "question": {"code": "0123456789abcdef", "state": "open", "questions": [{"question": "Pick one", "options": [{"label": "A"}], "multiSelect": False}]}}
+    ans_q = {"id": "q2", "kind": "wolt", "thread": "t1", "text": "Already done",
+             "question": {"code": "fedcba9876543210", "state": "answered", "questions": [{"question": "Already done", "options": [{"label": "B"}], "multiSelect": False}]}}
+    writer.execute("INSERT INTO messages(id, at, data) VALUES (?, ?, ?)", ("q1", 2.0, json.dumps(open_q)))
+    writer.execute("INSERT INTO messages(id, at, data) VALUES (?, ?, ?)", ("q2", 3.0, json.dumps(ans_q)))
+    writer.commit()
+    reader.close()
+    writer.close()
+    archive = create_backup(wolts, out_dir=tmp_path / "out").archive
+    restored = restore_backup(archive, to=tmp_path / "back", identity=FAKE_KEY)
+    assert restored.disarmed["phone"]["questions_disarmed"] == 1
+    db = restored.wolts_dir / ".space" / "phone" / "phone.db"
+    rows = {mid: json.loads(raw) for mid, raw in _rows(db, "SELECT id, data FROM messages WHERE id IN ('q1', 'q2')")}
+    assert rows["q1"]["question"]["state"] == "closed"
+    assert rows["q1"]["text"] == "Pick one"
+    assert rows["q2"]["question"]["state"] == "answered"
 
 
 def test_a_legacy_phone_db_with_its_wal_restores_and_upgrades(tmp_path):

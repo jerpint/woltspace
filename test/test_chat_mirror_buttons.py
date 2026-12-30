@@ -595,7 +595,9 @@ def test_a_dialog_for_the_terminal_alone_holds_every_chat_of_its_session(tmp_pat
     line = told.get(asks["tool_name"], "Permission needed: Bash" if "subagent" in asks else None)
     assert not WAITING and [x.split("\n")[0] for x in side.chats.lines] == [line] * (session == "s")
     assert "buttons:" not in str(side.chats.lines)
-    assert side.chats.metas == [{"via": VIA_PUSH, "session": "s"}] * (session == "s")  # a push that shows no words of it
+    push_key = {"AskUserQuestion": "question", "ExitPlanMode": "plan"}.get(asks["tool_name"])
+    expected_meta = {"via": VIA_PUSH, "session": "s", **({"push": push_key} if push_key else {})}
+    assert side.chats.metas == [expected_meta] * (session == "s")  # a push that shows no words of it
     side.chats.lines.clear()
     for c in (GROUP, {"thread": "t", "wolt": "w"}) * 2:
         assert side.held(c, session)

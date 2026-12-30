@@ -56,7 +56,7 @@ import chat_mirror
 import page_origin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mirror import PERMISSION_REPLY, VIA_PUSH, Mirror
+from mirror import PERMISSION_REPLY, TERMINAL_ONLY, VIA_PUSH, WAITING, Mirror, let_go, visible
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 log = logging.getLogger("phone_connector")
@@ -2575,13 +2575,13 @@ def save_file(name, content):
     return {"name": name, "url": "/files/" + key, "type": ext, "size": len(content)}
 
 
-def said(c: dict, text: str, meta: dict | None = None, terminal: str = "", files=None, audio=None, deliver=False, cid=None, page_source=None) -> dict:
+def said(c: dict, text: str, meta: dict | None = None, terminal: str = "", files=None, audio=None, deliver=False, cid=None, page_source=None, extra: dict | None = None) -> dict:
     """A line in a chat, from its wolt or from the lodge about it."""
     w = wolt_card(c["wolt"])
     meta = {k: str(v)[:300] for k, v in {**({"session": c["session"]} if c.get("session") else {}), **(meta or {})}.items() if v}
     terminal = terminal or c.get("terminal", "")
     return append("wolt", cid, deliver=deliver, page_source=page_source, wolt=w["wolt"], owner=w["owner"], creature=w["creature"], text=text[:8000], thread=c.get("parent", c["thread"]), meta=meta, files=files, audio=audio,
-                  terminal=terminal if terminal.startswith("https://") else "")
+                  terminal=terminal if terminal.startswith("https://") else "", **(extra or {}))
 
 
 # --- to the lodge ---------------------------------------------------------------------------
@@ -3350,18 +3350,165 @@ def store_transcript(mid: str, text: str) -> dict | None:
         return _retext(conn, m, text)
 
 
-def _retext(conn: sqlite3.Connection, m: dict, text: str) -> dict:
-    conn.execute("update messages set data=? where id=?", (json.dumps({**m, "text": text}), m["id"]))
-    patch = {"kind": "patch", "id": uuid.uuid4().hex, "at": time.time(), "of": m["id"], "text": text}
+def _patch_message(conn: sqlite3.Connection, m: dict, **fields) -> dict:
+    conn.execute("update messages set data=? where id=?", (json.dumps({**m, **fields}), m["id"]))
+    patch = {"kind": "patch", "id": uuid.uuid4().hex, "at": time.time(), "of": m["id"], **fields}
     conn.execute("insert into messages(id,at,data) values(?,?,?)", (patch["id"], patch["at"], json.dumps(patch)))
     return patch
 
 
-def retext(mid: str, text: str) -> None:
-    """Other words for a line that already shows, on every open page."""
+def _retext(conn: sqlite3.Connection, m: dict, text: str) -> dict:
+    return _patch_message(conn, m, text=text)
+
+
+def patch_message(mid: str, **fields) -> None:
+    """Update fields on a line that already shows, on every open page."""
     with LOCK, db() as conn:
         if row := conn.execute("select data from messages where id=?", (mid,)).fetchone():
-            _retext(conn, json.loads(row[0]), text)
+            _patch_message(conn, json.loads(row[0]), **fields)
+
+
+def retext(mid: str, text: str) -> None:
+    """Other words for a line that already shows, on every open page."""
+    patch_message(mid, text=text)
+
+
+_OPEN_QUESTION_SQL = """select id, data from messages
+where data like '%"question"%' and data like '%"open"%'"""
+
+
+def close_open_questions() -> int:
+    """Flip any open question cards left from a prior connector run to closed."""
+    closed = 0
+    with LOCK, db() as conn:
+        for _mid, raw in conn.execute(_OPEN_QUESTION_SQL).fetchall():
+            try:
+                m = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if m.get("kind") == "patch":
+                continue
+            q = m.get("question")
+            if isinstance(q, dict) and q.get("state") == "open":
+                _patch_message(conn, m, question={**q, "state": "closed"})
+                closed += 1
+    return closed
+
+
+def _set_question_state_conn(conn: sqlite3.Connection, thread: str, code: str, state: str, mid: str = "") -> None:
+    if mid and (row := conn.execute("select data from messages where id=?", (mid,)).fetchone()):
+        m = json.loads(row[0])
+        q = m.get("question")
+        if m.get("kind") != "patch" and isinstance(q, dict) and q.get("code") == code and q.get("state") == "open":
+            _patch_message(conn, m, question={**q, "state": state})
+            return
+    for _id, raw in conn.execute(_OPEN_QUESTION_SQL).fetchall():
+        try:
+            m = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if m.get("kind") == "patch" or m.get("thread") != thread:
+            continue
+        q = m.get("question")
+        if isinstance(q, dict) and q.get("code") == code and q.get("state") == "open":
+            _patch_message(conn, m, question={**q, "state": state})
+
+
+def handle_question_reply(data: dict, me: str) -> tuple[int, dict]:
+    """Validate and apply a structured AskUserQuestion reply from POST /api/messages."""
+    if not me:
+        return 400, {"error": "empty"}
+    cid = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("cid") or ""))[:64] or None
+    thread = str(data.get("thread") or "")
+    c = chat(thread) if thread else None
+    if not thread or not c or c.get("parent") or c.get("members"):
+        return 404, {"error": "there's no such chat"}
+    if refused := check_dm_writable(c):
+        return refused
+    session = c.get("session") or ""
+    stale = False
+    with LOCK:
+        if cid:
+            with db() as conn:
+                if row := conn.execute("select n, data from messages where cid=?", (cid,)).fetchone():
+                    prev = {"n": row[0], **json.loads(row[1])}
+                    if prev.get("thread") != thread:
+                        return 409, {"error": "message id already used in another chat"}
+                    return 200, prev
+        qr = data.get("question_reply")
+        if not isinstance(qr, dict):
+            return 400, {"error": "invalid question_reply"}
+        code = qr.get("code")
+        answers = qr.get("answers")
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9a-f]{16}", code) or not isinstance(answers, list):
+            return 400, {"error": "invalid question_reply"}
+        request = WAITING.get(code)
+        if not request or request.tool != "AskUserQuestion" or request.session != session:
+            with db() as conn:
+                _set_question_state_conn(conn, thread, code, "closed")
+            stale = True
+        else:
+            questions = request.tool_input.get("questions") or []
+            if len(answers) != len(questions):
+                return 400, {"error": "answer count mismatch"}
+            raw_answers, stored_answers = {}, []
+            for q, ans in zip(questions, answers):
+                if not isinstance(ans, dict):
+                    return 400, {"error": "invalid answer"}
+                picked = ans.get("picked")
+                if picked is None:
+                    picked = []
+                elif not isinstance(picked, list):
+                    return 400, {"error": "invalid picked"}
+                opts = q.get("options") or []
+                if (any(isinstance(i, bool) or not isinstance(i, int) or i < 0 or i >= len(opts) for i in picked)
+                        or len(set(picked)) != len(picked)):
+                    return 400, {"error": "invalid option index"}
+                other = ans.get("other")
+                if other is None:
+                    other = ""
+                elif not isinstance(other, str):
+                    return 400, {"error": "invalid other"}
+                other = other.strip()
+                if len(other) > 2000:
+                    return 400, {"error": "other too long"}
+                if q.get("multiSelect"):
+                    if not picked and not other:
+                        return 400, {"error": "answer required"}
+                else:
+                    if not ((len(picked) == 1 and not other) or (len(picked) == 0 and bool(other))):
+                        return 400, {"error": "invalid single-select answer"}
+                raw_labels = [opts[i]["label"] for i in picked]
+                raw_answers[q["question"]] = ", ".join([*raw_labels, *([other] if other else [])])
+                display = ", ".join([*[visible(lbl) for lbl in raw_labels], *([visible(other)] if other else [])])
+                stored_answers.append({"picked": picked, "other": other, "display": display})
+            claimed = let_go(code)
+            if not claimed:
+                with db() as conn:
+                    _set_question_state_conn(conn, thread, code, "closed", request.mid)
+                return 409, {"error": "That question is no longer open."}
+            if len(questions) == 1:
+                text = stored_answers[0]["display"]
+            else:
+                text = "\n".join(f"{visible(q.get('header') or q['question'])}: {a['display']}"
+                                 for q, a in zip(questions, stored_answers))
+            stored_reply = {"code": code, "answers": stored_answers}
+            try:
+                m = append(
+                    "human", cid, email=me, text=text[:8000], thread=thread, question_reply=stored_reply,
+                    also=lambda conn, _line: _set_question_state_conn(conn, thread, code, "answered", claimed.mid),
+                )
+            except BaseException:
+                WAITING[code] = claimed
+                raise
+            claimed.decision = {"behavior": "allow", "updatedInput": {**claimed.tool_input, "answers": raw_answers}}
+            claimed.done.set()
+            return 200, m
+    if stale:
+        stuck = bool(session) and (not any(r.session == session for r in list(WAITING.values()))
+                                   and permissions_side().only_the_terminal(session))
+        return 409, {"error": TERMINAL_ONLY if stuck else "That question is no longer open."}
+    return 409, {"error": "That question is no longer open."}
 
 
 async def on_transcribed(frame: dict) -> None:
@@ -3719,6 +3866,9 @@ def push_keys():
     return encoded, base64.urlsafe_b64encode(public).rstrip(b"=").decode()
 
 
+PUSH_LABELS = {"question": "Question waiting", "plan": "Plan waiting"}
+
+
 def push_one():
     with db() as conn:
         row = conn.execute("""select p.n,p.endpoint,p.tries,s.sub,m.data from pushes p
@@ -3730,8 +3880,9 @@ def push_one():
     n, endpoint, tries, subscription, raw = row
     m = json.loads(raw)
     # A permission request can hold a secret, and a push shows on a locked screen.
-    asks = (m.get("meta") or {}).get("via") == VIA_PUSH
-    body = "Permission needed" if asks else (m.get("text") or "New attachment")[:180]
+    meta = m.get("meta") or {}
+    asks = meta.get("via") == VIA_PUSH
+    body = PUSH_LABELS.get(meta.get("push"), "Permission needed") if asks else (m.get("text") or "New attachment")[:180]
     payload = dict(title=m["wolt"], body=body, id=m["id"], thread=m.get("thread"))
     expired = retry = False
     try:
@@ -4181,6 +4332,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(code, response)
         if url.path != "/api/messages" or not isinstance(data, dict):
             return self.answer(404, {"error": "not in this proof of concept"})
+        if "question_reply" in data:
+            code_status, resp = handle_question_reply(data, (owners() or [""])[0])
+            return self.answer(code_status, resp)
         text, me = str(data.get("text") or "").strip()[:8000], (owners() or [""])[0]
         if not text or not me:
             return self.answer(400, {"error": "empty"})
@@ -4325,6 +4479,7 @@ async def main() -> None:
     import connector_client
     LOOP = asyncio.get_running_loop()
     db().close()
+    close_open_questions()
     at = page_socket()
     at.unlink(missing_ok=True)  # left by a run that was killed
     server = PageServer(str(at), Page)
