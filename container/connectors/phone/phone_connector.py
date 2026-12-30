@@ -2857,6 +2857,17 @@ def mirror() -> Mirror | None:
     return Mirror(sys.modules[__name__], lodge_root()) if chat_mirror.active(lodge_root()) else None
 
 
+OPENER_WAIT = 90  # seconds a new session is given to take its first message before it goes as mail
+
+
+def typed_in(side: Mirror, session: str, text: str, new: bool = False) -> bool:
+    try:
+        return side.type_in(session, text, new)
+    except Exception:
+        log.exception("typing into %s: it goes as mail", session)
+        return False
+
+
 async def hand_in(c: dict, m: dict) -> None:
     if c.get("members"):
         await group_delivery(c, m, m.get("wolt", "") if m.get("kind") == "wolt" else "")
@@ -2908,6 +2919,12 @@ async def _hand_in(c: dict, m: dict) -> None:
             raise AwaitReceipt("waiting for the lodge connection")
         if not {"fresh_chat", "session_follow_guard"}.issubset(welcome.get("features") or []):
             fresh_opener = False
+    # With the chat mirror on, a new chat starts a plain session and its first words are typed there, like any others.
+    # The lodge's opener would put them inside the session's start-up instructions.
+    opener_typed = (fresh_opener and m["email"] in owners() and not _origin_prefix_for(c, "")
+                    and bool(side := mirror()) and side.would_type(c["wolt"], text))
+    if opener_typed:
+        fresh_opener = False
     if fresh_opener:
         # Preserve the first attempt time across retries and restarts.
         keep(c["thread"], c["wolt"], opener_event=eid, opener_pending=True, opener_failed=None,
@@ -2984,6 +3001,8 @@ async def _hand_in(c: dict, m: dict) -> None:
             conn.execute("insert or ignore into delivery_routes values(?,?,?)", (n,c["thread"],json.dumps(plan)))
             plan = json.loads(conn.execute("select plan from delivery_routes where n=? and slot=?", (n,c["thread"])).fetchone()[0])
     to = (plan.get("next") or plan.get("session")) if c.get("parent") else plan.get("session")
+    if opener_typed:
+        to = c.get("session")  # the plan was made when it was sent, before there was a session
     # Group slots (PR 2 will replace with strict pinned seats) still use stalk: on first turn.
     # 1:1 DMs never re-point with stalk:; they route directly via reply_to session=<to>.
     if c.get("parent") and to and to != c.get("session"):
@@ -3055,7 +3074,14 @@ async def _hand_in(c: dict, m: dict) -> None:
             if welcome is None:
                 raise AwaitReceipt("waiting for the lodge connection")
             guard = "session_follow_guard" in (welcome.get("features") or [])
-        hint = guide_hint(to)
+        # At an empty prompt the owner's own words are typed, as they would type them: what is typed there counts as theirs.
+        if to and not (prefix or c.get("parent")) and m["email"] in owners() and (side := mirror()):
+            for _ in range(OPENER_WAIT if opener_typed else 1):
+                if await asyncio.to_thread(typed_in, side, to, text, opener_typed):
+                    return
+                if opener_typed:
+                    await asyncio.sleep(1)  # the new session is still coming up
+        hint = guide_hint(to)  # only now: a typed message carries nothing of the lodge's
         await send_event("message", route, sender, {"text": (prefix + text)[:8000 - len(hint)] + hint,
                          **({"guard_session": True} if guard else {}), **no_replace, **reply}, eid)
         if prefix:
