@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 import contextlib
+import errno
 import hashlib
 import hmac
 import secrets
@@ -213,6 +214,16 @@ _WATCHER_SETTLE_S = 2.0
 _watcher_stop = threading.Event()
 _watcher_threads: list[threading.Thread] = []
 _livereload_stops: set[threading.Event] = set()
+_livereload_log = logging.getLogger("woltspace.livereload")
+# How a watcher that ran into the system's limits says so: mostly as its own error type, with the reason only in the text.
+_WATCH_LIMIT = re.compile(r"inotify|watch limit|too many open files|no space left|os error (?:24|28)\b", re.I)
+
+
+def _watch_failure(exc: Exception) -> str:
+    """Why a file watcher stopped, in one line."""
+    if (isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENOSPC)) or _WATCH_LIMIT.search(str(exc)):
+        return "no file watchers left (inotify limit)"
+    return " ".join(str(exc).split()) or type(exc).__name__
 
 
 def _start_file_watcher():
@@ -3693,9 +3704,17 @@ async def site_livereload_ws(wolt_name: str, ws: WebSocket):
     _livereload_stops.add(stop)
 
     async def _push_reloads():
-        async for _changes in awatch(str(sdir), stop_event=stop,
-                                     rust_timeout=_WATCHER_POLL_MS):
-            await ws.send_text("reload")
+        try:
+            async for _changes in awatch(str(sdir), stop_event=stop,
+                                         rust_timeout=_WATCHER_POLL_MS):
+                try:
+                    await ws.send_text("reload")
+                except (WebSocketDisconnect, RuntimeError):
+                    return  # the page is gone
+        except Exception as exc:
+            _livereload_log.warning("livereload of %s's site stopped: %s", wolt_name, _watch_failure(exc))
+            with contextlib.suppress(Exception):  # the page may have gone first
+                await ws.close(code=1011, reason="file watcher unavailable")
 
     async def _await_disconnect():
         # Only a disconnect ends this. A client that sends anything at all — a
