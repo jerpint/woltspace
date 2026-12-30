@@ -10,7 +10,7 @@ Sessions can send messages back to the user at any time. Use this when you finis
 ## Usage
 
 ```bash
-# Default: the chat this session belongs to, else Telegram if it is set up
+# Default: the chat this session belongs to, else its own new chat in the Lodge
 notify <<'WOLTSPACE_NOTIFY_7F3A91C2'
 your message here
 WOLTSPACE_NOTIFY_7F3A91C2
@@ -204,4 +204,8 @@ WOLTSPACE_NOTIFY_E70A249C
 
 `notify` hands the message to the lodge, which sends it through the connector and answers when it is out.
 
-With a route flag it goes to that chat. Without one it goes to the chat this session belongs to, and failing that to the first chat in `TELEGRAM_ALLOWED_USERS`. With neither, it fails and says there is no target: a session opened in the browser on a lodge without Telegram has to name a chat.
+With a route flag it goes to that chat. Without one it goes to the first of these that applies:
+
+1. The chat your session was started from.
+2. Your session's own chat in the Lodge. The Lodge opens it on your first message, and the user's answer there comes back to this session. This applies once the user has written in the Lodge, or when no Telegram is set up.
+3. Telegram's first allowed user: when the Lodge is not running or refuses the message, when the user has never written in the Lodge, or when `woltspace.json` has `"notify": {"default": "telegram"}`.

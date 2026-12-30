@@ -355,7 +355,7 @@ class TestNotifyWithNowhereToSend:
         from server.notify import NoNotificationTarget
 
         async def refuse(*args, **kwargs):
-            raise NoNotificationTarget("no notification target — set TELEGRAM_BOT_TOKEN")
+            raise NoNotificationTarget("no notification target")
 
         monkeypatch.setattr(server_app, "send_notification", refuse)
         response = self._client().post("/notify", json={"message": "hi"})
@@ -364,7 +364,7 @@ class TestNotifyWithNowhereToSend:
         body = response.json()
         assert body["ok"] is False
         assert body["reason"] == "no_notification_target"
-        assert "TELEGRAM_BOT_TOKEN" in body["remedy"]
+        assert "Lodge" in body["remedy"] and "Telegram" in body["remedy"]
 
     def test_a_real_failure_is_still_a_500(self, monkeypatch):
         async def explode(*args, **kwargs):

@@ -102,7 +102,7 @@ def test_attachment_errors_map_to_400_or_413_with_a_reason(monkeypatch, capsys, 
 
 
 def test_no_target_is_still_409(monkeypatch):
-    send = AsyncMock(side_effect=NoNotificationTarget("no notification target — set TELEGRAM_BOT_TOKEN"))
+    send = AsyncMock(side_effect=NoNotificationTarget("no notification target"))
     monkeypatch.setattr(server_app, "send_notification", send)
     monkeypatch.setattr(server_app, "bot_log", Mock())
 

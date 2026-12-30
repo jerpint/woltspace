@@ -1,7 +1,8 @@
 """Notification system — send messages to the owner's chats (Telegram, Slack, ...).
 
 Routing is explicit: the caller (rodent) tells us where to send via adapter flags.
-Falls back to session registry lookup, then Telegram default.
+Falls back to session registry lookup, then the sender's own chat in the Lodge,
+then the Telegram default (_route has the order).
 """
 
 import asyncio
@@ -67,6 +68,21 @@ class NoNotificationTarget(RuntimeError):
     Its own type so the API can answer 409 instead of 500: an unconnected chat
     is the user's next step, and a 500 tells them woltspace is broken. The
     agent that hit this had to guess which it was.
+    """
+
+
+NO_TARGET = (
+    "no notification target: the Lodge is not running, or the message names no session of a wolt. "
+    "Send from a wolt's session with the Lodge running, or connect Telegram with the setup-telegram skill"
+)
+
+
+class NotDelivered(RuntimeError):
+    """The connector was never asked, or said no: the message is certainly not in the chat.
+
+    Only this may be sent somewhere else. A timeout, a lost connection or a
+    `failed` send is not one: the message may have arrived, and sending it
+    again elsewhere could show it twice.
     """
 
 
@@ -232,7 +248,7 @@ def _declared_outbound(spec) -> _Outbound:
 
     def destination(session, route_text, thread_ts, routing, secrets):
         if not _connector_up(spec.name):
-            raise RuntimeError(f"{spec.name} is not connected to the lodge")
+            raise NotDelivered(f"{spec.name} is not connected to the lodge")
         route = codec.canonical(route_text)
         session_link = ""
         if session:
@@ -300,7 +316,8 @@ def _socket_sender(spec) -> Plugin:
         try:
             await broker.send(spec.name, destination, method, text, **extra)
         except connector_broker.SendFailed as exc:
-            raise RuntimeError(f"{spec.name} {exc.status}: {exc}") from None
+            error = NotDelivered if exc.status == "refused" else RuntimeError
+            raise error(f"{spec.name} {exc.status}: {exc}") from None
         except connector_broker.ConnectorUnavailable as exc:
             raise RuntimeError(str(exc)) from None
 
@@ -677,11 +694,49 @@ async def send_notification(
             outbox.discard(OUTBOX_DIR, speech.entry_id)
 
 
+LODGE_CHAT = "phone"  # the Lodge page's connector
+# Sessions with no chat app of their own. One started from Telegram or Slack is not
+# moved to the Lodge when its record has lost the chat: its owner writes there.
+_CHATLESS = ("", "lodge", LODGE_CHAT)
+
+
+def _prefers_telegram() -> bool:
+    """woltspace.json `notify.default` is "telegram": the owner's way to keep Telegram the default."""
+    try:
+        return json.loads((WOLTS_DIR / "woltspace.json").read_text())["notify"]["default"] == "telegram"
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
+def _lodge_in_use() -> bool:
+    """Whether the owner has ever written in the Lodge. Its connector runs on every lodge, so
+    being up does not mean that anyone reads it. False when that cannot be read."""
+    try:
+        return chat_state.used(WOLTS_DIR, LODGE_CHAT)
+    except Exception as exc:
+        logger.warning("Could not read whether the Lodge is in use (%s)", type(exc).__name__)
+        return False
+
+
+def _lodge_chat(session: str, routing: dict | None, telegram: bool) -> str:
+    """The route (its own wolt's name) to the session's own chat in the Lodge, or "" when its words
+    go to Telegram: the Lodge is not running, the session is not a chatless one with a wolt, or
+    Telegram is set up and the owner has not used the Lodge, or prefers Telegram."""
+    record = routing or {}
+    wolt = str(record.get("wolt") or "")
+    if not session or not wolt or record.get("name") != session or (record.get("adapter") or "") not in _CHATLESS:
+        return ""
+    outbound = _outbound(LODGE_CHAT)
+    if outbound is None or not outbound.sender_wolt_route or not _connector_up(LODGE_CHAT):
+        return ""
+    return wolt if not telegram or (not _prefers_telegram() and _lodge_in_use()) else ""
+
+
 async def _route(
     session: str, message: str, explicit: dict | None, attachments: tuple[Attachment, ...],
     speech: _Speech | None = None,
 ) -> dict:
-    """Pick the destination: explicit route, then the session's, then the Telegram default."""
+    """Pick the destination: explicit route, then the session's, then its own chat in the Lodge, then Telegram."""
     routing = read_session_registry(session) if session else None
 
     # 1. Explicit routing — caller knows exactly where to send.
@@ -708,16 +763,32 @@ async def _route(
                 attachments=attachments, speech=speech, session_record=routing,
             )
 
-    # 3. A connector's default chat — today Telegram's first allowed user
-    for adapter, outbound in OUTBOUND.items():
-        chat_id = outbound.default_chat() if outbound.default_chat else None
-        if chat_id:
+    # A connector's default chat: today Telegram's first allowed user
+    fallback = next(((adapter, chat_id) for adapter, outbound in OUTBOUND.items()
+                     if outbound.default_chat and (chat_id := outbound.default_chat())), None)
+
+    # 3. A session with no chat yet (started by a wolt, a schedule, the command line): its own chat in
+    # the Lodge, which the Lodge opens on the session's first message.
+    wolt = await asyncio.to_thread(_lodge_chat, session, routing, fallback is not None)
+    if wolt:
+        try:
             return await _send(
-                adapter, session, message, chat_id, attachments=attachments,
+                LODGE_CHAT, session, message, wolt, attachments=attachments,
                 speech=speech, session_record=routing,
             )
+        except NotDelivered as exc:
+            if fallback is None:
+                raise
+            logger.warning("The Lodge did not take a message, sending it to %s: %s", fallback[0], exc)
+            if speech is not None:  # spoken again for the other chat, into the same outbox entry
+                outbox.discard(OUTBOX_DIR, speech.entry_id)
 
-    raise NoNotificationTarget(
-        "no notification target — set TELEGRAM_BOT_TOKEN + TELEGRAM_ALLOWED_USERS "
-        f"in {WOLTS_DIR}/.env, or connect a chat with the /telegram skill"
-    )
+    # 4. That default chat
+    if fallback:
+        adapter, chat_id = fallback
+        return await _send(
+            adapter, session, message, chat_id, attachments=attachments,
+            speech=speech, session_record=routing,
+        )
+
+    raise NoNotificationTarget(NO_TARGET)
