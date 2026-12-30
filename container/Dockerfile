@@ -196,6 +196,22 @@ ENV UV_TOOL_DIR=/opt/woltspace/tools \
     UV_LINK_MODE=copy \
     UV_NO_CACHE=1
 
+# woltspace runs on a uv-managed CPython, not Debian's python3: 3.11.2 lacks
+# tarfile's filter= (3.11.4+), so `woltspace restore` crashed in a container
+# lodge. Debian's python3 stays for whatever calls it directly. The install dir
+# is a stage ARG, so every RUN below sees it but the running container does
+# not: a session's own uv keeps its default dirs. The managed Python is
+# root-owned and only root writes it (uv's lock file comes 0666); the build
+# proves that, and that node can run it.
+ARG WOLTSPACE_PYTHON_VERSION=3.13
+ARG UV_PYTHON_INSTALL_DIR=/opt/woltspace/python
+RUN set -eux; \
+    uv python install --no-bin "$WOLTSPACE_PYTHON_VERSION"; \
+    chmod -R go-w "$UV_PYTHON_INSTALL_DIR"; \
+    test -z "$(find "$UV_PYTHON_INSTALL_DIR" ! -type l \( ! -user root -o -perm /022 \))"; \
+    gosu node "$(uv python find --managed-python --no-python-downloads "$WOLTSPACE_PYTHON_VERSION")" \
+      -c 'import tarfile; tarfile.data_filter'
+
 # Hermes Agent, pinned (benched on 0.19.0). A uv tool like woltspace itself.
 # Above the version args on purpose: a RUN below an ARG is rebuilt whenever that
 # arg changes, so down there every release would reinstall it. whermes and
@@ -259,23 +275,24 @@ RUN set -eux; \
       echo "installing woltspace from the local tree"; \
       (cd /tmp/local-src/lodge && npm ci --no-audit --no-fund && npm run build); \
       rm -rf /tmp/local-src/lodge/node_modules; \
-      uv tool install --python "$(command -v python3)" "/tmp/local-src"; \
+      uv tool install --managed-python --no-python-downloads --python "$WOLTSPACE_PYTHON_VERSION" "/tmp/local-src"; \
       (cd /tmp/local-src/tui && npm pack --pack-destination /tmp); \
       npm install -g /tmp/woltspace-tui-*.tgz; \
       rm -f /tmp/woltspace-tui-*.tgz; \
     else \
       echo "installing woltspace==${WOLTSPACE_PYPI_VERSION} + @woltspace/tui@${WOLTSPACE_TUI_VERSION}"; \
-      uv tool install --python "$(command -v python3)" "woltspace==${WOLTSPACE_PYPI_VERSION}"; \
+      uv tool install --managed-python --no-python-downloads --python "$WOLTSPACE_PYTHON_VERSION" "woltspace==${WOLTSPACE_PYPI_VERSION}"; \
       npm install -g "@woltspace/tui@${WOLTSPACE_TUI_VERSION}"; \
     fi; \
+    install -m 0755 /tmp/local-src/container/config/woltspace-python /usr/local/bin/woltspace-python; \
     npm cache clean --force; \
     rm -rf /tmp/local-src /root/.npm; \
     BUNDLE="$(/usr/local/bin/woltspace paths --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["install_root"])')"; \
     test -d "$BUNDLE/container/lib"; \
     ln -s "$BUNDLE" /workspace/woltspace; \
-    ln -s "${UV_TOOL_DIR}/woltspace/bin/python" /usr/local/bin/woltspace-python; \
     chmod +x "$BUNDLE"/container/bin/*; \
     /usr/local/bin/woltspace --version | awk '{print $2}' > "$BUNDLE/.version"; \
+    gosu node /usr/local/bin/woltspace --version; \
     ln -sf /workspace/woltspace/container/config/tmux.conf /etc/tmux.conf
 
 # container/bin ahead of the installed console scripts, exactly as before: inside
