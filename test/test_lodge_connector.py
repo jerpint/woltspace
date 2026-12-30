@@ -1674,6 +1674,11 @@ def test_phone_push_subscription_and_closed_page_delivery(door, monkeypatch):
     assert phone.push_one() and not phone.push_one()
     assert sent[0][0] == sub and sent[0][1]["thread"] == c["thread"]
     assert sent[0][1]["body"] == "a new answer"
+    asyncio.run(phone.on_send(notification(phone.route_of(c), "x" * 200, "softie-test-chat-123456")))
+    phone.said(c, "Permission needed: Bash\n```\ncurl -H 'key: hunter2'\n```", {"via": "notify (terminal)"})
+    assert phone.push_one() and phone.push_one() and not phone.push_one()
+    assert sent[1][1]["body"] == "x" * 180
+    assert sent[2][1]["body"] == "Permission needed" and "hunter2" not in json.dumps(sent[2])  # it shows on a locked screen
     assert ask("POST", "/api/push", {"off": sub["endpoint"]}, Cookie=cookie)[0] == 200
     asyncio.run(phone.on_send(frame))
     assert not phone.push_one()
@@ -3978,3 +3983,52 @@ def test_a_button_is_never_typed_after_the_mirror_was_switched_off(door, monkeyp
     assert _drain(phone, c) == ["no, wait"]
     asked = next(m for m in phone.after(0) if "Permission needed" in m.get("text", ""))
     assert "buttons:" not in asked["text"]
+
+
+def test_a_group_waits_for_the_member_whose_terminal_asks_and_for_no_other(phone, monkeypatch, tmp_path):
+    import mirror
+    for kept in (mirror.WAITING, mirror.HOLDING, mirror.UNTIL):
+        kept.clear()
+    monkeypatch.setattr(phone, "lodge_root", lambda: tmp_path)
+    monkeypatch.setattr(mirror, "DRAWN", 0)
+    asking, idle = "softie-test-chat-123456", "commie-test-chat-123456"
+    screens = {asking: "\u2500" * 40 + "\n Do you want to proceed?"}
+    monkeypatch.setattr(mirror.TmuxScreen, "__call__", lambda self, session: screens.get(session, ""))
+    phone.CLIENT.welcome = {"features": ["from_wolt"]}
+    root, _ = new_chat(phone)
+    t = root["thread"]
+    phone.keep(t, "softie", gid=t, lead="softie", members=["softie", "commie"], closed=False)
+    slot = {w: uuid.uuid5(uuid.NAMESPACE_URL, t + "/" + w).hex for w in ("softie", "commie")}
+    phone.keep(slot["softie"], "softie", parent=t, chosen=True, session="softie-old-chat-123456", next=asking)
+    phone.keep(slot["commie"], "commie", parent=t, chosen=True, session=idle)
+    phone.permissions_side().event({"session": asking, "hook_event_name": "PermissionRequest", "tool_name": "Bash"})
+
+    def drain():
+        with phone.db() as conn:
+            conn.execute("update delivery set due=0")
+        asyncio.run(phone.drain_thread(t))
+        phone.DRAIN_LOCKS.clear(), phone.CHAT_LOCKS.clear()  # each belongs to the loop that made it
+
+    def got(wolt):
+        return [b["text"] for k, r, _, b in phone.CLIENT.events if k == "message" and r == phone.route_of({"thread": slot[wolt], "wolt": wolt})]
+    m = phone.append("human", email=ME, text="hello all", thread=t, deliver=True)
+    phone.keep(slot["softie"], "softie", next=None)  # the message keeps the session it was written for
+    drain()
+    assert not got("softie") and len(got("commie")) == 1
+    phone.keep(slot["commie"], "commie", working_until=None)  # it answered
+    phone.permissions_side().arm(idle)  # and now asks for a permission itself
+    screens[idle] = screens[asking]
+    drain()
+    assert not got("softie") and len(got("commie")) == 1 and not phone.chat(slot["commie"]).get("working_until")
+    assert [x.startswith("Your message waits: ") for x in texts(phone, t)] == [True]  # told once, by the one that waits
+    # a reaction goes to the session that wrote, whichever the member has now
+    mid = asyncio.run(phone.on_send(notification(phone.route_of({"thread": slot["softie"], "wolt": "softie"}), "done", asking)))["message_id"]
+    phone.keep(slot["softie"], "softie", next=None)
+    assert phone.react(mid, "\U0001f44d")[0] == 200
+    assert not asyncio.run(phone.deliver_reaction())
+    screens.clear()
+    drain()
+    assert len(got("softie")) == 1 and "hello all" in got("softie")[0] and len(got("commie")) == 1
+    assert asyncio.run(phone.deliver_reaction()) and "reacted" in got("softie")[-1]
+    with phone.db() as conn:
+        assert not conn.execute("select count(*) from delivery_frames where n=?", (m["n"],)).fetchone()[0]

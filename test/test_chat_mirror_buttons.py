@@ -264,12 +264,11 @@ def test_a_tool_that_ran_without_a_dialog_says_nothing(tmp_path, monkeypatch):
     assert side.chats.lines == []
 
 
-def test_the_terminal_is_not_looked_at_without_the_permissions_switch_or_a_chat(tmp_path, monkeypatch):
+def test_the_terminal_is_not_looked_at_without_the_permissions_switch_or_a_mark(tmp_path, monkeypatch):
     monkeypatch.setattr("mirror.LOOKS", (0.01,))
     side = _notice(tmp_path, [AGY], '{"chat_mirror": {"enabled": true}}')
     assert side.tools == {}
     (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
-    side.event({"session": "other", "hook_event_name": "PermissionNotice", "tool_name": "run_command", "waits": "needs you"})
     side.event({"session": "s", "hook_event_name": "PermissionNotice", "tool_name": "run_command"})
     side.event({"session": "s", "hook_event_name": "PostToolUse", "tool_name": "", "tool_input": {}})  # no mark known: no look
     time.sleep(0.1)
@@ -554,3 +553,93 @@ def test_a_button_left_in_the_chat_can_not_answer_a_later_request(tmp_path, monk
     old = "Allow" + hidden("d040")  # a button of a lodge from before the code grew
     assert PERMISSION_REPLY.fullmatch(old) and first.answer(chat, "s", old)
     assert first.chats.lines[-1] == "That request is no longer open."
+
+
+QUESTION = """ Which one?
+
+\u276f 1. Alpha
+     The first one
+  2. Beta
+     The second one
+  3. Type something.
+\u2191/\u2193 to navigate \u00b7 enter to select \u00b7 esc to cancel"""
+MANY = QUESTION.replace("  3.", "".join(f"  {n}. Other {n}\n     And why\n" for n in range(3, 8)) + "  8.")
+PLAN = """ Would you like to proceed?
+
+ \u276f 1. Yes, and use auto mode
+   2. Yes, manually approve edits
+   3. No, keep planning
+ ctrl+g to edit \u00b7 esc to cancel"""
+IDLE = "\u25cf 1. Alpha\n  2. Beta\n" + "\u2500" * 40 + "\n\u276f \n" + "\u2500" * 40 + "\n  ? for shortcuts \u00b7 esc to interrupt"
+GROUP = {"thread": "slot", "parent": "g", "wolt": "w"}
+
+
+def test_claudes_question_and_plan_are_dialogs_and_an_idle_prompt_is_not():
+    assert shows_dialog(QUESTION) and shows_dialog(MANY) and shows_dialog(PLAN)
+    assert not shows_dialog(IDLE) and not shows_dialog("Press enter to select, esc to cancel")
+
+
+@pytest.mark.parametrize("session, asks, up", [
+    ("s", {"tool_name": "AskUserQuestion"}, QUESTION), ("s", {"tool_name": "ExitPlanMode"}, PLAN),
+    ("s", {"tool_name": "Bash", "subagent": True}, DIALOG), ("grouped", {"tool_name": "Bash"}, DIALOG)])
+def test_a_dialog_for_the_terminal_alone_holds_every_chat_of_its_session(tmp_path, session, asks, up):
+    """A question, a plan, a subagent's request, and a session with no chat of its own: no buttons, nobody waits."""
+    HOLDING.clear(), WAITING.clear()
+    side = Mirror(Chats(tmp_path), tmp_path, lambda session: up)
+    asked = {"session": session, "hook_event_name": "PermissionRequest", "tool_input": {}, **asks}
+    assert side.event(asked, lambda: not side.chats.closed.append("waited")) is None
+    assert not side.chats.closed  # it was never waited on
+    assert not WAITING and len(side.chats.lines) == ("subagent" in asks) and "buttons:" not in str(side.chats.lines)
+    side.chats.lines.clear()
+    for c in (GROUP, {"thread": "t", "wolt": "w"}) * 2:
+        assert side.held(c, session)
+    assert len(side.chats.lines) == 2 and "Tap" not in str(side.chats.lines)  # each chat is told once
+    side.screen = lambda session: IDLE
+    assert not side.held(GROUP, session) and not HOLDING
+
+
+def test_a_subagents_call_does_not_end_the_same_call_of_the_session(tmp_path):
+    side, threads, _ = _asked(tmp_path, {"tool_input": {"command": "ls"}, "engine_settles": False})
+    end = {"session": "s", "hook_event_name": "PostToolUse", "tool_name": "command", "tool_input": {"command": "ls"}}
+    side.event({**end, "subagent": True})
+    assert len(WAITING) == 1
+    side.event(end)
+    threads[0].join(5)
+    assert not WAITING
+
+
+def test_an_antigravity_dialog_holds_a_group_whose_session_has_no_chat(tmp_path, monkeypatch):
+    monkeypatch.setattr("mirror.LOOKS", (0.01,))
+    HOLDING.clear()
+    side = _notice(tmp_path, [AGY], session="grouped")
+    until = time.time() + 5
+    while not side.pending("grouped") and time.time() < until:
+        time.sleep(0.01)
+    assert side.pending("grouped") == "needs you" and side.chats.lines == []
+    assert side.held(GROUP, "grouped")
+
+
+@pytest.mark.parametrize("up, settles, kept", [
+    (DIALOG, False, True), (None, False, True), (NO_DIALOG, True, True), (NO_DIALOG, False, False)])
+def test_a_prompt_queued_under_an_open_dialog_keeps_its_buttons(tmp_path, up, settles, kept):
+    side, threads, got = _asked(tmp_path, {"tool_input": {"command": "ls"}, "engine_settles": settles})
+    side.screen, side.told["s"] = lambda session: up, "a dialog"
+    side.event({"session": "s", "hook_event_name": "UserPromptSubmit", "prompt": "and then?"})
+    assert (len(WAITING) == 1, side.pending("s"), "s" in side.told) == (kept, kept, kept)
+    if kept:
+        time.sleep(0.6)
+        assert threads[0].is_alive() and not side.chats.closed
+    side.event({"session": "s", "hook_event_name": "Stop"})  # the end of the turn ends it whatever the screen shows
+    threads[0].join(5)
+    assert got == [[None]] and not WAITING and not side.pending("s") and "s" not in side.told
+
+
+def test_a_prompt_queued_under_a_dialog_without_buttons_keeps_the_hold(tmp_path):
+    HOLDING.clear(), WAITING.clear()
+    side = Mirror(Chats(tmp_path), tmp_path, lambda session: AGY)
+    side.pending("s", "needs you")
+    side.event({"session": "s", "hook_event_name": "UserPromptSubmit", "prompt": "x"})
+    assert side.pending("s") == "needs you"
+    side.screen = lambda session: QUIET
+    side.event({"session": "s", "hook_event_name": "UserPromptSubmit", "prompt": "x"})
+    assert not side.pending("s")

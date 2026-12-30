@@ -7,8 +7,11 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+
+import pytest
 
 import chat_mirror
 import harnesses
@@ -76,10 +79,13 @@ def test_hook_passes_on_what_the_chat_needs(tmp_path):
     with socketserver.ThreadingUnixStreamServer(str(sock), Page) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         done = _run_hook(sock, {"hook_event_name": "Stop", "last_assistant_message": "hi", "transcript_path": "/secret"})
-        _run_hook(sock, {"hook_event_name": "Stop", "agent_id": "sub"})  # a subagent's turn is not the session's
+        for name in ("UserPromptSubmit", "Stop", "PermissionRequest", "PostToolUse"):
+            _run_hook(sock, {"hook_event_name": name, "agent_id": "sub"})  # a subagent's turn is not the session's
         server.shutdown()
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
-    assert got == [("/hook/mirror", {"session": "w-a-b-1", "hook_event_name": "Stop", "last_assistant_message": "hi"})]
+    assert got == [("/hook/mirror", {"session": "w-a-b-1", "hook_event_name": "Stop", "last_assistant_message": "hi"}),
+                   *(("/hook/mirror", {"session": "w-a-b-1", "hook_event_name": name, "subagent": True})
+                     for name in ("PermissionRequest", "PostToolUse"))]  # but its dialog is in the session's terminal
 
 
 def test_a_lodge_that_is_down_does_not_stop_the_engine(tmp_path):
@@ -276,3 +282,54 @@ def test_the_lines_are_kept_without_their_words(tmp_path):
     chat_mirror.typed(tmp_path, "s", "private words")
     kept = tmp_path / ".space" / "run" / "chat-mirror" / "typed-s.json"
     assert "private" not in kept.read_text() and kept.stat().st_mode & 0o777 == 0o600
+
+
+MAIL = "[lodge] mail for alpha: fetch your inbox"
+
+
+@pytest.mark.parametrize("prompt", [
+    "half a dra" + MAIL,  # pasted behind a draft: no space between
+    MAIL + "\n<system-reminder>a hook's note</system-reminder>",
+    "<task-notification>x</task-notification>\n" + MAIL + " " + MAIL,
+    MAIL.replace("mail for", "mail\u200b\x07 for"),  # and the other way round, below
+])
+def test_a_line_of_the_lodge_is_known_beside_other_words(tmp_path, prompt):
+    side, send, _ = _side(tmp_path)
+    for _ in range(prompt.count(MAIL) or 1):
+        chat_mirror.typed(tmp_path, "s", MAIL)
+    send(prompt)
+    assert side.chats.lines == []
+    send(MAIL)  # it was forgotten: now it is typed by the owner
+    assert side.chats.lines == [("human", MAIL)]
+
+
+def test_a_line_with_characters_the_terminal_drops_is_known_a_day_long(tmp_path, monkeypatch):
+    side, send, _ = _side(tmp_path)
+    now = time.time()
+    monkeypatch.setattr(chat_mirror.time, "time", lambda: now)
+    chat_mirror.typed(tmp_path, "s", "go\u200b on\x1b[ \ufeffplease")
+    now += 7200  # queued behind a long turn
+    send("go on[ please")
+    assert side.chats.lines == []
+    for n in range(chat_mirror.MOST + 5):
+        chat_mirror.typed(tmp_path, "s", f"line {n}")
+    kept = json.loads((tmp_path / ".space" / "run" / "chat-mirror" / "typed-s.json").read_text())
+    assert len(kept) == chat_mirror.MOST and kept[-1][2] == chat_mirror._mark(f"line {chat_mirror.MOST + 4}")
+
+
+def test_words_that_only_look_like_the_lodges_stay_the_owners(tmp_path):
+    side, send, _ = _side(tmp_path)
+    chat_mirror.typed(tmp_path, "s", "yes")  # too short to be looked for in a prompt
+    chat_mirror.typed(tmp_path, "s", MAIL)
+    said = ["oh yes do that", MAIL + "es", "what does [message from alpha] mean?"]
+    for text in said:
+        send(text)
+    assert [text for _, text in side.chats.lines] == said
+
+
+@pytest.mark.parametrize("before", ["", "  \n", "<system-reminder>x</system-reminder>\n"])
+def test_another_wolts_message_is_not_the_owners_though_nobody_noted_it(tmp_path, before):
+    side, send, _ = _side(tmp_path)
+    send(before + "[message from alpha, session=alpha-x]\nhello")
+    send(before + "[spawned by alpha]\nhello")
+    assert side.chats.lines == []

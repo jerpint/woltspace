@@ -56,7 +56,7 @@ import chat_mirror
 import page_origin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mirror import PERMISSION_REPLY, Mirror
+from mirror import PERMISSION_REPLY, VIA_PUSH, Mirror
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 log = logging.getLogger("phone_connector")
@@ -2152,7 +2152,7 @@ async def deliver_reaction():
         rows = conn.execute("select n,route,writer,emoji,msg from reaction_mail order by n").fetchall()
     for seq, route, writer, emoji, mid in rows:
         slot = chat_of_route(route)
-        if not slot or not await permission_open(slot):
+        if not slot or not await permission_open(slot, writer):
             break  # the others wait: a reaction reaches the terminal as a line with Enter, like any message
     else:
         return False
@@ -2869,9 +2869,15 @@ def permissions_side() -> Mirror:
     return Mirror(sys.modules[__name__], lodge_root())
 
 
-async def permission_open(c: dict) -> bool:
-    session = c.get("session")
-    return bool(session and not c.get("parent") and await asyncio.to_thread(permissions_side().held, c, session))
+async def permission_open(c: dict, to: str = "") -> bool:
+    """Whether the session that gets this delivery has a dialog up: `to`, or the one _hand_in picks for the chat."""
+    plan = None
+    if (n := DELIVERY_N.get()) is not None:
+        with db() as conn:
+            plan = conn.execute("select plan from delivery_routes where n=? and slot=?", (n, c["thread"])).fetchone()
+    for picked in (json.loads(plan[0]) if plan else {}, c):
+        to = to or (picked.get("next") if c.get("parent") else None) or picked.get("session")
+    return bool(to and await asyncio.to_thread(permissions_side().held, c, to))
 
 
 async def hand_in(c: dict, m: dict) -> None:
@@ -2883,6 +2889,11 @@ async def hand_in(c: dict, m: dict) -> None:
     text = str(m.get("text") or "").strip()
     if PERMISSION_REPLY.fullmatch(text):  # a tap is taken as it is posted; one queued before a restart is too late
         return
+    n, whole = DELIVERY_N.get(), f"{c['thread']}:whole"
+    if c.get("parent") and n is not None:  # tried again for another member: this one has it, and may be done with it
+        with db() as conn:
+            if conn.execute("select 1 from delivery_frames where n=? and eid=?", (n, whole)).fetchone():
+                return
     if await permission_open(c):
         raise HeldBack  # words, files and voice notes alike
     lock = CHAT_LOCKS.setdefault(c["thread"], asyncio.Lock())
@@ -2894,6 +2905,9 @@ async def hand_in(c: dict, m: dict) -> None:
         except Exception:
             keep(c["thread"], c["wolt"], working_until=None)
             raise
+    if c.get("parent") and n is not None:
+        with db() as conn:
+            conn.execute("insert or ignore into delivery_frames(n,eid,frame,done) values(?,?,'',1)", (n, whole))
 
 
 def _origin_prefix_for(c: dict, target_session: str) -> str:
@@ -3715,7 +3729,10 @@ def push_one():
     import pywebpush
     n, endpoint, tries, subscription, raw = row
     m = json.loads(raw)
-    payload = dict(title=m["wolt"], body=(m.get("text") or "New attachment")[:180], id=m["id"], thread=m.get("thread"))
+    # A permission request can hold a secret, and a push shows on a locked screen.
+    asks = (m.get("meta") or {}).get("via") == VIA_PUSH
+    body = "Permission needed" if asks else (m.get("text") or "New attachment")[:180]
+    payload = dict(title=m["wolt"], body=body, id=m["id"], thread=m.get("thread"))
     expired = retry = False
     try:
         import requests
