@@ -409,13 +409,13 @@ class TestFirstTurnWiring:
 
     def test_send_wolf_notify_route_and_result(self):
         from creatures.wolf import send_wolf_notify
-        ok = MagicMock(stdout='{"ok": true, "adapter": "phone"}')
+        ok = MagicMock(returncode=0, stdout='{"ok": true, "adapter": "phone"}')
         with patch("creatures.wolf.subprocess.run", return_value=ok) as run:
             assert send_wolf_notify("hi", "slack") is True
             assert self._sent(run) == {"message": "🐺 *Howl*\n\nhi", "session": "", "adapter": "slack"}
             send_wolf_notify("hi", "phone", route="alpha")
             assert self._sent(run)["route"] == "alpha"
-        with patch("creatures.wolf.subprocess.run", return_value=MagicMock(stdout='{"ok": false}')):
+        with patch("creatures.wolf.subprocess.run", return_value=MagicMock(returncode=0, stdout='{"ok": false}')):
             assert send_wolf_notify("hi") is False
 
     @pytest.mark.parametrize("notify, phone, results, expected", [
@@ -477,7 +477,7 @@ class TestFireByName:
             {"name": "digest", "schedule": "0 6 * * *", "prompt": "/digest", "notify": "go"}
         ])
         with patch("creatures.wolf.WOLTS_DIR", tmp_path), \
-             patch("creatures.wolf.fire_cron") as mock_fire:
+             patch("creatures.wolf.fire_cron", return_value=True) as mock_fire:
             result = fire_by_name("digest")
             assert result is True
             mock_fire.assert_called_once()
@@ -492,14 +492,14 @@ class TestFireByName:
         with patch("creatures.wolf.WOLTS_DIR", tmp_path), \
              patch("creatures.wolf.fire_cron") as mock_fire:
             result = fire_by_name("nope")
-            assert result is False
+            assert result is None
             mock_fire.assert_not_called()
 
     def test_fire_no_config(self, tmp_path):
         from creatures.wolf import fire_by_name
         with patch("creatures.wolf.WOLTS_DIR", tmp_path):
             result = fire_by_name("anything")
-            assert result is False
+            assert result is None
 
 
 # ---------------------------------------------------------------------------

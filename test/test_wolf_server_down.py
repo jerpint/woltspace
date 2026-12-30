@@ -13,6 +13,7 @@ import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,6 +42,7 @@ def lodge(tmp_path, monkeypatch):
     monkeypatch.setattr(wolf, "WOLTS_DIR", tmp_path)
     monkeypatch.setattr(wolf, "_watcher", WatchTracker())
     monkeypatch.setattr(wolf, "_held", {}, raising=False)
+    monkeypatch.setattr(wolf, "_unsent", [], raising=False)
     monkeypatch.setenv("WOLTSPACE_API", f"http://127.0.0.1:{port}")
     for key in ("no_proxy", "NO_PROXY"):  # loopback: curl must not take a proxy to it
         monkeypatch.setenv(key, "127.0.0.1")
@@ -70,10 +72,12 @@ def test_a_due_cron_is_left_untouched_while_the_server_is_down(lodge, look, cron
 @pytest.fixture
 def serve(lodge):
     """Open the lodge's port. `reply` answers /sessions/new/lodge: a (status, body)
-    pair, "drop" (hang up without answering) or "hang". Returns the POSTs it gets."""
+    pair, "drop" (hang up without answering) or "hang"; `notify_reply` /notify.
+    Returns the POSTs it gets."""
     servers = []
 
-    def start(reply=(200, '{"name": "pal-s1", "url": "http://x/s1"}')):
+    def start(reply=(200, '{"name": "pal-s1", "url": "http://x/s1"}'),
+              notify_reply=(200, '{"ok": true, "adapter": "phone"}')):
         posts = []
 
         class Lodge(BaseHTTPRequestHandler):
@@ -92,12 +96,11 @@ def serve(lodge):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 posts.append((self.path, body.get("prompt") or body.get("message")))
-                if self.path == NOTIFY_PATH:
-                    self._answer(200, '{"ok": true, "adapter": "phone"}')
-                elif reply == "hang":
+                answer = notify_reply if self.path == NOTIFY_PATH else reply
+                if answer == "hang":
                     time.sleep(2)
-                elif reply != "drop":
-                    self._answer(*reply)
+                elif answer != "drop":
+                    self._answer(*answer)
 
         port = int(wolf.server_url().rsplit(":", 1)[1])
         server = ThreadingHTTPServer(("127.0.0.1", port), Lodge)
@@ -199,3 +202,59 @@ def test_no_clear_answer_is_never_retried(lodge, serve, monkeypatch, reply):
     assert len(told) == 2 and all("may have started" in m and "didn't run" not in m for m in told)
     assert [e for _, e in events(lodge)] == ["started", "failed"] * 2
     assert [c["name"] for c in wolf.load_schedule()] == ["digest"]      # the one-off is done
+
+
+def test_a_notice_the_dropped_server_never_got_is_sent_once_when_it_is_back(lodge, serve, monkeypatch):
+    schedule(lodge, ONCE)
+    with monkeypatch.context() as m:
+        m.setattr(wolf, "server_answers", lambda: True)  # the check passes, then the server drops
+        wolf.look(at(10, 30), None)
+    wolf.look(at(10, 30, 30), None)                      # still down: kept, no try used up
+    posts = serve()
+    for second in (0, 30):
+        wolf.look(at(10, 31, second), None)
+    assert len(messages(posts)) == 1 and messages(posts)[0].startswith("pal's once didn't run: ")
+    assert sessions(posts) == []                         # told, not run again
+
+
+def test_a_watch_retry_that_meets_a_down_server_still_reaches_the_owner(lodge, serve):
+    entry = schedule(lodge, DIGEST)[0]
+    run = wolf._watcher.add(entry, "pal-s1", now=0)
+    run.retry_at, run.last_error = 1, "HTTP 429"
+    assert wolf.tick_watches(2) == ["failed"]
+    posts = serve()
+    wolf.look(at(10, 45), None)
+    assert len(messages(posts)) == 1 and "HTTP 429; retry: " in messages(posts)[0]
+
+
+def test_a_notice_no_chat_can_take_is_spaced_out_and_then_dropped(lodge, monkeypatch):
+    clock, tries = [1000.0], []
+    monkeypatch.setattr(wolf, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(wolf, "server_answers", lambda: True)
+    monkeypatch.setattr(wolf, "send_wolf_notify", lambda *a, **kw: tries.append(clock[0] - 1000) and False)
+    wolf.notify_cron_failure("pal", "digest", "no engine")
+    for _ in range(200):
+        wolf.look(at(11, 0), None)
+        clock[0] += 30
+    assert tries == [0, 0, 60, 360, 2160] and wolf._unsent == []
+
+
+@pytest.mark.parametrize("reply", ["drop", "hang", (500, '{"error": "slack ambiguous: timed out", "reason": "ambiguous"}')])
+def test_a_notice_that_may_have_arrived_is_not_sent_again(lodge, serve, monkeypatch, reply):
+    real = subprocess.run
+    monkeypatch.setattr(wolf.subprocess, "run", lambda *a, **kw: real(*a, **{**kw, "timeout": 1}))
+    posts = serve(notify_reply=reply)
+    wolf.notify_cron_failure("pal", "digest", "no engine", {"notify": "slack"})
+    wolf.look(at(11, 0), None)
+    assert len(messages(posts)) == 1
+
+
+def test_a_manual_fire_that_does_not_start_says_so(lodge, serve):
+    from bot.core import _tool_fire_wolf
+
+    serve((400, '{"error": "engine missing"}'))
+    schedule(lodge, DIGEST)
+    assert wolf.fire_by_name("digest") is False
+    assert wolf.fire_by_name("nope") is None
+    answer = json.loads(_tool_fire_wolf({"name": "digest"}, None))
+    assert answer["ok"] is False and "did not start" in answer["error"]

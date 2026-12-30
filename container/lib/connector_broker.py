@@ -50,6 +50,16 @@ class SendFailed(RuntimeError):
         self.status = status
 
 
+class SendUnclear(RuntimeError):
+    """No clear answer to a send: it may have arrived, so sending it again could repeat it."""
+
+
+def send_error(name: str, exc: SendFailed) -> RuntimeError:
+    """A failed send as the lodge's senders raise it, still telling an unclear one apart."""
+    kind = SendUnclear if exc.status == "ambiguous" else RuntimeError
+    return kind(f"{name} {exc.status}: {exc}")
+
+
 def token_path(run_dir: Path, name: str) -> Path:
     return Path(run_dir) / f"{name}.token"
 

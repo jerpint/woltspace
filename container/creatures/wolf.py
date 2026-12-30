@@ -120,9 +120,14 @@ def set_last_run(owner: str, name: str, dt: datetime):
 
 # ── Actions ─────────────────────────────────────────────────────────
 
+# curl exits that mean the request was never sent (bad URL, no host, refused).
+_CURL_NOT_SENT = range(1, 8)
+
+
 def send_wolf_notify(message: str, channel: str | None = None, *,
                      route: str | None = None) -> bool:
-    """Send a 🐺 wolf notification via the server. True when the lodge took it.
+    """Send a 🐺 wolf notification via the server. True when the lodge took it, or
+    may have (no clear answer): a second try could tell the owner twice.
 
     `channel` names the adapter (telegram, slack, phone); without one the
     lodge's own default applies, which is what failures use: those always
@@ -144,12 +149,21 @@ def send_wolf_notify(message: str, channel: str | None = None, *,
              "-d", payload],
             capture_output=True, text=True, timeout=10,
         )
+        if result.returncode and result.returncode not in _CURL_NOT_SENT:
+            print(f"[wolf] notify: no clear answer (curl exit {result.returncode})", file=sys.stderr)
+            return True
         resp = json.loads(result.stdout) if result.stdout else {}
         if resp.get("ok"):
             adapter = resp.get("adapter", "?")
             print(f"[wolf] notified via {adapter}: {message}")
             return True
+        if resp.get("reason") == "ambiguous":
+            print(f"[wolf] notify: {resp.get('error')}", file=sys.stderr)
+            return True
         print(f"[wolf] notify failed: {resp.get('error', result.stdout)}", file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        print("[wolf] notify: no answer in time", file=sys.stderr)
+        return True
     except Exception as e:
         print(f"[wolf] notify error: {e}", file=sys.stderr)
     return False
@@ -167,11 +181,38 @@ def server_answers() -> bool:
         return False
 
 
+# Failure notices the lodge did not take, as [arguments, waits left, not before]. A
+# server that drops during a dispatch drops the notice too, so the loop tries again.
+_unsent: list[list] = []
+_NOTICE_WAITS = (0, 60, 300, 1800)  # seconds before each new try; then only the journal has it
+
+
 def notify_cron_failure(owner: str, cron_name: str, reason: str, entry: dict | None = None,
                         *, maybe_started: bool = False) -> bool:
-    """Tell the owner a cron did not run, or only may have: on the cron's own
-    channel, else the owning wolt's Lodge app chat if it has ever used one,
-    else the lodge default."""
+    """Tell the owner a cron did not run, or only may have. True when the lodge
+    took it; otherwise it is kept for `resend_notices`."""
+    notice = (owner, cron_name, reason, entry, maybe_started)
+    if _send_cron_failure(*notice):
+        return True
+    _unsent.append([notice, list(_NOTICE_WAITS[1:]), time.monotonic() + _NOTICE_WAITS[0]])
+    return False
+
+
+def resend_notices():
+    """Try the kept failure notices that are due once each, while the server answers."""
+    for kept in [k for k in _unsent if time.monotonic() >= k[2]]:
+        if not server_answers():
+            return
+        if _send_cron_failure(*kept[0]) or not kept[1]:
+            _unsent.remove(kept)
+        else:
+            kept[2] = time.monotonic() + kept[1].pop(0)
+
+
+def _send_cron_failure(owner: str, cron_name: str, reason: str, entry: dict | None,
+                       maybe_started: bool) -> bool:
+    """One try: on the cron's own channel, else the owning wolt's Lodge app chat
+    if it has ever used one, else the lodge default."""
     outcome = "may have started" if maybe_started else "didn't run"
     message = f"{owner}'s {cron_name} {outcome}: {reason}"
     channel = wolfcore.notify_channel((entry or {}).get("notify"))
@@ -207,10 +248,6 @@ def dispatch_session(entry: dict) -> Optional[str]:
         return _dispatch_session_detail(entry)[1]
     except DispatchError:
         return None
-
-
-# curl exits that mean the request was never sent (bad URL, no host, refused).
-_CURL_NOT_SENT = range(1, 8)
 
 
 def _dispatch_session_detail(entry: dict) -> tuple[str, str | None]:
@@ -431,6 +468,7 @@ def look(now: datetime, behind: datetime | None) -> datetime | None:
     other crons would miss their minute. The schedule is read again after a
     catch-up: a one-off that just fired is gone from it.
     """
+    resend_notices()
     if behind and not catch_up(load_schedule(), now, None if behind is _BOOT else behind):
         return behind
     return None if check_and_fire(load_schedule(), now) else now
@@ -482,20 +520,20 @@ async def run_loop():
 
 # ── Fire by name ───────────────────────────────────────────────────
 
-def fire_by_name(name: str, wolt: str = "") -> bool:
+def fire_by_name(name: str, wolt: str = "") -> bool | None:
     """Fire a cron now, ignoring its schedule (the dog's `fire_wolf` tool).
 
     `wolt` narrows it when several wolts share a name; without it the first
-    match fires. Journaled as a manual fire. True if found and fired.
+    match fires. Journaled as a manual fire. None if there is no such cron,
+    False if it surely did not start.
     """
     for entry in load_schedule():
         if entry.get("name") == name and (not wolt or entry.get("_owner") == wolt):
             print(f"[wolf] manually firing: {name} (owner: {entry.get('_owner', '?')})")
             _log_job(name, "manual", owner=entry.get("_owner", ""))
-            fire_cron(entry)
-            return True
+            return fire_cron(entry)
     print(f"[wolf] cron '{name}' not found", file=sys.stderr)
-    return False
+    return None
 
 
 def run():

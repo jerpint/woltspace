@@ -138,6 +138,7 @@ from apps import (
     unshare_app,
 )
 from sites import ensure_site, site_dir
+import connector_broker
 import inbox
 import team_roster
 import wolfcore
@@ -1497,7 +1498,9 @@ async def post_notify(request: Request):
         # Some errors carry no text (an httpx timeout, say); name them instead.
         error = str(e) or type(e).__name__
         print(f"[notify] error: {error}")
-        return JSONResponse({"error": error}, status_code=500)
+        # `reason` tells a caller that would send it again that it may have arrived.
+        unclear = {"reason": "ambiguous"} if isinstance(e, connector_broker.SendUnclear) else {}
+        return JSONResponse({"error": error, **unclear}, status_code=500)
 
 
 # --- Memory ---
