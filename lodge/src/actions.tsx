@@ -3,9 +3,10 @@
 // room (the host gets terminal links, a desk shows tiles). The emoji row sits above this list; the list sits under the
 // lifted message on a phone and under the emoji row on a computer.
 import type { ReactNode } from "react";
-import { Copy, ExternalLink, Link2, SquareTerminal } from "lucide-react";
+import { Copy, ExternalLink, Link2, Reply, SquareTerminal } from "lucide-react";
 import type { Ctx } from "./Message";
 import type { Msg } from "./room";
+import { addQuote, canQuote } from "./quoteStore";
 
 export type Action = { id: string; label: string; icon: ReactNode; run?: () => void; href?: string };
 type Entry = (m: Msg, ctx: Ctx) => Action | null;
@@ -16,6 +17,13 @@ const copyText = (s: string) => {
 
 export const MESSAGE_ACTIONS: Entry[] = [
   (m) => (m.text ? { id: "copy", label: "Copy", icon: <Copy size={19} />, run: () => copyText(m.text!) } : null),
+  // the whole message, quoted into your next one: on a phone, holding takes the place of selecting words
+  (m) => {
+    const chat = m.thread || m.id;
+    const words = m.kind === "wolt" ? m.text : "";
+    if (!words || !canQuote(chat)) return null;
+    return { id: "quote", label: "Quote", icon: <Reply size={19} />, run: () => addQuote(chat, m.n, words, m.wolt) };
+  },
   // an agent's terminal (host only: the room sends links to the host alone): the agent's session on the host's own lodge
   (m, ctx) => {
     if (m.kind !== "wolt" || !m.wolt) return null;

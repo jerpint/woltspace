@@ -1211,6 +1211,7 @@ export function LodgeHome({
   return (
     <div className={narrow ? "w-full bg-home" : "flex-1 h-full overflow-y-auto bg-home"}>
       <div
+        data-home
         className={
           narrow
             ? "relative min-h-[calc(100dvh-52px)] overflow-hidden flex flex-col items-center px-4 pb-10"

@@ -1,5 +1,6 @@
 // Someone's card, opened from the strip: who they are, what they're up to right now, and the chats they're in.
 // For a wolt: who keeps it and where it's gnawing. For a person: their wolts. Tap a chat to go there.
+import { previewText } from "./quotes.js";
 import { useEffect, useState } from "react";
 import { MessageCircle, SquarePen } from "lucide-react";
 import { Sheet, Grabber } from "./ui/Sheet";
@@ -257,7 +258,7 @@ export function Profile({
               key={id}
               lead={<ThreadHat id={id} className="flex-none w-6 h-6" />}
               title={threadTitle(byId.get(id))}
-              line={(x.text || (x.audio ? "voice note" : x.files?.length || x.file ? "a file" : ""))
+              line={(previewText(x.text || "") || (x.audio ? "voice note" : x.files?.length || x.file ? "a file" : ""))
                 .replace(/\s+/g, " ")
                 .slice(0, 90)}
               aside={ago(x.at)}

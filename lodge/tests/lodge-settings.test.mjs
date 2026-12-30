@@ -117,11 +117,11 @@ const { LodgeSettingsBody, idleWords } = await vite.ssrLoadModule("/src/LodgeSet
 const { LodgeConnectors } = await vite.ssrLoadModule("/src/LodgeConnectors.tsx");
 await vite.close();
 
-async function mount(t) {
+async function mount(t, props) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(React.createElement(LodgeSettingsBody)));
+  await act(async () => root.render(React.createElement(LodgeSettingsBody, props)));
   await flush();
   t.after(async () => {
     await act(async () => root.unmount());
@@ -276,4 +276,11 @@ test("connectors: a wolt walks you through a setup, with the skill for it", asyn
   assert.match(asked[0][1], /set up Slack/);
   assert.match(asked[0][1], /woltspace-setup-slack/);
   assert.ok(button(host, "Fix with a wolt")); // Cloudflare is connected: the same wolt can check it
+});
+
+test("the colours open from here, and say which theme is worn", async (t) => {
+  let opened = 0;
+  const host = await mount(t, { onColours: () => opened++ });
+  await click(pill(host, "the lodge"));
+  assert.equal(opened, 1);
 });

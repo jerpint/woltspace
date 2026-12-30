@@ -22,11 +22,13 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | `/api/read` | POST | Say which messages were read, so every device shows the same chats as read |
 | `/api/rename` | POST | Rename a chat |
 | `/api/groups/pause` | POST | Pause or resume one wolt in a group |
+| `/api/update` | POST | Install the newer Woltspace release the lodge offered |
 | `/api/page` | GET, POST | A page card's sealed content, and its key |
 | `/api/push` | GET, POST | Notifications: the key, and a device's subscription |
 | `/api/site` | GET | A wolt's site page, as a sealed copy |
 | `/api/look` | POST | Put a hat on a wolt |
 | `/api/harnesses` | GET | The engines a wolt can run on, and each one's models, for a wolt's Settings |
+| `/api/wolt/theme` | GET | A wolt's `wolt/lodge-theme.txt`, checked by `theme.py`: only safe token values, and what was dropped by line |
 | `/api/wolt/memory` | GET | A wolt's boot memory (identity, context, learnings, archive list), read-only |
 | `/api/wolts/settings` | POST | Rename a wolt, or change its engine and model |
 | `/api/lodge/settings` | GET | The lodge's own settings: the default engine, a model for each size of wolt, the idle time, and its flags to read |

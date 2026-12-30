@@ -23,6 +23,9 @@ import {
   Globe,
 } from "lucide-react";
 import { relayRoom } from "./relay";
+import { QuoteBoxes, ReplyToSelection, useFoldedAnswer } from "./QuoteReply";
+import { clearQuotes, useQuotes } from "./quoteStore";
+import { composeQuoted, hasAnswer } from "./quotes.js";
 import type { Person, Wolt } from "./room";
 import { personAvatar, woltAvatar } from "./sprites";
 import { worn } from "./hats";
@@ -75,6 +78,7 @@ export function Composer({
   canSend = true,
   onNeedTarget,
   inputRef,
+  quoteFrom = "",
 }: {
   draft: string;
   wolts: Wolt[];
@@ -94,7 +98,15 @@ export function Composer({
   canSend?: boolean;
   onNeedTarget?: () => void;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  quoteFrom?: string; // the chat whose messages can be quoted into this box
 }) {
+  const quotes = useQuotes(quoteFrom);
+  const root = useRef<HTMLDivElement>(null);
+  // to a quote's own field once it is drawn; to the message box when there is none (a single quote is answered there)
+  const goTo = (id?: string) =>
+    requestAnimationFrame(() =>
+      (root.current?.querySelector<HTMLTextAreaElement>(`[data-answer="${id}"]`) || box.current)?.focus(),
+    );
   const prevDraft = useRef(draft);
   if (prevDraft.current !== draft) {
     moveDraft(prevDraft.current, draft);
@@ -113,6 +125,10 @@ export function Composer({
     if (t) drafts.set(draft, t);
     else drafts.delete(draft);
   };
+  useFoldedAnswer(quoteFrom, quotes, text, (t) => {
+    setText(t);
+    requestAnimationFrame(grow);
+  });
   const box = useRef<HTMLTextAreaElement>(null),
     pick = useRef<HTMLInputElement>(null);
   const [files, setFilesNow] = useState(() => attached.get(draft) || []); // attached, not sent yet
@@ -208,7 +224,10 @@ export function Composer({
       onNeedTarget?.();
       return;
     }
-    const t = text.trim();
+    // a /command goes as typed, and the quotes wait for the next message
+    const quoting = quotes.length > 0 && !text.trim().startsWith("/");
+    if (quoting && !hasAnswer(quotes, text) && !files.length) return;
+    const t = quoting ? composeQuoted(quotes, text) : text.trim();
     if (files.length) {
       onFiles(
         files.map((x) => x.f),
@@ -218,6 +237,7 @@ export function Composer({
       setFiles([]);
     } else if (t) onText(t);
     else return;
+    if (quoting) clearQuotes(quoteFrom);
     setText("");
     requestAnimationFrame(() => {
       grow();
@@ -249,9 +269,11 @@ export function Composer({
 
   return (
     <div
+      ref={root}
       data-composer
+      data-quotes-for={quoteFrom || undefined}
       className="relative bg-panel border-t border-line px-2.5 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))]"
-      data-busy={text || files.length ? "" : undefined}
+      data-busy={text || files.length || quotes.length ? "" : undefined}
     >
       {(tagOpts.length > 0 || tagPeople.length > 0) && (
         <div className={menu + " z-20 max-h-[min(210px,34dvh)] overflow-y-auto overscroll-contain touch-pan-y"}>
@@ -453,6 +475,8 @@ export function Composer({
           </div>
         </div>
       )}
+      {quoteFrom && <ReplyToSelection chat={quoteFrom} onQuoted={goTo} />}
+      <QuoteBoxes chat={quoteFrom} quotes={quotes} wolts={wolts} onNext={goTo} onDone={() => box.current?.focus()} />
       {files.length > 0 && (
         <div className="flex gap-3 overflow-x-auto pt-2.5 pr-2.5 pb-2 pl-11">
           {files.map((x, i) => (
@@ -499,7 +523,7 @@ export function Composer({
               setSlashDismissed(open);
               box.current?.blur();
             }}
-            className="flex-none w-[42px] h-[42px] mb-0.5 rounded-full bg-acc grid place-items-center border-0 cursor-pointer shadow-[0_2px_6px_#c4531e55,inset_0_1px_0_#ffffff40]"
+            className="flex-none w-[42px] h-[42px] mb-0.5 rounded-full bg-acc grid place-items-center border-0 cursor-pointer shadow-[0_2px_6px_color-mix(in_srgb,var(--color-acc)_33%,transparent),inset_0_1px_0_#ffffff40]"
           >
             <Zap size={21} className="text-white" fill="currentColor" />
           </GentleButton>
@@ -560,7 +584,15 @@ export function Composer({
             rows={1}
             value={text}
             aria-label={placeholder || "Message"}
-            placeholder={showSlashButton ? "$ message" : placeholder || "$ message, @wolt, or /"}
+            placeholder={
+              quotes.length > 1
+                ? "$ anything else?"
+                : quotes.length
+                  ? "$ reply"
+                  : showSlashButton
+                    ? "$ message"
+                    : placeholder || "$ message, @wolt, or /"
+            }
             onChange={(e) => {
               commandTaken.current = false;
               setCommandHelp(false);
@@ -635,7 +667,7 @@ export function Composer({
             </GentleButton>
           )}
         </div>
-        {text.trim() || files.length || relayRoom ? (
+        {text.trim() || files.length || relayRoom || (quotes.length && hasAnswer(quotes, text)) ? (
           // pressing send doesn't take focus from the box: otherwise the keyboard starts closing, the button moves away
           // under the finger, and the tap only closes the keyboard
           <GentleButton

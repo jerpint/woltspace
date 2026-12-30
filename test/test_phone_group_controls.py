@@ -262,6 +262,24 @@ def test_pause_routing_rules_owner_vs_wolt_and_all_paused(group_env):
     asyncio.run(run())
 
 
+def test_an_at_name_inside_quoted_words_addresses_nobody(group_env):
+    targets = group_env[0].group_targets
+    group = {"members": ["pip", "birch", "nell"], "lead": "pip"}
+    everyone = ["pip", "birch", "nell"]
+    one = 'Quote from pip: "I will ask @nell"\nReply: good'
+    assert targets(one, group) == everyone
+    assert targets('Quote from pip: "tell @sam"\nReply: good', group) == everyone
+    assert targets('Quote from pip: "two lines\n   ask @nell"\nReply: ok', group) == everyone
+    several = ('[2 quote replies]\n\n1. Quote from pip: "ask @nell\n\n      or @sam"\n   Reply: ok\n\n'
+               '2. Quote from nell: "@birch"\n   Reply: friday')
+    assert targets(several, group) == everyone
+    # names you write yourself still count: in an answer, in its later lines, and in "Also"
+    assert targets(one + " @birch", group) == ["birch"]
+    assert targets(one + "\n   and @birch", group) == ["birch"]
+    assert targets(several + "\n   and @birch", group) == ["birch"]
+    assert targets(several + "\n\nAlso: @nell", group) == ["nell"]
+    # an ordinary message that only mentions the word is left alone
+    assert targets('see the Quote: "@nell"', group) == ["nell"]
 def test_catchup_covers_lines_written_while_paused_and_notes_overflow(group_env):
     mod, request, _ = group_env
     group, opening = _create_group(mod, members=("alpha", "beta"))

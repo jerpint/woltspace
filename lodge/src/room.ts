@@ -89,6 +89,9 @@ export type State = {
   seen: Record<string, string[]>;
   tabs: Tab[];
   pages?: Record<string, { v: number; n: number }>; // where each page stands: its version and its last change
+  // a lodge with a newer Woltspace release out: `direct` installs from the page, otherwise it is a new release line
+  update?: { installed: string; target: string; notes: string; direct: boolean; running?: boolean; error?: string };
+  release?: string; // the Woltspace release the lodge is running now
   terminal_here?: boolean; // the room is the lodge itself: its terminal page is at this page's own address
   read?: Record<string, number>; // a room that keeps read marks: per chat, the last message number you saw (any device)
   who?: Record<string, Record<string, "in" | "paused">>; // per thread, the agents switched in or paused there (ThreadWho.tsx)
@@ -208,6 +211,19 @@ export async function fetchWoltSessions(wolt: string, earlier = false): Promise<
     if (!r.ok) return null;
     const d = (await r.json()) as { sessions?: SessionItem[] };
     return Array.isArray(d.sessions) ? d.sessions : [];
+  } catch {
+    return null;
+  }
+}
+// what a wolt wrote in its wolt/lodge-theme.txt, already checked by the connector: only safe values come out
+export async function fetchWoltTheme(wolt: string): Promise<{ vars: Record<string, string> } | null> {
+  if (!wolt) return null;
+  try {
+    const u = `/api/wolt/theme?wolt=${enc(wolt)}`;
+    const r = await (relayRoom ? call(u) : fetch(u, { cache: "no-store" }));
+    if (!r.ok) return null;
+    const d = (await r.json()) as { vars?: Record<string, string> };
+    return d.vars ? { vars: d.vars } : null;
   } catch {
     return null;
   }
