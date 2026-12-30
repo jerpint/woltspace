@@ -263,6 +263,14 @@ def test_the_answer_is_copied_unless_the_session_wrote_to_this_chat_itself(tmp_p
     assert side.chats.lines[-1] == ("wolt", "fourth answer")
 
 
+def test_a_permission_notice_is_not_the_wolts_own_answer(tmp_path):
+    side, prompt, stop = _side(tmp_path)
+    prompt("do it")
+    side.chats.append("wolt", thread="t", text="Permission needed: Bash", meta={"via": "notify (terminal)"})
+    stop("done")
+    assert side.chats.lines[-1] == ("wolt", "done")
+
+
 def test_the_lines_are_kept_without_their_words(tmp_path):
     _side(tmp_path)
     chat_mirror.typed(tmp_path, "s", "private words")
