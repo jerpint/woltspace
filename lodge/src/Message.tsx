@@ -192,7 +192,7 @@ function Unsent({ m, ctx }: { m: Msg; ctx: Ctx }) {
       className="mt-1.5 flex items-center gap-1.5 border-0 bg-transparent p-0 font-mono text-xs text-acc cursor-pointer"
     >
       <RotateCw className="w-3.5 h-3.5" />
-      didn't send · tap to send again
+      {m.queued ? `${m.progress || "no connection"} · sends by itself` : "didn't send · tap to send again"}
     </button>
   );
 }

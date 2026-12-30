@@ -23,7 +23,18 @@ import {
   woltName,
 } from "./room";
 import { buildSessionStream, replyCount, SessionContextBar, shortSession } from "./SessionStream";
-import { drop, keep, waiting, type Outgoing } from "./outbox";
+import {
+  drop,
+  flush,
+  keep,
+  localFiles,
+  type Outgoing,
+  type Verdict,
+  verdict,
+  waiting,
+  waitingMsg,
+  whole,
+} from "./outbox";
 import { iosApp } from "./iosApp";
 import { withNewChats } from "./newChats";
 import { woltAvatar } from "./sprites";
@@ -2232,9 +2243,13 @@ export function App() {
   const push = usePush(report);
   const stick = () => (thread ? stickThread : stickMain).current();
   const draftEntry = (t?: string) => (t ? msgs.find((m) => m.id === t && m.draft) : undefined);
-  // A voice note waits on this phone until the room has it. If it doesn't get there, it stays with "Tap to send again".
+  // What you send waits on this phone until the room has it. With no connection it stays, marked as waiting, and goes
+  // by itself when the room can be reached again (see outbox.ts).
   type Typed = {
     cid: string;
+    owner?: string;
+    at?: number;
+    refused?: boolean;
     text: string;
     thread?: string;
     title?: string;
@@ -2246,6 +2261,9 @@ export function App() {
   };
   type Uploaded = ChatTarget & {
     cid: string;
+    owner?: string;
+    at?: number;
+    refused?: boolean;
     files: File[];
     local: FileInfo[];
     text: string;
@@ -2277,6 +2295,7 @@ export function App() {
     if (!id) return "";
     const r = msgs.find((m) => m.id === id);
     if (!r || r.draft) return "";
+    if (r.failed && r.queued) return "Waiting for connection: your first message sends by itself.";
     if (r.failed) return "First message didn't send — tap it above to send again.";
     if (r.pending) return "Waiting for the first message to finish sending…";
     return "";
@@ -2354,9 +2373,9 @@ export function App() {
     await keep(o);
     sendVoice(o);
   }
-  async function sendVoice(o: Outgoing) {
+  async function sendVoice(o: Outgoing): Promise<Verdict> {
     outgoing.current.set(o.cid, o);
-    shown(o.cid, { pending: true, failed: false });
+    shown(o.cid, { pending: true, failed: false, queued: false });
     // A note that doesn't get an answer (the connection dropped, the room was busy) is sent again by itself a few times
     // before it shows "didn't send". The same cid each time, so the room keeps one copy: a try that did get there
     // is handed back, not posted twice. A refusal (4xx) is final.
@@ -2388,7 +2407,7 @@ export function App() {
       );
       if (r?.ok || (r && r.status < 500 && r.status !== 408 && r.status !== 429)) break;
     }
-    settle(o.cid, r);
+    return settle(o.cid, r);
   }
   // Only the copy shown while sending (its id is still the cid) is ever marked; the room's copy never is.
   const shown = (cid: string, f: Partial<Msg>) => setMsgs((m) => m.map((x) => (x.id === cid ? { ...x, ...f } : x)));
@@ -2396,7 +2415,27 @@ export function App() {
   msgsNow.current = msgs;
   // The room's answer to a send: its copy takes the place of the one shown while sending (keeping a recording already
   // loaded). If it failed but a poll already brought the room's copy, it did get there: nothing to retry.
-  async function settle(cid: string, r: Response | null): Promise<boolean> {
+  // What it gives back is for the queue: sent, to wait and go again by itself, or refused (only a tap sends it again).
+  const gaveUp = useRef(new Set<string>());
+  // on the phone as it stands now (the shown copies of its files are this page's only, so they are left out)
+  const keepOf = (o: Outgoing | Typed | Uploaded) => {
+    if (!o.owner || !o.at) return Promise.resolve(undefined);
+    if ("local" in o) {
+      const { local: _, ...rest } = o;
+      return keep({ ...rest, owner: o.owner, at: o.at });
+    }
+    return keep({ ...o, owner: o.owner, at: o.at });
+  };
+  // the room said no: it stays on the phone and in the chat, and from now on only a tap sends it again
+  const refuse = (cid: string) => {
+    gaveUp.current.add(cid);
+    const o = outgoing.current.get(cid);
+    if (!o) return;
+    const marked = { ...o, refused: true };
+    outgoing.current.set(cid, marked);
+    void keepOf(marked);
+  };
+  async function settle(cid: string, r: Response | null): Promise<Verdict> {
     const real = r?.ok ? ((await r.json().catch(() => null)) as Msg | null) : null;
     const polled = real?.id ? undefined : msgsNow.current.find((x) => x.cid === cid && x.id !== cid);
     const landed = real?.id ? real : polled;
@@ -2422,7 +2461,7 @@ export function App() {
         if (!real.thread) window.dispatchEvent(new Event("room:refresh"));
       }
       setThread((cur) => (cur === cid ? home : cur));
-      return true;
+      return "sent";
     }
     if (r?.status === 409) {
       const payload = (await r.json().catch(() => ({}))) as { code?: string; error?: string };
@@ -2457,19 +2496,22 @@ export function App() {
           }
         }
         window.dispatchEvent(new Event("room:refresh"));
-        return false;
+        return "refused";
       }
-      shown(cid, { pending: false, failed: true, progress: undefined });
+      refuse(cid);
+      shown(cid, { pending: false, failed: true, queued: false, progress: undefined });
       report(payload.error || "That didn't send (409).");
-      return false;
+      return "refused";
     }
-    shown(cid, { pending: false, failed: true, progress: undefined });
-    report(
-      r
-        ? ((await r.json().catch(() => ({}))) as { error?: string }).error || `That didn't send (${r.status}).`
-        : "Can't reach the room.",
-    );
-    return false;
+    if (verdict(r) === "wait") {
+      // no connection, or the room couldn't take it just now: it stays, says so, and goes again by itself
+      shown(cid, { pending: false, failed: true, queued: true, progress: r ? "can't reach the room" : undefined });
+      return "wait";
+    }
+    refuse(cid);
+    shown(cid, { pending: false, failed: true, queued: false, progress: undefined });
+    report(((await r?.json().catch(() => ({}))) as { error?: string })?.error || `That didn't send (${r?.status}).`);
+    return "refused";
   }
   const [outboxFor, setOutboxFor] = useState("");
   // after a reload or a closed app: notes the room never got come back, ready to send again
@@ -2481,50 +2523,60 @@ export function App() {
       // only what you recorded: someone else signed in on this phone never sees or sends it
       const lost = list.filter((o) => {
         if (o.owner !== state.me) return false;
-        if (have.has(o.cid)) {
-          drop(o.cid);
+        if (have.has(o.cid) || !whole(o)) {
+          drop(o.cid); // the room has it already, or the phone's storage gave it back broken: nothing left to send
           return false;
         }
         return !outgoing.current.has(o.cid);
       });
-      for (const o of lost) outgoing.current.set(o.cid, o);
-      if (lost.length)
-        setMsgs((m) => [
-          ...m,
-          ...lost.map((o): Msg => {
-            const to = targetTo(o);
-            return {
-              id: o.cid,
-              cid: o.cid,
-              n: after.current + 0.9,
-              at: o.at,
-              kind: "human",
-              email: state.me,
-              text: "",
-              audio: "local",
-              localUrl: URL.createObjectURL(o.blob),
-              seconds: o.seconds,
-              ...(o.peaks ? { peaks: o.peaks } : {}),
-              failed: true,
-              thread: o.thread,
-              ...(to ? { to } : {}),
-              ...(o.session ? { session: o.session } : {}),
-              ...(o.origin ? { origin: o.origin } : {}),
-            };
-          }),
-        ]);
+      if (lost.length) {
+        const back = lost.map((o) => waitingMsg(o, after.current + 0.9, (b) => URL.createObjectURL(b)));
+        lost.forEach((o, i) => {
+          outgoing.current.set(o.cid, "files" in o ? { ...o, local: back[i].files || [] } : o);
+          if (o.refused) gaveUp.current.add(o.cid);
+        });
+        setMsgs((m) => [...m, ...back]);
+      }
       setOutboxFor(who);
     });
   }, [state.me]);
-  retryRef.current = (cid) => retry(cid);
-  function retry(cid: string) {
-    const o = outgoing.current.get(cid);
-    if (!o || !msgsNow.current.some((x) => x.id === cid)) return;
-    if ("blob" in o) {
-      if (o.owner === state.me) sendVoice(o);
-    } else if ("files" in o) sendFiles(o);
-    else sendTyped(o);
+  retryRef.current = (cid) => void retry(cid);
+  async function retry(cid: string): Promise<Verdict> {
+    let o = outgoing.current.get(cid);
+    if (!o || !msgsNow.current.some((x) => x.id === cid)) return "refused";
+    gaveUp.current.delete(cid); // a tap, or the queue's own try: it counts as waiting again until the room says no
+    if (o.refused) {
+      o = { ...o, refused: false };
+      outgoing.current.set(cid, o);
+      void keepOf(o);
+    }
+    if ("blob" in o) return o.owner === state.me ? sendVoice(o) : "refused";
+    if ("files" in o) return sendFiles(o);
+    return sendTyped(o);
   }
+  // What is waiting goes by itself: when the line to the room is back, after a reload, and every few seconds while
+  // something waits (a send can fail while the line still looks fine). Oldest first, one at a time.
+  const flushNow = useRef(() => {});
+  flushNow.current = () => {
+    if (navigator.onLine === false) return;
+    const cids = msgsNow.current
+      .filter((m) => m.failed && m.id === m.cid && outgoing.current.has(m.id) && !gaveUp.current.has(m.id))
+      .sort((a, b) => a.at - b.at)
+      .map((m) => m.id);
+    if (cids.length) void flush(cids, retry);
+  };
+  useEffect(() => {
+    if (line === "live") flushNow.current();
+  }, [line, outboxFor]);
+  useEffect(() => {
+    const tick = window.setInterval(() => flushNow.current(), 8000);
+    const back = () => flushNow.current();
+    window.addEventListener("online", back);
+    return () => {
+      clearInterval(tick);
+      window.removeEventListener("online", back);
+    };
+  }, []);
   // shown at once, from the phone's own copies, with how far the upload has got; the room's copy takes its place when it lands
   async function files(list: File[], text: string, at: string = thread, newTarget?: ChatTarget) {
     const d = newTarget ? undefined : draftEntry(at);
@@ -2536,12 +2588,7 @@ export function App() {
         ? { wolt: d.draft, session: d.session, origin: d.origin, continued_from: d.continued_from }
         : { thread: t };
     markSentMotion(cid);
-    const local = list.map((f) => ({
-      name: f.name,
-      type: (f.name.match(/\.([a-z0-9]{1,8})$/i)?.[1] || f.type.split("/")[1] || "").toLowerCase(),
-      size: f.size,
-      url: URL.createObjectURL(f),
-    })); // its type as the room says it: the extension
+    const local = localFiles(list, (f) => URL.createObjectURL(f));
     const to = targetTo(tgt);
     stick();
     setMsgs((m) => [
@@ -2564,18 +2611,21 @@ export function App() {
       },
     ]);
     if (newTarget) setThread(cid);
-    await sendFiles({ ...tgt, cid, files: list, local, text });
+    await sendFiles({ ...tgt, cid, owner: state.me, at: Date.now() / 1000, files: list, local, text });
   }
-  async function sendFiles(u: Uploaded) {
+  async function sendFiles(u: Uploaded): Promise<Verdict> {
     outgoing.current.set(u.cid, u);
-    shown(u.cid, { pending: true, failed: false, progress: "sending" });
+    shown(u.cid, { pending: true, failed: false, queued: false, progress: "sending" });
+    await keepOf(u);
     // all of them in one message, one after another in the body; their sizes tell the room where each ends
     const r = await postChatFiles(u, (part) =>
       shown(u.cid, { progress: part < 1 ? `sending ${Math.round(part * 100)}%` : "almost there" }),
     );
-    if (await settle(u.cid, r)) {
+    const v = await settle(u.cid, r);
+    if (v === "sent") {
       setTimeout(() => u.local.forEach((f) => URL.revokeObjectURL(f.url)), 60000); // the room's copy has loaded by then
     }
+    return v;
   }
   function mic(newTarget?: ChatTarget) {
     if (!navigator.mediaDevices || !window.MediaRecorder) return setError("This browser can't record here.");
@@ -2617,10 +2667,13 @@ export function App() {
     sendTyped(o);
   }
   // every try carries the same name (cid), so if the room got an earlier one, it answers with that copy instead of posting again
-  async function sendTyped(o: Typed) {
+  async function sendTyped(o: Typed): Promise<Verdict> {
+    if (!o.owner) o = { ...o, owner: state.me, at: Date.now() / 1000 };
     outgoing.current.set(o.cid, o);
-    shown(o.cid, { pending: true, failed: false });
-    settle(
+    shown(o.cid, { pending: true, failed: false, queued: false });
+    // kept first, so closing the app right now can't lose it; but typing never waits on a slow phone's storage
+    await Promise.race([keepOf(o), new Promise((ok) => setTimeout(ok, 300))]);
+    return settle(
       o.cid,
       await postChatMessage({
         text: o.text,
