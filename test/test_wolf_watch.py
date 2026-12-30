@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "container"))
 import lodge_db
 import wolf_watch
 from wolf_watch import (
+    DispatchError,
     WatchTracker,
     detect_provider_error,
     inspect_pane,
@@ -336,10 +337,11 @@ def test_wolt_uses_phone_fails_safe_on_an_older_lodge(tmp_path):
 
 # ── tracker ─────────────────────────────────────────────────────────
 
-def _tick(tracker, now, states, dispatched=("alpha-s2", "http://x/s2"), stop=None):
+def _tick(tracker, now, states, dispatched=("alpha-s2", "http://x/s2"), stop=None, error=None):
     calls = MagicMock()
     calls.stop.side_effect = stop
     calls.dispatch.return_value = dispatched
+    calls.dispatch.side_effect = error
     events = tracker.tick(now, wolts_dir=Path("/nonexistent"),
                           inspect_fn=lambda run, wd, now: states.pop(0),
                           stop_fn=calls.stop, dispatch_fn=calls.dispatch,
@@ -374,6 +376,19 @@ def test_retry_success_and_retry_dispatch_failure():
     _tick(t, 1, [("error", "r1")])
     events, c = _tick(t, 2, [], dispatched=(None, None))
     assert events == ["failed"] and c.notify.call_args.args[:3] == ("alpha", "daily-check", "r1")
+
+
+@pytest.mark.parametrize("maybe_started", [False, True])
+def test_a_retry_without_a_session_gives_one_message(maybe_started):
+    t = WatchTracker(retry_delay=0)
+    entry = {"name": "daily-check", "_owner": "alpha"}
+    t.add(entry, "alpha-s1", now=0)
+    _tick(t, 1, [("error", "HTTP 429: quota")])
+    error = DispatchError("no answer", maybe_started=maybe_started)
+    events, c = _tick(t, 2, [], error=error)
+    assert events == ["failed"] and not t.has_active()
+    c.notify.assert_called_once_with("alpha", "daily-check", "HTTP 429: quota; retry: no answer", entry,
+                                     maybe_started=maybe_started)
 
 
 def test_first_attempt_ok_or_expired_drops_quietly():

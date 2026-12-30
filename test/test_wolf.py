@@ -21,6 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "container"))
 
 import wolfcore  # noqa: E402
 
+# No lodge server runs here; test_wolf_server_down.py covers the check.
+pytestmark = pytest.mark.usefixtures("wolf_server_up")
+
 
 # ---------------------------------------------------------------------------
 # Cron expression parser
@@ -351,7 +354,7 @@ class TestFireCron:
     def test_dispatches_session(self):
         from creatures.wolf import fire_cron
         entry = {"name": "t", "prompt": "do stuff", "_owner": "nunu", "_owner_dir": "/workspace/wolts/nunu"}
-        with patch("creatures.wolf._dispatch_session_detail", return_value=(None, None)) as mock, \
+        with patch("creatures.wolf._dispatch_session_detail", return_value=("nunu-abc", None)) as mock, \
              patch("creatures.wolf.send_wolf_notify"), \
              patch("creatures.wolf._log_job"):
             fire_cron(entry)
@@ -362,7 +365,7 @@ class TestFireCron:
         call_order = []
         entry = {"name": "t", "prompt": "do stuff", "_owner": "nunu", "notify": "telegram"}
         with patch("creatures.wolf.send_wolf_notify", side_effect=lambda *a: call_order.append("notify")), \
-             patch("creatures.wolf._dispatch_session_detail", side_effect=lambda e: call_order.append("session") or (None, None)), \
+             patch("creatures.wolf._dispatch_session_detail", side_effect=lambda e: call_order.append("session") or ("nunu-abc", None)), \
              patch("creatures.wolf._log_job"):
             fire_cron(entry)
         assert call_order == ["session", "notify"]
@@ -372,7 +375,7 @@ class TestFireCron:
         from creatures.wolf import fire_cron
         entry = {"name": "t", "prompt": "do stuff", "_owner": "nunu"}
         with patch("creatures.wolf.send_wolf_notify") as mock_notify, \
-             patch("creatures.wolf._dispatch_session_detail", return_value=(None, None)), \
+             patch("creatures.wolf._dispatch_session_detail", return_value=("nunu-abc", None)), \
              patch("creatures.wolf._log_job"):
             fire_cron(entry)
             mock_notify.assert_not_called()
@@ -381,7 +384,7 @@ class TestFireCron:
         from creatures.wolf import fire_cron
         entry = {"name": "t", "prompt": "do stuff", "_owner": "nunu", "notify": "slack"}
         with patch("creatures.wolf.send_wolf_notify") as mock_notify, \
-             patch("creatures.wolf._dispatch_session_detail", return_value=(None, None)), \
+             patch("creatures.wolf._dispatch_session_detail", return_value=("nunu-abc", None)), \
              patch("creatures.wolf._log_job"):
             fire_cron(entry)
             assert mock_notify.call_args[0][1] == "slack"
@@ -390,7 +393,7 @@ class TestFireCron:
         from creatures.wolf import fire_cron
         entry = {"name": "t", "prompt": "do stuff", "_owner": "nunu", "notify": "telegram"}
         with patch("creatures.wolf.send_wolf_notify") as mock_notify, \
-             patch("creatures.wolf._dispatch_session_detail", return_value=(None, "https://example.com/tui?session=nunu-abc")), \
+             patch("creatures.wolf._dispatch_session_detail", return_value=("nunu-abc", "https://example.com/tui?session=nunu-abc")), \
              patch("creatures.wolf._log_job"):
             fire_cron(entry)
             msg = mock_notify.call_args[0][0]
@@ -445,11 +448,11 @@ class TestFirstTurnWiring:
         from creatures import wolf
         from wolf_watch import WatchTracker
         entry = {"name": "daily-check", "prompt": "do stuff", "_owner": "alpha"}
-        spawned = MagicMock(stdout='{"name": "alpha-s1", "url": "http://x/s1"}')
+        spawned = MagicMock(stdout='{"name": "alpha-s1", "url": "http://x/s1"}', returncode=0)
         with patch.object(wolf, "_watcher", WatchTracker()), patch("creatures.wolf._log_job"):
             with patch("creatures.wolf.subprocess.run", return_value=spawned):
                 wolf.fire_cron(entry)
-            with patch("creatures.wolf.subprocess.run", return_value=MagicMock(stdout="{}")):
+            with patch("creatures.wolf.subprocess.run", return_value=MagicMock(stdout="{}", returncode=0)):
                 wolf.fire_cron(entry)
             assert [r.session for r in wolf._watcher.runs] == ["alpha-s1"]
             with patch("creatures.wolf.subprocess.run", return_value=spawned):
@@ -785,7 +788,7 @@ class TestJobLogging:
         from creatures.wolf import fire_cron
         entry = {"name": "test", "prompt": "do stuff", "_owner": "nunu"}
         with patch("creatures.wolf.WOLTS_DIR", tmp_path), \
-             patch("creatures.wolf._dispatch_session_detail", return_value=(None, None)), \
+             patch("creatures.wolf._dispatch_session_detail", return_value=("nunu-abc", None)), \
              patch("creatures.wolf.send_wolf_notify"):
             fire_cron(entry)
         events = [line["event"] for line in wolfcore.read_journal(tmp_path)]
@@ -965,7 +968,7 @@ class TestHowlNotification:
         entry = {"name": "morning-playlist", "prompt": "/music", "_owner": "nunu", "notify": "morning playlist time"}
         with patch("creatures.wolf.WOLTS_DIR", tmp_path), \
              patch("creatures.wolf.WOLTS_DIR", tmp_path), \
-             patch("creatures.wolf._dispatch_session_detail", return_value=(None, "https://example.com/tui?session=nunu-abc")), \
+             patch("creatures.wolf._dispatch_session_detail", return_value=("nunu-abc", "https://example.com/tui?session=nunu-abc")), \
              patch("creatures.wolf.send_wolf_notify") as mock_notify:
             fire_cron(entry)
         msg, channel = mock_notify.call_args[0]
@@ -982,7 +985,7 @@ class TestHowlNotification:
         entry = {"name": "test", "prompt": "do stuff\nand more", "_owner": "nunu", "notify": "telegram"}
         with patch("creatures.wolf.WOLTS_DIR", tmp_path), \
              patch("creatures.wolf.WOLTS_DIR", tmp_path), \
-             patch("creatures.wolf._dispatch_session_detail", return_value=(None, None)), \
+             patch("creatures.wolf._dispatch_session_detail", return_value=("nunu-abc", None)), \
              patch("creatures.wolf.send_wolf_notify") as mock_notify:
             fire_cron(entry)
         msg = mock_notify.call_args[0][0]

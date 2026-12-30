@@ -35,6 +35,7 @@ from creature_types import emoji_from
 from env_compat import get_env
 import wolf_watch
 import wolfcore
+from wolf_watch import DispatchError
 from wolfcore import CATCH_UP_WINDOW, STAMP_FORMAT, CronError, cron_matches  # noqa: F401
 
 WOLTS_DIR = Path(get_env("WOLTSPACE_WOLTS_DIR", "/workspace/wolts"))
@@ -154,10 +155,25 @@ def send_wolf_notify(message: str, channel: str | None = None, *,
     return False
 
 
-def notify_cron_failure(owner: str, cron_name: str, reason: str, entry: dict | None = None) -> bool:
-    """Tell the owner a cron did not run: on the cron's own channel, else the
-    owning wolt's Lodge app chat if it has ever used one, else the lodge default."""
-    message = f"{owner}'s {cron_name} didn't run: {reason}"
+def server_answers() -> bool:
+    """Whether the lodge server is up: one short GET, never a wait."""
+    try:
+        result = subprocess.run(
+            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "3", server_url("/health")],
+            capture_output=True, text=True, timeout=5, check=False)
+        return result.stdout.strip() == "200"
+    except Exception as e:  # noqa: BLE001 - no answer, whatever the cause
+        print(f"[wolf] health check error: {e}", file=sys.stderr)
+        return False
+
+
+def notify_cron_failure(owner: str, cron_name: str, reason: str, entry: dict | None = None,
+                        *, maybe_started: bool = False) -> bool:
+    """Tell the owner a cron did not run, or only may have: on the cron's own
+    channel, else the owning wolt's Lodge app chat if it has ever used one,
+    else the lodge default."""
+    outcome = "may have started" if maybe_started else "didn't run"
+    message = f"{owner}'s {cron_name} {outcome}: {reason}"
     channel = wolfcore.notify_channel((entry or {}).get("notify"))
     if channel:
         sent = send_wolf_notify(message, channel)
@@ -187,11 +203,19 @@ _watcher = wolf_watch.WatchTracker()
 
 def dispatch_session(entry: dict) -> Optional[str]:
     """Spawn a session for the owning wolt. Returns the session URL if available."""
-    return _dispatch_session_detail(entry)[1]
+    try:
+        return _dispatch_session_detail(entry)[1]
+    except DispatchError:
+        return None
 
 
-def _dispatch_session_detail(entry: dict) -> tuple[str | None, str | None]:
-    """Spawn a session for the owning wolt: (session name, session URL), each if known.
+# curl exits that mean the request was never sent (bad URL, no host, refused).
+_CURL_NOT_SENT = range(1, 8)
+
+
+def _dispatch_session_detail(entry: dict) -> tuple[str, str | None]:
+    """Spawn a session for the owning wolt: (session name, session URL if known).
+    Raises DispatchError, and tells nobody, when no session came back.
 
     Goes through the lodge's /sessions/new/lodge, i.e. start_session() — the
     single entry point for all session creation. The session runs in the
@@ -200,11 +224,9 @@ def _dispatch_session_detail(entry: dict) -> tuple[str | None, str | None]:
     prompt = entry.get("prompt", "")
     owner = entry.get("_owner", "")
     if not prompt:
-        print(f"[wolf] {entry.get('name', '?')}: no prompt specified", file=sys.stderr)
-        return None, None
+        raise DispatchError("no prompt specified")
     if not owner:
-        print(f"[wolf] {entry.get('name', '?')}: no _owner set", file=sys.stderr)
-        return None, None
+        raise DispatchError("no _owner set")
 
     print(f"[wolf] dispatching session for {owner}: {prompt[:80]}")
 
@@ -216,19 +238,25 @@ def _dispatch_session_detail(entry: dict) -> tuple[str | None, str | None]:
              "-d", payload],
             capture_output=True, text=True, timeout=10,
         )
-        print(f"[wolf] session response: {result.stdout[:200]}")
-        resp = json.loads(result.stdout) if result.stdout else {}
-        session_name = resp.get("name") or None
-        session_url = resp.get("url")
-        if not session_url and session_name:
-            tunnel_url = _get_tunnel_url()
-            if tunnel_url:
-                session_url = f"{tunnel_url}/tui?session={session_name}"
-        return session_name, session_url or None
-    except Exception as e:
-        print(f"[wolf] session dispatch error: {e}", file=sys.stderr)
-        send_wolf_notify(f"cron '{entry.get('name', '?')}' failed to dispatch: {e}")
-        return None, None
+    except subprocess.TimeoutExpired:
+        raise DispatchError("no answer from the lodge server in time", maybe_started=True) from None
+    except OSError as e:
+        raise DispatchError(f"could not run curl: {e}") from e
+    print(f"[wolf] session response: {result.stdout[:200]}")
+    if result.returncode:
+        raise DispatchError(f"no answer from the lodge server (curl exit {result.returncode})",
+                            maybe_started=result.returncode not in _CURL_NOT_SENT)
+    try:
+        resp = dict(json.loads(result.stdout))
+    except (ValueError, TypeError):  # not our JSON, e.g. a bare "Internal Server Error"
+        resp = {"error": result.stdout.strip()}
+    if not resp.get("name"):
+        reason = resp.get("error") or resp.get("detail") or "the lodge server answered without a session"
+        raise DispatchError(str(reason)[:wolf_watch.REASON_MAX_CHARS])
+    session_name, session_url = resp["name"], resp.get("url")
+    if not session_url and (tunnel_url := _get_tunnel_url()):
+        session_url = f"{tunnel_url}/tui?session={session_name}"
+    return session_name, session_url or None
 
 
 def remove_cron(wolt_name: str, cron_name: str, at: str | None = None):
@@ -256,25 +284,34 @@ def _get_wolt_emoji(wolt_name: str) -> str:
         return "🐾"
 
 
-def fire_cron(entry: dict):
+def fire_cron(entry: dict) -> bool:
     """Execute a cron entry — dispatch a session, then ping the human on the
     channel the cron names in `notify`, if it names one. No channel = quiet:
-    the run is in the journal (and on the lodge's wolves page) either way."""
+    the run is in the journal (and on the lodge's wolves page) either way.
+
+    A run that got no session is journaled as failed and always reaches the
+    owner. False only when it surely did not start.
+    """
     name = entry.get("name", "unnamed")
     owner = entry.get("_owner", "?")
 
     _log_job(name, "started", owner=owner)
 
     # Dispatch session for the owning wolt, and watch its first turn
-    session, link = _dispatch_session_detail(entry)
-    if session:
-        _watcher.add(entry, session)
+    try:
+        session, link = _dispatch_session_detail(entry)
+    except DispatchError as e:
+        print(f"[wolf] {owner}/{name} got no session: {e}", file=sys.stderr)
+        _log_job(name, "failed", owner=owner, reason=str(e))
+        notify_cron_failure(owner, name, str(e), entry, maybe_started=e.maybe_started)
+        return e.maybe_started
+    _watcher.add(entry, session)
 
     _log_job(name, "dispatched", owner=owner, link=link)
 
     channel = wolfcore.notify_channel(entry.get("notify"))
     if not channel:
-        return
+        return True
     emoji = _get_wolt_emoji(owner)
     lines = (entry.get("prompt") or "").strip().splitlines()
     first = lines[0] if lines else ""
@@ -284,6 +321,7 @@ def fire_cron(entry: dict):
     if link:
         notify_body = f"{notify_body}\n{link}"
     send_wolf_notify(notify_body, channel)
+    return True
 
 
 # ── Main loop ───────────────────────────────────────────────────────
@@ -301,15 +339,21 @@ def _skip(entry: dict, reason: str):
               file=sys.stderr)
 
 
-def check_and_fire(crons: list[dict], now: datetime, *, catching_up: bool = False):
-    """Fire every cron that is due at `now`.
+# One-offs that did not start, by (owner, name). They stay in wolf.json, always
+# due, so each is held until its entry changes or the wolf restarts.
+_held: dict[tuple, dict] = {}
 
-    The loop looks at the current minute; `catching_up` (once, at start-up)
-    looks back over CATCH_UP_WINDOW for the most recent match a down wolf
-    missed, honouring each cron's `catch_up: false`. Either way the decision is
-    `wolfcore.due_slot` — one rule. A bad entry is skipped, never fatal.
+
+def check_and_fire(crons: list[dict], now: datetime, *, lookback: timedelta = timedelta(0)) -> bool:
+    """Fire every cron that is due at `now`. False if the lodge server is down:
+    the crons still due are then left untouched, for the next catch-up.
+
+    The loop looks at the current minute; a catch-up passes a `lookback`, to
+    find the most recent match a down wolf or server missed, honouring each
+    cron's `catch_up: false`. Either way the decision is `wolfcore.due_slot` —
+    one rule. A bad entry is skipped, never fatal.
     """
-    lookback = CATCH_UP_WINDOW if catching_up else timedelta(0)
+    catching_up = bool(lookback)
     restored = wolfcore.restored_at(WOLTS_DIR)
     for entry in crons:
         name = entry.get("name")
@@ -326,40 +370,70 @@ def check_and_fire(crons: list[dict], now: datetime, *, catching_up: bool = Fals
         except CronError as e:
             _skip(entry, str(e))
             continue
-        if slot is None:
+        if slot is None or _held.get((owner, name)) == entry:
             continue
-
         one_off = bool(entry.get("at"))
         due = wolfcore.parse_at(entry["at"]) if one_off else slot
         if due.timestamp() <= restored:
             _skip(entry, "was due before this lodge was restored; give it a new time to run it")
             continue
+        if not server_answers():
+            print(f"[wolf] {name} (owner: {owner}) is due but the lodge server is down: will catch up",
+                  file=sys.stderr)
+            return False
         when = f"at {entry['at']}" if one_off else f"schedule: {entry.get('schedule')}"
         print(f"[wolf] {'catch-up' if catching_up else 'firing'}: {name} (owner: {owner}, {when})")
         set_last_run(owner, name, slot)
         if catching_up and not one_off:
             _log_job(name, "catch-up", owner=owner,
                      missed=slot.strftime(STAMP_FORMAT))
-        fire_cron(entry)
-        if one_off:
+        started = fire_cron(entry)
+        if one_off and started:
             remove_cron(owner, name, entry["at"])
+        elif one_off:
+            _held[(owner, name)] = entry
+    return True
 
 
-def catch_up(crons: list[dict], now: datetime):
-    """Fire any crons that were missed while the wolf was down (most recent
-    match within CATCH_UP_WINDOW, once), and any one-off whose time passed.
+def catch_up(crons: list[dict], now: datetime, since: datetime | None = None) -> bool:
+    """Fire any crons that were missed (most recent match, once), and any
+    one-off whose time passed. False if the lodge server is still down.
 
-    Skipped while the old stamp files are still there: the boot import of them
-    failed, so the DB knows no last runs and every cron would fire again.
-    Missing one catch-up beats duplicating all of them; the next boot retries.
+    `since` is the minute the server was first found down; without it this is
+    the start-up catch-up, which looks back over CATCH_UP_WINDOW.
+
+    The start-up one is skipped while the old stamp files are still there: the
+    boot import of them failed, so the DB knows no last runs and every cron
+    would fire again. Missing one catch-up beats duplicating all of them; the
+    next boot retries.
     """
+    if since is not None:
+        # Whole minutes, both ends included: due_slot counts minutes back from now.
+        behind = now - since.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        return check_and_fire(crons, now, lookback=min(behind, CATCH_UP_WINDOW))
     from paths import space_wolf_dir
     state = space_wolf_dir(WOLTS_DIR)
     if (state / wolfcore.JOURNAL).exists() or any(state.glob("*/*.last")):
         print(f"[wolf] old stamps in {state} were not imported: no catch-up this boot",
               file=sys.stderr)
-        return
-    check_and_fire(crons, now, catching_up=True)
+        return True
+    return check_and_fire(crons, now, lookback=CATCH_UP_WINDOW)
+
+
+_BOOT = datetime.min  # behind since before the wolf started
+
+
+def look(now: datetime, behind: datetime | None) -> datetime | None:
+    """One pass of the loop: catch up if behind, then the current minute.
+
+    `behind` is when the wolf fell behind (_BOOT at start-up, None when up to
+    date); returns the same for the next pass. Never waits for the server:
+    other crons would miss their minute. The schedule is read again after a
+    catch-up: a one-off that just fired is gone from it.
+    """
+    if behind and not catch_up(load_schedule(), now, None if behind is _BOOT else behind):
+        return behind
+    return None if check_and_fire(load_schedule(), now) else now
 
 
 def tick_watches(now: float | None = None) -> list[str]:
@@ -377,24 +451,21 @@ async def run_loop():
     print("[wolf] 🐺 wolf scheduler starting (distributed mode)")
     print(f"[wolf] scanning {WOLTS_DIR}/*/wolt/wolf.json")
 
-    # Catch up on anything missed while the wolf was down
     try:
         crons = load_schedule()
         if crons:
             owners = set(c.get("_owner", "?") for c in crons)
             print(f"[wolf] found {len(crons)} crons from {len(owners)} wolts: {', '.join(sorted(owners))}")
-            catch_up(crons, wolfcore.now_local())
         else:
             print("[wolf] no crons registered — wolf is idle")
     except Exception as e:
-        print(f"[wolf] catch-up error: {e}", file=sys.stderr)
+        print(f"[wolf] error reading crons: {e}", file=sys.stderr)
 
+    behind = _BOOT  # anything missed while the wolf was down is caught up first
     while True:
         checked = time.monotonic()
         try:
-            crons = load_schedule()
-            if crons:
-                check_and_fire(crons, wolfcore.now_local())
+            behind = look(wolfcore.now_local(), behind)
         except Exception as e:
             print(f"[wolf] error in run loop: {e}", file=sys.stderr)
 

@@ -8,12 +8,17 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "container" / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "container"))
 
 import lodge_db  # noqa: E402
 import wolfcore  # noqa: E402
+
+# No lodge server runs here; test_wolf_server_down.py covers the check.
+pytestmark = pytest.mark.usefixtures("wolf_server_up")
 
 DIGEST = {"name": "digest", "schedule": "0 6 * * *", "prompt": "p", "_owner": "pal"}
 
