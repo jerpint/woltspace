@@ -50,6 +50,8 @@ RULE = re.compile(r"^\s*─{20,}\s*$")  # a plain rule: the one naming the sessi
 CHOICES = re.compile(r"1\.\s*yes\b.*esc\s*to\s*cancel", re.I | re.S)
 WAIT = 86340  # seconds a permission request is held, about a day; the hook itself is given a little longer
 TERMINAL_ONLY = "The chat can't answer this request any more: answer it in the terminal."
+DRAWN = 3.0  # seconds a dialog is given to come up: after a request came in, and after one before it ended
+UNTIL: dict = {}  # session -> when those seconds are over
 LOOK_AGAIN = 0.3  # seconds between two looks at a screen that shows no dialog
 LOOKS = (0.4, 0.8, 1.5, 2.5, 4.0, 6.0)  # seconds after a tool starts at which the terminal is looked at for a dialog
 TOOLS: dict = {}  # session -> a count that moves with every tool event, so an old look at the terminal gives up
@@ -97,6 +99,13 @@ def visible(text: str) -> str:
     return "".join(f"<U+{ord(char):04X}>" if unseen(char) else char for char in text)
 
 
+def let_go(code: str) -> Request | None:
+    """Take a request out of WAITING. Another's dialog may only be drawn now."""
+    if request := WAITING.get(code):
+        UNTIL[request.session] = time.monotonic() + DRAWN
+    return WAITING.pop(code, None)
+
+
 def release(session: str, only=None, rid: str = "") -> None:
     """Let the session's waiting hooks go without a decision: the terminal has moved on. With the engine's id
     for a request, that one alone: two requests may ask the same thing. The id is kept a while, for a request
@@ -115,7 +124,7 @@ def release(session: str, only=None, rid: str = "") -> None:
         if request.session != session:
             continue
         if (request.rid == rid) if rid else (only is None or only == (request.tool, request.tool_input)):
-            WAITING.pop(code, None)
+            let_go(code)
             request.done.set()
             if only and not rid:
                 return  # one call ended, so one request: the same call asked again is another
@@ -271,6 +280,7 @@ class Mirror:
         cut = detail[:1500].replace("```", "'''") + ("\n[... cut]" if len(detail) > 1500 else "")
         only_there = f"{asked}{cut}\n```\nThis request is not shown in full here: answer it in the terminal."
         if not buttons and not rid:  # nothing will say when it ends: held() reads the screen
+            UNTIL[session] = time.monotonic() + DRAWN
             self.pending(session, True)  # before the notice: a chat message typed now must not reach the dialog
             self.chats.said(c, only_there, {"via": VIA_PUSH, "session": session})
             return None
@@ -289,7 +299,7 @@ class Mirror:
         until = time.monotonic() + WAIT
         while not request.done.wait(0.5):
             if gone() or time.monotonic() > until:
-                WAITING.pop(code, None)
+                let_go(code)
                 break
         if buttons and not request.decision:
             self.chats.retext(line["id"], f"{shown}This request is no longer open here.")  # its buttons go
@@ -311,7 +321,10 @@ class Mirror:
                 if self.tools.get(session) != turn:
                     return
                 mark = self.marks.get(session, "")
-                asked = waiting_dialog(self.screen(session), mark)
+                screen = self.screen(session)
+                if screen is None:
+                    continue
+                asked = waiting_dialog(screen, mark)
                 if asked is None:
                     empty += 1
                     if empty > 1:  # twice in a row: it is gone, not a screen caught while it was being drawn
@@ -342,6 +355,8 @@ class Mirror:
         """True while a permission question is open: whatever is delivered then ends in Enter, which the dialog
         reads as yes. The connector keeps the message and asks again; the chat is told once."""
         waiting = [r for r in list(WAITING.values()) if r.session == session]
+        if not waiting and self.pending(session) and time.monotonic() < UNTIL.get(session, 0):
+            return True  # too early to tell by the screen, or to tell the chat
         if not waiting and not self.only_the_terminal(session):
             if self.pending(session):
                 self.pending(session, False)
@@ -356,25 +371,26 @@ class Mirror:
 
     def only_the_terminal(self, session: str) -> bool:
         """A permission dialog on screen with no hook waiting on it: a restarted connector, a request without
-        buttons, or one just answered. Looked at twice: a screen caught while it is drawn shows none."""
+        buttons, or one just answered. Looked at twice: a screen caught while it is drawn shows none. One that
+        cannot be read says nothing, so the question counts as open."""
         pending = self.pending(session)
         # An engine with a mark is looked at also before watch() has seen its dialog.
         mark = pending if isinstance(pending, str) else self.marks.get(session, "")
 
         def up() -> bool:
             screen = self.screen(session)
-            return bool(pending and shows_dialog(screen)) or waiting_dialog(screen, mark) is not None
+            return screen is None or bool(pending and shows_dialog(screen)) or waiting_dialog(screen, mark) is not None
         return bool(pending or mark) and any(up() or time.sleep(LOOK_AGAIN) for _ in range(2))
 
     def decide(self, c: dict, session: str, behavior: str, code: str) -> None:
         request = WAITING.get(code)
-        if not request or request.session != session or not WAITING.pop(code, None):
+        if not request or request.session != session or not let_go(code):
             stuck = (not any(r.session == session for r in list(WAITING.values()))
                      and self.only_the_terminal(session))
             self.say(c, session, TERMINAL_ONLY if stuck else "That request is no longer open.")
             return
         # A terminal that already said yes leaves the hook waiting until the tool ends, and the tap changes nothing.
-        if not request.settles and not shows_dialog(self.screen(session)):
+        if not request.settles and (screen := self.screen(session)) is not None and not shows_dialog(screen):
             self.say(c, session, "The terminal may have answered this already: check there.")
         call = (request.tool, request.tool_input)
         if behavior == "allow" and not request.rid and any(
@@ -386,16 +402,30 @@ class Mirror:
 
 
 class TmuxScreen:
-    """What the session's own pane shows, through the lodge's session registry and runtime."""
+    """What the session's own pane shows, through the lodge's session registry and runtime. Empty when the session
+    is gone, and None when it is not and its screen could not be read, or has nothing on it yet."""
 
     def __init__(self, wolts_dir):
         self.wolts_dir = wolts_dir
 
-    def __call__(self, session: str) -> str:
+    def __call__(self, session: str) -> str | None:
         try:
             from session_runtime import RuntimeHandle, get_runtime
             from sessions import SessionRegistry
             record = SessionRegistry(Path(self.wolts_dir)).get(session, check_alive=False)
-            return get_runtime().capture(RuntimeHandle.from_record(record), start=None) or ""
+            if not record:
+                return ""
+            runtime, handle = get_runtime(), RuntimeHandle.from_record(record)
         except Exception:
-            return ""  # no screen, no dialog
+            return None
+        try:
+            if (screen := runtime.capture(handle, start=None)).strip():
+                return screen
+        except Exception:
+            pass
+        try:
+            panes = [pane.pane_id for pane in runtime.panes_for_session(handle.tmux_session_name)]
+            gone = runtime.session_exists(handle) is False or bool(panes and handle.pane_id and handle.pane_id not in panes)
+            return "" if gone else None
+        except Exception:
+            return None

@@ -3916,6 +3916,7 @@ def _permission(phone, ask, monkeypatch, tmp_path):
     for kept in (mirror.WAITING, mirror.SETTLED, mirror.HOLDING, mirror.TAPPED):
         kept.clear()
     monkeypatch.setattr(phone, "lodge_root", lambda: tmp_path)
+    monkeypatch.setattr(mirror, "DRAWN", 0)
     screen, got = ["\u2500" * 40 + "\n Do you want to proceed?"], []
     monkeypatch.setattr(mirror.TmuxScreen, "__call__", lambda self, session: screen[0])
     switch = lambda state: (tmp_path / "woltspace.json").write_text(json.dumps({"chat_mirror": state}))  # noqa: E731

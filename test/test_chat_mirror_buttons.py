@@ -13,6 +13,11 @@ from mirror import (HIDDEN, HOLDING, PERMISSION_REPLY, SETTLED, TAPPED, TERMINAL
                     hidden, operation, shows_dialog, visible, waiting_dialog)
 
 
+@pytest.fixture(autouse=True)
+def drawn_at_once(monkeypatch):
+    monkeypatch.setattr("mirror.DRAWN", 0)
+
+
 def test_the_code_does_not_show_and_comes_back_with_the_tap():
     assert len(hidden("d040")) == 8 and set(hidden("d040")) <= set(HIDDEN)
     assert hidden("d040") != hidden("d041")
@@ -380,6 +385,70 @@ def test_another_tool_that_ends_does_not_end_the_hold(tmp_path):
     assert side.held(chat, "s")
     side.screen = lambda session: NO_DIALOG
     assert not side.held(chat, "s")
+
+
+def test_a_screen_that_shows_nothing_yet_does_not_end_the_hold(tmp_path, monkeypatch):
+    """A request without buttons and id: its dialog is not drawn yet, then the screen cannot be read."""
+    monkeypatch.setattr("mirror.DRAWN", 0.5)
+    side, threads, _ = _asked(tmp_path, {"tool_input": {"command": "x" * (WHOLE + 1)}, "engine_settles": False})
+    chat, side.screen, start = side.chats.chat_for_session("s"), lambda session: NO_DIALOG, time.monotonic()
+    assert side.held(chat, "s") and len(side.chats.lines) == 1  # nor is the chat told anything yet
+    time.sleep(max(0, start + 0.6 - time.monotonic()))
+    side.screen = lambda session: None
+    assert side.held(chat, "s") and side.held(chat, "s") and side.pending("s")
+    side.screen = lambda session: NO_DIALOG
+    assert not side.held(chat, "s")
+
+
+def test_the_dialog_after_an_answered_one_has_time_to_come_up(tmp_path, monkeypatch):
+    monkeypatch.setattr("mirror.DRAWN", 0.5)
+    side, threads, got = _asked(tmp_path, {"tool_input": {"command": "x" * (WHOLE + 1)}, "engine_settles": False},
+                                {"tool_input": {"command": "ls"}, "engine_settles": False})
+    chat = side.chats.chat_for_session("s")
+    time.sleep(0.6)
+    side.answer(chat, "s", _button(side.chats.lines[1]))
+    side.screen = lambda session: NO_DIALOG  # the first is gone, the second is not drawn
+    assert side.held(chat, "s")
+    time.sleep(0.6)
+    side.screen = lambda session: DIALOG
+    assert side.held(chat, "s")
+
+
+def test_a_screen_that_cannot_be_read_is_told_from_a_session_that_is_gone(tmp_path, monkeypatch):
+    import mirror
+    import session_runtime
+    import sessions
+
+    class Runtime:
+        shows, exists, panes = "\n", True, ["%1"]
+
+        def capture(self, handle, start):
+            if self.shows is None:
+                raise OSError("tmux")
+            return self.shows
+
+        def session_exists(self, handle):
+            return self.exists
+
+        def panes_for_session(self, name):
+            return [type("Pane", (), {"pane_id": pane}) for pane in self.panes]
+    runtime, record = Runtime(), {"name": "s", "runtime": {"pane_id": "%1"}}
+    monkeypatch.setattr(session_runtime, "get_runtime", lambda: runtime)
+    monkeypatch.setattr(sessions.SessionRegistry, "get", lambda self, name, check_alive: record)
+    look = mirror.TmuxScreen(tmp_path)
+    assert look("s") is None  # nothing drawn yet
+    runtime.shows = "text"
+    assert look("s") == "text"
+    runtime.shows, runtime.panes = None, []
+    assert look("s") is None
+    runtime.exists = None  # tmux did not answer
+    assert look("s") is None
+    runtime.exists = False
+    assert look("s") == ""
+    runtime.exists, runtime.panes = True, ["%2"]  # its pane closed, another one is left
+    assert look("s") == ""
+    record = None
+    assert look("s") == ""
 
 
 def test_an_answer_to_one_of_two_requests_keeps_the_hold(tmp_path):
