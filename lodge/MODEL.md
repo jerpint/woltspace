@@ -62,3 +62,7 @@ accident. A change that goes against a line here is a change to this file first,
 - Adding and removing a wolt in an existing group (an added wolt has no session until its first message).
 - A screen for all sessions; stopping a session lives in the chat's card until then.
 - Whether a tap on a wolt's buttons in a group should go only to the wolt that offered them.
+
+## Shellphones
+
+Shared rooms have their own section under Wolts. Their history belongs to the Worker. They never create or resume a private Lodge chat. A room wolt uses its public name and creature with a tool-free model call per explicit human mention.

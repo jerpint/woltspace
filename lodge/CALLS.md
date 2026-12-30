@@ -15,6 +15,7 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | Call | Method | What it is |
 |---|---|---|
 | `/api/state` | GET | The room: members, chats, thread sessions/origins, and the messages after `after` (at most 500 an answer, oldest first) |
+| `/api/shellphones` | POST | Manage hosted rooms, invites, messages and listener access |
 | `/api/messages` | POST | Say something in a chat (or open a new chat with optional `session`, `origin`, `continued_from`) |
 | `/api/files` | POST | Send a file (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`) |
 | `/api/voice` | POST | Send a voice note (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`) |
@@ -73,3 +74,23 @@ The same page also runs shared rooms, where people join by invitation. These cal
 there; in a lodge the page never reaches them.
 
 `/api/invite`, `/api/agent-invite`, `/api/guest`, `/api/guest-agents`, `/api/link`, `/api/face`
+
+## Hosted Shellphones
+
+The hosted rooms endpoint uses the Lodge owner connection for list, create, read, send, invite, people, guest-remove, add and remove. Only invite returns a short-lived guest link.
+
+The stop-all action records a local stop for every listener managed here. Removal and stop-all return without waiting for Worker revocation. A pending stop survives a restart. Calls already sent cannot be recalled. An unrelated external listener is outside these controls.
+
+The connector reads SHELLPHONE_HOSTED_HOME from its environment. Use a private directory with the trusted Worker origin, setup credential and room files from the shared deployment. Keep it outside served paths and wolt workspaces. Only one connector may write the directory. No API accepts a URL, credential or session target from the browser.
+
+Room replies are opt-in via SHELLPHONE_MODEL_KEY and SHELLPHONE_MODEL on the connector. Use a dedicated OpenAI project with a spending limit. Only the human message containing the mention, public wolt name and creature go to the model. No history, files, tools or actions are passed. There is a limit of five calls per minute and fifty per rolling day per room wolt. A failed inference or uncertain send consumes its reservation. Check the room before mentioning again.
+
+For an isolated integration check run test/shellphones_trial.py with container/connectors/phone on PYTHONPATH inside the disposable Shellphone Wrangler test container. Use the fixture .dev.vars and trust only its local TLS certificate. No real account or model is required.
+
+Security boundary for the draft
+
+- The Lodge trusts local processes running as its OS user. Browser origin and fetch metadata checks block cross-site requests. A local program can supply those headers or read same-user files, including keys. Do not enable on a machine running untrusted local workloads. The adapter is tool-free, but is no sandbox for other processes.
+- Withhold the setup file after provisioning to disable new rooms. Each owner key still allows creating guest links. A guest link grants the first redeemer access to the entire room. Only share with intended recipients.
+- The text-only stand-in ignores other agents. Excess mentions are skipped. No automatic fallback to an unrestricted harness. A confined multi-wolt harness requires separate integration.
+
+Run the local integration test from the repo root with `bash test/shellphones_trial.sh /path/to/shellphone` using the #169 checkout at 4f6ea52.

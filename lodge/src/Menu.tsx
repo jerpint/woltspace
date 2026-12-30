@@ -13,6 +13,7 @@ import {
   X,
   Map as MapIcon,
   MessageCircle,
+  Shell,
   PawPrint,
   Settings,
   SquareTerminal,
@@ -32,7 +33,7 @@ const row =
   "flex items-center gap-3 w-full px-4 py-2.5 border-0 bg-transparent text-left text-reading text-ink no-underline cursor-pointer active:bg-panel";
 const sec = "px-4 pt-4 pb-1 font-mono font-semibold text-label tracking-[.08em] uppercase text-dim";
 
-export type MenuPlace = "chats" | "home" | "wolts" | "map" | "apps" | "wolves";
+export type MenuPlace = "shellphones" | "chats" | "home" | "wolts" | "map" | "apps" | "wolves";
 export function Menu({
   open,
   panel,
@@ -112,13 +113,14 @@ export function Menu({
               {(
                 [
                   ["chats", "Messages", MessageCircle],
+                  ["shellphones", "Shellphones", Shell],
                   ["wolts", "Wolts", PawPrint],
                   ["map", "The lodge map", MapIcon],
                   ["apps", "Apps", Hammer],
                   ["wolves", "Wolves", AlarmClock],
                 ] as const
               )
-                .filter(([k]) => k !== "wolves" || nav.lodge)
+                .filter(([k]) => (k !== "wolves" && k !== "shellphones") || nav.lodge)
                 .map(([k, label, Icon]) => (
                   <button
                     key={k}

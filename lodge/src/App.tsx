@@ -1,3 +1,4 @@
+import { Shellphones } from "./Shellphones";
 // shellphone, our own page. Same room, same look as the classic page, but every piece is ours to change.
 import { IconButton } from "./ui/Button";
 import { becomeGuest, needsName, relayKeyMissing, relayRoom, onRelayState, type PipeState } from "./relay";
@@ -2001,7 +2002,7 @@ export function App() {
   }, [thread]);
   const card = (w: string) => setWho("w:" + w); // a lodge phone: a tap on a wolt anywhere opens its card (Profile.tsx), and the card leads on
   // a lodge phone on a phone: the ☰ menu goes to the same places as the rail on a wide screen (chats, home, wolts, map, apps)
-  const [mob, setMob] = useState<"chats" | "home" | "wolts">("chats");
+  const [mob, setMob] = useState<"chats" | "home" | "wolts" | "shellphones">("chats");
   const backBar = (t: string) => (
     <div className="sticky top-0 z-[2] flex items-center gap-1 px-2 pb-1.5 pt-[calc(6px+env(safe-area-inset-top))] bg-paper border-b border-line">
       <button
@@ -2016,7 +2017,14 @@ export function App() {
     </div>
   );
   const mobPage =
-    mob === "home" ? (
+    mob === "shellphones" && state.lodge ? (
+      <div key="shellphones">
+        {backBar("Shellphones")}
+        <div className="p-4">
+          <Shellphones wolts={state.members.wolts} />
+        </div>
+      </div>
+    ) : mob === "home" ? (
       <div key="home">
         {backBar("Home")}
         <LodgeHome

@@ -4077,6 +4077,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 200_000)) or b"{}")
         except ValueError:
             return self.answer(400, {"error": "not JSON"})
+        if url.path == "/api/shellphones" and isinstance(data, dict):
+            import shellphones
+            return self.answer(*shellphones.manage(data, wolts))
         if url.path == "/api/push" and isinstance(data, dict):
             sub = data.get("subscription")
             with db() as conn:
@@ -4312,6 +4315,8 @@ async def main() -> None:
     at.unlink(missing_ok=True)  # left by a run that was killed
     server = PageServer(str(at), Page)
     os.chmod(at, 0o600)
+    import shellphones
+    shellphones.start()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log.info("the Lodge page: %s (built page from %s)", at, DIST)
     CLIENT = connector_client.Client(NAME, on_say=on_say, on_edit=on_edit, on_ack=on_ack, on_send=on_send,
