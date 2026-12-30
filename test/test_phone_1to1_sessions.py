@@ -28,6 +28,7 @@ def _load_connector():
     spec = importlib.util.spec_from_file_location("phone_connector_1to1_mod", CONNECTOR_PATH)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # it hands itself to the mirror by its name
     spec.loader.exec_module(mod)
     return mod
 

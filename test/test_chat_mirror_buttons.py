@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone"))
-from mirror import (HELD, HIDDEN, PERMISSION_REPLY, SETTLED, TERMINAL_ONLY, WAITING, WHOLE, Mirror, hidden,  # noqa: E402
-                    operation, shows_dialog, waiting_dialog)
+from mirror import (HIDDEN, HOLDING, PERMISSION_REPLY, SETTLED, TAPPED, TERMINAL_ONLY, WAITING, WHOLE, Mirror,  # noqa: E402
+                    hidden, operation, shows_dialog, visible, waiting_dialog)
 
 
 def test_the_code_does_not_show_and_comes_back_with_the_tap():
@@ -27,7 +27,7 @@ class Chats:
     LOCK = threading.RLock()
 
     def __init__(self, tmp_path):
-        self.path, self.lines = tmp_path / "db", []
+        self.path, self.lines, self.closed = tmp_path / "db", [], []
         with self.db() as c:
             c.execute("create table kv (k primary key, v)")
 
@@ -39,9 +39,16 @@ class Chats:
 
     def said(self, c, text, meta):
         self.lines.append(text)
+        return {"id": len(self.lines) - 1}
+
+    def retext(self, line, text):
+        self.closed.append((line, text))
 
     def keep(self, *args, **kwargs):
         pass
+
+
+DIALOG, NO_DIALOG = "\u2500" * 40 + "\n Do you want to proceed?\n 1. Yes\n Esc to cancel", "\u276f "
 
 
 def screen(session):
@@ -51,6 +58,7 @@ def screen(session):
 def _ask(tmp_path, gone=lambda: False):
     """A permission request held open in its own thread, as the page server holds it."""
     side, got = Mirror(Chats(tmp_path), tmp_path, screen), []
+    HOLDING.clear()
     request = {"session": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}}
     thread = threading.Thread(target=lambda: got.append(side.event(request, gone)), daemon=True)
     thread.start()
@@ -64,10 +72,12 @@ def _ask(tmp_path, gone=lambda: False):
 def test_a_tap_answers_the_request_that_asked(tmp_path):
     side, thread, got, allow, deny = _ask(tmp_path)
     chat = side.chats.chat_for_session("s")
-    assert side.answer(chat, "s", "go on") and thread.is_alive()  # held back, not typed into the dialog
+    assert not side.answer(chat, "s", "go on") and side.held(chat, "s")  # held back, not typed into the dialog
+    assert side.held(chat, "s") and len(side.chats.lines) == 2 and thread.is_alive()  # and the chat is told once
     assert side.answer(chat, "s", deny)
     thread.join(5)
     assert got == ["deny"]
+    side.screen = lambda session: NO_DIALOG
     assert side.answer(chat, "s", allow) and side.chats.lines[-1] == "That request is no longer open."
 
 
@@ -78,6 +88,7 @@ def test_a_request_the_terminal_ended_takes_no_tap(tmp_path):
         side.event({"session": "s", **end})
         thread.join(5)
         assert got == [None]
+        side.screen = lambda session: NO_DIALOG
         side.answer(side.chats.chat_for_session("s"), "s", allow)
         assert side.chats.lines[-1] == "That request is no longer open."
     (tmp_path / "no").mkdir()
@@ -93,7 +104,7 @@ def test_with_no_hook_waiting_the_chat_says_only_the_terminal_can_answer(tmp_pat
     side.screen = lambda session: "\u2500" * 30 + "\n Do you want to proceed?\n \u276f 1. Yes"
     chat = side.chats.chat_for_session("s")
     assert side.answer(chat, "s", allow) and side.chats.lines[-1] == TERMINAL_ONLY
-    assert side.answer(chat, "s", "go on") and side.chats.lines[-1].startswith("Your message was not sent.")
+    assert side.held(chat, "s") and side.chats.lines[-1].startswith("Your message waits: ")
 
 
 def test_with_permissions_alone_the_terminal_is_not_copied_into_the_chat(tmp_path):
@@ -234,7 +245,7 @@ def _asked(tmp_path, *requests):
     base = {"session": "s", "hook_event_name": "PermissionRequest", "tool_name": "command", "engine_settles": True}
     threads = [threading.Thread(target=lambda r=r, g=g: g.append(side.event({**base, **r})), daemon=True)
                for r, g in zip(requests, got)]
-    WAITING.clear(), SETTLED.clear(), HELD.clear()  # the module keeps them: nothing of another test's
+    WAITING.clear(), SETTLED.clear(), HOLDING.clear(), TAPPED.clear()  # the module keeps them: nothing of another test's
     for thread in threads:
         lines = len(side.chats.lines)
         thread.start()
@@ -284,17 +295,18 @@ def test_a_chat_message_is_held_while_only_the_terminal_can_answer(tmp_path):
     threads[0].join(5)
     chat = side.chats.chat_for_session("s")
     side.screen = lambda session: "\u2500" * 30 + "\n Do you want to proceed?\n \u276f 1. Yes"
-    assert side.answer(chat, "s", "go on") and side.chats.lines[-1].startswith("Your message was not sent.")
+    assert side.held(chat, "s") and side.chats.lines[-1].startswith("Your message waits: ")
     side.screen = lambda session: "\u276f "  # answered in the terminal
-    assert not side.answer(chat, "s", "go on")
+    assert not side.held(chat, "s")
     # an engine that tells the end of each request: held by its id, whatever the screen shows
     (tmp_path / "e").mkdir()
     side, threads, got = _asked(tmp_path / "e", {"tool_input": {"command": "why"}, "terminal_only": True, "request_id": "r1"})
-    threads[0].join(5)
+    side.screen = lambda session: ""
     chat = side.chats.chat_for_session("s")
-    assert side.answer(chat, "s", "go on") and side.chats.lines[-1].startswith("Your message was not sent.")
+    assert side.held(chat, "s") and "Tap Allow" not in side.chats.lines[-1]
     side.event({"session": "s", "hook_event_name": "PostToolUse", "tool_name": "command", "request_id": "r1"})
-    assert not side.answer(chat, "s", "go on")
+    threads[0].join(5)
+    assert got == [[None]] and not side.held(chat, "s")
 
 
 def test_the_end_of_one_request_leaves_its_twin_open(tmp_path):
@@ -319,7 +331,106 @@ def test_a_request_that_ended_before_it_was_shown_is_not_shown(tmp_path):
     side.event({**same, "hook_event_name": "PostToolUse"})
     assert side.event({**same, "hook_event_name": "PermissionRequest", "engine_settles": True}) is None
     assert not side.chats.lines and not WAITING
-    assert not side.answer(side.chats.chat_for_session("s"), "s", "hello")  # a message goes through as usual
+    assert not side.held(side.chats.chat_for_session("s"), "s")  # a message goes through as usual
+
+
+def _button(line, word="Allow"):
+    return next(b for b in line.rsplit("buttons: ", 1)[1].split(" | ") if b.startswith(word))
+
+
+def test_another_tool_that_ends_does_not_end_the_hold(tmp_path):
+    """Claude, a request too long for buttons: its dialog is still up when a parallel Read is done."""
+    side, threads, got = _asked(tmp_path, {"tool_input": {"command": "x" * (WHOLE + 1)}, "engine_settles": False})
+    threads[0].join(5)
+    chat, side.screen = side.chats.chat_for_session("s"), lambda session: DIALOG
+    side.event({"session": "s", "hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "/a"}})
+    assert side.held(chat, "s")
+    flicker = iter(["", DIALOG])  # a screen caught while it is drawn is not an answered dialog
+    side.screen = lambda session: next(flicker)
+    assert side.held(chat, "s")
+    side.screen = lambda session: NO_DIALOG
+    assert not side.held(chat, "s")
+
+
+def test_an_answer_to_one_of_two_requests_keeps_the_hold(tmp_path):
+    side, threads, got = _asked(tmp_path, {"tool_input": {"command": "one"}}, {"tool_input": {"command": "two"}})
+    chat = side.chats.chat_for_session("s")
+    assert side.answer(chat, "s", _button(side.chats.lines[0]))
+    threads[0].join(5)
+    assert got[0] == ["allow"] and side.held(chat, "s")
+    assert side.answer(chat, "s", _button(side.chats.lines[1], "Deny"))
+    threads[1].join(5)
+    side.screen = lambda session: DIALOG  # the tap is on its way: a message now would still be this dialog's yes
+    assert side.held(chat, "s")
+    side.screen = lambda session: NO_DIALOG
+    assert got[1] == ["deny"] and not side.held(chat, "s")
+
+
+@pytest.mark.parametrize("tapped", [True, False])
+def test_the_end_of_one_claude_call_leaves_the_same_call_asked_again_open(tmp_path, tapped):
+    """Claude gives no id: the call that ended is the one that was tapped, else the one asked first."""
+    same = {"tool_input": {"command": "ls"}, "engine_settles": False}
+    side, threads, got = _asked(tmp_path, same, same)
+    chat, end = side.chats.chat_for_session("s"), {"session": "s", "hook_event_name": "PostToolUse", "tool_name": "command",
+                                                   "tool_input": {"command": "ls"}}
+    if tapped:
+        side.answer(chat, "s", _button(side.chats.lines[0]))
+    side.event(end)
+    threads[0].join(5)
+    assert got == [["allow" if tapped else None], []] and threads[1].is_alive() and side.held(chat, "s")
+    side.answer(chat, "s", _button(side.chats.lines[1]))
+    threads[1].join(5)
+    side.event(end)
+    assert got[1] == ["allow"] and not WAITING and not TAPPED.get("s")
+
+
+def test_a_request_that_ended_elsewhere_loses_its_buttons(tmp_path):
+    side, threads, got = _asked(tmp_path, {"tool_input": {"command": "ls"}, "request_id": "r"}, {"tool_input": {"command": "pwd"}})
+    side.answer(side.chats.chat_for_session("s"), "s", _button(side.chats.lines[1]))
+    side.event({"session": "s", "hook_event_name": "PostToolUse", "tool_name": "command", "request_id": "r"})
+    [thread.join(5) for thread in threads]
+    assert side.chats.closed == [(0, "Permission needed: command\n```\nls\n```\nThis request is no longer open here.")]
+
+
+def test_what_would_disguise_a_request_is_written_out(tmp_path):
+    odd = "echo \u202e\u2066 rm\u200b x\ry\u00a0z\u3164\ufe0f\U000e0041"
+    assert visible(odd) == ("echo <U+202E><U+2066> rm<U+200B> x<U+000D>y<U+00A0>z<U+3164><U+FE0F><U+E0041>")
+    assert visible("caf\u00e9 \u4f60\u597d\n\tok \U0001f98a") == "caf\u00e9 \u4f60\u597d\n\tok \U0001f98a"
+    side, threads, _ = _asked(tmp_path, {"tool_name": "Ba`sh\n```\nfake\u202e", "tool_input": {"command": odd}},
+                              {"tool_name": "t" * 101, "tool_input": {"command": "ls"}, "engine_settles": False},
+                              {"tool_input": {"command": "\u200b" * (WHOLE // 2)}, "engine_settles": False})
+    assert side.chats.lines[0].startswith("Permission needed: Ba'sh ''' fake<U+202E>\n```\n" + visible(odd) + "\n```\nbuttons:")
+    assert "buttons:" not in side.chats.lines[1] and "buttons:" not in side.chats.lines[2]  # too long once written out
+    side.event({"session": "s", "hook_event_name": "Stop"})
+    [thread.join(5) for thread in threads]
+
+
+@pytest.mark.parametrize("ends", ["terminal", "watcher"])
+def test_a_codex_request_for_the_terminal_holds_the_chat_until_it_is_over(tmp_path, monkeypatch, ends):
+    """With permission requests alone, where no end of a turn is told. Codex's own messages, through the real parts."""
+    import chat_mirror
+    sys.path.insert(0, str(Path(chat_mirror.__file__).parent / "native"))
+    import launch
+    (tmp_path / "woltspace.json").write_text('{"chat_mirror": {"permissions": true}}')
+    side, gone = Mirror(Chats(tmp_path), tmp_path, lambda session: ""), threading.Event()
+    WAITING.clear(), SETTLED.clear(), HOLDING.clear()
+    monkeypatch.setattr(chat_mirror, "_post", lambda wolts, body, timeout: {"decision": side.event(body, gone.is_set)})
+    approvals = launch.CodexApprovals(lambda message: None, "t1", "s", str(tmp_path))
+    approvals.take({"id": 7, "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "t1", "itemId": "i", "kind": "writeStdin", "command": "python3"}})
+    until, chat = time.time() + 5, side.chats.chat_for_session("s")
+    while not side.chats.lines and time.time() < until:
+        time.sleep(0.01)
+    assert "buttons:" not in side.chats.lines[0]
+    time.sleep(0.1)
+    assert side.held(chat, "s")
+    if ends == "terminal":
+        approvals.take({"method": "serverRequest/resolved", "params": {"threadId": "t1", "requestId": 7}})
+    else:
+        gone.set()  # its process went away, and the connection with it
+    while WAITING and time.time() < until:
+        time.sleep(0.01)
+    assert not side.held(chat, "s")
 def test_a_button_left_in_the_chat_can_not_answer_a_later_request(tmp_path, monkeypatch):
     """The code is long, and never one that an open request has. With the same code twice in a row from the
     source of chance, the second request still gets its own, and the first one's old Allow answers nothing."""
@@ -335,6 +446,7 @@ def test_a_button_left_in_the_chat_can_not_answer_a_later_request(tmp_path, monk
     assert first.answer(chat, "s", deny_a)
     thread_a.join(5)
     assert got_a == ["deny"] and thread_b.is_alive()
+    first.screen = lambda session: NO_DIALOG
     assert first.answer(chat, "s", allow_a) and thread_b.is_alive()  # the old Allow: the open request is not answered
     assert first.chats.lines[-1] == "That request is no longer open."
     assert second.answer(chat, "s", allow_b)

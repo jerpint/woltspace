@@ -163,7 +163,8 @@ def ask(wolts_dir: str | Path, session: str, tool: str, tool_input: dict, timeou
     own messages say when its terminal answered: `engine_settles` tells the connector not to read the screen.
 
     `request` is the engine's own id for it, so settled() lets go of this request and no other. `whole` False
-    says the chat cannot show everything the request covers: it is then shown without buttons, for the terminal."""
+    says the chat cannot show everything the request covers: it is then shown without buttons, for the terminal,
+    and waited for all the same, so that the chat holds its messages back until it is over and no longer."""
     if not session or not active(wolts_dir):
         return None
     answer = _post(wolts_dir, {"session": session, "hook_event_name": "PermissionRequest", "tool_name": tool,

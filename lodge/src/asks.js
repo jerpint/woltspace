@@ -40,12 +40,20 @@ export function splitAsk(text) {
   return { text: s.slice(0, found.index).replace(/\s+$/, ""), options, notes };
 }
 
+// Allow and Deny on a terminal's permission request (mirror.py), each with its request's unseen code (32 characters)
+export const isPermission = (options) =>
+  options.some((o) => /^(allow|deny)(\u200b|\u200c|\u200d|\u2060){8,}$/i.test(o));
+
 // What became of the ask: the first thing you said after it in that chat. One of its choices: that one is picked.
-// Anything else: answered in your own words. Nothing yet: still open.
+// Anything else: answered in your own words. Nothing yet: still open. A permission is answered by its buttons alone:
+// your own words wait for it, and once it is over the lodge takes the buttons off.
 export function askState(options, laterMine) {
-  if (!laterMine.length) return { open: true, picked: "" };
-  const first = String(laterMine[0] || "")
-    .trim()
-    .toLowerCase();
+  const words = laterMine.map((said) =>
+    String(said || "")
+      .trim()
+      .toLowerCase(),
+  );
+  const first = isPermission(options) ? words.find((w) => options.some((o) => o.toLowerCase() === w)) : words[0];
+  if (first === undefined) return { open: true, picked: "" };
   return { open: false, picked: options.find((o) => o.toLowerCase() === first) || "" };
 }

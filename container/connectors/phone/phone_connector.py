@@ -56,7 +56,7 @@ import chat_mirror
 import page_origin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mirror import Mirror
+from mirror import PERMISSION_REPLY, Mirror
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 log = logging.getLogger("phone_connector")
@@ -2149,11 +2149,13 @@ def react(mid, emoji, member=None):
 
 async def deliver_reaction():
     with db() as conn:
-        row = conn.execute("select n,route,writer,emoji,msg from reaction_mail order by n limit 1").fetchone()
-    if not row:
+        rows = conn.execute("select n,route,writer,emoji,msg from reaction_mail order by n").fetchall()
+    for seq, route, writer, emoji, mid in rows:
+        slot = chat_of_route(route)
+        if not slot or not await permission_open(slot):
+            break  # the others wait: a reaction reaches the terminal as a line with Enter, like any message
+    else:
         return False
-    seq, route, writer, emoji, mid = row
-    slot = chat_of_route(route)
     if slot and member_now(slot):
         body = {"text": f"Your owner reacted {emoji} to your message {mid}.",
                 "reply_to": {"from_bot": True, "text": FOOTER + "\nsession=" + writer}}
@@ -2683,6 +2685,10 @@ class AwaitReceipt(Exception):
     pass
 
 
+class HeldBack(Exception):
+    """A permission question is open in the session's terminal: the message stays queued until it is answered."""
+
+
 async def send_event(kind, route, sender, body, eid):
     n = DELIVERY_N.get()
     if n is not None:
@@ -2750,7 +2756,8 @@ async def drain_thread(thread):
                     delivery_notice(conn, thread, f"The lodge refused message {n}. Type /retry {n} or /cancel {n}.")
                 continue
             except Exception as exc:
-                log.warning("Phone message %s awaits delivery (%s)", n, type(exc).__name__)
+                if not isinstance(exc, HeldBack):  # that one may wait for hours
+                    log.warning("Phone message %s awaits delivery (%s)", n, type(exc).__name__)
                 with db() as conn:
                     conn.execute("update delivery set due=? where n=?", (time.time()+2,n))
                 return
@@ -2854,7 +2861,17 @@ def lodge_root() -> Path:
 
 def mirror() -> Mirror | None:
     """The terminal's side of the chats, when the lodge has it switched on."""
-    return Mirror(sys.modules[__name__], lodge_root()) if chat_mirror.active(lodge_root()) else None
+    return permissions_side() if chat_mirror.active(lodge_root()) else None
+
+
+def permissions_side() -> Mirror:
+    """The same, also after it was switched off: a dialog it asked about may still be up, and its buttons are."""
+    return Mirror(sys.modules[__name__], lodge_root())
+
+
+async def permission_open(c: dict) -> bool:
+    session = c.get("session")
+    return bool(session and not c.get("parent") and await asyncio.to_thread(permissions_side().held, c, session))
 
 
 async def hand_in(c: dict, m: dict) -> None:
@@ -2863,11 +2880,11 @@ async def hand_in(c: dict, m: dict) -> None:
         return
     if not member_now(c):  # left or removed since this was queued: dropped, not sent
         return
-    session = c.get("session")
     text = str(m.get("text") or "").strip()
-    if session and text and not c.get("parent") and not m.get("audio") and not m.get("files") and (side := mirror()):
-        if await asyncio.to_thread(side.answer, c, session, text):  # it answered the terminal's permission dialog
-            return
+    if PERMISSION_REPLY.fullmatch(text):  # a tap is taken as it is posted; one queued before a restart is too late
+        return
+    if await permission_open(c):
+        raise HeldBack  # words, files and voice notes alike
     lock = CHAT_LOCKS.setdefault(c["thread"], asyncio.Lock())
     async with lock:
         now = time.time()
@@ -3316,11 +3333,21 @@ def store_transcript(mid: str, text: str) -> dict | None:
         m = json.loads(row[0])
         if m.get("kind") != "human" or not m.get("audio") or m.get("text"):
             return None
-        m["text"] = text
-        conn.execute("update messages set data=? where id=?", (json.dumps(m), mid))
-        patch = {"kind": "patch", "id": uuid.uuid4().hex, "at": time.time(), "of": mid, "text": text}
-        conn.execute("insert into messages(id,at,data) values(?,?,?)", (patch["id"], patch["at"], json.dumps(patch)))
-        return patch
+        return _retext(conn, m, text)
+
+
+def _retext(conn: sqlite3.Connection, m: dict, text: str) -> dict:
+    conn.execute("update messages set data=? where id=?", (json.dumps({**m, "text": text}), m["id"]))
+    patch = {"kind": "patch", "id": uuid.uuid4().hex, "at": time.time(), "of": m["id"], "text": text}
+    conn.execute("insert into messages(id,at,data) values(?,?,?)", (patch["id"], patch["at"], json.dumps(patch)))
+    return patch
+
+
+def retext(mid: str, text: str) -> None:
+    """Other words for a line that already shows, on every open page."""
+    with LOCK, db() as conn:
+        if row := conn.execute("select data from messages where id=?", (mid,)).fetchone():
+            _retext(conn, json.loads(row[0]), text)
 
 
 async def on_transcribed(frame: dict) -> None:
@@ -3898,7 +3925,8 @@ class Page(http.server.BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:
             return self.answer(400, {"error": "invalid event"})
-        decision = side.event(data, self.hung_up) if (side := mirror()) else None
+        gone = lambda: self.hung_up() or not chat_mirror.active(lodge_root())  # noqa: E731
+        decision = side.event(data, gone) if (side := mirror()) else None
         try:
             return self.answer(200, {"ok": True, **({"decision": decision} if decision else {})})
         except OSError:  # the hook is gone: nobody to tell
@@ -4153,6 +4181,14 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(404, {"error": "there's no such chat"})
         if c and (refused := check_dm_writable(c)):
             return self.answer(*refused)
+        if PERMISSION_REPLY.fullmatch(text):  # Allow or Deny: past the queue, where a held message may stand first
+            if not c:
+                return self.answer(404, {"error": "there's no such chat"})
+            new = []
+            m = append("human", cid, email=me, text=text, thread=thread, also=lambda conn, line: new.append(line))
+            if new:  # not the same tap sent twice
+                permissions_side().answer(c, c.get("session") or "", text)
+            return self.answer(200, m)
         resolved_session = ""
         if not c:  # a new chat: it says which one wolt is in it
             ins = [w for w, st in (data.get("who") or {}).items() if st == "in"] if isinstance(data.get("who"), dict) else []

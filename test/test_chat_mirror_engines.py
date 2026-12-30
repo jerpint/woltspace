@@ -199,6 +199,9 @@ def test_a_codex_request_is_shown_whole_or_left_to_the_terminal(tmp_path, monkey
             {"command": "curl x", "cwd": "/w", "networkApprovalContext": {"host": "x.test", "protocol": "https"}},
             {"networkApprovalContext": {"host": "x.test", "protocol": "https"}},
             {"reason": "needs more"},  # no command at all
+            {"command": "ls", "kind": "command", "startedAtMs": 5, "commandActions": [{}], "environmentId": "box"},
+            {"command": "python3", "kind": "writeStdin"},  # typed into a program that runs: codex does not say what
+            {"command": "ls", "additionalPermissions": {"fileSystem": {"write": ["/"]}}},
     )):
         approvals.take({"id": n, "method": ask, "params": {"threadId": "t1", "itemId": "i", **params}})
     approvals.take({"id": 8, "method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "itemId": "f0"}})
@@ -215,11 +218,13 @@ def test_a_codex_request_is_shown_whole_or_left_to_the_terminal(tmp_path, monkey
             "type": "fileChange", "id": f"k{n}", "changes": [{"path": "/w/a.py", "diff": "x", "kind": kind}]}}})
         approvals.take({"id": n, "method": "item/fileChange/requestApproval",
                         "params": {"threadId": "t1", "itemId": f"k{n}"}})
-    _until(lambda: len(asked) == 10)
+    _until(lambda: len(asked) == 13)
     shown = {request.split(":")[0]: (text, whole) for (_, text), (request, whole) in zip(asked, asks)}
     assert shown["0"] == ({"command": "curl x\nnetwork access: https x.test\nin: /w"}, True)
     assert shown["1"] == ({"command": "network access: https x.test"}, True)
     assert shown["2"] == ({"command": "reason: needs more"}, False)
+    assert shown["3"] == ({"command": "ls\nenvironment: box"}, True)
+    assert shown["4"][1] is False and shown["5"][1] is False
     assert shown["8"] == ({"file_path": "files"}, False)
     assert shown["9"] == ({"file_path": "/w/a.py\nwrite access to: /w"}, False)
     assert shown["10"] == ({"file_path": "/w/a.py, /w/b.py\ndelete /w/a.py:\n+x"}, False)  # one change is not known
@@ -480,6 +485,26 @@ def test_an_opencode_request_with_nothing_to_read_is_left_to_the_terminal(tmp_pa
     assert ("bash", {"command": "x" * 9000}) in asked and not replies
 
 
+def test_an_opencode_request_shows_its_change_and_all_else_it_says(tmp_path, monkeypatch):
+    """The shapes OpenCode 2.4 sends: one patch for each file, those and a diff, a diff alone, or none."""
+    mirror, asked, _, _ = _opencode_asks(tmp_path, monkeypatch, None)
+    one, two = {"file": "a.py", "status": "modified", "patch": "+x"}, {"file": "b.py", "status": "deleted", "patch": "-y"}
+    for n, (action, metadata) in enumerate((
+            ("edit", {"files": [one]}), ("edit", {"filepath": "a.py", "diff": "+x-y", "files": [one, two]}),
+            ("edit", {"diff": "+x"}), ("edit", None), ("edit", {"files": [one, {"file": "c", "status": "renamed", "patch": ""}]}),
+            ("shell", {"reason": "eval"}))):
+        mirror.take(_event("permission.asked", id=f"per_{n}", action=action, resources=["a.py"], metadata=metadata,
+                           message="look"))
+    _until(lambda: len(asked) == 6)
+    shown = {request[-1]: (text, whole) for (_, text), (request, whole) in zip(asked, asks)}
+    base = {"command": "a.py", "message": "look"}
+    assert shown["0"] == ({**base, "diff": "modified a.py:\n+x"}, True)
+    assert shown["1"] == ({**base, "diff": "modified a.py:\n+x\ndeleted b.py:\n-y", "details": {"filepath": "a.py"}}, True)
+    assert shown["2"] == ({**base, "diff": "+x"}, True)
+    assert shown["3"] == (base, False) and shown["4"][1] is False
+    assert shown["5"] == ({**base, "details": {"reason": "eval"}}, True)
+
+
 def test_opencode_permissions_are_off_without_the_switch(tmp_path, monkeypatch):
     mirror, asked, _, replies = _opencode_asks(tmp_path, monkeypatch, "allow")
     (tmp_path / "woltspace.json").write_text("{}")
@@ -538,10 +563,11 @@ def test_the_antigravity_hook_hands_over_a_turns_start_and_end(tmp_path):
     server = _connector(tmp_path, got)
     _on(tmp_path)
     transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text("\n".join(json.dumps(step) for step in [
+    asked = "\n".join(json.dumps(step) for step in [
         {"step_index": 0, "type": "USER_INPUT", "content": "earlier"},
         {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "an earlier answer"},
-        {"step_index": 2, "type": "USER_INPUT", "content": "what is up"},
+        {"step_index": 2, "type": "USER_INPUT", "content": "what is up"}]) + "\n"
+    done = asked + ("\n".join(json.dumps(step) for step in [
         {"step_index": 3, "type": "PLANNER_RESPONSE", "tool_calls": [{}]},
         {"step_index": 4, "type": "GENERIC", "content": "tool output"},
         {"step_index": 5, "type": "PLANNER_RESPONSE", "content": " the answer "},
@@ -557,6 +583,7 @@ def test_the_antigravity_hook_hands_over_a_turns_start_and_end(tmp_path):
             # a turn a message from outside started: lastUserInput still holds the last typed prompt
             {**common, "hookEventName": "PreInvocation", "invocationNum": 0},
         ]:
+            transcript.write_text(done if transcript.exists() else asked)
             out = _agy(tmp_path, event, {"ANTIGRAVITY_CONVERSATION_ID": "abc"})
             assert out.returncode == 0 and out.stdout.strip() == "{}"
         other = _agy(tmp_path, {**common, "hookEventName": "Stop"}, {"ANTIGRAVITY_CONVERSATION_ID": "another"})
@@ -569,7 +596,27 @@ def test_the_antigravity_hook_hands_over_a_turns_start_and_end(tmp_path):
     assert [body for _, body in got] == [
         {"session": "pal-x", "hook_event_name": "UserPromptSubmit", "prompt": "what is up"},
         {"session": "pal-x", "hook_event_name": "Stop", "last_assistant_message": "the answer"},
+        {"session": "pal-x", "hook_event_name": "UserPromptSubmit", "prompt": ""},  # a turn, and not the owner's
     ]
+
+
+def test_an_antigravity_turn_is_the_owners_only_when_it_is_sure(tmp_path, monkeypatch):
+    sys.path.insert(0, str(na.ASSETS))
+    import antigravity_mirror
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    transcript = tmp_path / "transcript.jsonl"
+
+    def typed(steps, conversation="a"):
+        transcript.write_text("".join(json.dumps({"step_index": n, "type": kind}) + "\n" for n, kind in enumerate(steps)))
+        return antigravity_mirror.typed_now({"conversationId": conversation, "transcriptPath": str(transcript)},
+                                            str(tmp_path), "pal-x")
+    turn = ["USER_INPUT", "PLANNER_RESPONSE"]
+    assert not typed(turn)  # the mirror came on in the middle: this input began an earlier turn
+    assert typed([*turn, "USER_INPUT"]) and not typed([*turn, "USER_INPUT"])
+    assert typed(["USER_INPUT"], "b")  # another conversation, and back: the first one's place is kept
+    assert not typed([*turn, "USER_INPUT"])
+    transcript.unlink()
+    assert not antigravity_mirror.typed_now({"conversationId": "c", "transcriptPath": str(transcript)}, str(tmp_path), "pal-x")
 
 
 def test_the_antigravity_hooks_follow_the_switch_and_leave_the_owners_alone(tmp_path):

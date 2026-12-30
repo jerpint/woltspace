@@ -39,6 +39,13 @@ test("what became of the ask is the first thing you said after it", () => {
   assert.deepEqual(askState(o, ["something else", "wait"]), { open: false, picked: "" });
 });
 
+test("a permission stays open until one of its buttons is said, whatever else you say", () => {
+  const code = "\u200b\u200c\u200d\u2060".repeat(8);
+  const o = [`Allow${code}`, `Deny${code}`];
+  assert.deepEqual(askState(o, ["wait, why?", "Allow"]), { open: true, picked: "" });
+  assert.deepEqual(askState(o, ["wait, why?", o[1]]), { open: false, picked: o[1] });
+});
+
 test("a list at the end offers choices with a note under each", () => {
   assert.deepEqual(
     splitAsk(
