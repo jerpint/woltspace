@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone"))
-from mirror import (HIDDEN, HOLDING, PERMISSION_REPLY, SETTLED, TAPPED, TERMINAL_ONLY, WAITING, WHOLE, Mirror,  # noqa: E402
-                    hidden, operation, shows_dialog, visible, waiting_dialog)
+from mirror import (HIDDEN, HOLDING, PERMISSION_REPLY, SETTLED, TAPPED, TERMINAL_ONLY, VIA_PUSH, WAITING, WHOLE,  # noqa: E402
+                    Mirror, hidden, operation, shows_dialog, visible, waiting_dialog)
 
 
 @pytest.fixture(autouse=True)
@@ -32,7 +32,7 @@ class Chats:
     LOCK = threading.RLock()
 
     def __init__(self, tmp_path):
-        self.path, self.lines, self.closed = tmp_path / "db", [], []
+        self.path, self.lines, self.metas, self.closed = tmp_path / "db", [], [], []
         with self.db() as c:
             c.execute("create table kv (k primary key, v)")
 
@@ -44,6 +44,7 @@ class Chats:
 
     def said(self, c, text, meta):
         self.lines.append(text)
+        self.metas.append(meta)
         return {"id": len(self.lines) - 1}
 
     def retext(self, line, text):
@@ -79,6 +80,7 @@ def test_a_tap_answers_the_request_that_asked(tmp_path):
     chat = side.chats.chat_for_session("s")
     assert not side.answer(chat, "s", "go on") and side.held(chat, "s")  # held back, not typed into the dialog
     assert side.held(chat, "s") and len(side.chats.lines) == 2 and thread.is_alive()  # and the chat is told once
+    assert "open in the terminal. Tap Allow or Deny, or answer there, and" in side.chats.lines[1]
     assert side.answer(chat, "s", deny)
     thread.join(5)
     assert got == ["deny"]
@@ -589,11 +591,16 @@ def test_a_dialog_for_the_terminal_alone_holds_every_chat_of_its_session(tmp_pat
     asked = {"session": session, "hook_event_name": "PermissionRequest", "tool_input": {}, **asks}
     assert side.event(asked, lambda: not side.chats.closed.append("waited")) is None
     assert not side.chats.closed  # it was never waited on
-    assert not WAITING and len(side.chats.lines) == ("subagent" in asks) and "buttons:" not in str(side.chats.lines)
+    told = {"AskUserQuestion": "A question is waiting in the terminal.", "ExitPlanMode": "A plan is waiting in the terminal."}
+    line = told.get(asks["tool_name"], "Permission needed: Bash" if "subagent" in asks else None)
+    assert not WAITING and [x.split("\n")[0] for x in side.chats.lines] == [line] * (session == "s")
+    assert "buttons:" not in str(side.chats.lines)
+    assert side.chats.metas == [{"via": VIA_PUSH, "session": "s"}] * (session == "s")  # a push that shows no words of it
     side.chats.lines.clear()
     for c in (GROUP, {"thread": "t", "wolt": "w"}) * 2:
         assert side.held(c, session)
-    assert len(side.chats.lines) == 2 and "Tap" not in str(side.chats.lines)  # each chat is told once
+    assert side.chats.lines == ["Your message waits: a question is open in the terminal. Answer it there, "
+                                "and the message is sent after that."] * 2  # each chat is told once
     side.screen = lambda session: IDLE
     assert not side.held(GROUP, session) and not HOLDING
 
@@ -619,8 +626,46 @@ def test_an_antigravity_dialog_holds_a_group_whose_session_has_no_chat(tmp_path,
     assert side.held(GROUP, "grouped")
 
 
+def above_box(footer, typed, up=" Bash command\n touch x\n Do you want to proceed?\n   1. Yes\n   2. Yes, and don't ask again\n   3. No"):
+    """Claude 2.1.358 with text in its input box, and for a moment after Enter: the dialog is above the box."""
+    return "\n".join(["\u2500" * 60, up, "", footer, "  tmux focus-events off \u00b7 add 'set -g focus-events on'",
+                      "\u2500" * 40 + " alpha-a-b-1 \u2500", "\u276f\u00a0" + typed, "\u2500" * 60, "  \u23f8 manual mode on"])
+
+
+DRAFT, LATER = "  Send or clear your message to answer \u00b7 ctrl+s to stash", "  You can answer in a moment"
+QUEUED = "Press up to edit queued messages"
+
+
+@pytest.mark.parametrize("up", [
+    above_box(DRAFT, "queued note"), above_box(LATER, QUEUED), above_box(DRAFT, "\n  ".join(["a line"] * 14)),
+    above_box(DRAFT, "a line\n  " + "\u2500" * 40 + "\n  another"),  # a rule in the draft is not the box's border
+    above_box("  Send or clear your message\n  to answer \u00b7 ctrl+s to\n  stash", "x"),
+    above_box(DRAFT, "x").replace(" alpha-a-b-1 ", "\u2500" * 13),  # a session without a name: both borders are plain
+    "\u2500" * 60 + "\n Would you like to proceed?\n \u276f 1. Yes\n   2. No\n another footer"])
+def test_a_dialog_above_the_input_box_is_seen(up):
+    assert shows_dialog(up)
+
+
+@pytest.mark.parametrize("above", ["\u25cf Do you want to proceed?\n  1. Yes\n  2. No", "\u25cf 1. Yes\n" + LATER])
+@pytest.mark.parametrize("typed", ["", "1. Yes\n" + LATER, "1. Yes\n" + LATER + "\n  " + "\u2500" * 40 + "\n  x"])
+def test_words_of_a_dialog_in_the_box_or_the_scrollback_are_none(above, typed):
+    assert not shows_dialog(above_box("\u273b Crunched for 1s", typed, above))
+    assert not shows_dialog(above_box(LATER, typed, "\u25cf Done."))  # the footer's words, and nothing to choose
+
+
+def test_a_half_typed_draft_does_not_end_the_hold_of_a_dialog_without_buttons(tmp_path):
+    HOLDING.clear(), WAITING.clear()
+    side = Mirror(Chats(tmp_path), tmp_path, lambda session: above_box(DRAFT, "half a li", QUESTION.rsplit("\n", 1)[0]))
+    side.event({"session": "s", "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion", "tool_input": {}})
+    chat = side.chats.chat_for_session("s")
+    assert side.held(chat, "s") and side.pending("s")
+    side.screen = lambda session: above_box("\u273b Crunched for 1s", "half a li", "\u25cf Done.")
+    assert not side.held(chat, "s")
+
+
 @pytest.mark.parametrize("up, settles, kept", [
-    (DIALOG, False, True), (None, False, True), (NO_DIALOG, True, True), (NO_DIALOG, False, False)])
+    (DIALOG, False, True), (above_box(LATER, QUEUED), False, True), (None, False, True), (NO_DIALOG, True, True),
+    (NO_DIALOG, False, False)])
 def test_a_prompt_queued_under_an_open_dialog_keeps_its_buttons(tmp_path, up, settles, kept):
     side, threads, got = _asked(tmp_path, {"tool_input": {"command": "ls"}, "engine_settles": settles})
     side.screen, side.told["s"] = lambda session: up, "a dialog"

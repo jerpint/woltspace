@@ -52,7 +52,11 @@ RULE = re.compile(r"^\s*─{20,}\s*$")  # a plain rule: the one naming the sessi
 CHOICES = re.compile(r"1\.\s*yes\b.*esc\s*to\s*cancel", re.I | re.S)
 # A question of Claude's own (AskUserQuestion). Any number: with many answers the first is off the bottom lines.
 QUESTION = re.compile(r"\b\d\.\s+\S.*enter\s+to\s+select.*esc\s+to\s+cancel", re.I | re.S)
-ELSEWHERE = ("AskUserQuestion", "ExitPlanMode")  # tools whose dialog only the terminal can answer
+# The end of a dialog Claude draws above its input box, while text is in there and for a moment after Enter. Its footer
+# is in the last lines before the box, with no blank line after it: the same words in an older answer are followed by one.
+ABOVE_BOX = re.compile(r"\b\d+\.\s+\S.*^\s*(?:send\s+or\s+clear\s+your\s+message\s+to\s+answer"
+                       r"|you\s+can\s+answer\s+in\s+a\s+moment)(?!.*\n\s*\n)", re.I | re.S | re.M)
+ELSEWHERE = {"AskUserQuestion": "A question", "ExitPlanMode": "A plan"}  # tools whose dialog only the terminal can answer
 WAIT = 86340  # seconds a permission request is held, about a day; the hook itself is given a little longer
 TERMINAL_ONLY = "The chat can't answer this request any more: answer it in the terminal."
 DRAWN = 3.0  # seconds a dialog is given to come up: after a request came in, and after one before it ended
@@ -135,14 +139,25 @@ def release(session: str, only=None, rid: str = "") -> None:
                 return  # one call ended, so one request: the same call asked again is another
 
 
+def over_input_box(lines: list[str]) -> list[str]:
+    """The lines above Claude's input box, so that no draft in it is read as a dialog; all of them without a box. The
+    box is what is between the last plain rule and the nearest one, a session's name in it or not, with a ❯ below it."""
+    last = max((i for i, line in enumerate(lines) if RULE.match(line)), default=0)
+    top = next((i for i in range(last - 1, -1, -1)
+                if re.match(r"\s*─{20,}", lines[i]) and lines[i + 1].lstrip().startswith("\u276f")), len(lines))
+    return lines[:top]
+
+
 def shows_dialog(screen: str) -> bool:
-    """A dialog is on screen: a permission's question, or, with that scrolled away, its choices at the bottom, or
-    a question of Claude's own."""
+    """A dialog is on screen: a permission's or a plan's question, or, with that scrolled away, its choices at the
+    bottom, or a question of Claude's own, or any of them above the input box."""
     bottom = "\n".join([line for line in screen.splitlines() if line.strip()][-12:])
     lines = screen.rstrip().splitlines()
     rules = [i for i, line in enumerate(lines) if RULE.match(line)]
-    below = "\n".join(lines[rules[-1]:]) if rules else ""
-    return "doyouwantto" in "".join(below.split()).lower() or bool(CHOICES.search(bottom) or QUESTION.search(bottom))
+    below = "".join("".join(lines[rules[-1]:]).split()).lower() if rules else ""
+    above = "\n".join(over_input_box(lines)[-16:]).rstrip()
+    return ("doyouwantto" in below or "wouldyouliketoproceed" in below
+            or bool(CHOICES.search(bottom) or QUESTION.search(bottom) or ABOVE_BOX.search(above)))
 
 
 def waiting_dialog(screen: str, mark: str) -> str | None:
@@ -189,6 +204,8 @@ class Mirror:
                                        str(data.get("request_id") or ""), data.get("terminal_only") is True,
                                        data.get("subagent") is True)
             self.arm(session)  # no buttons, but a message from a group or a page must not answer the dialog
+            if c:
+                self.chats.said(c, f"{ELSEWHERE[tool]} is waiting in the terminal.", {"via": VIA_PUSH, "session": session})
             return
         if name == "PermissionNotice":
             waits = str(data.get("waits") or "").strip()
@@ -387,7 +404,7 @@ class Mirror:
             HOLDING.add(told)
             tap = any(r.buttons for r in waiting) and not c.get("parent")  # the buttons are in the 1:1 chat
             how = "Tap Allow or Deny, or answer" if tap else "Answer it"
-            self.say(c, session, f"Your message waits: a permission question is open. {how} in the terminal, "
+            self.say(c, session, f"Your message waits: a question is open in the terminal. {how} there, "
                                  "and the message is sent after that.")
         return True
 
