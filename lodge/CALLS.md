@@ -15,7 +15,7 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | Call | Method | What it is |
 |---|---|---|
 | `/api/state` | GET | The room: members, chats, thread sessions/origins, and the messages after `after` (at most 500 an answer, oldest first) |
-| `/api/messages` | POST | Say something in a chat (or open a new chat with optional `session`, `origin`, `continued_from`) |
+| `/api/messages` | POST | Say something in a chat (or answer an open question with `question_reply`, or open a new chat with optional `session`, `origin`, `continued_from`) |
 | `/api/files` | POST | Send a file (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`) |
 | `/api/voice` | POST | Send a voice note (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`) |
 | `/api/react` | POST | React to a message |
