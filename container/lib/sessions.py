@@ -60,6 +60,7 @@ from harnesses import (
     PLATFORM_SKILL_NAMESPACE,
     LEGACY_PLATFORM_SKILL_PREFIX,
 )
+import chat_mirror
 from creature_types import is_custom
 from skills_sync import wolt_skills_delivery
 from sites import ensure_site
@@ -1517,9 +1518,14 @@ def _adapter_context(data: dict) -> str:
     route = spec.codec.from_record(data) if spec else None
     if not route:
         return ""
+    # A chat that mirrors the terminal carries the answers by itself: a reply command would only clutter it.
+    mirrored = (data.get("adapter") == "phone" and chat_mirror.enabled(WOLTS_DIR)
+                and (data.get("harness") or wolt_harness(data.get("wolt") or "")) == "claude")
+    how = ("That chat mirrors this terminal: answer here as usual. No notify command is needed, not even to say hello."
+           if mirrored else notify_reply_instruction(*spec.reply_args(route)))
     return (
         f"\nThis session was started from {spec.title}.\n"
-        f"{notify_reply_instruction(*spec.reply_args(route))}\n"
+        f"{how}\n"
         f"Session link: {data.get('session_url', '')}"
     )
 

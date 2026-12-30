@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import chat_mirror
+import typing_in
 
 # What the engine itself hands a session as a prompt, in the engine's own wrapping.
 # Claude submits a peer's final report through UserPromptSubmit too. Require the
@@ -43,6 +44,7 @@ HIDDEN = "\u200b\u200c\u200d\u2060"
 PERMISSION_REPLY = re.compile(rf"(allow|deny)([{HIDDEN}]{{8,}})", re.I)  # 8: a button of an older lodge, never open
 CODE = 16  # hex digits of a button's code: 64 bits, so a button left in the chat can not answer a later request
 ISSUE = threading.Lock()  # one code is handed out at a time
+SETTLE = 0.6  # seconds for the terminal to take a paste and redraw
 VIA_PUSH = "notify (terminal)"  # a line that starts with "notify" also sends a push: it waits for the owner
 RULE = re.compile(r"^\s*─{20,}\s*$")  # a plain rule: the one naming the session is below the dialog
 # What stays at the bottom of the screen when a long command has scrolled the dialog's question off the top.
@@ -129,6 +131,12 @@ def waiting_dialog(screen: str, mark: str) -> str | None:
     return "\n".join(reversed(above))
 
 
+def at_prompt(screen: str) -> bool:
+    """Whether the terminal shows its input line, "❯" right below a rule: then no dialog is open."""
+    lines = screen.splitlines()
+    return any(line.startswith("❯") and above.startswith("───") for above, line in zip(lines, lines[1:]))
+
+
 def hidden(code: str) -> str:
     """Hex digits as characters that take no room on screen, two for each."""
     return "".join(HIDDEN[int(digit, 16) >> 2] + HIDDEN[int(digit, 16) & 3] for digit in code)
@@ -137,11 +145,49 @@ def hidden(code: str) -> str:
 class Mirror:
     """`chats` is the connector (its storage functions); `screen` reads what a session's terminal shows."""
 
-    def __init__(self, chats, wolts_dir, screen=None):
-        self.chats, self.wolts_dir = chats, wolts_dir
+    def __init__(self, chats, wolts_dir, screen=None, sleep=time.sleep):
+        self.chats, self.wolts_dir, self.sleep = chats, wolts_dir, sleep
         self.screen = screen or TmuxScreen(wolts_dir)
         # Kept in the module, as WAITING is: the page server makes a Mirror for each request.
         self.tools, self.marks, self.told = TOOLS, MARKS, TOLD
+
+    # -- the chat's words in the terminal --------------------------------------------------
+
+    def would_type(self, wolt: str, text: str) -> bool:
+        """Whether a new chat's first words can be typed into its session, once that is up."""
+        return (chat_mirror.enabled(self.wolts_dir) and typing_in.typeable(text) and not engines_own(text)
+                and self.screen.claude_wolt(wolt))
+
+    def type_in(self, session: str, text: str, new: bool = False) -> bool:
+        """Type the owner's chat message at the session's prompt. False: not typed, it has to go as mail."""
+        if not chat_mirror.enabled(self.wolts_dir) or not typing_in.typeable(text) or engines_own(text):
+            return False
+        # Its hooks are what bring the answer back: a session has them if it has reported a turn, or if it is `new`,
+        # started just now with the mirror on. A new one may not report anything before its first words.
+        if not (new or self.kept("mirror:" + session) is not None) or not self.screen.claude(session):
+            return False
+        screen = self.screen.colours(session)
+        if not typing_in.empty(screen):  # a dialog, or something half written there
+            return False
+        chat_mirror.typed(self.wolts_dir, session, text)  # so it is not copied back as a line from the terminal
+        self.keep("from-chat:" + session, [*(self.kept("from-chat:" + session) or [])[-19:], " ".join(text.split())])
+        if not typing_in.idle(screen):
+            self.keep("by-chat:" + session, True)  # Claude takes it into the running turn, or right after
+        self.screen.paste(session, text)
+        self.sleep(SETTLE)
+        screen = self.screen.colours(session)
+        if at_prompt(self.screen(session)) and not typing_in.empty(screen):  # Enter came too early
+            self.screen.key(session, "Enter")
+        return True
+
+    def kept(self, key: str):
+        with self.chats.LOCK, self.chats.db() as c:
+            row = c.execute("select v from kv where k=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def keep(self, key: str, value) -> None:
+        with self.chats.LOCK, self.chats.db() as c:
+            c.execute("insert or replace into kv values (?, ?)", (key, json.dumps(value)))
 
     def event(self, data: dict, gone=lambda: False) -> str | None:
         """Take one hook event. For a permission request, wait for the owner's tap and return "allow" or "deny"."""
@@ -176,7 +222,8 @@ class Mirror:
             return
         # Read whether or not a chat shows this session, so a noted line does not linger.
         prompt = str(data.get("prompt") or "").strip()
-        ours = name == "UserPromptSubmit" and chat_mirror.lodge_typed(self.wolts_dir, session, prompt)
+        sent = typing_in.unwrapped(prompt)  # a long paste arrives in the engine's own tags
+        ours = name == "UserPromptSubmit" and chat_mirror.lodge_typed(self.wolts_dir, session, sent)
         c = self.chats.chat_for_session(session)  # the owner's one-wolt chat; never a group or a page thread
         # A session launched with the whole mirror keeps reporting it after the switch is turned down to permissions.
         if not chat_mirror.enabled(self.wolts_dir):
@@ -186,7 +233,13 @@ class Mirror:
             return
         if name == "UserPromptSubmit":
             theirs = bool(prompt) and not ours and not engines_own(prompt)
-            self.started(session, theirs)
+            waiting = (self.kept("from-chat:" + session) or []) if ours else []
+            came = [x for x in waiting if x in " ".join(sent.split())]  # several queued ones may arrive as one
+            from_chat = bool(came)
+            if came:
+                self.keep("from-chat:" + session, [x for x in waiting if x not in came])
+            self.keep("by-chat:" + session, from_chat)  # True until the next turn starts
+            self.started(session, theirs or from_chat)
             if theirs:
                 owners = self.chats.owners()
                 self.chats.append("human", email=owners[0] if owners else "", text=prompt[:8000],
@@ -197,7 +250,9 @@ class Mirror:
             asked = self.started(session, False) or bool(c.get("working_until"))
             text = str(data.get("last_assistant_message") or "").strip()
             if text and asked and not self.notified(session, c["thread"]):
-                self.chats.said(c, text, {"via": "terminal", "session": session})
+                # An answer to the chat alerts like any message there; one to the terminal does not.
+                via = VIA_PUSH if self.kept("by-chat:" + session) is True else "terminal"
+                self.chats.said(c, text, {"via": via, "session": session})
             self.chats.keep(c["thread"], c["wolt"], working_until=None)
         self.mark(session)  # where the next look for the session's own words starts
 
@@ -362,3 +417,45 @@ class TmuxScreen:
             return get_runtime().capture(RuntimeHandle.from_record(record), start=None) or ""
         except Exception:
             return ""  # no screen, no dialog
+
+    def _pane(self, session: str):
+        from session_runtime import RuntimeHandle, get_runtime
+        from sessions import SessionRegistry
+        record = SessionRegistry(Path(self.wolts_dir)).get(session, check_alive=False)
+        return get_runtime(), RuntimeHandle.from_record(record), record
+
+    def claude(self, session: str) -> bool:
+        """Whether Claude Code runs there: the only input line this knows how to read."""
+        try:
+            from harnesses import resolve_harness
+            return resolve_harness(self._pane(session)[2].get("harness")) == "claude"
+        except Exception:
+            return False
+
+    def claude_wolt(self, wolt: str) -> bool:
+        """Whether a new session of this wolt runs Claude Code."""
+        try:
+            from harnesses import get_default_harness, resolve_harness
+            about = json.loads((Path(self.wolts_dir) / wolt / "wolt" / "wolt.json").read_text())
+            pinned = str(about.get("harness") or "").strip()
+            return (resolve_harness(pinned) if pinned else get_default_harness()) == "claude"
+        except Exception:
+            return False
+
+    def colours(self, session: str) -> str:
+        """The screen with its colour codes; "" when it cannot be read."""
+        try:
+            runtime, handle, _ = self._pane(session)
+            pane = runtime.resolve_delivery_pane(handle).pane_id
+            return runtime._run([runtime.tmux, "capture-pane", "-t", pane, "-p", "-e"],
+                                capture_output=True, text=True, check=True, timeout=5).stdout or ""
+        except Exception:
+            return ""
+
+    def paste(self, session: str, text: str) -> None:
+        runtime, handle, _ = self._pane(session)
+        runtime.paste(handle, text, settle=0.5)
+
+    def key(self, session: str, key: str) -> None:
+        runtime, handle, _ = self._pane(session)
+        runtime.send_key(handle, key)
