@@ -96,9 +96,11 @@ def test_a_held_message_still_waits_for_its_wolt_choice(lodge, tmp_path):
 def _fired(root, monkeypatch, now, *, catching_up):
     fired = []
     monkeypatch.setattr(wolf, "WOLTS_DIR", root)
-    monkeypatch.setattr(wolf, "fire_cron", lambda entry: fired.append(entry["name"]))
+    monkeypatch.setattr(wolf, "fire_cron", lambda entry: fired.append(entry["name"]) or True)
+    monkeypatch.setattr(wolf, "server_answers", lambda: True)
     monkeypatch.setattr(wolf, "_warned", set())
-    wolf.check_and_fire(wolfcore.load_all(root)[0], now, catching_up=catching_up)
+    lookback = wolf.CATCH_UP_WINDOW if catching_up else timedelta(0)
+    wolf.check_and_fire(wolfcore.load_all(root)[0], now, lookback=lookback)
     return fired
 
 

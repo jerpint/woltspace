@@ -55,8 +55,9 @@ wolt session `--wolt` defaults to that wolt.
 
 - Five-field cron: `*`, lists, ranges, `*/n`, `n/n`, `a-b/n`; day of week 0 or 7 = Sunday. Out-of-range values are rejected on write.
 - Day-of-month and day-of-week are **ANDed** (classic cron ORs them): `0 9 13 * 5` is only Friday the 13th.
-- Fires once per matching minute. After a restart it fires each cron's most recent missed run within 24 hours, once — unless the cron has `"catch_up": false`.
+- Fires once per matching minute. After a restart, or once the lodge server is back, it fires each cron's most recent missed run within 24 hours, once — unless the cron has `"catch_up": false`.
 - One-offs (`at`) fire once their time passes, then are removed from `wolf.json`.
+- A run that gets no session is journaled `failed` and you are told; it is not retried. A one-off that surely did not start stays in `wolf.json` until you change it or the wolf restarts.
 - Names are unique per wolt. An entry the wolf cannot read (hand-edited typo) is logged and skipped; the others keep firing.
 
 ## Hand-editing

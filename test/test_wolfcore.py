@@ -25,6 +25,9 @@ sys.path.insert(0, str(ROOT / "container" / "lib"))
 import wolfcore  # noqa: E402
 from wolfcore import CronError, due_slot, next_run, parse_cron  # noqa: E402
 
+# No lodge server runs here; test_wolf_server_down.py covers the check.
+pytestmark = pytest.mark.usefixtures("wolf_server_up")
+
 
 @pytest.fixture
 def tz(monkeypatch):
