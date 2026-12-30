@@ -29,6 +29,7 @@ import { withNewChats } from "./newChats";
 import { woltAvatar } from "./sprites";
 import { WorkingLore } from "./WorkingLore";
 import { PeekWindow } from "./PeekWindow";
+import { FitRow } from "./FitRow";
 import { Press } from "./ui/Press";
 import { DOCK_MIN, MEDIUM_MIN, place as placeOf, terminalFor, type From } from "./opener";
 import { setSide, useSide } from "./side";
@@ -193,15 +194,14 @@ function Gnaw({
       )}
       {!starting &&
         on.map((w) => {
-          // one width whatever the line says, so it stays put under a finger; a tap peeks at the wolt's terminal where the page can frame it, else opens it
+          // as wide as its line says (FitRow); a tap peeks at the wolt's terminal where the page can frame it, else opens it
           const go = ctx.openTerminal?.(place, w.wolt); // the map's popup opens it its own way
           const peek = go && ctx.peek?.(place, w.wolt, go);
           const open = peek ?? go;
           const cls =
-            "gnaw-row flex-[0_1_300px] min-w-0 flex items-center gap-1.5 pl-[3px] pr-[9px] py-[3px] bg-panel-glass border border-line rounded-lg font-mono font-semibold text-xs text-left whitespace-nowrap no-underline";
-          return open ? (
+            "gnaw-row flex-1 min-w-0 flex items-center gap-1.5 pl-[3px] pr-[9px] py-[3px] bg-panel-glass border border-line rounded-lg font-mono font-semibold text-xs text-left whitespace-nowrap no-underline";
+          const row = open ? (
             <Press
-              key={w.wolt}
               press="none"
               data-tap
               onClick={(e) => (peek ? peek(e.currentTarget) : go?.())}
@@ -212,10 +212,11 @@ function Gnaw({
               <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
             </Press>
           ) : (
-            <div key={w.wolt} className={cls}>
+            <div className={cls}>
               <WorkingLore wolt={w.wolt} name={w.display_name} creature={w.creature} away={!!away[w.wolt]} />
             </div>
           );
+          return <FitRow key={w.wolt}>{row}</FitRow>;
         })}
     </div>
   );

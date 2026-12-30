@@ -449,6 +449,27 @@ test("state 3 (already replied): working line opens in-app via openTerminal inst
   assert.equal(frame.getAttribute("src"), "https://lodge.example/tui?session=alpha-live-birch-333333&view=terminal");
 });
 
+test("the working line's box takes the width of its words, and follows them when they change", async (t) => {
+  // jsdom lays nothing out: the box is as wide as its text is long
+  const proto = dom.window.HTMLElement.prototype;
+  const real = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function () {
+    return { width: this.textContent.length * 8, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
+  };
+  t.after(() => {
+    proto.getBoundingClientRect = real;
+  });
+  const host = await mountAt(t, 390);
+  const box = host.querySelector(".gnaw-row").parentElement;
+  const fits = () => `${box.textContent.length * 8}px`;
+  assert.equal(box.style.width, fits());
+  await act(async () => {
+    host.querySelector(".gnaw-row .lore").textContent = "alpha: a much longer line of lore than the one before it";
+    await new Promise((r) => setTimeout(r, 10));
+  });
+  assert.equal(box.style.width, fits());
+});
+
 test("state 4 (group chat, other wolt, and no terminal): stays a plain div with no visual or tap change", async (t) => {
   // Group chat: plain div, nothing opens
   const groupHost = await mountAt(
