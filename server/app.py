@@ -1239,7 +1239,9 @@ async def device_policy_headers(request: Request, call_next):
         return response
     app_origin = None
     if "app" in request.query_params and _EMBED.fullmatch(request.url.path):
-        frame = await _embed_app_frame(request)
+        # The page reads its address as written: spelled another way (/%6Codge-embed) it would draw the whole Lodge.
+        as_written = request.scope.get("raw_path") in (None, request.url.path.encode())
+        frame = await _embed_app_frame(request) if as_written else None
         app_origin = frame.app_origin if frame else ""
     csp = ", ".join(response.headers.getlist("content-security-policy"))
     for name, value in device_policy(request.url.path, csp, app_origin).items():
