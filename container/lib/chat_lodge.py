@@ -318,7 +318,7 @@ class ChatLodge:
                     await out.transcribed(text)
                 except Exception:
                     logger.exception(f"{self.name}: handing the transcript back to the connector failed")
-            await self._route(route, out, f"[voice message] {text}", body.get("reply_to"),
+            await self._route(route, out, f"{body.get('context') or ''}[voice message] {text}", body.get("reply_to"),
                               event_id=event_id, sender=sender,
                               allow_replace=not bool(body.get("no_replace")))
             return

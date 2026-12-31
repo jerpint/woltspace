@@ -539,7 +539,7 @@ def test_json_numbers_zero_and_one_switch_every_json_reader(tmp_path):
         assert (plans["wolf"].detail != "disabled") is wolf_on, number
         assert (plans["telegram"].detail == "disabled") is telegram_off, number
     assert [wolfcore.catches_up({"catch_up": n}) for n in (0, 1, 0.0, 2)] == [False, True, False, True]
-    assert [_app_public(tmp_path, n) for n in (0, 1, 1.0, 2)] == [False, True, True, False]
+    assert [_app_field(tmp_path, "public", n) for n in (0, 1, 1.0, 2)] == [False, True, True, False]
 
 
 def test_a_native_host_at_workspace_paths_keeps_update(tmp_path, monkeypatch):
@@ -677,13 +677,13 @@ def _skills_delivery(tmp_path, value):
     return skills_sync.wolt_skills_delivery(wolt) == "plugin"
 
 
-def _app_public(tmp_path, value):
+def _app_field(tmp_path, field, value):
     app = tmp_path / "app-a"
     app.mkdir(exist_ok=True)
     (app / "woltspace.json").write_text(json.dumps(
-        {"name": "app-a", "port": 4100, "keeper": "wolt-a", "public": value}))
+        {"name": "app-a", "port": 4100, "keeper": "wolt-a", field: value}))
     loaded = apps.load_app(app)
-    return None if loaded is None else loaded.public
+    return None if loaded is None else getattr(loaded, field)
 
 
 def _site_shell_for(tmp_path, value):
@@ -702,7 +702,8 @@ def _catch_up(tmp_path, value):
 ITEM_READERS = {
     "skills_delivery": _skills_delivery,
     "shell": _site_shell_for,
-    "public": _app_public,
+    "public": lambda tmp_path, value: _app_field(tmp_path, "public", value),
+    "wolt_button": lambda tmp_path, value: _app_field(tmp_path, "wolt_button", value),
     "catch_up": _catch_up,
     "notify": lambda tmp_path, value: __import__("wolfcore").notify_channel(value) is not None,
 }

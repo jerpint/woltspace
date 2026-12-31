@@ -39,6 +39,7 @@ export function EmbedHeader({
   framed,
   expanded,
   onToggleExpand,
+  onClose,
   onBackToStream,
   onPickStreamSession,
   onPickDraftSession,
@@ -61,6 +62,7 @@ export function EmbedHeader({
   framed: boolean;
   expanded?: boolean;
   onToggleExpand?: () => void;
+  onClose: () => void;
   onBackToStream: () => void;
   onPickStreamSession: () => void;
   onPickDraftSession: () => void;
@@ -198,13 +200,7 @@ export function EmbedHeader({
           onClick={() => window.open(fullId ? `/#c=${encodeURIComponent(fullId)}` : "/", "_blank", "noopener")}
         />
         {framed && (
-          <IconButton
-            press="none"
-            label="Close chat"
-            size="sm"
-            icon={<X size={16} aria-hidden />}
-            onClick={() => window.parent.postMessage({ shellphone: 1, type: "embed-close" }, location.origin)}
-          />
+          <IconButton press="none" label="Close chat" size="sm" icon={<X size={16} aria-hidden />} onClick={onClose} />
         )}
       </div>
     </header>

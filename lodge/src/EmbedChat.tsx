@@ -1,5 +1,5 @@
 // Embedded Lodge chat drawer (/lodge-embed): New Thread Draft, locked Slack thread view, and single-pane session stream.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { ChatView } from "./App";
 import { Composer } from "./Composer";
@@ -11,6 +11,7 @@ import { type Ctx, roomWolts, woltFace } from "./Message";
 import { SessionSheet } from "./Profile";
 import { send } from "./room";
 import { roomPages } from "./roomPages";
+import { ScreenCard } from "./ScreenCard";
 import { replyCount, SessionThreadsSheet, shortSession } from "./SessionStream";
 import { nameChats } from "./Threads";
 import { IconButton } from "./ui/Button";
@@ -22,6 +23,7 @@ export function EmbedChat() {
   const [picker, setPicker] = useState<"" | "draft" | "stream">("");
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [listening, setListening] = useState<AudioContext | null | false>(false);
+  const openedAt = useRef(0); // the drawer's closings when the recording began
   const [myReacts, setMyReacts] = useState<Record<string, string>>({});
   const [expanded, setExpanded] = useState(false);
 
@@ -91,6 +93,12 @@ export function EmbedChat() {
   const shortThread = shortSession(c.wName, c.threadSes);
   const realReplyCount = useMemo(() => replyCount(c.activeReplies), [c.activeReplies]);
 
+  if (c.onApp.refused)
+    return (
+      <p className="m-0 p-4 text-small text-ink">
+        This app can’t open the chat. The wolt button works only in a private app that has it turned on.
+      </p>
+    );
   return (
     <div data-lodge-embed={c.view} className="h-full flex flex-col overflow-hidden bg-paper text-ink">
       <EmbedHeader
@@ -108,8 +116,13 @@ export function EmbedChat() {
         threadsOpen={threadsOpen}
         fullId={fullId}
         framed={c.framed}
-        expanded={expanded}
+        expanded={c.inApp ? c.onApp.big : expanded}
+        onClose={() => {
+          if (c.inApp) c.onApp.ask("embed-close");
+          else window.parent.postMessage({ shellphone: 1, type: "embed-close" }, location.origin);
+        }}
         onToggleExpand={() => {
+          if (c.inApp) return c.onApp.ask("embed-expand", { expanded: !c.onApp.big });
           const next = !expanded;
           setExpanded(next);
           if (c.framed) {
@@ -157,8 +170,9 @@ export function EmbedChat() {
             />
           ) : null}
           <p className="m-0 text-small text-dim leading-snug">
-            Starts a page-linked Slack thread on <b className="font-mono text-ink">{c.draftLabel}</b>. Text, voice
-            notes, photos, and files all work as your first message; nothing spawns until you send.
+            Starts a {c.inApp ? "chat" : "page-linked Slack thread"} on{" "}
+            <b className="font-mono text-ink">{c.draftLabel}</b>. Text, voice notes, photos, and files all work as your
+            first message; nothing spawns until you send.
           </p>
         </div>
       ) : c.view === "thread" ? (
@@ -197,6 +211,7 @@ export function EmbedChat() {
         </div>
       )}
 
+      {c.screen && <ScreenCard screen={c.screen} onDismiss={c.onApp.drop} className="flex-none mx-3 mb-1.5" />}
       <div className="flex-none relative">
         <Composer
           key={`c:${compId}`}
@@ -208,11 +223,11 @@ export function EmbedChat() {
           me={c.state.me}
           onText={c.onText}
           onFiles={c.onFiles}
-          onMic={() =>
-            !navigator.mediaDevices || !window.MediaRecorder
-              ? c.setError("This browser can't record here.")
-              : setListening(null)
-          }
+          onMic={() => {
+            if (!navigator.mediaDevices || !window.MediaRecorder) return c.setError("This browser can't record here.");
+            openedAt.current = c.onApp.hidden;
+            setListening(null);
+          }}
           placeholder={
             c.view === "draft"
               ? `$ ask ${c.wName || "wolt"}…`
@@ -227,6 +242,7 @@ export function EmbedChat() {
         <Listening
           sprite={woltFace(c.wName, c.wObj?.creature)}
           audio={listening}
+          cancel={c.onApp.hidden !== openedAt.current}
           onSend={(seconds) => {
             const cid = c.onVoiceStart(seconds);
             setListening(false);
@@ -236,7 +252,13 @@ export function EmbedChat() {
             setListening(false);
             await c.onVoiceDone(rec, cid);
           }}
-          onBlocked={() => c.setError("Microphone access is blocked for this frame.")}
+          onBlocked={() =>
+            c.setError(
+              c.inApp
+                ? "The microphone is blocked. Allow it for this app in your browser, then try again."
+                : "Microphone access is blocked for this frame.",
+            )
+          }
         />
       )}
 

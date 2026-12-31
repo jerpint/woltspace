@@ -1,7 +1,8 @@
 // The "describe it" part of the colours window: say what you want, pick which wolt to ask, and try what it wrote.
 import { useEffect, useRef, useState } from "react";
 import { ask, DESCRIPTION_MAX } from "./describe";
-import { fetchWoltTheme, postChatMessage, type Wolt } from "./room";
+import { postChatMessage, type Wolt } from "./room";
+import { fetchWoltTheme } from "./tend";
 import { Button } from "./ui/Button";
 import { Pill } from "./ui/Pill";
 
