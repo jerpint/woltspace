@@ -21,6 +21,8 @@ export function DescribeIt({
   const [note, setNote] = useState("");
   const [written, setWritten] = useState<Record<string, string>>({});
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // goes up when the window closes or another wolt is picked: an ask from before then stops at its next answer
+  const turn = useRef(0);
   const name = wolts.find((w) => w.wolt === wolt)?.display_name || wolt;
 
   useEffect(() => {
@@ -31,13 +33,15 @@ export function DescribeIt({
     fetchWoltTheme(wolt).then((t) => !gone && t && setWritten(t.vars));
     return () => {
       gone = true;
+      turn.current++;
       clearTimeout(timer.current);
     };
   }, [wolt]);
 
-  const wait = (before: string, last: string, left: number) => {
+  const wait = (mine: number, before: string, last: string, left: number) => {
     timer.current = setTimeout(async () => {
       const got = await fetchWoltTheme(wolt);
+      if (mine !== turn.current) return;
       const now = got ? JSON.stringify(got) : before;
       // taken only once it reads the same twice, so a file half written is not worn
       if (got && now !== before && now === last) {
@@ -47,7 +51,7 @@ export function DescribeIt({
           setNote("");
           onColours(got.vars);
         } else setNote(`${name}'s colours did not pass the check. Ask again, maybe for more contrast.`);
-      } else if (left > 0) wait(before, now, left - 1);
+      } else if (left > 0) wait(mine, before, now, left - 1);
       else {
         setAsking(false);
         setNote(`No colours yet. They will be here when ${name} has written them.`);
@@ -56,11 +60,13 @@ export function DescribeIt({
   };
 
   const send = async () => {
+    const mine = turn.current;
     setAsking(true);
     setNote("");
     const had = await fetchWoltTheme(wolt);
     // without knowing what is there now, an old file could pass for the answer
     if (!had) {
+      if (mine !== turn.current) return;
       setAsking(false);
       setNote("The lodge isn't answering.");
       return;
@@ -71,12 +77,13 @@ export function DescribeIt({
       cid: Math.random().toString(36).slice(2, 12),
       who: { [wolt]: "in" },
     });
+    if (mine !== turn.current) return;
     if (!r?.ok) {
       setAsking(false);
       setNote("That didn't send.");
       return;
     }
-    wait(before, before, TRIES);
+    wait(mine, before, before, TRIES);
   };
 
   if (!wolt) return null;
