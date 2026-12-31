@@ -104,7 +104,9 @@ export function parsePageQuoteMessage(
 }
 
 export function readEmbedQuery(search: string) {
-  const q = new URLSearchParams(search);
+  const asked = new URLSearchParams(search);
+  // An app's page can write this address itself. It says which app and nothing else: no chat, wolt, page or quote.
+  const q = asked.has("app") ? new URLSearchParams() : asked;
   const wolt = (q.get("wolt") || "").trim();
   const rawQ = q.get("quote");
   const rawT = (q.get("thread") || "").trim();

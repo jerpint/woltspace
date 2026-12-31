@@ -15,8 +15,8 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 | Call | Method | What it is |
 |---|---|---|
 | `/api/state` | GET | The room: members, chats, thread sessions/origins, and the messages after `after` (at most 500 an answer, oldest first) |
-| `/api/messages` | POST | Say something in a chat (or answer an open question with `question_reply`, or open a new chat with optional `session`, `origin`, `continued_from`) |
-| `/api/files` | POST | Send a file (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`) |
+| `/api/messages` | POST | Say something in a chat (or answer an open question with `question_reply`, or open a new chat with optional `session`, `origin`, `continued_from`). `screen` is what was on screen in the app it was written in: `{app, title, path, note, quote}` |
+| `/api/files` | POST | Send a file (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`); `screen` as for a message |
 | `/api/voice` | POST | Send a voice note (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`) |
 | `/api/react` | POST | React to a message |
 | `/api/read` | POST | Say which messages were read, so every device shows the same chats as read |
@@ -66,6 +66,7 @@ connector never sees these.
 | `/api/teams/directory` | GET | The lodge's teams, each with its lead and members |
 | `/api/teams/settings` | GET, POST | A team's name, lead and members, and the wolts it may name; make a team or change one |
 | `/api/teams/room` | GET, POST | A team's room: its posts and members; add a post and choose who it wakes |
+| `/api/embed-app` | GET | For the chat inside an app (`/lodge-embed?app=NAME`): that app's address and its wolt, or 404 when it may not open the chat |
 
 ## Only in a shared room (not answered by the lodge)
 

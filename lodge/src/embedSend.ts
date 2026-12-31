@@ -1,7 +1,8 @@
 // /lodge-embed state & optimistic text/file/voice sending.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAppScreen, useToldOnce } from "./appScreen";
 import type { Recording } from "./Listening";
-import { type Msg, type PageOrigin, postChatFiles, postChatMessage, postChatVoice, useRoom } from "./room";
+import { type Msg, type PageOrigin, postChatFiles, postChatMessage, postChatVoice, type Screen, useRoom } from "./room";
 import { markSentMotion } from "./sentMotion";
 import {
   chatOriginOf,
@@ -18,7 +19,7 @@ import {
 import { threadTitle, useSeen } from "./Threads";
 
 export type EmbedView = "draft" | "thread" | "stream";
-type SendTarget = { replyTo: string; ses: string; previewSes: string; origin?: PageOrigin };
+type SendTarget = { replyTo: string; ses: string; previewSes: string; origin?: PageOrigin; screen?: Screen };
 type RetrySpec =
   | { kind: "text"; text: string; tgt: SendTarget; wolt: string }
   | { kind: "files"; files: File[]; text: string; tgt: SendTarget; wolt: string }
@@ -27,6 +28,8 @@ type RetrySpec =
 export function useEmbedController() {
   const init = useMemo(() => readEmbedQuery(typeof location !== "undefined" ? location.search : ""), []);
   const startQuote = Boolean(init.hasQuote && init.quote);
+  const onApp = useAppScreen();
+  const inApp = Boolean(onApp.name);
   const { state, msgs, setMsgs, error, setError, person, after } = useRoom();
   const { seen, mark } = useSeen(state.read);
   const [wolt, setWolt] = useState(init.wolt);
@@ -48,7 +51,7 @@ export function useEmbedController() {
   const settledRoots = useRef(new Map<string, string>());
   const retries = useRef(new Map<string, RetrySpec>());
 
-  const wName = wolt || state.members.wolts[0]?.wolt || "";
+  const wName = inApp ? onApp.app?.wolt || "" : wolt || state.members.wolts[0]?.wolt || "";
   const wObj = state.members.wolts.find((w) => w.wolt === wName);
   const { recent, ready: sesReady } = useWoltRecentSession(wName);
 
@@ -94,9 +97,16 @@ export function useEmbedController() {
 
   useEffect(() => {
     const stateReady = Boolean(state.me || state.cached);
-    if (!navd && view === "stream" && stateReady && sesReady && !latestSes && roots.length === 0 && curPage)
+    if (
+      !navd &&
+      view === "stream" &&
+      stateReady &&
+      sesReady &&
+      !latestSes &&
+      (inApp ? wName : roots.length === 0 && curPage)
+    )
       setView("draft");
-  }, [navd, view, state.me, state.cached, sesReady, latestSes, roots.length, curPage]);
+  }, [navd, view, state.me, state.cached, sesReady, latestSes, roots.length, curPage, inApp, wName]);
 
   useEffect(() => {
     if (!threadId || msgs.some((m) => m.id === threadId)) return;
@@ -111,6 +121,7 @@ export function useEmbedController() {
   const sesRef = useRef({ active: "", latest: "" });
   sesRef.current = { active: activeSession, latest: latestSes };
   useEffect(() => {
+    if (inApp) return; // an app talks through appScreen.ts, and only about what is on screen
     if (framed) window.parent.postMessage({ shellphone: 1, type: "embed-ready" }, location.origin);
     const hear = (e: MessageEvent) => {
       if (e.origin !== location.origin || (framed && e.source !== window.parent)) return;
@@ -134,7 +145,7 @@ export function useEmbedController() {
     };
     window.addEventListener("message", hear);
     return () => window.removeEventListener("message", hear);
-  }, [framed]);
+  }, [framed, inApp]);
 
   const activeRoot = threadId ? roots.find((r) => r.id === threadId) : undefined;
   const isSettledThread = Boolean(threadId && activeRoot && !activeRoot.pending && !activeRoot.failed);
@@ -145,7 +156,7 @@ export function useEmbedController() {
   useEffect(() => {
     if (restoring.current) return;
     const persisted = view === "thread" && isSettledThread ? threadId : "";
-    if (framed) {
+    if (framed && !inApp) {
       window.parent.postMessage({ shellphone: 1, type: "embed-state", thread: persisted }, location.origin);
     }
     if (typeof history !== "undefined" && typeof location !== "undefined") {
@@ -158,7 +169,7 @@ export function useEmbedController() {
       }
       if (u.search !== location.search) history.replaceState(null, "", `${u.pathname}${u.search}${u.hash}`);
     }
-  }, [framed, view, threadId, isSettledThread]);
+  }, [framed, inApp, view, threadId, isSettledThread]);
 
   const streamSes = activeSession || latestSes;
   const lodgeState = useMemo(() => ({ ...state, lodge: true }), [state]);
@@ -232,11 +243,22 @@ export function useEmbedController() {
   const draftLabel = formatDraftSessionLabel(wName, sesTarget, recent);
   const previewSes = sesTarget === "recent" ? recent?.name || "" : sesTarget === "new" ? "" : sesTarget;
 
+  const goesTo = view === "draft" ? previewSes : view === "thread" ? threadSes : streamSes;
+  const { screen, tell } = useToldOnce(onApp.screen, goesTo, (chat) =>
+    chatSessionOf(
+      chat,
+      roots.find((r) => r.id === chat),
+      replies.get(chat) || [],
+      state,
+    ),
+  );
+
   const targetNow = (): SendTarget => ({
     replyTo: view === "thread" ? threadId : view === "stream" ? streamData.primaryChatId : "",
     ses: view === "draft" ? sesTarget : streamSes || "recent",
     previewSes: view === "draft" ? previewSes : streamSes,
     origin: view === "draft" && draftOrigin.page ? draftOrigin : undefined,
+    screen,
   });
 
   const prog = (cid: string, tail: string) => (p: number) =>
@@ -260,6 +282,7 @@ export function useEmbedController() {
       ...(mappedReply ? { thread: mappedReply } : {}),
       ...(tgt.previewSes ? { session: tgt.previewSes } : {}),
       ...(tgt.origin ? { origin: tgt.origin } : {}),
+      ...(tgt.screen ? { screen: tgt.screen } : {}),
       ...patch,
     };
     setMsgs((m) => [...m, row]);
@@ -277,6 +300,8 @@ export function useEmbedController() {
     if (real?.id) {
       for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
       if (real.session) setActiveSession(real.session);
+      const shown = retries.current.get(cid)?.tgt.screen;
+      if (shown) tell(real.thread || real.id, shown);
       if (!real.thread) {
         settledRoots.current.set(cid, real.id);
         for (const [k, spec] of retries.current.entries()) {
@@ -317,9 +342,11 @@ export function useEmbedController() {
   const sendHttp = async (cid: string, spec: RetrySpec, replyThread: string): Promise<Response | null> => {
     try {
       if (spec.kind === "text") {
+        const screen = spec.tgt.screen ? { screen: spec.tgt.screen } : {};
         const body = replyThread
-          ? { text: spec.text, cid, thread: replyThread }
+          ? { text: spec.text, cid, thread: replyThread, ...screen }
           : {
+              ...screen,
               text: spec.text,
               cid,
               who: { [spec.wolt]: "in" as const },
@@ -330,7 +357,7 @@ export function useEmbedController() {
       }
       if (spec.kind === "files") {
         const req = replyThread
-          ? { files: spec.files, text: spec.text, cid, thread: replyThread }
+          ? { files: spec.files, text: spec.text, cid, thread: replyThread, screen: spec.tgt.screen }
           : {
               files: spec.files,
               text: spec.text,
@@ -338,6 +365,7 @@ export function useEmbedController() {
               wolt: spec.wolt,
               session: spec.tgt.ses,
               origin: spec.tgt.origin,
+              screen: spec.tgt.screen,
             };
         return await postChatFiles(req, prog(cid, "saving"));
       }
@@ -348,6 +376,7 @@ export function useEmbedController() {
             seconds: spec.rec.seconds,
             peaks: spec.rec.peaks,
             cid,
+            screen: spec.tgt.screen,
             thread: replyThread,
           }
         : {
@@ -356,6 +385,7 @@ export function useEmbedController() {
             seconds: spec.rec.seconds,
             peaks: spec.rec.peaks,
             cid,
+            screen: spec.tgt.screen,
             wolt: spec.wolt,
             session: spec.tgt.ses,
             origin: spec.tgt.origin,
@@ -368,6 +398,12 @@ export function useEmbedController() {
 
   const dispatchSend = async (cid: string, spec: RetrySpec): Promise<string | null> => {
     retries.current.set(cid, spec);
+    if (inApp && !(await onApp.check())) {
+      await settle(cid, null);
+      setError("Not sent: the lodge didn't confirm this app. Try again.");
+      return null;
+    }
+    onApp.sent(spec.tgt.screen);
     if (!spec.tgt.replyTo) {
       const existingRes = voiceResolvers.current.get(cid);
       let done!: (id: string | null) => void;
@@ -456,6 +492,9 @@ export function useEmbedController() {
   };
 
   return {
+    onApp,
+    screen,
+    inApp,
     state,
     msgs,
     person,

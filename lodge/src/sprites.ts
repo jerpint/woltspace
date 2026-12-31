@@ -138,7 +138,7 @@ export function personAvatar(name: string, color: string, hat = "") {
   );
 }
 // where a hat sits on each creature: its middle (x) and its brim (y), in the sprite's pixels (the Hat Shop's numbers)
-const HAT_AT: Record<string, { x: number; y: number }> = {
+export const HAT_AT: Record<string, { x: number; y: number }> = {
   raccoon: { x: 9.5, y: 5 },
   beaver: { x: 8.5, y: 4 },
   otter: { x: 9, y: 4 },

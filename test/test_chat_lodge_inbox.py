@@ -147,6 +147,16 @@ def test_a_voice_transcript_is_queued(lodge):
     assert "]: [voice message] heard note.ogg\n" in body.decode()
 
 
+def test_what_was_on_screen_goes_above_the_words_of_a_voice_note(lodge):
+    event = _voice_event(lodge, "e-screen")
+    event["body"]["context"] = "[On screen]\nLesson 11\n[End on screen]\n\n"
+    out = Out()
+    asyncio.run(lodge.handle(event, out))
+    [(_, _, _, body, _)] = queued(lodge)
+    assert "[On screen]\nLesson 11\n[End on screen]\n\n[voice message] heard note.ogg\n" in body.decode()
+    assert out.transcribed_calls == ["heard note.ogg"]  # the bubble shows the owner's words alone
+
+
 def _voice_event(lodge, event_id):
     uploads = lodge.uploads_dir
     uploads.mkdir(parents=True, exist_ok=True)

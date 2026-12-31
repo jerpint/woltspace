@@ -2920,6 +2920,19 @@ def _origin_prefix_for(c: dict, target_session: str) -> str:
     return ""
 
 
+def _screen_prefix_for(c: dict, m: dict, used: int) -> str:
+    """What was on screen in the app this message was written in, on that message only. It gives way to the
+    owner's own words: past 8000 characters with the `used` ones, the selection goes first, then the details."""
+    screen = m.get("screen")
+    if c.get("parent") or not isinstance(screen, dict) or not screen.get("app"):
+        return ""
+    for left_out in ((), ("quote",), ("quote", "note", "path")):
+        prefix = page_origin.format_screen_prefix({k: v for k, v in screen.items() if k not in left_out})
+        if used + len(prefix) <= 8000:
+            return prefix
+    return ""
+
+
 async def _hand_in(c: dict, m: dict) -> None:
     """Your message in one chat, to the lodge, on that chat's own route."""
     route, sender, text = {"chat_id": route_of(c)}, m["email"], str(m.get("text") or "").strip()
@@ -2945,7 +2958,8 @@ async def _hand_in(c: dict, m: dict) -> None:
              opener_started=c.get("opener_started") or time.time())
         hint = opener_guide(c)
         prefix = _origin_prefix_for(c, "")
-        await send_event("message", route, sender, {"text": (prefix + text)[:8000 - len(hint)] + hint, "fresh_wolt": c["wolt"], "guard_session": True}, eid)
+        screen = _screen_prefix_for(c, m, len(prefix + text + hint))
+        await send_event("message", route, sender, {"text": (prefix + screen + text)[:8000 - len(hint)] + hint, "fresh_wolt": c["wolt"], "guard_session": True}, eid)
         current = chat(c["thread"]) or c
         if current.get("opener_failed") == eid:
             return  # the lodge already said admission failed; do not leave this chat waiting
@@ -3028,12 +3042,14 @@ async def _hand_in(c: dict, m: dict) -> None:
     welcome_features = ((getattr(CLIENT, "welcome", None) or {}).get("features") or [])
     no_replace = {"no_replace": True} if (not c.get("parent") and "no_replace" in welcome_features) else {}
     prefix = _origin_prefix_for(c, to or "")
+    screen = _screen_prefix_for(c, m, len(prefix + text) + 200)  # 200: room for guide_hint
     if m.get("audio"):
         path = DATA / "uploads" / m["audio"]
         if prefix:
             await send_event("message", route, sender, {"text": prefix.rstrip(), **no_replace, **reply}, eid + ":origin")
         body = {"media": "voice", "path": str(path.resolve()), "name": path.name, "size": path.stat().st_size,
-                "mime": VOICE_TYPES[path.suffix[1:]], "caption": "", **no_replace, **reply}
+                "mime": VOICE_TYPES[path.suffix[1:]], "caption": "",
+                **({"context": screen} if screen else {}), **no_replace, **reply}
         await send_event("attachment", route, sender, body, eid)
         if prefix:
             keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
@@ -3042,7 +3058,7 @@ async def _hand_in(c: dict, m: dict) -> None:
             path = DATA / "uploads" / Path(f["url"]).name
             body = {"media": "image" if f["type"] in PICTURES else "file", "path": str(path.resolve()),
                     "size": f["size"], "name": f["name"], "mime": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
-                    "caption": (prefix + text) if index == 0 else "", **no_replace, **reply}
+                    "caption": (prefix + screen + text) if index == 0 else "", **no_replace, **reply}
             await send_event("attachment", route, sender, body, f"{eid}:file:{index}")
         if prefix:
             keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
@@ -3087,7 +3103,7 @@ async def _hand_in(c: dict, m: dict) -> None:
                 raise AwaitReceipt("waiting for the lodge connection")
             guard = "session_follow_guard" in (welcome.get("features") or [])
         hint = guide_hint(to)
-        await send_event("message", route, sender, {"text": (prefix + text)[:8000 - len(hint)] + hint,
+        await send_event("message", route, sender, {"text": (prefix + screen + text)[:8000 - len(hint)] + hint,
                          **({"guard_session": True} if guard else {}), **no_replace, **reply}, eid)
         if prefix:
             keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
@@ -4147,7 +4163,14 @@ class Page(http.server.BaseHTTPRequestHandler):
             members = [w.strip() for w in q.get("wolt", [])] if q.get("group") == ["1"] else None
             if members is not None and any(k in q for k in ("thread", "session", "page", "quote")):
                 return self.answer(400, {"error": "a new group takes no thread, session, page or quote"})
-            names = q.get("name", [])
+            names, screen = q.get("name", []), None
+            if q.get("screen"):
+                try:
+                    screen = page_origin.validate_screen(json.loads(q["screen"][0]))
+                except (TypeError, ValueError) as exc:
+                    return self.answer(400, {"error": str(exc)})
+                if members is not None:
+                    return self.answer(400, {"error": "a new group takes no screen"})
             try:
                 sizes = [int(n) for n in q.get("size", [])]
                 length = int(self.headers.get("Content-Length", "-1"))
@@ -4210,6 +4233,8 @@ class Page(http.server.BaseHTTPRequestHandler):
                     offset += size
                 fields = ({"audio": Path(files[0]["url"]).name, "seconds": seconds, **({"peaks": peaks} if peaks else {})}
                           if voice else {"files": files})
+                if screen:
+                    fields["screen"] = screen
                 if prep is not None and prep.get("existing_thread"):
                     m = append("human", cid, email=owners()[0], text=q.get("text", [""])[0][:8000],
                                thread=prep["existing_thread"], deliver=True, **fields)
@@ -4345,9 +4370,15 @@ class Page(http.server.BaseHTTPRequestHandler):
         text, me = str(data.get("text") or "").strip()[:8000], (owners() or [""])[0]
         if not text or not me:
             return self.answer(400, {"error": "empty"})
+        try:
+            screen = page_origin.validate_screen(data["screen"]) if data.get("screen") is not None else None
+        except (TypeError, ValueError) as exc:
+            return self.answer(400, {"error": str(exc)})
         cid = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("cid") or ""))[:64] or None
         thread = str(data.get("thread") or "")
         c = chat(thread) if thread else None
+        if screen and (data.get("group") is True or (c or {}).get("members")):
+            return self.answer(400, {"error": "a group takes no screen"})
         recovery = re.fullmatch(r"/(retry|cancel) ([1-9][0-9]{0,15})", text)
         if c and not c.get("parent") and recovery:
             m = resolve_held(thread, recovery[1], int(recovery[2]))
@@ -4418,7 +4449,7 @@ class Page(http.server.BaseHTTPRequestHandler):
                 target_c = chat(existing_thread)
                 if target_c and (refused := check_dm_writable(target_c)):
                     return self.answer(*refused)
-                m = append("human", cid, email=me, text=text, thread=existing_thread, deliver=True)
+                m = append("human", cid, email=me, text=text, thread=existing_thread, deliver=True, screen=screen)
                 if m.get("thread") != existing_thread:
                     return self.answer(409, {"error": "message id already used in another chat"})
                 c = target_c or chat(existing_thread)
@@ -4433,14 +4464,14 @@ class Page(http.server.BaseHTTPRequestHandler):
                         if refused := check_dm_writable(raced):
                             return self.answer(*refused)
                         also_raced = (lambda conn, _msg, rt=raced["thread"], ct=cont: _attach_continuation(conn, rt, ct)) if cont else None
-                        m = append("human", cid, email=me, text=text, thread=raced["thread"], deliver=True, also=also_raced)
+                        m = append("human", cid, email=me, text=text, thread=raced["thread"], deliver=True, screen=screen, also=also_raced)
                         if m.get("thread") != raced["thread"]:
                             return self.answer(409, {"error": "message id already used in another chat"})
                         c = chat(raced["thread"]) or raced
                     else:
                         also_fn = (lambda conn, msg, ot=cont["thread"]: _link_continuation(conn, ot, msg["id"])) if cont else None
                         m = append("human", cid, email=me, text=text, title=" ".join(str(data.get("title") or "").split())[:80],
-                                   deliver=True, new_chat=(ins[0], details), origin=origin, also=also_fn)
+                                   deliver=True, new_chat=(ins[0], details), origin=origin, screen=screen, also=also_fn)
                         if m.get("thread"):
                             return self.answer(409, {"error": "message id already used in another chat"})
                         c = chat(m["id"]) or keep(m["id"], ins[0], **details)
@@ -4449,7 +4480,7 @@ class Page(http.server.BaseHTTPRequestHandler):
                 if not resolved_session:
                     resolved_session = c.get("session") or ""
         else:
-            m = append("human", cid, email=me, text=text, thread=thread, deliver=True)
+            m = append("human", cid, email=me, text=text, thread=thread, deliver=True, screen=screen)
             if m.get("thread") != thread:
                 return self.answer(409, {"error": "message id already used in another chat"})
         if LOOP:
