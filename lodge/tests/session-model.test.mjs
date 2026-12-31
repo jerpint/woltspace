@@ -301,20 +301,21 @@ test("TrustedSite acknowledges same-origin page-quote messages and ignores untru
   ]);
 });
 
-test("postChatFiles and postChatVoice encode new-thread session and origin query params", async () => {
-  const seenUrls = [];
+test("postChatFiles and postChatVoice say everything in the body and nothing in the address", async () => {
+  const seen = [];
   globalThis.XMLHttpRequest = class {
     constructor() {
       this.upload = {};
     }
     open(_m, u) {
-      seenUrls.push(u);
+      this.url = u;
     }
     setRequestHeader() {}
     getResponseHeader() {
       return "application/json";
     }
-    send() {
+    send(body) {
+      seen.push({ url: this.url, body });
       this.status = 200;
       this.responseText = JSON.stringify({ id: "u1", n: 99, at: 1, kind: "human" });
       this.onload();
@@ -322,8 +323,8 @@ test("postChatFiles and postChatVoice encode new-thread session and origin query
   };
   await postChatFiles(
     {
-      files: [new File(["hi"], "note.txt", { type: "text/plain" })],
-      text: "attached",
+      files: [new File(["hi"], "my note.txt", { type: "text/plain" })],
+      text: "attached\nwith a second line",
       cid: "cf1",
       wolt: "alpha",
       session: "recent",
@@ -336,6 +337,7 @@ test("postChatFiles and postChatVoice encode new-thread session and origin query
       blob: new Blob(["audio"], { type: "audio/webm" }),
       type: "audio/webm",
       seconds: 3.2,
+      peaks: [1, 50, 99],
       cid: "cv1",
       wolt: "alpha",
       session: ses1,
@@ -343,12 +345,42 @@ test("postChatFiles and postChatVoice encode new-thread session and origin query
     },
     () => {},
   );
-  assert.match(
-    seenUrls[0],
-    /^\/api\/files\?.*wolt=alpha&session=recent&page=%2Fwolt%2Falpha%2Fsite%2Fdoc\.html&quote=Quote%20A$/,
+  await postChatFiles({ files: [new File(["x"], "a.txt")], text: "", cid: "cf2", group: ["beta", "gamma"] }, () => {});
+  await postChatFiles(
+    { files: [new File(["x"], "a.txt")], text: "", cid: "cf3", thread: "t1", wolt: "beta" },
+    () => {},
   );
-  assert.match(
-    seenUrls[1],
-    /^\/api\/voice\?.*wolt=alpha&session=alpha-plucky-oak-a1b2c3&page=%2Fwolt%2Falpha%2Fsite%2Fdoc\.html&quote=Quote%20B$/,
+  // The address is written to the lodge's log: it carries no word of the owner's, and nothing else either.
+  assert.deepEqual(
+    seen.map((s) => s.url),
+    ["/api/files", "/api/voice", "/api/files", "/api/files"],
   );
+  // The body is one line of JSON, then the bytes exactly as they were.
+  const whole = await Promise.all(seen.map((s) => s.body.text()));
+  const said = whole.map((t) => JSON.parse(t.slice(0, t.indexOf("\n"))));
+  assert.deepEqual(
+    whole.map((t) => t.slice(t.indexOf("\n") + 1)),
+    ["hi", "audio", "x", "x"],
+  );
+  assert.deepEqual(said[0], {
+    files: [{ name: "my note.txt", size: 2 }],
+    cid: "cf1",
+    text: "attached\nwith a second line",
+    wolt: "alpha",
+    session: "recent",
+    page: "/wolt/alpha/site/doc.html",
+    quote: "Quote A",
+  });
+  assert.deepEqual(said[1], {
+    type: "audio/webm",
+    seconds: 3.2,
+    peaks: [1, 50, 99],
+    cid: "cv1",
+    wolt: "alpha",
+    session: ses1,
+    page: "/wolt/alpha/site/doc.html",
+    quote: "Quote B",
+  });
+  assert.deepEqual(said[2], { files: [{ name: "a.txt", size: 1 }], cid: "cf2", text: "", group: ["beta", "gamma"] });
+  assert.deepEqual(said[3], { files: [{ name: "a.txt", size: 1 }], cid: "cf3", text: "", thread: "t1" });
 });

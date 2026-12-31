@@ -15,6 +15,7 @@ from pathlib import Path
 
 import page_origin
 import pytest
+from upload_shape import as_sent
 
 ROOT = Path(__file__).resolve().parents[1]
 CONNECTOR_PATH = ROOT / "container" / "connectors" / "phone" / "phone_connector.py"
@@ -70,7 +71,7 @@ def phone_env(tmp_path, monkeypatch):
             raw = json.dumps(body).encode("utf-8")
             hdrs.setdefault("Content-Type", "application/json")
         elif isinstance(body, bytes):
-            raw = body
+            path, raw = as_sent(path, body, hdrs)  # an upload says what it is in its body, never in the address
         hdrs["Content-Length"] = str(len(raw))
         conn = _UnixHTTPConnection(sock_path)
         try:

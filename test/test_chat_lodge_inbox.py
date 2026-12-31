@@ -88,6 +88,19 @@ def test_an_owner_message_is_queued_at_human_priority_instead_of_pasted(lodge):
     assert lodge.calls["pasted"] == lodge.calls["spawned"] == []
 
 
+def test_the_longest_message_the_lodge_app_hands_over_is_queued_whole(lodge):
+    """The app keeps 8000 characters of the owner's words and hands them over with a page quote, a screen note or a
+    group's earlier lines, and its guide line, on top: at most 30,000 bytes (LODGE_TAKES in the phone connector).
+    The inbox takes that with the lodge's own lines around it, in any script of up to three bytes a character."""
+    for n, text in enumerate(["q" * 4000 + "w" * 7990 + " the end." + "g" * 300, "\u8a00" * 10_000]):
+        assert 12_000 < len(text.encode()) <= 30_000
+        said = handle(lodge, event_id=f"long{n}", body={"text": text})
+        body = queued(lodge)[-1][3].decode()
+        assert said == [] and f"]: {text}\n" in body
+        assert len(body.encode()) <= inbox.MAX_PAYLOAD_BYTES
+        assert len(body.encode()) - len(text.encode()) < 2_000  # the lodge's own lines: far less than the room left for them
+
+
 def test_a_reply_to_a_notification_is_queued_with_its_quote(lodge):
     notification = ("🦫 pal: shall I ship it?\n\n---\n"
                     "↩️ reply to this message to talk to this session directly\n"

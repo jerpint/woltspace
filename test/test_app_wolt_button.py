@@ -222,12 +222,24 @@ def test_a_long_message_is_never_cut_for_the_note(phone_env, monkeypatch):  # no
     mod, req, _ = phone_env
     monkeypatch.setattr(mod, "wolt_sessions", lambda *a, **k: [{"name": "alpha-live-one-1111", "at": 200}])
     screen = {"app": "lessons", "title": "Lesson 11", "note": "n" * 600, "quote": "q" * 2048}
-    words = "w" * 7000 + " the end"
+    words = "w" * 7990 + " the end"
     _, m = req("POST", "/api/messages",
                {"who": {"alpha": "in"}, "text": words, "session": "recent", "screen": screen})
     text = _delivered(mod, monkeypatch, m)["text"]
-    assert words in text and len(text) <= 8000
-    assert "Screen: Lesson 11" in text and "qqq" not in text
+    # The note is added to the words. Neither is cut for the other while the lodge can take both.
+    assert text.startswith(page_origin.format_screen_prefix(screen) + words)
+
+
+def test_the_note_gives_way_when_the_lodge_could_not_take_both(phone_env, monkeypatch):  # noqa: F811
+    mod, req, _ = phone_env
+    monkeypatch.setattr(mod, "wolt_sessions", lambda *a, **k: [{"name": "alpha-live-one-1111", "at": 200}])
+    screen = {"app": "lessons", "title": "Lesson 11", "note": "n" * 600, "quote": "\u5b57" * 2048}
+    words = "\u8a00" * 8000  # three bytes a character: 24,000 of the 30,000 the phone hands over at most
+    _, m = req("POST", "/api/messages",
+               {"who": {"alpha": "in"}, "text": words, "session": "recent", "screen": screen})
+    text = _delivered(mod, monkeypatch, m)["text"]
+    assert words in text and len(text.encode()) <= mod.LODGE_TAKES
+    assert "Screen: Lesson 11" in text and "Details: nnn" in text and "\u5b57" not in text  # the selection went first
 
 
 def test_files_carry_the_screen_and_a_bad_one_is_refused(phone_env, monkeypatch):  # noqa: F811

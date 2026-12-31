@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
+import { asParams } from "./upload-head.mjs";
 import React, { act } from "react";
 import { createServer } from "vite";
 
@@ -205,16 +206,17 @@ globalThis.XMLHttpRequest = class {
   }
   send(body) {
     const parsed = new URL(this.url, "https://lodge.example");
+    const sent = asParams(body); // what the upload says about itself, read from its body
     const status = nextUploadStatus;
     nextUploadStatus = 200;
     uploads.push({
       path: parsed.pathname,
       url: this.url,
-      params: parsed.searchParams,
-      wolts: parsed.searchParams.getAll("wolt"),
-      group: parsed.searchParams.get("group"),
-      cid: parsed.searchParams.get("cid") || "",
-      text: parsed.searchParams.get("text") || "",
+      params: sent,
+      wolts: sent.getAll("wolt"),
+      group: sent.get("group"),
+      cid: sent.get("cid") || "",
+      text: sent.get("text") || "",
       size: body?.size ?? 0,
       status,
     });
@@ -229,11 +231,11 @@ globalThis.XMLHttpRequest = class {
         return;
       }
       this.upload.onload?.();
-      const cid = parsed.searchParams.get("cid") || "";
+      const cid = sent.get("cid") || "";
       const isVoice = parsed.pathname === "/api/voice";
       const id = `srv_up_${uploadNum}`;
-      const members = parsed.searchParams.getAll("wolt");
-      const isGroup = parsed.searchParams.get("group") === "1";
+      const members = sent.getAll("wolt");
+      const isGroup = sent.get("group") === "1";
       const created = {
         id,
         cid,
@@ -241,15 +243,15 @@ globalThis.XMLHttpRequest = class {
         at: 300 + uploadNum,
         kind: "human",
         email: me,
-        text: isVoice ? "" : parsed.searchParams.get("text") || "",
-        ...(parsed.searchParams.get("thread") ? { thread: parsed.searchParams.get("thread") } : {}),
+        text: isVoice ? "" : sent.get("text") || "",
+        ...(sent.get("thread") ? { thread: sent.get("thread") } : {}),
         ...(isVoice
-          ? { audio: "voice.webm", seconds: Number(parsed.searchParams.get("seconds") || "1.5") }
+          ? { audio: "voice.webm", seconds: Number(sent.get("seconds") || "1.5") }
           : {
-              files: parsed.searchParams.getAll("name").map((name, i) => ({
+              files: sent.getAll("name").map((name, i) => ({
                 name,
                 type: (name.split(".").pop() || "bin").toLowerCase(),
-                size: Number(parsed.searchParams.getAll("size")[i] || "0"),
+                size: Number(sent.getAll("size")[i] || "0"),
                 url: `files/${name}`,
               })),
             }),

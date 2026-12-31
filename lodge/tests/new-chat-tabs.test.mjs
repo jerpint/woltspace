@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
+import { asParams } from "./upload-head.mjs";
 import React, { act } from "react";
 import { createServer } from "vite";
 
@@ -230,16 +231,17 @@ globalThis.XMLHttpRequest = class {
   }
   send(body) {
     const parsed = new URL(this.url, "https://lodge.example");
+    const sent = asParams(body); // what the upload says about itself, read from its body
     const status = nextUploadStatus;
     nextUploadStatus = 200;
     const gate = uploadGate;
     uploadGate = null;
     const entry = {
       path: parsed.pathname,
-      cid: parsed.searchParams.get("cid") || "",
-      wolts: parsed.searchParams.getAll("wolt"),
-      group: parsed.searchParams.get("group"),
-      text: parsed.searchParams.get("text") || "",
+      cid: sent.get("cid") || "",
+      wolts: sent.getAll("wolt"),
+      group: sent.get("group"),
+      text: sent.get("text") || "",
       size: body?.size ?? 0,
       status,
     };
@@ -267,11 +269,11 @@ globalThis.XMLHttpRequest = class {
         kind: "human",
         email: me,
         text: entry.text,
-        ...(parsed.searchParams.get("thread") ? { thread: parsed.searchParams.get("thread") } : {}),
-        files: parsed.searchParams.getAll("name").map((name, i) => ({
+        ...(sent.get("thread") ? { thread: sent.get("thread") } : {}),
+        files: sent.getAll("name").map((name, i) => ({
           name,
           type: (name.split(".").pop() || "bin").toLowerCase(),
-          size: Number(parsed.searchParams.getAll("size")[i] || "0"),
+          size: Number(sent.getAll("size")[i] || "0"),
           url: `files/${name}`,
         })),
       };

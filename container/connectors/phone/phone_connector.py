@@ -2558,6 +2558,12 @@ def state(n: int, rx: int = 0) -> dict:
 
 
 MAX_UPLOAD = 50 * 1024 * 1024
+# The owner's words are whole up to 8000 characters. What goes to the wolt with them (a page quote, a screen note, a
+# group's earlier lines, the app guide line) is added on top, never cut out of them. The lodge keeps a message of
+# 32 KiB of UTF-8 with its own lines around it (inbox.MAX_PAYLOAD_BYTES): 8000 characters of three bytes each, a
+# whole page quote and the guide line still fit, and a screen note goes with them only while there is room.
+LODGE_TAKES = 30_000  # bytes of UTF-8
+MAX_UPLOAD_HEAD = 100_000  # the line before an upload's bytes that says what they are: names, sizes, the caption, where it goes
 FILE_ID = re.compile(r"[0-9a-f]{32}\.[a-z0-9]{1,8}")
 VOICE_TYPES = {"ogg": "audio/ogg", "mp3": "audio/mpeg", "webm": "audio/webm", "mp4": "audio/mp4", "m4a": "audio/mp4"}
 PICTURES = {"png", "gif", "jpg", "jpeg", "webp"}
@@ -2920,22 +2926,23 @@ def _origin_prefix_for(c: dict, target_session: str) -> str:
     return ""
 
 
-def _screen_prefix_for(c: dict, m: dict, used: int) -> str:
-    """What was on screen in the app this message was written in, on that message only. It gives way to the
-    owner's own words: past 8000 characters with the `used` ones, the selection goes first, then the details."""
+def _screen_prefix_for(c: dict, m: dict, beside: str) -> str:
+    """What was on screen in the app this message was written in, on that message only. The owner's own words
+    are never cut to make room for it: it goes `beside` them only while the lodge can still take the whole
+    (LODGE_TAKES). Past that the selection is left out first, then the details, then all of it."""
     screen = m.get("screen")
     if c.get("parent") or not isinstance(screen, dict) or not screen.get("app"):
         return ""
     for left_out in ((), ("quote",), ("quote", "note", "path")):
         prefix = page_origin.format_screen_prefix({k: v for k, v in screen.items() if k not in left_out})
-        if used + len(prefix) <= 8000:
+        if len((beside + prefix).encode()) <= LODGE_TAKES:
             return prefix
     return ""
 
 
 async def _hand_in(c: dict, m: dict) -> None:
     """Your message in one chat, to the lodge, on that chat's own route."""
-    route, sender, text = {"chat_id": route_of(c)}, m["email"], str(m.get("text") or "").strip()
+    route, sender, text = {"chat_id": route_of(c)}, m["email"], str(m.get("text") or "").strip()[:8000]
     eid = f"{NAME}:{c['thread']}:{m['id']}"
     if not member_now(c):
         return
@@ -2958,8 +2965,8 @@ async def _hand_in(c: dict, m: dict) -> None:
              opener_started=c.get("opener_started") or time.time())
         hint = opener_guide(c)
         prefix = _origin_prefix_for(c, "")
-        screen = _screen_prefix_for(c, m, len(prefix + text + hint))
-        await send_event("message", route, sender, {"text": (prefix + screen + text)[:8000 - len(hint)] + hint, "fresh_wolt": c["wolt"], "guard_session": True}, eid)
+        screen = _screen_prefix_for(c, m, prefix + text + hint)
+        await send_event("message", route, sender, {"text": prefix + screen + text + hint, "fresh_wolt": c["wolt"], "guard_session": True}, eid)
         current = chat(c["thread"]) or c
         if current.get("opener_failed") == eid:
             return  # the lodge already said admission failed; do not leave this chat waiting
@@ -3042,7 +3049,7 @@ async def _hand_in(c: dict, m: dict) -> None:
     welcome_features = ((getattr(CLIENT, "welcome", None) or {}).get("features") or [])
     no_replace = {"no_replace": True} if (not c.get("parent") and "no_replace" in welcome_features) else {}
     prefix = _origin_prefix_for(c, to or "")
-    screen = _screen_prefix_for(c, m, len(prefix + text) + 200)  # 200: room for guide_hint
+    screen = _screen_prefix_for(c, m, prefix + text + " " * 400)  # 400: room for guide_hint
     if m.get("audio"):
         path = DATA / "uploads" / m["audio"]
         if prefix:
@@ -3067,7 +3074,7 @@ async def _hand_in(c: dict, m: dict) -> None:
         if not member_now(c):  # checked again here, the last step before it goes to the lodge
             return
         prefix, hint = group_context(group, c, m["n"]) + "\n---\n", guide_hint(to)
-        body = {"text": prefix + text[:max(0, 8000 - len(prefix) - len(hint))] + hint}
+        body = {"text": prefix + text + hint}
         if not m.get("group_author"):
             body.update(reply)
         if m.get("group_author"):
@@ -3103,7 +3110,7 @@ async def _hand_in(c: dict, m: dict) -> None:
                 raise AwaitReceipt("waiting for the lodge connection")
             guard = "session_follow_guard" in (welcome.get("features") or [])
         hint = guide_hint(to)
-        await send_event("message", route, sender, {"text": (prefix + screen + text)[:8000 - len(hint)] + hint,
+        await send_event("message", route, sender, {"text": prefix + screen + text + hint,
                          **({"guard_session": True} if guard else {}), **no_replace, **reply}, eid)
         if prefix:
             keep(c["thread"], c["wolt"], origin_sent_session=to or "__sent__")
@@ -4149,47 +4156,62 @@ class Page(http.server.BaseHTTPRequestHandler):
                                      "A script is not the owner."})
         url = urllib.parse.urlsplit(self.path)
         if url.path in ("/api/files", "/api/voice"):
-            q = urllib.parse.parse_qs(url.query, keep_blank_values=True)
-            thread = q.get("thread", [""])[0]
-            cid = q.get("cid", [""])[0][:64] or None
+            # What the upload is and where it goes is the body's first line, as JSON, and the files' bytes follow it.
+            # Nothing is in the address: an address is written to logs, and a caption or a quote is the owner's words.
+            try:
+                length = int(self.headers.get("Content-Length", "-1"))
+            except ValueError:
+                return self.answer(400, {"error": "invalid upload size"})
+            head = self.rfile.readline(min(length, MAX_UPLOAD_HEAD + 1)) if length > 0 else b""
+            try:
+                q = json.loads(head) if head.endswith(b"\n") else None
+            except (ValueError, RecursionError):  # not JSON, or brackets nested past what the parser follows
+                q = None
+            if url.query or not isinstance(q, dict):
+                return self.answer(400, {"error": "reload the app, then send it again"})
+            length -= len(head)
+
+            def one(key: str) -> str:
+                return q[key] if isinstance(q.get(key), str) else ""
+
+            def many(key: str) -> list:
+                return q[key] if isinstance(q.get(key), list) else []
+
+            thread = one("thread")
+            cid = one("cid")[:64] or None
             c = chat(thread) if thread else None
             if thread and (not c or c.get("parent")):
                 return self.answer(400, {"error": "open a chat before sending files"})
             if c and (refused := check_dm_writable(c)):
                 return self.answer(*refused)
-            wolt_q = q.get("wolt", [""])[0].strip() if not thread else ""
-            if not thread and not wolt_q:
+            members = [w.strip() for w in many("group") if isinstance(w, str)] if "group" in q else None
+            wolt_q = one("wolt").strip() if not thread and members is None else ""
+            if not thread and not wolt_q and not members:
                 return self.answer(400, {"error": "open a chat before sending files"})
-            members = [w.strip() for w in q.get("wolt", [])] if q.get("group") == ["1"] else None
-            if members is not None and any(k in q for k in ("thread", "session", "page", "quote")):
-                return self.answer(400, {"error": "a new group takes no thread, session, page or quote"})
-            names, screen = q.get("name", []), None
-            if q.get("screen"):
+            if members is not None and any(k in q for k in ("thread", "wolt", "session", "page", "quote", "screen")):
+                return self.answer(400, {"error": "a new group takes no thread, wolt, session, page, quote or screen"})
+            screen = None
+            if q.get("screen") is not None:
                 try:
-                    screen = page_origin.validate_screen(json.loads(q["screen"][0]))
+                    screen = page_origin.validate_screen(q["screen"])
                 except (TypeError, ValueError) as exc:
                     return self.answer(400, {"error": str(exc)})
-                if members is not None:
-                    return self.answer(400, {"error": "a new group takes no screen"})
-            try:
-                sizes = [int(n) for n in q.get("size", [])]
-                length = int(self.headers.get("Content-Length", "-1"))
-            except ValueError:
+            sent = many("files")
+            if not all(isinstance(f, dict) and isinstance(f.get("name"), str) and type(f.get("size")) is int for f in sent):
                 return self.answer(400, {"error": "invalid upload size"})
+            names, sizes = [f["name"] for f in sent], [f["size"] for f in sent]
             voice = url.path == "/api/voice"
             if voice:
-                mime = self.headers.get_content_type()
+                mime = one("type").split(";")[0].strip().lower()
                 ext = next((k for k, v in VOICE_TYPES.items() if v == mime), "")
                 if not ext or not 0 < length <= 25_000_000:
                     return self.answer(400, {"error": "invalid voice note"})
                 names, sizes = ["voice." + ext], [length]
-                try:
-                    seconds = round(min(3600, max(0, float(q.get("seconds", ["0"])[0]))), 1)
-                except ValueError:
-                    seconds = 0
+                took = q.get("seconds")
+                seconds = round(min(3600, max(0, float(took))), 1) if type(took) in (int, float) and took == took else 0
                 # the note's real loudness for the bubble's bars: up to 64 whole numbers 0-99, else none
-                raw = q.get("peaks", [""])[0]
-                peaks = [int(p) for p in raw.split(",")] if re.fullmatch(r"\d{1,2}(,\d{1,2}){0,63}", raw) else None
+                raw = many("peaks")
+                peaks = raw if 1 <= len(raw) <= 64 and all(type(p) is int and 0 <= p <= 99 for p in raw) else None
             if not 1 <= len(names) == len(sizes) <= 10 or min(sizes) < 0 or sum(sizes) != length or length > MAX_UPLOAD:
                 return self.answer(400, {"error": "invalid upload sizes or too many files"})
             body = self.rfile.read(length)
@@ -4216,10 +4238,9 @@ class Page(http.server.BaseHTTPRequestHandler):
                 if code != 200:
                     return self.answer(code, prep)
             elif not thread:
-                page_q = q.get("page", [""])[0]
-                origin_raw = {"page": page_q, "quote": q.get("quote", [""])[0]} if page_q else None
-                cont_q = q.get("continued_from", [""])[0] or None
-                code, prep = prepare_new_chat(wolt_q, q.get("session", [""])[0] or None, origin_raw, cont_q)
+                page_q = one("page")
+                origin_raw = {"page": page_q, "quote": one("quote")} if page_q else None
+                code, prep = prepare_new_chat(wolt_q, one("session") or None, origin_raw, one("continued_from") or None)
                 if code != 200:
                     return self.answer(code, prep)
                 if prep.get("existing_thread"):
@@ -4236,7 +4257,7 @@ class Page(http.server.BaseHTTPRequestHandler):
                 if screen:
                     fields["screen"] = screen
                 if prep is not None and prep.get("existing_thread"):
-                    m = append("human", cid, email=owners()[0], text=q.get("text", [""])[0][:8000],
+                    m = append("human", cid, email=owners()[0], text=one("text")[:8000],
                                thread=prep["existing_thread"], deliver=True, **fields)
                 elif prep is not None:
                     cont = prep.get("continued_from")
@@ -4251,16 +4272,16 @@ class Page(http.server.BaseHTTPRequestHandler):
                             refused_raced = check_dm_writable(raced)
                             if not refused_raced:
                                 also_raced = (lambda conn, _msg, rt=raced["thread"], ct=cont: _attach_continuation(conn, rt, ct)) if cont else None
-                                m = append("human", cid, email=owners()[0], text=q.get("text", [""])[0][:8000],
+                                m = append("human", cid, email=owners()[0], text=one("text")[:8000],
                                            thread=raced["thread"], deliver=True, also=also_raced, **fields)
                         else:
                             also_fn = (lambda conn, msg, ot=cont["thread"]: _link_continuation(conn, ot, msg["id"])) if cont else None
-                            m = append("human", cid, email=owners()[0], text=q.get("text", [""])[0][:8000], deliver=True,
+                            m = append("human", cid, email=owners()[0], text=one("text")[:8000], deliver=True,
                                        new_chat=(prep["wolt"], prep["details"]), origin=prep["origin"], also=also_fn, **fields)
                     if refused_raced:
                         return self.answer(*refused_raced)
                 else:
-                    m = append("human", cid, email=owners()[0], text=q.get("text", [""])[0][:8000], thread=thread, deliver=True, **fields)
+                    m = append("human", cid, email=owners()[0], text=one("text")[:8000], thread=thread, deliver=True, **fields)
             finally:
                 # append atomically returns the winning row on a duplicate cid.
                 if m is None or any(m.get(k) != v for k, v in fields.items()):
@@ -4496,6 +4517,11 @@ class Unread:
 
     def read(self, n: int = -1) -> bytes:
         data = self.stream.read(n)
+        self.left -= len(data)
+        return data
+
+    def readline(self, n: int = -1) -> bytes:
+        data = self.stream.readline(n)
         self.left -= len(data)
         return data
 
