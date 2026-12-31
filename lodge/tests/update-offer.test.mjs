@@ -22,6 +22,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { createRoot } = await import("react-dom/client");
 const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
 const { UpdateOffer } = await vite.ssrLoadModule("/src/UpdateOffer.tsx");
+const { onAskWolt } = await vite.ssrLoadModule("/src/askWolt.ts");
 await vite.close();
 
 const asked = [];
@@ -226,4 +227,23 @@ test("an answer that comes back after the offer changed says nothing about the n
   assert.doesNotMatch(host.textContent, /Last try failed/);
   assert.doesNotMatch(host.textContent, /Updating…/);
   assert.ok(named(host, "Update now"));
+});
+
+test("Ask a wolt hands over a written request, for either kind of release, and installs nothing itself", async (t) => {
+  asked.length = 0;
+  const requests = [];
+  t.after(onAskWolt((request) => requests.push(request)));
+  for (const [target, direct] of [
+    ["0.6.9", true],
+    ["0.7.0", false],
+  ]) {
+    const host = await mount(t, { installed: "0.6.8", target, notes: NOTES, direct });
+    await click(host.querySelector("button[aria-expanded]"));
+    await click(named(host, "Ask a wolt"));
+    const request = requests.pop();
+    assert.ok(request.includes(`from Woltspace 0.6.8 to ${target}`), request);
+    assert.ok(request.includes("woltspace-update skill"), request);
+    assert.ok(request.includes(NOTES), request);
+  }
+  assert.deepEqual(asked, [], "the lodge is asked for nothing: the wolt does the update");
 });

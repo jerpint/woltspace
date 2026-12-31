@@ -7,9 +7,11 @@ import { useRef, useState } from "react";
 import { ArrowUpCircle, X } from "lucide-react";
 import { Button, IconButton } from "./ui/Button";
 import { GentleButton } from "./GentleButton";
-import { send, type State } from "./room";
+import { send } from "./room";
+import type { Update } from "./update";
+import { askWolt } from "./askWolt";
 
-export type Update = NonNullable<State["update"]>;
+export type { Update };
 
 // The lodge counts the installs it started, from each time its own program starts (`since`). A page that started one
 // is told its number, and waits for a state that knows about it before it believes what the state says: an older
@@ -24,6 +26,15 @@ export async function startUpdate(version: string): Promise<{ error: string; att
   const num = (v: unknown) => (typeof v === "number" ? v : undefined);
   if (r?.ok) return { error: "", attempt: num(said?.attempt), since: num(said?.since) };
   return { error: (said && typeof said.error === "string" && said.error) || "The lodge did not answer." };
+}
+
+// What Ask a wolt writes for you. The wolt's own update skill covers the notes, the backup, your yes and the check.
+export function updateRequest(update: Update): string {
+  return (
+    `Update this lodge from Woltspace ${update.installed} to ${update.target}. Use your woltspace-update skill: ` +
+    `tell me what changes, ask me before the lodge restarts, and check that it is healthy after. ` +
+    `Release notes: ${update.notes}`
+  );
 }
 
 const PUT_AWAY_KEY = "lodge-update-put-away"; // the release this device said "not now" to
@@ -69,6 +80,7 @@ export function UpdateOffer({ update, dismissible }: { update?: Update; dismissi
       // not remembered: it still holds until the page is closed
     }
   };
+  const ask = () => askWolt(updateRequest(update));
   const go = async () => {
     const target = update.target;
     setError("");
@@ -117,13 +129,28 @@ export function UpdateOffer({ update, dismissible }: { update?: Update; dismissi
             <p className="m-0">The lodge is restarting. This page comes back by itself in about a minute.</p>
           ) : update.direct ? (
             <>
-              <p className="m-0 mb-2.5">The lodge restarts for about a minute. Sessions keep running.</p>
-              <Button tone="main" size="sm" onClick={() => void go()}>
-                Update now
-              </Button>
+              <p className="m-0 mb-2.5">
+                A wolt you pick updates the lodge with you and checks it after. The lodge restarts for about a minute.
+                Sessions keep running.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button tone="main" size="sm" onClick={ask}>
+                  Ask a wolt
+                </Button>
+                <Button size="sm" onClick={() => void go()}>
+                  Update now
+                </Button>
+              </div>
             </>
           ) : (
-            <p className="m-0">This is a new release line with migration steps. Ask a wolt to update the lodge.</p>
+            <>
+              <p className="m-0 mb-2.5">
+                This is a new release line with migration steps. A wolt can do them with you.
+              </p>
+              <Button tone="main" size="sm" onClick={ask}>
+                Ask a wolt
+              </Button>
+            </>
           )}
           {failed && !running && <p className="m-0 mt-2 text-acc">Last try failed: {failed}</p>}
         </div>

@@ -40,6 +40,12 @@ const drafts = new Map<string, string>();
 const attached = new Map<string, { f: File; url?: string }[]>(); // and the files waiting with it
 const MOST = 10; // files in one message (the room takes no more)
 
+// words put in a box before it opens (Ask a wolt writes the request for you)
+export function setDraft(key: string, text: string) {
+  if (text) drafts.set(key, text);
+  else drafts.delete(key);
+}
+
 export function clearDraft(key: string) {
   for (const x of attached.get(key) || []) if (x.url) URL.revokeObjectURL(x.url);
   attached.delete(key);

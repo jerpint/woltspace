@@ -3,7 +3,7 @@ import { IconButton } from "./ui/Button";
 import { becomeGuest, needsName, relayKeyMissing, relayRoom, onRelayState, type PipeState } from "./relay";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { Composer, moveDraft } from "./Composer";
+import { Composer, moveDraft, setDraft } from "./Composer";
 import { markSentMotion } from "./sentMotion";
 import { phoneMotion } from "./motionStyle";
 import { sendHandoff } from "./sendHandoff";
@@ -44,7 +44,8 @@ import { appLink } from "./apps";
 import { AppsSheet } from "./Tray";
 import { WolvesSheet } from "./Wolves";
 import { AddAgentSheet } from "./AddAgent";
-import { ToSheet } from "./NewChat";
+import { NEW_CHAT_DRAFT, ToSheet } from "./NewChat";
+import { onAskWolt } from "./askWolt";
 import { chatsByWolt, type Chat } from "./Home";
 import { UpdateOffer } from "./UpdateOffer";
 import { SessionsList } from "./SessionsList";
@@ -1919,6 +1920,10 @@ export function App() {
   // Home as the chats: no main chat to talk in. Every thread is a chat, and so is every message said in the main chat, by a
   // person or a wolt: it starts one, and the answers go under it.
   const [starting, setStarting] = useState(false);
+  const [asking, setAsking] = useState(false); // the New message sheet is up for Ask a wolt: the request is written
+  useEffect(() => {
+    if (!starting) setAsking(false);
+  }, [starting]);
   const [termOver, setTermOver] = useState<{ url: string; wolt: string; name?: string } | null>(null); // a terminal over the whole page (phone, narrow window)
   const [peeking, setPeeking] = useState<{
     place: string;
@@ -1936,6 +1941,18 @@ export function App() {
   const [appsOpen, setAppsOpen] = useState(false); // a lodge phone: the ⚡ tray's apps (an app opens in its own tab)
   const [wolves, setWolves] = useState<{ wolt?: string } | null>(null); // a lodge phone: the wolves sheet, optionally one wolt's own
   const [lodgeSettings, setLodgeSettings] = useState(false); // a lodge phone: the lodge's own settings sheet
+  // Ask a wolt, from anywhere in the app: the New message sheet, with the request already written
+  useEffect(
+    () =>
+      onAskWolt((request) => {
+        setDraft(NEW_CHAT_DRAFT, request);
+        setMenu(false);
+        setLodgeSettings(false);
+        setAsking(true);
+        setStarting(true);
+      }),
+    [],
+  );
   const roots = main.filter((m) => replies.has(m.id) || m.kind === "human" || m.kind === "wolt");
   const [only, setOnly] = useState(""); // a lodge phone: the new chat is a DM with this wolt
   const toWolt = (w: string) => {
@@ -3408,6 +3425,7 @@ export function App() {
           working={state.working || {}}
           status={state.status}
           only={only || undefined}
+          ask={asking}
           hasChat={(w) => Boolean(pickPreferredWoltChat(w, chatsByWolt(roots, replies, state, seen), state))}
           onOpen={(w) => {
             const dm = pickPreferredWoltChat(w, chatsByWolt(roots, replies, state, seen), state);
