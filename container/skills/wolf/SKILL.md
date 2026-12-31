@@ -86,8 +86,9 @@ minute hour day-of-month month day-of-week
 ## When crons fire
 
 - The wolf checks every 30 seconds and fires a cron once in the minute it matches.
-- If the wolf was down, on start it fires each recurring cron's most recent missed run within the last 24 hours — once. Set `"catch_up": false` on a cron to skip that.
-- A one-off whose time has passed fires as soon as the wolf sees it, then is removed from `wolf.json`.
+- If the wolf or the lodge server was down, once both are up it fires each recurring cron's most recent missed run within the last 24 hours — once. Set `"catch_up": false` on a cron to skip that.
+- A one-off whose time has passed fires as soon as the wolf sees it and the server is up, then is removed from `wolf.json`.
+- A run that gets no session is journaled `failed`, your human is told, and it is not retried. A one-off that surely did not start stays in `wolf.json`; it is tried again when you change it or the wolf restarts.
 - Each fire and each manual run is journaled; see `woltspace wolf runs`.
 
 ## wolf.json
@@ -122,7 +123,7 @@ and skipped, never fatal — but only the CLI checks your work before it lands.
 | `at` | one-off | `YYYY-MM-DDTHH:MM`, lodge local time — fires once, then is removed |
 | `prompt` | yes | What the session is told — plain text or a `/skill` |
 | `notify` | no | `telegram` or `slack`: ping your human there after each run. Missing = quiet. (Older free text still means telegram.) |
-| `catch_up` | no | `false` = don't fire a run missed while the wolf was down |
+| `catch_up` | no | `false` = don't fire a run missed while the wolf or the server was down |
 
 Exactly one of `schedule` or `at`.
 

@@ -42,9 +42,10 @@ def last_words(transcript: str) -> str:
     return words
 
 
-def newest_input(transcript: str) -> int | None:
-    """The step index of the newest USER_INPUT in the transcript, None when it has none (or cannot be read)."""
-    newest = None
+def newest_input(transcript: str) -> tuple[int | None, bool]:
+    """The step index of the newest USER_INPUT in the transcript, None when it has none (or cannot be read), and
+    whether anything was answered or noted since: then it began an earlier turn."""
+    newest, past = None, False
     try:
         with open(transcript, encoding="utf-8", errors="replace") as lines:
             for count, line in enumerate(lines):
@@ -54,44 +55,45 @@ def newest_input(transcript: str) -> int | None:
                     continue
                 if isinstance(step, dict) and step.get("type") == "USER_INPUT":
                     index = step.get("step_index")
-                    newest = index if isinstance(index, int) else count
+                    newest, past = index if isinstance(index, int) else count, False
+                elif isinstance(step, dict) and step.get("type") in ("PLANNER_RESPONSE", "SYSTEM_MESSAGE"):
+                    past = True
     except OSError:
         pass
-    return newest
+    return newest, past
 
 
 def typed_now(event: dict, wolts_dir: str, session: str) -> bool:
     """Whether this turn began with something typed. `lastUserInput` alone cannot say: it keeps the last
     typed prompt through later turns that a message from outside started (the lodge's own hint arrives that
     way), so the same text would be reported again. A turn is typed when the transcript's newest USER_INPUT
-    is one not reported before; the transcript may trail the hook by a moment, so it is read a few times.
-    When it cannot be read at all, the prompt is reported: a line shown twice beats a line of the owner's lost."""
+    is one not seen before with nothing after it; the transcript may trail the hook by a moment, so it is read a
+    few times. When in doubt (it cannot be read, or the mirror came on in the middle of a conversation) nothing is
+    reported: a line missing from the chat beats an old one, or a turn that was never the owner's, shown there."""
     import time
     state = Path(wolts_dir) / ".space" / "run" / "chat-mirror" / f"agy-{session}.json"
     try:
         seen = json.loads(state.read_text())
     except (OSError, ValueError):
         seen = {}
+    seen = seen if isinstance(seen, dict) else {}
     conversation, transcript = str(event.get("conversationId") or ""), str(event.get("transcriptPath") or "")
     before = seen.get(conversation)
-    newest = None
     for _ in range(6):
-        newest = newest_input(transcript)
-        if newest is not None and newest != before:
+        newest, past = newest_input(transcript)
+        if typed := newest is not None and newest != before and not past:
             break
         time.sleep(0.2)
-    if newest is None:
-        return True
-    if newest == before:
+    if newest is None or newest == before:
         return False
     try:
         state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = state.with_name(f".{state.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({conversation: newest}))
+        tmp.write_text(json.dumps({**seen, conversation: newest}))
         os.replace(tmp, state)
     except OSError:
         pass
-    return True
+    return typed
 
 
 def main() -> None:
@@ -106,8 +108,10 @@ def main() -> None:
     name = event.get("hookEventName")
     if name == "PreInvocation" and event.get("invocationNum", 0) == 0:  # once a turn, not before every model call
         prompt = str(event.get("lastUserInput") or "").strip()
-        if prompt and chat_mirror.enabled(wolts_dir) and typed_now(event, wolts_dir, session):
-            chat_mirror.report(wolts_dir, session, "UserPromptSubmit", prompt)
+        if prompt and chat_mirror.enabled(wolts_dir):
+            # Empty when it was not typed: the connector then knows this turn's last words are not the owner's to read.
+            typed = typed_now(event, wolts_dir, session)
+            chat_mirror.report(wolts_dir, session, "UserPromptSubmit", prompt if typed else "")
     elif name == "PreToolUse":
         call = event.get("toolCall") if isinstance(event.get("toolCall"), dict) else {}
         chat_mirror.notice(wolts_dir, session, str(call.get("name") or "a tool"), {}, DIALOG)

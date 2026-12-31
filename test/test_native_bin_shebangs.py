@@ -1,7 +1,7 @@
 """`container/bin` scripts must run on a native install, and fail safely.
 
 Two problems, one family. `container/bin/gh-app-token` asks for
-`#!/usr/bin/env woltspace-python`, a name the *image* creates as a symlink and a
+`#!/usr/bin/env woltspace-python`, a name the *image* installs as a wrapper and a
 native host has never had — so on a native colony it died with
 `env: woltspace-python: No such file or directory`. And every caller spells it
 

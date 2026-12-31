@@ -174,6 +174,14 @@ class WatchedRun:
     prompt_flat: str = ""
 
 
+class DispatchError(Exception):
+    """No session came back. `maybe_started`: the lodge may have made one all the same."""
+
+    def __init__(self, reason: str, *, maybe_started: bool = False):
+        super().__init__(reason)
+        self.maybe_started = maybe_started
+
+
 # ── Engine files (all best-effort) ──────────────────────────────────
 
 def _read(path: Path) -> str:
@@ -408,7 +416,11 @@ class WatchTracker:
             if run.retry_at is not None:
                 if now < run.retry_at:
                     continue
-                session, link = dispatch_fn(run.entry)
+                reason, maybe_started = run.last_error, False
+                try:
+                    session, link = dispatch_fn(run.entry)
+                except DispatchError as e:
+                    session, reason, maybe_started = None, f"{reason}; retry: {e}", e.maybe_started
                 if session:
                     log_fn(run.cron, "retrying", owner=run.owner, session=session, attempt=2,
                            previous_session=run.session, reason=run.last_error, link=link)
@@ -417,8 +429,8 @@ class WatchTracker:
                     events.append("retrying")
                 else:
                     log_fn(run.cron, "failed", owner=run.owner, session=run.session, attempt=2,
-                           reason=run.last_error)
-                    notify_fn(run.owner, run.cron, run.last_error, run.entry)
+                           reason=reason)
+                    notify_fn(run.owner, run.cron, reason, run.entry, maybe_started=maybe_started)
                     self.runs.remove(run)
                     events.append("failed")
                 continue

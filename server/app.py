@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 import contextlib
+import errno
 import hashlib
 import hmac
 import secrets
@@ -138,6 +139,7 @@ from apps import (
     unshare_app,
 )
 from sites import ensure_site, site_dir
+import connector_broker
 import inbox
 import team_roster
 import wolfcore
@@ -212,6 +214,16 @@ _WATCHER_SETTLE_S = 2.0
 _watcher_stop = threading.Event()
 _watcher_threads: list[threading.Thread] = []
 _livereload_stops: set[threading.Event] = set()
+_livereload_log = logging.getLogger("woltspace.livereload")
+# How a watcher that ran into the system's limits says so: mostly as its own error type, with the reason only in the text.
+_WATCH_LIMIT = re.compile(r"inotify|watch limit|too many open files|no space left|os error (?:24|28)\b", re.I)
+
+
+def _watch_failure(exc: Exception) -> str:
+    """Why a file watcher stopped, in one line."""
+    if (isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENOSPC)) or _WATCH_LIMIT.search(str(exc)):
+        return "no file watchers left (inotify limit)"
+    return " ".join(str(exc).split()) or type(exc).__name__
 
 
 def _start_file_watcher():
@@ -1085,9 +1097,10 @@ async def request_origin_guard(request: Request, call_next):
 # Who may use the microphone and camera, and who may frame a page. The Lodge page
 # and its embedded chat record voice notes and take photos; a wolt's site page
 # frames that chat in its drawer, so it allows them for its own origin too. The
-# Lodge page frames nothing above it; a site page and the chat only their own
-# origin. Every other page of the lodge gets neither. Apps on their own
-# subdomain own their headers.
+# Lodge page may be framed by nobody; a site page and the chat only by their own
+# origin. Every other page of the lodge gets neither device, and only the lodge's
+# own origin may frame it, unless the answer already names who may (an app's
+# refusal card does). Apps on their own subdomain own their headers.
 _DEVICES_SELF = "microphone=(self), camera=(self)"
 _DEVICES_NONE = "microphone=(), camera=()"
 _FRAMED_BY_SELF = re.compile(r"/wolt/[^/]+/site(?:/.*)?|/lodge-embed/?")
@@ -1100,7 +1113,9 @@ def device_policy(path: str, csp: str | None) -> dict[str, str]:
     elif _FRAMED_BY_SELF.fullmatch(path):
         ancestors = "'self'"
     else:
-        return {"Permissions-Policy": _DEVICES_NONE}
+        named = any(d.split()[0].lower() == "frame-ancestors" for d in re.split("[;,]", csp or "") if d.strip())
+        return {"Permissions-Policy": _DEVICES_NONE,
+                "Content-Security-Policy": csp if named else "; ".join([*([csp] if csp else []), "frame-ancestors 'self'"])}
     kept = [d.strip() for d in (csp or "").split(";") if d.strip() and d.split()[0].lower() != "frame-ancestors"]
     return {"Permissions-Policy": _DEVICES_SELF,
             "Content-Security-Policy": "; ".join([*kept, f"frame-ancestors {ancestors}"])}
@@ -1111,7 +1126,8 @@ async def device_policy_headers(request: Request, call_next):
     response = await call_next(request)
     if _extract_app_subdomain(request.headers.get("host") or ""):
         return response
-    for name, value in device_policy(request.url.path, response.headers.get("content-security-policy")).items():
+    csp = ", ".join(response.headers.getlist("content-security-policy"))
+    for name, value in device_policy(request.url.path, csp).items():
         response.headers[name] = value
     return response
 
@@ -1497,7 +1513,9 @@ async def post_notify(request: Request):
         # Some errors carry no text (an httpx timeout, say); name them instead.
         error = str(e) or type(e).__name__
         print(f"[notify] error: {error}")
-        return JSONResponse({"error": error}, status_code=500)
+        # `reason` tells a caller that would send it again that it may have arrived.
+        unclear = {"reason": "ambiguous"} if isinstance(e, connector_broker.SendUnclear) else {}
+        return JSONResponse({"error": error, **unclear}, status_code=500)
 
 
 # --- Memory ---
@@ -3690,9 +3708,17 @@ async def site_livereload_ws(wolt_name: str, ws: WebSocket):
     _livereload_stops.add(stop)
 
     async def _push_reloads():
-        async for _changes in awatch(str(sdir), stop_event=stop,
-                                     rust_timeout=_WATCHER_POLL_MS):
-            await ws.send_text("reload")
+        try:
+            async for _changes in awatch(str(sdir), stop_event=stop,
+                                         rust_timeout=_WATCHER_POLL_MS):
+                try:
+                    await ws.send_text("reload")
+                except (WebSocketDisconnect, RuntimeError):
+                    return  # the page is gone
+        except Exception as exc:
+            _livereload_log.warning("livereload of %s's site stopped: %s", wolt_name, _watch_failure(exc))
+            with contextlib.suppress(Exception):  # the page may have gone first
+                await ws.close(code=1011, reason="file watcher unavailable")
 
     async def _await_disconnect():
         # Only a disconnect ends this. A client that sends anything at all — a

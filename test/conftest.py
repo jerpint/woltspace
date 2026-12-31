@@ -64,6 +64,15 @@ def _init_test_env() -> None:
 _init_test_env()
 
 
+@pytest.fixture
+def wolf_server_up(monkeypatch):
+    """The wolf finds its lodge server up, and watches no session of another test."""
+    from creatures import wolf
+    from wolf_watch import WatchTracker
+    monkeypatch.setattr(wolf, "server_answers", lambda: True)
+    monkeypatch.setattr(wolf, "_watcher", WatchTracker())
+
+
 # ---------------------------------------------------------------------------
 # Environment detection
 # ---------------------------------------------------------------------------

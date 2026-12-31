@@ -525,3 +525,25 @@ def test_folder_connector_gets_writer_only_when_it_declares_capability(monkeypat
     asyncio.run(sender.send(message, {"chat_id": "another"}, None))
     broker.send.assert_awaited_once_with("phone", {"chat_id": "another"}, "message", "cross-chat",
                                         **({"sender_session": message.sender_session} if enabled else {}))
+
+
+@pytest.mark.parametrize("status, reason", [("ambiguous", "ambiguous"), ("failed", None)])
+@pytest.mark.parametrize("adapter", ["telegram", "slack"])
+def test_the_route_says_when_a_send_may_have_arrived(monkeypatch, status, reason, adapter):
+    """Through the real senders: Telegram's own, and the one every folder connector shares."""
+    import connector_broker
+    from server.notification_types import OutboundMessage
+
+    broker = SimpleNamespace(send=AsyncMock(side_effect=connector_broker.SendFailed(status, "timed out")))
+    monkeypatch.setattr(connector_broker, "current", lambda: broker)
+    manifest = SimpleNamespace(can=lambda cap: False)
+    sender = (notify.SENDERS["telegram"] if adapter == "telegram"
+              else notify._socket_sender(SimpleNamespace(name=adapter, manifest=manifest)))
+
+    async def send(session, message, **_):
+        await sender.send(OutboundMessage(message), {"chat_id": "1"}, SimpleNamespace(secrets={}))
+
+    monkeypatch.setattr(server_app, "send_notification", send)
+    response = TestClient(server_app.app, base_url="http://localhost:7777").post("/notify", json={"message": "hi"})
+    assert response.status_code == 500 and broker.send.await_count == 1
+    assert response.json() == {"error": f"{adapter} {status}: timed out", **({"reason": reason} if reason else {})}

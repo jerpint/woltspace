@@ -300,7 +300,7 @@ def _socket_sender(spec) -> Plugin:
         try:
             await broker.send(spec.name, destination, method, text, **extra)
         except connector_broker.SendFailed as exc:
-            raise RuntimeError(f"{spec.name} {exc.status}: {exc}") from None
+            raise connector_broker.send_error(spec.name, exc) from None
         except connector_broker.ConnectorUnavailable as exc:
             raise RuntimeError(str(exc)) from None
 

@@ -1,6 +1,6 @@
 // One bubble: who said it, the words (with @tags), a voice note with its words, a file or picture, a card.
 import { look } from "./look";
-import { splitAsk, askState } from "./asks.js";
+import { splitAsk, askState, isPermission } from "./asks.js";
 import { relayRoom } from "./relay";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { animate } from "motion/react";
@@ -27,6 +27,8 @@ import { share } from "./sharefile.js";
 import { FileView, canPreview } from "./FileView";
 import { woltName } from "./room";
 import type { FileInfo, Msg, Person, Wolt } from "./room";
+import type { QuestionReplyPayload, QuestionSendResult } from "./question";
+import { QuestionCard } from "./QuestionCard";
 import type { Got } from "./pages.js";
 import { personAvatar, woltAvatar } from "./sprites";
 import { worn } from "./hats";
@@ -43,6 +45,7 @@ export type PageDoor = {
 };
 export type Ctx = {
   sayIn?: (thread: string, text: string) => void;
+  answerQuestion?: (thread: string, reply: QuestionReplyPayload, cid?: string) => Promise<QuestionSendResult>;
   openSession?: (wolt: string, session: string) => void;
   me: string;
   person: (e?: string) => Person;
@@ -56,6 +59,7 @@ export type Ctx = {
   openOrigin?: (page: string) => void;
   busy?: (place: string) => Wolt[];
   openTerminal?: (place: string, wolt: string) => (() => void) | undefined;
+  peek?: (place: string, wolt: string, dive: () => void) => ((row: Element) => void) | undefined; // a small window first, then `dive`
   freshChat?: (place: string) => boolean;
   rows?: boolean;
   compact?: boolean;
@@ -456,8 +460,7 @@ function Asks({
     .map((x) => x.text || "");
   const { open, picked } = askState(options, later),
     live = open && !!ctx.sayIn;
-  // Allow and Deny (mirror.py, each with its unseen code) are drawn alike: neither is a recommendation
-  const permission = options.some((o) => /^(allow|deny)(\u200b|\u200c|\u200d|\u2060){8}$/i.test(o));
+  const permission = isPermission(options); // Allow and Deny are drawn alike: neither is a recommendation
   return (
     <div className="mt-2 mb-1 flex flex-col gap-1.5" role="group" aria-label="Choices">
       {options.map((o, i) => {
@@ -578,10 +581,13 @@ export function Message({
   if (m.kind === "wolt" && m.meta?.note) return <SessionNote m={m} ctx={ctx} />;
   const human = m.kind === "human",
     mine = human && m.email === ctx.me;
+  const questionPrompt = !human && m.question?.questions?.length ? m.question : undefined;
   const ask =
-    human || m.audio ? { text: m.text || "", options: [] as string[], notes: [] as string[] } : splitAsk(m.text); // a wolt's last line may offer choices
-  // a message you decide on: it offers choices, or says a terminal waits for you. Its code is shown folded, all in view.
-  const decides = ask.options.length > 0 || m.meta?.via === "notify (terminal)";
+    human || m.audio || questionPrompt
+      ? { text: m.text || "", options: [] as string[], notes: [] as string[] }
+      : splitAsk(m.text); // a wolt's last line may offer choices
+  // a message you decide on: it offers choices, asks a structured question, or says a terminal waits for you. Its code is shown folded, all in view.
+  const decides = Boolean(questionPrompt) || ask.options.length > 0 || m.meta?.via === "notify (terminal)";
   // a lodge phone: which session of the wolt wrote this, small, beside the time (its full name on hover or in Info)
   const wrote = !human ? m.meta?.from || m.meta?.session || "" : "",
     wroteShort = m.wolt ? wrote.replace(`${m.wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : wrote;
@@ -687,6 +693,8 @@ export function Message({
                 <div className="min-w-[260px]">
                   <Voice m={m} ctx={ctx} />
                 </div>
+              ) : questionPrompt ? (
+                <QuestionCard m={m} question={questionPrompt} ctx={ctx} color={woltColor(m.wolt, ctx.wolts)} />
               ) : ask.text ? (
                 <div className="text-chat leading-[1.45] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                   <Words text={ask.text} ctx={ctx} wrap={decides} />
@@ -796,6 +804,8 @@ export function Message({
               ) : null}
               {m.audio ? (
                 <Voice m={m} ctx={ctx} />
+              ) : questionPrompt ? (
+                <QuestionCard m={m} question={questionPrompt} ctx={ctx} color={woltColor(m.wolt, ctx.wolts)} />
               ) : ask.text ? (
                 <div className="text-reading leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                   <Words text={ask.text} ctx={ctx} wrap={decides} />

@@ -19,6 +19,7 @@ import json
 import os
 import random
 import re
+import secrets
 import shlex
 import sqlite3
 import subprocess
@@ -1483,17 +1484,77 @@ def get_tunnel_url(wolts_dir: Path = None) -> str:
         return ""
 
 
-def build_session_command(name: str, prompt: str = "", *, resume: bool = False) -> str:
+_LAUNCH_PROMPT_KEY_RE = re.compile(r"^[0-9a-f]{16,64}$")
+
+
+def _launch_prompts_dir(wolts_dir: Path | None = None) -> Path:
+    """Private per-lodge staging dir for one-shot launch prompts (under .cache, excluded from backups)."""
+    return space_dir(wolts_dir) / ".cache" / "launch-prompts"
+
+
+def _launch_prompt_path(wolts_dir: Path | None, key: str) -> Path:
+    if not _LAUNCH_PROMPT_KEY_RE.match(key):
+        raise ValueError("invalid launch prompt key")
+    return _launch_prompts_dir(wolts_dir) / f"{key}.prompt"
+
+
+def _write_launch_prompt(wolts_dir: Path | None, prompt: str) -> str:
+    """Store a launch prompt privately (0700 dir, 0600 file) and return its one-shot key."""
+    d = _launch_prompts_dir(wolts_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    key = secrets.token_hex(16)
+    path = d / f"{key}.prompt"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(prompt.encode("utf-8"))
+    except Exception:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return key
+
+
+def _delete_launch_prompt(wolts_dir: Path | None, key: str) -> None:
+    """Best-effort removal of a staged launch prompt."""
+    if not key or not _LAUNCH_PROMPT_KEY_RE.match(key):
+        return
+    try:
+        (_launch_prompts_dir(wolts_dir) / f"{key}.prompt").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _consume_launch_prompt(wolts_dir: Path | None, key: str) -> str:
+    """Read and remove a staged launch prompt. Raises ValueError if unreadable or missing."""
+    path = _launch_prompt_path(wolts_dir, key)
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"launch prompt could not be read: {exc}") from exc
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return text
+
+
+def build_session_command(name: str, prompt_key: str = "", *, resume: bool = False) -> str:
     """Build the run-session.sh invocation that tmux (or a revived pane) executes.
 
     run-session.sh reads everything else — dir, wolt, model, harness, adapter
     routing — from the registry, so the session must already exist there.
+    Opening prompts are staged privately and referenced by `prompt_key` so they
+    never travel in the tmux command line.
     """
     cmd = f"{shlex.quote(str(RUN_SESSION_SCRIPT))} {shlex.quote(name)}"
     if resume:
         cmd += " --resume"
-    if prompt:
-        cmd += f" {shlex.quote(prompt)}"
+    if prompt_key:
+        cmd += f" --prompt-key {shlex.quote(prompt_key)}"
     return cmd
 
 
@@ -1988,16 +2049,19 @@ def recover_resume_id(data: dict, taken: set[str]) -> str:
     return (recover(data, taken) or "") if recover else ""
 
 
-def prepare_session_command(name: str, mode: str, prompt: str = "") -> str:
+def prepare_session_command(name: str, mode: str, prompt: str = "", *, prompt_key: str = "") -> str:
     """Build the full agent command for a session — the run-session.sh backend.
 
     Everything comes from the registry. Spawn also stamps harness_session_id
     (used later for --resume). A session describes itself separately once its
     focus is clear; the opening prompt remains the untitled preview.
 
-    Raises ValueError if the session isn't in the registry.
+    Raises ValueError if the session isn't in the registry or if a staged
+    launch prompt cannot be read.
     """
     registry = SessionRegistry()
+    if prompt_key:
+        prompt = _consume_launch_prompt(registry.wolts_dir, prompt_key)
     data = registry.get(name, check_alive=False)
     if data is None:
         raise ValueError(f"session '{name}' not found in registry")
@@ -2483,8 +2547,9 @@ def _create_and_launch(registry, name, wolt, harness, target, prompt, fields) ->
     registry.create(name, wolt=wolt, harness=harness, dir=str(target.canonical_workdir),
                     target=target, prompt=prompt, **fields)
     attempt = mark_launching(registry, name, wolt, harness, mode, workdir=target.canonical_workdir)
-    with _launch_step(registry, name, wolt, attempt, name, settle=True):
-        handle = _tmux_spawn(name, str(target.canonical_workdir), build_session_command(name, prompt))
+    with _launch_step(registry, name, wolt, attempt, name, settle=True, prompt=prompt) as prompt_key:
+        handle = _tmux_spawn(name, str(target.canonical_workdir),
+                             build_session_command(name, prompt_key))
     publish_runtime(registry, name, wolt, attempt, handle.to_record())
 
 
@@ -2495,15 +2560,27 @@ def _tmux_exists(where) -> bool | None:
 
 
 @contextmanager
-def _launch_step(registry, name: str, wolt: str, attempt: str, where, *, settle: bool):
-    """One external launch step (spawn, paste, new window) of a marked attempt. A tmux
-    call that exited non-zero, or any failure after which tmux provably has no such
-    session, is a definite non-start (_launch_failed); anything else stays UNKNOWN."""
+def _launch_step(registry, name: str, wolt: str, attempt: str, where, *, settle: bool, prompt: str = ""):
+    """One external launch step (spawn, paste, new window) of a marked attempt.
+    Stages `prompt` (if non-empty) and yields its one-shot key. A failure while
+    staging, a tmux call that exited non-zero, or any failure after which tmux
+    provably has no such session, is a definite non-start (_launch_failed + drop
+    staged prompt); anything else stays UNKNOWN."""
+    prompt_key = ""
+    if prompt:
+        try:
+            prompt_key = _write_launch_prompt(registry.wolts_dir, prompt)
+        except Exception:
+            if attempt:
+                _launch_failed(registry, name, wolt, attempt, settle=settle)
+            raise
     try:
-        yield
+        yield prompt_key
     except Exception as exc:
-        if attempt and (isinstance(exc, subprocess.CalledProcessError) or _tmux_exists(where) is False):
-            _launch_failed(registry, name, wolt, attempt, settle=settle)
+        if isinstance(exc, subprocess.CalledProcessError) or _tmux_exists(where) is False:
+            if attempt:
+                _launch_failed(registry, name, wolt, attempt, settle=settle)
+            _delete_launch_prompt(registry.wolts_dir, prompt_key)
         raise
 
 
@@ -2735,8 +2812,8 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
     # It reads dir/model/harness from the registry, builds the agent command
     # via prepare_session_command, and closes out the lifecycle (finish status,
     # viewport reset) when the agent exits — which raw agent commands skipped.
-    resume_cmd = build_session_command(name, prompt, resume=True)
     respawn_detail = "tmux was dead, created new tmux with --resume"
+    staged_key = ""
 
     if tmux_alive and not agent_running:
         if _runtime().handle_is_alive(target):
@@ -2745,9 +2822,9 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
             with _relaunch(registry, name, wolt, harness, only_resting, revived,
                            workdir=work_dir, ag_wake_resume=ag_wake) as attempt:
                 try:
-                    with _launch_step(registry, name, wolt, attempt, target, settle=False), \
+                    with _launch_step(registry, name, wolt, attempt, target, settle=False, prompt=prompt) as staged_key, \
                             _paste_lock(name, registry.db_dir):
-                        _tmux_paste(target, resume_cmd)
+                        _tmux_paste(target, build_session_command(name, staged_key, resume=True))
                 except subprocess.CalledProcessError as exc:
                     raise ResumeFailed(f"session '{name}': the resume command could not be pasted ({exc})") from exc
                 publish_runtime(registry, name, wolt, attempt, target.to_record(), status="running",
@@ -2761,8 +2838,11 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
             with _relaunch(registry, name, wolt, harness, only_resting, revived,
                            workdir=work_dir, ag_wake_resume=ag_wake) as attempt:
                 try:
-                    with _launch_step(registry, name, wolt, attempt, target, settle=False):
-                        target = _tmux_spawn_in_session(target, work_dir or "/workspace", resume_cmd)
+                    with _launch_step(registry, name, wolt, attempt, target, settle=False, prompt=prompt) as staged_key:
+                        target = _tmux_spawn_in_session(
+                            target, work_dir or "/workspace",
+                            build_session_command(name, staged_key, resume=True),
+                        )
                 except subprocess.CalledProcessError as exc:
                     raise ResumeFailed(f"session '{name}': no window could be opened for the resume ({exc})") from exc
                 publish_runtime(registry, name, wolt, attempt, target.to_record(), status="running",
@@ -2793,6 +2873,7 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
                 f"something is running in there, so it was left alone — "
                 f"attach and look before retrying"
             )
+        _delete_launch_prompt(registry.wolts_dir, staged_key)
         _tmux_stop(whole_session)
         tmux_alive = False
         respawn_detail = (
@@ -2804,8 +2885,9 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
     # session) — create a fresh tmux session running the wrapper.
     with _relaunch(registry, name, wolt, harness, only_resting, revived,
                            workdir=work_dir, ag_wake_resume=ag_wake) as attempt:
-        with _launch_step(registry, name, wolt, attempt, name, settle=True):  # a fresh new-session
-            handle = _tmux_spawn(name, work_dir or "/workspace", resume_cmd)
+        with _launch_step(registry, name, wolt, attempt, name, settle=True, prompt=prompt) as staged_key:  # a fresh new-session
+            handle = _tmux_spawn(name, work_dir or "/workspace",
+                                 build_session_command(name, staged_key, resume=True))
         publish_runtime(registry, name, wolt, attempt, handle.to_record(), status="running",
                                 **(_teams_due(attempt) if passive else {}))
     _schedule_pickup(wolt)
@@ -3023,13 +3105,22 @@ def cli():
             print("All sessions in sync.")
 
     elif cmd == "prepare":
-        # session-reg prepare <name> <spawn|resume> [prompt]
+        # session-reg prepare <name> <spawn|resume> [--prompt-key <key> | prompt]
         # Prints the full agent command for run-session.sh to exec.
         if len(args) < 3:
-            print("Usage: session-reg prepare <name> <spawn|resume> [prompt]", file=sys.stderr)
+            print("Usage: session-reg prepare <name> <spawn|resume> [--prompt-key <key> | prompt]", file=sys.stderr)
             sys.exit(1)
+        prompt_arg = ""
+        prompt_key = ""
+        if len(args) > 3 and args[3] == "--prompt-key":
+            if len(args) < 5 or not args[4]:
+                print("session-reg prepare: --prompt-key requires a key", file=sys.stderr)
+                sys.exit(1)
+            prompt_key = args[4]
+        elif len(args) > 3:
+            prompt_arg = args[3]
         try:
-            print(prepare_session_command(args[1], args[2], args[3] if len(args) > 3 else ""))
+            print(prepare_session_command(args[1], args[2], prompt_arg, prompt_key=prompt_key))
         except ValueError as e:
             print(str(e), file=sys.stderr)
             sys.exit(1)
