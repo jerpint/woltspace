@@ -284,7 +284,7 @@ export function useEmbedController() {
       const spec = retries.current.get(cid);
       // A new chat sent to a session that has a chat already is put in that chat: the answer names it as its thread.
       const home = real.thread || real.id;
-      const opened = spec ? !spec.tgt.replyTo : !real.thread; // sent as a new chat, wherever it landed
+      const opened = spec ? !spec.tgt.replyTo : !real.thread; // sent as a new chat
       if (spec?.tgt.screen) tell(home, spec.tgt.screen);
       if (opened) {
         settledRoots.current.set(cid, home);
@@ -409,7 +409,8 @@ export function useEmbedController() {
       if (now.wolt !== spec.wolt) {
         // The app has another wolt now: this waits, unsent, as a new chat with that one.
         await settle(cid, null);
-        retries.current.set(cid, { ...spec, wolt: now.wolt, tgt: { replyTo: "", ses: "recent", previewSes: "" } });
+        const tgt = { replyTo: "", ses: "recent", previewSes: "", screen: spec.tgt.screen };
+        retries.current.set(cid, { ...spec, wolt: now.wolt, tgt });
         setMsgs((m) => m.map((x) => (x.id === cid ? { ...x, thread: undefined, session: undefined } : x)));
         setActiveSession("");
         setSessionTarget("recent");
