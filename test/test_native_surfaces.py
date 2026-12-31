@@ -139,6 +139,42 @@ class TestSitePathsResolveFromTheLayout:
         )
         assert payload["message"] == "reload"
 
+    @pytest.mark.parametrize("error, reason", [
+        ('OSError(errno.EMFILE, "Too many open files")', "no file watchers left (inotify limit)"),
+        ('RuntimeError("Error creating recommended watcher: x (os error 24)")', "no file watchers left (inotify limit)"),
+        ('RuntimeError("OS file watch limit reached.")', "no file watchers left (inotify limit)"),
+        ('RuntimeError("something else")', "something else"),
+    ])
+    def test_a_watcher_that_cannot_start_closes_the_socket_and_says_why(self, native_root, error, reason):
+        payload = run_in_clean_process(
+            f"""
+            import errno, json, logging, signal
+            from woltspace.layout import RuntimeLayout
+            RuntimeLayout.from_env().apply_environment()
+            import watchfiles
+            from starlette.testclient import TestClient
+            import server.app as app_module
+            async def broken(*args, **kwargs):
+                raise {error}
+                yield
+            watchfiles.awatch = broken
+            lines = []
+            handler = logging.Handler()
+            handler.emit = lambda record: lines.append((record.levelname, record.getMessage()))
+            logging.getLogger("woltspace.livereload").addHandler(handler)
+            signal.alarm(20)  # a socket left open would hang here
+            with TestClient(app_module.app, base_url="http://localhost:7777") as client:
+                with client.websocket_connect("ws://localhost:7777/wolt/sitewolt/site/livereload") as socket:
+                    closed = socket.receive()
+            print(json.dumps({{"closed": closed, "lines": lines}}))
+            """,
+            {"WOLTSPACE_WOLTS_DIR": str(native_root), "WOLTSPACE_DIR": str(ROOT)},
+        )
+        assert payload["closed"] == {
+            "type": "websocket.close", "code": 1011, "reason": "file watcher unavailable"}
+        (level, line), = payload["lines"]
+        assert level == "WARNING" and "sitewolt" in line and line.endswith(reason)
+
 
 class TestOnboardingReadsTheRealHome:
     """Native status may report auth, but it no longer controls first run.

@@ -2,8 +2,8 @@
 # Single runtime wrapper for agent sessions — fresh spawns AND resumes.
 #
 # Usage:
-#   run-session.sh <session-name> [prompt]            fresh spawn
-#   run-session.sh <session-name> --resume [prompt]   resume
+#   run-session.sh <session-name> [--prompt-key <key> | prompt]            fresh spawn
+#   run-session.sh <session-name> --resume [--prompt-key <key> | prompt]   resume
 #
 # The session must already exist in the registry (start_session creates it).
 # Everything else — wolt, dir, model, harness, adapter routing — is read from
@@ -26,7 +26,20 @@ if [ "${1:-}" = "--resume" ]; then
     MODE="resume"
     shift
 fi
-PROMPT="${1:-}"
+PROMPT_KEY=""
+PROMPT=""
+if [ "${1:-}" = "--prompt-key" ]; then
+    PROMPT_KEY="${2:-}"
+    if [ -z "$PROMPT_KEY" ]; then
+        echo "run-session.sh: --prompt-key requires a key" >&2
+        exit 1
+    fi
+    # A boot that stops before `prepare` has read the prompt must not leave it behind.
+    trap 'rm -f -- "$WOLTSPACE_WOLTS_ROOT/.space/.cache/launch-prompts/${PROMPT_KEY##*/}.prompt"' EXIT
+else
+    # Legacy positional prompt: a server still running pre-update code may invoke this script during an update.
+    PROMPT="${1:-}"
+fi
 
 echo "[$(date -Iseconds)] $MODE session: $SESSION_NAME" >> "$SESSION_LOG"
 
@@ -61,7 +74,12 @@ if [ -n "$WOLTSPACE_INBOX_TOKEN" ]; then export WOLTSPACE_INBOX_TOKEN; else unse
 
 # Build the agent command. On spawn this also stamps harness_session_id
 # (used later for --resume) and a title into the registry.
-CMD=$($SESSION_REG prepare "$SESSION_NAME" "$MODE" "$PROMPT")
+if [ -n "$PROMPT_KEY" ]; then
+    CMD=$($SESSION_REG prepare "$SESSION_NAME" "$MODE" --prompt-key "$PROMPT_KEY")
+    trap - EXIT
+else
+    CMD=$($SESSION_REG prepare "$SESSION_NAME" "$MODE" "$PROMPT")
+fi
 
 # Some harnesses (codex) assign their own session id — poll for it in the
 # background and stamp the registry so resume works. Immediate no-op for

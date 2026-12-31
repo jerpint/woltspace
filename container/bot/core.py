@@ -852,6 +852,8 @@ def _tool_fire_wolf(args: dict, routing: dict | None) -> str:
         fired = fire_by_name(name)
         if fired:
             return json.dumps({"ok": True, "fired": name})
+        elif fired is False:
+            return json.dumps({"ok": False, "error": f"cron '{name}' did not start: wolf_jobs has the reason"})
         else:
             return json.dumps({"ok": False, "error": f"cron '{name}' not found in wolf.json"})
     except Exception as e:

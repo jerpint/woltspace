@@ -25,22 +25,36 @@ SELF, NONE = "microphone=(self), camera=(self)", "microphone=(), camera=()"
     ("/lodge-embed/", SELF, "'self'"),
     ("/wolt/alpha/site", SELF, "'self'"),
     ("/wolt/alpha/site/notes/a.html", SELF, "'self'"),
-    ("/wolt/alpha/sitex", NONE, None),
-    ("/wolt/alpha/_/memory", NONE, None),
-    ("/lodge-embedded", NONE, None),
-    ("/tui", NONE, None),
-    ("/api/state", NONE, None),
+    ("/wolt/alpha/sitex", NONE, "'self'"),
+    ("/wolt/alpha/_/memory", NONE, "'self'"),
+    ("/lodge-embedded", NONE, "'self'"),
+    ("/tui", NONE, "'self'"),
+    ("/w/alpha", NONE, "'self'"),
+    ("/w/alpha/x", NONE, "'self'"),
+    ("/connectors", NONE, "'self'"),
+    ("/settings", NONE, "'self'"),
+    ("/api/state", NONE, "'self'"),
 ])
 def test_device_policy_by_path(path, policy, ancestors):
     headers = server_app.device_policy(path, None)
     assert headers["Permissions-Policy"] == policy
-    assert headers.get("Content-Security-Policy") == (f"frame-ancestors {ancestors}" if ancestors else None)
+    assert headers["Content-Security-Policy"] == f"frame-ancestors {ancestors}"
 
 
 def test_device_policy_appends_to_an_existing_csp_and_replaces_its_frame_ancestors():
     csp = "sandbox; default-src 'none'; frame-ancestors *"
     assert server_app.device_policy("/", csp)["Content-Security-Policy"] == (
         "sandbox; default-src 'none'; frame-ancestors 'none'")
+
+
+@pytest.mark.parametrize("csp, sent", [
+    ("sandbox allow-scripts", "sandbox allow-scripts; frame-ancestors 'self'"),
+    ("default-src 'none', img-src data:", "default-src 'none', img-src data:; frame-ancestors 'self'"),
+    ("default-src 'none'; Frame-Ancestors 'self' https://a.example", None),
+    ("frame-ancestors 'none', default-src 'self'", None),
+])
+def test_another_page_keeps_its_own_framing_rule_or_gets_the_lodges(csp, sent):
+    assert server_app.device_policy("/app/alpha/", csp)["Content-Security-Policy"] == (sent or csp)
 
 
 @pytest.fixture
@@ -68,6 +82,14 @@ def test_site_pages_carry_the_policy_and_the_script_when_on(lodge):
     assert r.text.count(SCRIPT) == 1 and 'data-wolt="alpha"' in r.text
     assert r.text.index(SCRIPT) < r.text.index("</body>")
     assert client.get("/classic").headers["permissions-policy"] == NONE
+
+
+@pytest.mark.parametrize("page", ["/tui", "/terminal", "/w/alpha", "/connectors", "/settings"])
+def test_only_the_lodge_may_frame_its_other_pages(lodge, page):
+    _, client = lodge
+    r = client.get(page, follow_redirects=False)
+    assert r.headers.get_list("content-security-policy") == ["frame-ancestors 'self'"]
+    assert r.headers["permissions-policy"] == NONE
 
 
 @pytest.mark.parametrize("change", ["config_off", "config_odd", "kill_switch", "site_json", "meta", "not_running",

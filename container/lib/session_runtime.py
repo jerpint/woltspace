@@ -204,6 +204,20 @@ def _etime_seconds(raw: str) -> int | None:
     return (int(days) if dash else 0) * 86400 + seconds
 
 
+class TmuxLaunchError(subprocess.CalledProcessError):
+    """A tmux launch command failed; str(self) leads with tmux's stderr, never the command."""
+
+    def __init__(self, returncode: int, cmd, output=None, stderr=None, *, action: str = "tmux"):
+        super().__init__(returncode, cmd, output=output, stderr=stderr)
+        self.action = action
+
+    def __str__(self) -> str:
+        detail = (self.stderr or self.output or "").strip()
+        if detail:
+            return f"{detail} ({self.action} exited {self.returncode})"
+        return f"{self.action} exited {self.returncode}"
+
+
 @dataclass(frozen=True)
 class RuntimeHandle:
     """Exact process-runtime address stored beneath a Woltspace session ID."""
@@ -485,6 +499,14 @@ class TmuxSessionRuntime:
         ]
         return f"env {' '.join(values)} {command}" if values else command
 
+    def _run_launch(self, argv: list[str], action: str) -> subprocess.CompletedProcess:
+        try:
+            return self._run(argv, capture_output=True, text=True, check=True, timeout=_TMUX_TIMEOUT)
+        except subprocess.CalledProcessError as exc:
+            raise TmuxLaunchError(
+                exc.returncode, exc.cmd, output=exc.output, stderr=exc.stderr, action=action
+            ) from exc
+
     def spawn(self, session_id: str, cwd: str, command: str) -> RuntimeHandle:
         """Create one named tmux session and return its exact initial pane.
 
@@ -494,24 +516,12 @@ class TmuxSessionRuntime:
         have the session — the registry record is then "running" with no
         handle, which reconcile()/the vulture resolve on their next pass.
         """
-        result = self._run(
+        result = self._run_launch(
             [
-                self.tmux,
-                "new-session",
-                "-d",
-                "-P",
-                "-F",
-                "#{pane_id}",
-                "-s",
-                session_id,
-                "-c",
-                cwd,
-                self._launch_command(command),
+                self.tmux, "new-session", "-d", "-P", "-F", "#{pane_id}",
+                "-s", session_id, "-c", cwd, self._launch_command(command),
             ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=_TMUX_TIMEOUT,
+            "tmux new-session",
         )
         stdout = result.stdout if isinstance(result.stdout, str) else ""
         pane_id = stdout.strip() if stdout.strip().startswith("%") else ""
@@ -529,24 +539,12 @@ class TmuxSessionRuntime:
         user pane. A detached new window preserves the existing layout while
         giving the agent a fresh execution surface with an exact returned ID.
         """
-        result = self._run(
+        result = self._run_launch(
             [
-                self.tmux,
-                "new-window",
-                "-d",
-                "-P",
-                "-F",
-                "#{pane_id}",
-                "-t",
-                f"={handle.tmux_session_name}",
-                "-c",
-                cwd,
-                self._launch_command(command),
+                self.tmux, "new-window", "-d", "-P", "-F", "#{pane_id}",
+                "-t", f"={handle.tmux_session_name}", "-c", cwd, self._launch_command(command),
             ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=_TMUX_TIMEOUT,
+            "tmux new-window",
         )
         stdout = result.stdout if isinstance(result.stdout, str) else ""
         pane_id = stdout.strip() if stdout.strip().startswith("%") else ""

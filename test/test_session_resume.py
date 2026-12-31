@@ -155,7 +155,12 @@ class TestResumeSessionClaudeExited:
         cmd_str = str(command)
         assert "run-session.sh" in cmd_str
         assert "--resume" in cmd_str
-        assert "'continue working'" in cmd_str
+        assert "continue working" not in cmd_str
+        import shlex
+        import sessions as _sessions
+        tokens = shlex.split(cmd_str)
+        key = tokens[tokens.index("--prompt-key") + 1]
+        assert _sessions._consume_launch_prompt(wolt_env, key) == "continue working"
 
     @patch("sessions.resolve_agent_handle", side_effect=_absent_then_present("%8"))
     @patch("sessions._tmux_alive", return_value=True)

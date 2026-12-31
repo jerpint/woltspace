@@ -55,6 +55,7 @@ def phone(tmp_path, monkeypatch):
     monkeypatch.setenv("WOLTSPACE_CONNECTOR_OWNERS", ME)
     spec = importlib.util.spec_from_file_location("phone_connector_under_test", SOURCE)
     mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, mod)  # it hands itself to the mirror by its name
     spec.loader.exec_module(mod)
     mod.wolts = lambda: [{"wolt": "softie", "owner": ME, "creature": "raccoon"}, {"wolt": "commie", "owner": ME, "creature": "beaver"}]
     mod._cached_wolts = lambda: mod.wolts()
@@ -1673,6 +1674,11 @@ def test_phone_push_subscription_and_closed_page_delivery(door, monkeypatch):
     assert phone.push_one() and not phone.push_one()
     assert sent[0][0] == sub and sent[0][1]["thread"] == c["thread"]
     assert sent[0][1]["body"] == "a new answer"
+    asyncio.run(phone.on_send(notification(phone.route_of(c), "x" * 200, "softie-test-chat-123456")))
+    phone.said(c, "Permission needed: Bash\n```\ncurl -H 'key: hunter2'\n```", {"via": "notify (terminal)"})
+    assert phone.push_one() and phone.push_one() and not phone.push_one()
+    assert sent[1][1]["body"] == "x" * 180
+    assert sent[2][1]["body"] == "Permission needed" and "hunter2" not in json.dumps(sent[2])  # it shows on a locked screen
     assert ask("POST", "/api/push", {"off": sub["endpoint"]}, Cookie=cookie)[0] == 200
     asyncio.run(phone.on_send(frame))
     assert not phone.push_one()
@@ -3906,3 +3912,123 @@ def test_session_lookup_fallback_real_server_integration(phone, tmp_path, monkey
     assert phone.resume_session("softie", "softie-old-0") == (200, {"ok": True})
     assert phone.resolve_session_target("softie", "softie-old-0") == (200, "softie-old-0")
     assert resumed == ["softie-old-0", "softie-old-0"]
+
+
+def _permission(phone, ask, monkeypatch, tmp_path):
+    """A chat on a session whose terminal asks for a permission, through the hook's own route: the chat, a way to
+    switch the mirror, the dialog's screen, and what the hook was answered."""
+    import mirror
+    for kept in (mirror.WAITING, mirror.SETTLED, mirror.HOLDING, mirror.TAPPED):
+        kept.clear()
+    monkeypatch.setattr(phone, "lodge_root", lambda: tmp_path)
+    monkeypatch.setattr(mirror, "DRAWN", 0)
+    screen, got = ["\u2500" * 40 + "\n Do you want to proceed?"], []
+    monkeypatch.setattr(mirror.TmuxScreen, "__call__", lambda self, session: screen[0])
+    switch = lambda state: (tmp_path / "woltspace.json").write_text(json.dumps({"chat_mirror": state}))  # noqa: E731
+    switch({"permissions": True})
+    c, _ = new_chat(phone)
+    c = phone.keep(c["thread"], "softie", chosen=True, session="softie-test-chat-123456")
+    event = {"session": c["session"], "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}}
+
+    def hook():
+        got.append(json.loads(ask("POST", "/hook/mirror", event, **{"Sec-Fetch-Site": None})[2]))
+    thread = threading.Thread(target=hook, daemon=True)
+    thread.start()
+    until = time.time() + 5
+    while not any("buttons: " in t for t in texts(phone, c["thread"])) and time.time() < until:
+        time.sleep(0.01)
+    allow, deny = texts(phone, c["thread"])[-1].rsplit("buttons: ", 1)[1].split(" | ")
+    return c, switch, screen, (thread, got), allow, deny
+
+
+def _drain(phone, c):
+    with phone.db() as conn:
+        conn.execute("update delivery set due=0")
+    asyncio.run_coroutine_threadsafe(phone.drain_thread(c["thread"]), phone.LOOP).result(5)
+    return [b.get("text") or b.get("caption") or k for k, _, _, b in phone.CLIENT.events]
+
+
+def test_whatever_is_sent_while_a_permission_is_open_waits_and_a_tap_does_not(door, monkeypatch, tmp_path):
+    phone, ask = door
+    c, _, screen, (hook, got), allow, _ = _permission(phone, ask, monkeypatch, tmp_path)
+    t = c["thread"]
+    assert ask("POST", f"/api/files?thread={t}&name=a.txt&size=3&text=a+file", b"abc")[0] == 200
+    assert ask("POST", f"/api/voice?thread={t}&seconds=1", b"ogg", **OGG)[0] == 200
+    assert ask("POST", "/api/messages", {"text": "go on", "thread": t})[0] == 200
+    assert _drain(phone, c) == [] == _drain(phone, c) and hook.is_alive()
+    asked = next(m for m in phone.after(0) if "Permission needed" in m.get("text", ""))
+    assert phone.react(asked["id"], "\U0001f44d")[0] == 200  # typed into the terminal, it would be a yes
+    assert not asyncio.run(phone.deliver_reaction()) and not phone.CLIENT.events
+    assert sum(line.startswith("Your message waits: ") for line in texts(phone, t)) == 1
+    for _ in range(2):  # the page sends a tap again when its answer was lost
+        assert ask("POST", "/api/messages", {"text": allow, "thread": t, "cid": "tap1"})[0] == 200
+    hook.join(5)
+    assert got == [{"ok": True, "decision": "allow"}] and "That request is no longer open." not in texts(phone, t)
+    assert _drain(phone, c) == []  # its dialog is still up
+    screen[0] = "\u276f "
+    assert _drain(phone, c) == ["a file", "attachment", "go on"]
+    assert asyncio.run(phone.deliver_reaction()) and "reacted" in phone.CLIENT.events[-1][3]["text"]
+
+
+def test_a_button_is_never_typed_after_the_mirror_was_switched_off(door, monkeypatch, tmp_path):
+    phone, ask = door
+    c, switch, screen, (hook, got), _, deny = _permission(phone, ask, monkeypatch, tmp_path)
+    switch({})
+    hook.join(5)
+    assert got == [{"ok": True}]  # let go: the terminal answers
+    assert ask("POST", "/api/messages", {"text": deny, "thread": c["thread"]})[0] == 200
+    assert ask("POST", "/api/messages", {"text": "no, wait", "thread": c["thread"]})[0] == 200
+    assert _drain(phone, c) == []  # the dialog is still up, and Enter is its yes
+    screen[0] = "\u276f "
+    assert _drain(phone, c) == ["no, wait"]
+    asked = next(m for m in phone.after(0) if "Permission needed" in m.get("text", ""))
+    assert "buttons:" not in asked["text"]
+
+
+def test_a_group_waits_for_the_member_whose_terminal_asks_and_for_no_other(phone, monkeypatch, tmp_path):
+    import mirror
+    for kept in (mirror.WAITING, mirror.HOLDING, mirror.UNTIL):
+        kept.clear()
+    monkeypatch.setattr(phone, "lodge_root", lambda: tmp_path)
+    monkeypatch.setattr(mirror, "DRAWN", 0)
+    asking, idle = "softie-test-chat-123456", "commie-test-chat-123456"
+    screens = {asking: "\u2500" * 40 + "\n Do you want to proceed?"}
+    monkeypatch.setattr(mirror.TmuxScreen, "__call__", lambda self, session: screens.get(session, ""))
+    phone.CLIENT.welcome = {"features": ["from_wolt"]}
+    root, _ = new_chat(phone)
+    t = root["thread"]
+    phone.keep(t, "softie", gid=t, lead="softie", members=["softie", "commie"], closed=False)
+    slot = {w: uuid.uuid5(uuid.NAMESPACE_URL, t + "/" + w).hex for w in ("softie", "commie")}
+    phone.keep(slot["softie"], "softie", parent=t, chosen=True, session="softie-old-chat-123456", next=asking)
+    phone.keep(slot["commie"], "commie", parent=t, chosen=True, session=idle)
+    phone.permissions_side().event({"session": asking, "hook_event_name": "PermissionRequest", "tool_name": "Bash"})
+
+    def drain():
+        with phone.db() as conn:
+            conn.execute("update delivery set due=0")
+        asyncio.run(phone.drain_thread(t))
+        phone.DRAIN_LOCKS.clear(), phone.CHAT_LOCKS.clear()  # each belongs to the loop that made it
+
+    def got(wolt):
+        return [b["text"] for k, r, _, b in phone.CLIENT.events if k == "message" and r == phone.route_of({"thread": slot[wolt], "wolt": wolt})]
+    m = phone.append("human", email=ME, text="hello all", thread=t, deliver=True)
+    phone.keep(slot["softie"], "softie", next=None)  # the message keeps the session it was written for
+    drain()
+    assert not got("softie") and len(got("commie")) == 1
+    phone.keep(slot["commie"], "commie", working_until=None)  # it answered
+    phone.permissions_side().arm(idle)  # and now asks for a permission itself
+    screens[idle] = screens[asking]
+    drain()
+    assert not got("softie") and len(got("commie")) == 1 and not phone.chat(slot["commie"]).get("working_until")
+    assert [x.startswith("Your message waits: ") for x in texts(phone, t)] == [True]  # told once, by the one that waits
+    # a reaction goes to the session that wrote, whichever the member has now
+    mid = asyncio.run(phone.on_send(notification(phone.route_of({"thread": slot["softie"], "wolt": "softie"}), "done", asking)))["message_id"]
+    phone.keep(slot["softie"], "softie", next=None)
+    assert phone.react(mid, "\U0001f44d")[0] == 200
+    assert not asyncio.run(phone.deliver_reaction())
+    screens.clear()
+    drain()
+    assert len(got("softie")) == 1 and "hello all" in got("softie")[0] and len(got("commie")) == 1
+    assert asyncio.run(phone.deliver_reaction()) and "reacted" in got("softie")[-1]
+    with phone.db() as conn:
+        assert not conn.execute("select count(*) from delivery_frames where n=?", (m["n"],)).fetchone()[0]

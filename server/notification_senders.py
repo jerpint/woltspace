@@ -49,7 +49,7 @@ async def _via_connector(method: str, chat_id: str, text: str,
     except connector_broker.SendFailed as exc:
         if exc.status == "refused":
             raise TelegramRefused(str(exc)) from None
-        raise RuntimeError(f"telegram {exc.status}: {exc}") from None
+        raise connector_broker.send_error("telegram", exc) from None
     except connector_broker.ConnectorUnavailable as exc:
         raise RuntimeError(str(exc)) from None
 

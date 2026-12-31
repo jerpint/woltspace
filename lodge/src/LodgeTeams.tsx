@@ -1,11 +1,12 @@
 // A lodge phone: the lodge's teams, the other side of the Wolts screen's switch. The list of teams, a team's room (posts,
 // replies, and the choice of who a post wakes), and its settings (name, lead, members). The lodge's own server
 // answers these calls and decides who may: a room or a change it refuses is said so here, never worked around.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ChevronLeft, Plus, X } from "lucide-react";
 import { Section, Row } from "./ui/parts";
 import { Button, IconButton, LinkButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
+import { Press } from "./ui/Press";
 import { Tabs } from "./ui/Tabs";
 import { Face } from "./ui/Face";
 import { woltFace } from "./Message";
@@ -114,6 +115,14 @@ function TeamForm({
           className={`${field} block w-full h-9`}
         />
       </Section>
+      <div className="mt-3 flex items-center gap-3">
+        <Button tone="main" size="sm" disabled={busy || !name.trim() || !lead} onClick={save}>
+          {busy ? "Saving…" : id ? "Save team" : "Create team"}
+        </Button>
+        <span role="status" className={note}>
+          {said}
+        </span>
+      </div>
       <Section title="On the team" aside={on.length ? `${on.length} · tap Lead to choose the lead` : undefined}>
         {id && !lead && <p className="mb-2 text-label text-waiting-ink">No active team lead. Choose a lead to save.</p>}
         {on.length === 0 && <p className={note}>Nobody yet. Add wolts from the list below; the first one leads.</p>}
@@ -176,21 +185,19 @@ function TeamForm({
           </p>
         )}
       </Section>
-      <div className="mt-4 flex items-center gap-3">
-        <Button tone="main" size="sm" disabled={busy || !name.trim() || !lead} onClick={save}>
-          {busy ? "Saving…" : id ? "Save team" : "Create team"}
-        </Button>
-        <span role="status" className={note}>
-          {said}
-        </span>
-      </div>
     </>
   );
 }
 
 type At = { team: Team; tab: "room" | "settings" } | "new" | null;
 
-export function LodgeTeamsBody({ wolts }: { wolts: Wolt[] }) {
+export function LodgeTeamsBody({
+  wolts,
+  title,
+}: {
+  wolts: Wolt[];
+  title?: ReactNode; // the page's heading, beside "New team" on the list of teams
+}) {
   const [teams, setTeams] = useState<Team[] | null | "off" | "owner" | "down">(null);
   const [at, setAt] = useState<At>(null);
   const [ownerOnly, setOwnerOnly] = useState(false); // the lodge refused a room or settings: only the roster shows
@@ -235,7 +242,7 @@ export function LodgeTeamsBody({ wolts }: { wolts: Wolt[] }) {
   );
   if (at === "new")
     return (
-      <div className="px-4 pb-6">
+      <div className="px-4 pb-6 max-w-xl">
         {back}
         <b className="block mt-2 font-mono text-ui-lg text-ink">New team</b>
         {ownerOnly ? (
@@ -256,7 +263,7 @@ export function LodgeTeamsBody({ wolts }: { wolts: Wolt[] }) {
   if (at) {
     const team = teams.find((t) => t.team_id === at.team.team_id) || at.team;
     return (
-      <div className="px-4 pb-6">
+      <div className="px-4 pb-6 max-w-xl">
         {back}
         <b className="block mt-2 font-mono text-ui-lg text-ink">{team.name}</b>
         {ownerOnly ? (
@@ -303,33 +310,60 @@ export function LodgeTeamsBody({ wolts }: { wolts: Wolt[] }) {
   }
   return (
     <div className="px-4 pb-6">
-      <Section
-        title="Lodge teams"
-        aside={
-          <Button size="sm" tone="plain" icon={<Plus size={14} />} onClick={() => setAt("new")}>
-            New team
-          </Button>
-        }
-      >
-        {teams.length === 0 && (
-          <p className={note}>No teams in this lodge yet. A team is a few wolts with a lead and a room of their own.</p>
-        )}
-        {teams.map((t) => (
-          <Row
-            key={t.team_id}
-            title={t.name}
-            line={
-              (t.members || []).length
-                ? (t.members || []).map((m) => (m.role === "lead" ? `${m.wolt} (lead)` : m.wolt)).join(" · ")
-                : t.lead
-                  ? `Lead · ${t.lead}`
-                  : "No active team lead"
-            }
-            aside={t.members ? String(t.members.length) : undefined}
-            onClick={() => setAt({ team: t, tab: "room" })}
-          />
-        ))}
-      </Section>
+      <div className="flex items-center justify-between gap-3">
+        {title}
+        <Button
+          size="float"
+          tone="plain"
+          title="Make a new team"
+          className="flex-none"
+          icon={
+            <span className="flex -space-x-2 -ml-1">
+              {wolts.slice(0, 3).map((w) => (
+                <Face key={w.wolt} src={face(w.wolt)} size="sm" />
+              ))}
+            </span>
+          }
+          onClick={() => setAt("new")}
+        >
+          New team
+        </Button>
+      </div>
+      <p className="m-0 mt-1 mb-5 text-body text-ink-soft">
+        {teams.length
+          ? `${teams.length} ${teams.length === 1 ? "team" : "teams"} in the lodge`
+          : "No teams yet. A team is a few wolts with a lead and a room of their own."}
+      </p>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+        {teams.map((t) => {
+          const members = [...(t.members || [])].sort((x, y) => Number(y.role === "lead") - Number(x.role === "lead"));
+          return (
+            <Press
+              key={t.team_id}
+              onClick={() => setAt({ team: t, tab: "room" })}
+              className="block w-full min-w-0 text-center rounded-card border border-line bg-panel px-3 pt-4 pb-3 cursor-pointer shadow-card hover:border-acc transition"
+            >
+              <span className="flex justify-center items-end -space-x-3 h-16">
+                {members.slice(0, 4).map((m, i) => (
+                  <Face key={m.wolt} src={face(m.wolt)} size={i ? "md" : "lg"} />
+                ))}
+                {members.length > 4 && (
+                  <span className="relative w-9 h-9 grid place-items-center rounded-full border-2 border-line bg-paper font-mono text-meta text-dim">
+                    +{members.length - 4}
+                  </span>
+                )}
+              </span>
+              <b className="block mt-2 truncate font-mono text-ui text-ink">{t.name}</b>
+              <span className="block truncate font-mono text-meta text-dim">
+                {members.length} {members.length === 1 ? "wolt" : "wolts"}
+              </span>
+              <span className="block truncate font-mono text-meta text-dim">
+                {t.lead ? `lead ${t.lead}` : "no active lead"}
+              </span>
+            </Press>
+          );
+        })}
+      </div>
     </div>
   );
 }

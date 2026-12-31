@@ -258,6 +258,11 @@ class CodexApprovals:
     Only Allow and Deny: never "for the session". Never raises."""
 
     ASKS = {"item/commandExecution/requestApproval": "command", "item/fileChange/requestApproval": "file change"}
+    # The fields of a request that are shown, or that ask for nothing by themselves. Any other one that is set
+    # (additionalPermissions, or what a later codex adds) is something the chat does not show.
+    KNOWN = {"kind", "threadId", "turnId", "itemId", "startedAtMs", "approvalId", "environmentId", "reason",
+             "networkApprovalContext", "command", "cwd", "grantRoot", "commandActions", "proposedExecpolicyAmendment",
+             "proposedNetworkPolicyAmendments", "availableDecisions"}
 
     def __init__(self, send, thread: str, session: str | None = None, wolts_dir: str | None = None):
         self.send, self.thread = send, thread
@@ -305,6 +310,7 @@ class CodexApprovals:
         """What the chat shows for one request, and whether that is all the request covers. Without the whole
         of it there is no Allow in the chat: the owner must not approve more than they can read."""
         reason = str(params.get("reason") or "").strip()
+        clear = params.get("kind") in (None, "command") and not any(v for k, v in params.items() if k not in self.KNOWN)
         if method.startswith("item/fileChange"):
             changes = self.files.pop(params.get("itemId"), None) or []
             root = str(params.get("grantRoot") or "").strip()  # asks for a whole folder, for the session
@@ -314,13 +320,13 @@ class CodexApprovals:
                      *([f"write access to: {root}"] if root else []), *([f"reason: {reason}"] if reason else []),
                      *(f"{kind or 'change'} {path}:\n{diff}" for path, kind, diff in changes
                        if isinstance(diff, str) and diff)]
-            return {"file_path": "\n".join(lines)}, known and not root
+            return {"file_path": "\n".join(lines)}, clear and known and not root
         command, net = str(params.get("command") or "").strip(), params.get("networkApprovalContext") or {}
-        cwd = params.get("cwd")
-        lines = [*([command] if command else []),
+        cwd, place = params.get("cwd"), params.get("environmentId")
+        lines = [*([command] if command else []), *([f"environment: {place}"] if place else []),
                  *([f"network access: {net.get('protocol')} {net.get('host')}"] if net else []),
                  *([f"in: {cwd}"] if isinstance(cwd, str) and cwd else []), *([f"reason: {reason}"] if reason else [])]
-        return {"command": "\n".join(lines) or "a command"}, bool(command or net)
+        return {"command": "\n".join(lines) or "a command"}, clear and bool(command or net)
 
     def wait(self, request, entry: tuple, whole: bool = True) -> None:
         try:
@@ -499,16 +505,26 @@ class OpencodeMirror:
     def ask(self, data: dict) -> None:
         if not chat_mirror.active(self.wolts_dir):
             return
-        what = "\n".join(str(r) for r in data.get("resources") or []) or str(data.get("message") or "")
-        tool = str(data.get("action") or "a tool")
+        tool, message = str(data.get("action") or "a tool"), str(data.get("message") or "")
+        what = "\n".join(str(r) for r in data.get("resources") or []) or message
+        more = dict(data["metadata"]) if isinstance(data.get("metadata"), dict) else {}
+        # An edit carries its change as one patch for each file, as one diff, or as both.
+        files, diff = more.pop("files", None), more.pop("diff", None)
+        if isinstance(files, list) and files and all(isinstance(f, dict) and f.get("patch") for f in files):
+            diff = "\n".join(f"{f.get('status') or 'change'} {f.get('file')}:\n{f['patch']}" for f in files)
+        elif files:
+            more["files"] = files
+        shown = {"command": what or tool, **{k: v for k, v in (
+            ("message", message if message != what else ""), ("diff", diff), ("details", more)) if v}}
         # With the stream's round: the same request is listed again after the stream came back, as a new one.
-        entry = (tool, {"command": what or tool}, f"{self.round}:{data['id']}")
+        entry = (tool, shown, f"{self.round}:{data['id']}")
         with self.lock:
             if data["id"] in self.open:
                 return  # the stream told it twice
             self.open[data["id"]] = entry
-        # Nothing but the action's name to show: no Allow in the chat for what the owner cannot read.
-        threading.Thread(target=self.wait, args=(data["id"], entry, bool(what)), daemon=True).start()
+        # Nothing but the action's name to show, or an edit without its change: no Allow for what cannot be read.
+        whole = bool(what) and (tool != "edit" or bool(diff))
+        threading.Thread(target=self.wait, args=(data["id"], entry, whole), daemon=True).start()
 
     def waiting(self, listed) -> None:
         """Requests that were open before the stream was: asked now, as if they had just come."""

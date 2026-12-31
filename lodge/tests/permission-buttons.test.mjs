@@ -37,14 +37,14 @@ const vite = await createServer({
 const { Message } = await vite.ssrLoadModule("/src/Message.tsx");
 await vite.close();
 
-async function choices(t, text) {
+async function choices(t, text, later = []) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   const m = { id: "m1", n: 1, kind: "wolt", wolt: "w", text, ts: 0 };
   const ctx = {
     me: "a@b.c",
-    all: [m],
+    all: [m, ...later.map((text, i) => ({ id: `h${i}`, n: 2 + i, kind: "human", email: "a@b.c", thread: "m1", text }))],
     wolts: [],
     people: [],
     seen: {},
@@ -59,7 +59,8 @@ async function choices(t, text) {
     await act(async () => root.unmount());
     host.remove();
   });
-  return [...host.querySelectorAll('[aria-label="Choices"] button')].map((b) => b.getAttribute("style"));
+  const buttons = [...host.querySelectorAll('[aria-label="Choices"] button')];
+  return buttons.map((b) => b.getAttribute("style") + (b.disabled ? " disabled" : ""));
 }
 
 test("a wolt's first choice is filled in as its pick", async (t) => {
@@ -68,9 +69,12 @@ test("a wolt's first choice is filled in as its pick", async (t) => {
 });
 
 test("Allow and Deny are drawn alike", async (t) => {
-  const code = "\u200b\u200c\u200d\u2060\u200b\u200c\u200d\u2060";
-  const [allow, deny] = await choices(t, `Permission needed: Bash\nbuttons: Allow${code} | Deny${code}`);
+  const code = "\u200b\u200c\u200d\u2060".repeat(8); // as long as the lodge makes it
+  const asked = `Permission needed: Bash\nbuttons: Allow${code} | Deny${code}`;
+  const [allow, deny] = await choices(t, asked);
   assert.equal(allow, deny);
+  assert.deepEqual(await choices(t, asked, ["wait, why?"]), [allow, deny], "your own words leave them usable");
+  for (const style of await choices(t, asked, ["wait, why?", `Deny${code}`])) assert.match(style, / disabled$/);
 });
 
 // the command's box in a message, as drawn

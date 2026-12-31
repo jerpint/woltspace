@@ -7,6 +7,8 @@ import { answers } from "./roomChanges";
 import { remember, snapshot } from "./roomSnapshot";
 import { isVisible, onVisibility } from "./visible.js";
 import type { ContinuationRef, SessionMeta } from "./sessionsApi";
+import type { QuestionPrompt, QuestionReplyStored } from "./question";
+export { sendQuestionReply } from "./question";
 
 export type Person = { email: string; name: string; color: string; guest?: boolean }; // guest: came in with the invite link, name not checked
 export type Wolt = {
@@ -65,6 +67,8 @@ export type Msg = {
   activity?: Activity;
   terminal?: string;
   meta?: Record<string, string>; // from a lodge connector: its session's terminal ("Open terminal") and what it knows of it ("Info")
+  question?: QuestionPrompt;
+  question_reply?: QuestionReplyStored;
   draft?: string; // a chat opened with a wolt and nothing said yet: that wolt. Only on this page; it starts on your first words
   to?: string[]; // new-chat recipients on this page until /api/state brings who or groups
   localUrl?: string;

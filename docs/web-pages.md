@@ -87,7 +87,7 @@ The page is there when `teams.discovery` is on; its messages also need `inbox.en
 ## Inbox
 
 With `inbox.enabled` on, `/inbox` shows how much mail waits for each wolt and how old it is. "Show messages" reads it. No
-menu links to the page, so type the address. A wolt's own site has the same behind its "Inbox" button.
+menu links to the page, so type the address.
 
 ## Terminal
 

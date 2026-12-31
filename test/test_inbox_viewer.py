@@ -1,5 +1,5 @@
 """The owner's read-only inbox viewer: Store.messages, GET /inbox/messages and the
-two mounts (the site shell's right pill, the lodge Inbox page). Real SQL on a dummy root."""
+lodge Inbox page. Real SQL on a dummy root."""
 
 import json
 import shutil
@@ -115,7 +115,7 @@ def test_viewing_changes_nothing(store):
     assert {t: rows(store.root, f"SELECT * FROM {t}") for t in tables} == before
 
 
-def test_the_inbox_page_mounts_the_same_viewer(tmp_path, monkeypatch):
+def test_the_inbox_page_mounts_the_viewer(tmp_path, monkeypatch):
     monkeypatch.setattr(server_app, "WOLTS_DIR", tmp_path)
     page = TestClient(server_app.app, base_url="http://localhost:7777").get("/inbox")
     assert page.status_code == 200 and 'id="inbox-messages"' in page.text
