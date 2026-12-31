@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import "./install"; // catches the browser's install prompt at load, before anything shows
 import { App } from "./App";
 import { EmbedChat } from "./EmbedChat";
+import { isEmbedPath } from "./embedPath";
 import "./index.css";
 import { restWhenQuiet, stillWhileHidden } from "./still";
 
@@ -12,6 +13,6 @@ restWhenQuiet();
 const as = new URLSearchParams(location.search).get("as");
 if (as) document.cookie = "as=" + encodeURIComponent(as) + "; path=/; SameSite=Strict";
 
-const embed = location.pathname === "/lodge-embed" || location.pathname === "/lodge-embed/";
+const embed = isEmbedPath(location.pathname);
 const rootEl = document.getElementById("root");
 if (rootEl) createRoot(rootEl).render(embed ? <EmbedChat /> : <App />);

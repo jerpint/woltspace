@@ -119,6 +119,13 @@ def test_the_parent_address_is_never_read_from_the_request(button):
     assert _ancestors("http://127.0.0.1:7777/lodge-embed?app=private") == "'none'"
 
 
+@pytest.mark.parametrize("path", ["/%6Codge-embed", "/lodge%2Dembed", "/lodge-embe%64/"])
+def test_the_chats_address_spelled_another_way_frames_nowhere(button, path):
+    """The page there would not know itself as the small chat, and draw the whole Lodge in the app."""
+    assert _allowed() and _ancestors(f"{LOCAL}{path}?app=private") == "'none'"
+    assert _ancestors(f"https://{LODGE}{path}?app=private") == "'none'"
+
+
 def test_the_script_writes_no_html_and_posts_to_the_lodge_alone():
     js = (server_app.STATIC_DIR / "wolt-shell" / "app-button.js").read_text()
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "fetch(", "XMLHttpRequest",
