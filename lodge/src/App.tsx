@@ -8,7 +8,7 @@ import { markSentMotion } from "./sentMotion";
 import { phoneMotion } from "./motionStyle";
 import { sendHandoff } from "./sendHandoff";
 import { Listening, type Recording } from "./Listening";
-import { Message, type Ctx, woltFace, roomWolts } from "./Message";
+import { Message, type Ctx, woltColor, woltFace, roomWolts } from "./Message";
 import {
   type ChatTarget,
   type FileInfo,
@@ -59,6 +59,9 @@ import { openSessionChat } from "./sessionsApi";
 import { GroupSeatsBar } from "./GroupSeatsBar";
 import { GROUP_SEATS_EVENT } from "./lodgeCommands";
 import { cleanPreview, pickPreferredWoltChat } from "./sessionsListModel";
+import { SessionDividerPill } from "./UnifiedChatControls";
+import type { UnifiedMsgMeta } from "./unifiedChats";
+import { UnifiedWoltView } from "./UnifiedWoltView";
 import { closeLodgeMap, LodgeMap, openLodgeMap } from "./LodgeMap";
 import {
   ChatTabs,
@@ -627,6 +630,9 @@ export function ChatView({
   divider,
   branches,
   header,
+  unifiedMeta,
+  targetThreadId,
+  onPickSession,
 }: {
   list: Msg[];
   ctx: Ctx;
@@ -641,6 +647,9 @@ export function ChatView({
   divider?: number;
   branches?: Set<string>;
   header?: React.ReactNode;
+  unifiedMeta?: Map<string, UnifiedMsgMeta>;
+  targetThreadId?: string;
+  onPickSession?: (chatId: string) => void;
 }) {
   const feed = (
     <Feed
@@ -656,6 +665,9 @@ export function ChatView({
       stick={stick}
       place={place}
       need={need}
+      unifiedMeta={unifiedMeta}
+      targetThreadId={targetThreadId}
+      onPickSession={onPickSession}
     />
   );
   if (!terminal)
@@ -840,6 +852,9 @@ export function Feed({
   humans,
   flip,
   need,
+  unifiedMeta,
+  targetThreadId,
+  onPickSession,
 }: {
   list: Msg[];
   ctx: Ctx;
@@ -855,6 +870,9 @@ export function Feed({
   humans?: boolean;
   flip?: React.MutableRefObject<() => void>; // humans: fold each stretch of agents' messages under a rule; flip: called just before it changes, to keep your place
   need?: string; // a message that must be drawn however old it is (the one a notification or a link points at)
+  unifiedMeta?: Map<string, UnifiedMsgMeta>;
+  targetThreadId?: string;
+  onPickSession?: (chatId: string) => void;
 }) {
   // Only the newest messages are drawn, and older ones as you read back up: a chat of hundreds of messages opened as
   // slowly as all of them took to draw, every time you came back to it. Each chat starts again from the newest.
@@ -1021,7 +1039,8 @@ export function Feed({
     }
   }
   let lastDay = "",
-    lastWho = "";
+    lastWho = "",
+    lastChatId = "";
   return (
     <div className="flex-1 min-h-0 relative flex flex-col">
       <div
@@ -1053,10 +1072,13 @@ export function Feed({
                 day = d.toLocaleDateString([], { day: "numeric", month: "long" });
               const who = m.kind === "human" ? m.email! : "wolt:" + m.wolt,
                 newDay = day !== lastDay;
+              const meta = unifiedMeta?.get(m.cid || m.id);
+              const newSession = Boolean(meta && meta.chatId !== lastChatId);
+              if (meta) lastChatId = meta.chatId;
               const thread = replies?.get(m.id) || [];
               const isBranch = branches ? branches.has(m.id) : thread.length > 0;
               const canOpen = Boolean(open && !m.pending && !m.failed && (!branches || isBranch));
-              const run = newDay || who !== lastWho;
+              const run = newDay || newSession || who !== lastWho;
               lastDay = day;
               lastWho = isBranch || thread.length || m.meta?.note ? "" : who; // a thread, or a session divider, breaks the run: the next bubble shows its name
               return {
@@ -1069,6 +1091,14 @@ export function Feed({
                           {day}
                         </span>
                       </div>
+                    )}
+                    {newSession && meta && onPickSession && (
+                      <SessionDividerPill
+                        meta={meta}
+                        targeted={meta.chatId === targetThreadId}
+                        compact={ctx.compact}
+                        onPick={onPickSession}
+                      />
                     )}
                     {/* like Slack: tap a message to open its thread (links, players, pictures and a voice note's words keep their own tap) */}
                     <div
@@ -1768,7 +1798,16 @@ export function App() {
   const [menu, setMenu] = useState(false);
   const [who, setWho] = useState<Who>(""); // someone's card, opened from the strip
   const [mapChat, setMapChat] = useState(false); // the open chat sits over the lodge map (a wolt tapped there), not in place of it
-  const open = (id: string) => setThread(id); // opened from the threads list, back returns to it
+  const [unifiedWolt, setUnifiedWolt] = useState<{ wolt: string; focus: string | null; target: string } | null>(null);
+  const open = (id: string) => {
+    setUnifiedWolt(null);
+    setThread(id);
+  }; // opened from the threads list, back returns to it
+  const openWoltChat = (wolt: string, focusChatId?: string) => {
+    setThread("");
+    setUnifiedWolt({ wolt, focus: focusChatId || null, target: focusChatId || "" });
+  };
+  const hasOpenChat = Boolean(thread || unifiedWolt);
   // A lodge phone with a keyboard: hop between chats without the mouse, the way you hop between panes in a terminal.
   // Alt+↓/↑ the next and the previous chat (the list's own order), Alt+1…9 straight to one, Alt+` back to the chat you
   // were just in, ⌘K or Ctrl+K to the search box. After a hop the cursor is in the message box.
@@ -1790,8 +1829,8 @@ export function App() {
     }
   };
   useEffect(() => {
-    if (thread) place("messages");
-  }, [thread]); // a chat opened from anywhere is in Messages
+    if (thread || unifiedWolt) place("messages");
+  }, [thread, unifiedWolt]); // a chat opened from anywhere is in Messages
   // the chats on your desk, as tabs: a chat you open joins them and stays until you close its tab (remembered on this computer)
   const [tabs, setTabs] = useState<string[]>(() => {
     try {
@@ -2041,7 +2080,7 @@ export function App() {
         />
       </div>
     ) : null;
-  const covered = !roomy && (thread ? !mapChat : !!mobPage); // on a phone: the chat list is behind an open chat, or Home or Wolts
+  const covered = !roomy && (hasOpenChat ? !mapChat : !!mobPage); // on a phone: the chat list is behind an open chat, or Home or Wolts
   const homeView = state.layout ? (
     <div className="pb-24">
       <WoltStrip left only={state.active} state={state} person={person} open onPick={setWho} />
@@ -2051,7 +2090,9 @@ export function App() {
         ctx={ctx}
         chats={chatsByWolt(roots, replies, state, seen)}
         current={thread}
+        currentWolt={unifiedWolt?.wolt}
         onOpenChat={open}
+        onOpenWoltChat={openWoltChat}
         onOpenSession={(wolt, name) => {
           setMob("chats");
           void openSession(wolt, name);
@@ -2081,7 +2122,10 @@ export function App() {
     (r) => unread(replies.get(r.id) || [], seen[r.id], state.me) || rootFresh(r, seen, state.me),
   ).length;
   // on a phone: from the left edge, a chat slides back to the chat list, and the side pane back to its chat
-  const swipe = useSwipeBack(() => setThread(""));
+  const swipe = useSwipeBack(() => {
+    setThread("");
+    setUnifiedWolt(null);
+  });
 
   // Where the app opens. A tapped notification lands on its message: inside its thread if it's a reply, or the main
   // chat scrolled to it. Opening it normally, or coming back after a while, lands home: the threads list.
@@ -3181,6 +3225,67 @@ export function App() {
     if (trayPages[0]) setPaging(trayPages[0].id);
     else if (trayWolt) setTray((t) => ({ ...t, at: "site" }));
   }, [sheet, thread, paging, siteOn, trayPages[0]?.id]);
+  const unifiedChatSheet = () => {
+    if (!unifiedWolt) return null;
+    const { wolt, focus, target } = unifiedWolt;
+    const totalMsgs = deskChats
+      .filter((c) => !c.group && c.wolt === wolt)
+      .reduce((n, c) => n + 1 + (replies.get(c.id)?.length || 0), 0);
+    return (
+      <ThreadSheet
+        key={`wolt:${wolt}`}
+        link={state.lodge ? lodgeLink : undefined}
+        back={!roomy}
+        name={woltName(wolt, state.members.wolts)}
+        color={woltColor(wolt, state.members.wolts)}
+        count={Math.max(0, totalMsgs - 1)}
+        close={() => setUnifiedWolt(null)}
+      >
+        <UnifiedWoltView
+          wolt={wolt}
+          focusChatId={focus}
+          targetChatId={target}
+          state={state}
+          chats={deskChats}
+          replies={replies}
+          onFocusChat={(id) => setUnifiedWolt((u) => (u ? { ...u, focus: id, target: id || u.target } : u))}
+          onTargetChat={(id) => setUnifiedWolt((u) => (u ? { ...u, target: id } : u))}
+          onOpenThread={open}
+          onNewSession={(opts) => setNewSessionModal(opts)}
+          onMarkRead={mark}
+          renderFocusBar={(focusChat, focusSession) => {
+            const term = chatTerm(focusChat.id, wolt);
+            return (
+              <ChatSessionBar
+                thread={focusChat.id}
+                wolt={wolt}
+                session={focusSession}
+                state={state}
+                terminal={term.link || undefined}
+                onTerminal={term.frame ? () => openTerminal(focusChat.id, wolt, "list") : undefined}
+                onNewSession={() => setNewSessionModal({ wolt, fromThread: focusChat.id, fromSession: focusSession })}
+                onOpenThread={open}
+              />
+            );
+          }}
+          renderFeed={({ list, place: feedPlace, unifiedMeta, targetThreadId, onPickSession }) => (
+            <ChatView
+              list={list}
+              seen={seen}
+              ctx={{ ...ctx, rows: true }}
+              state={state}
+              stick={stickThread}
+              place={feedPlace}
+              unifiedMeta={unifiedMeta}
+              targetThreadId={targetThreadId}
+              onPickSession={onPickSession}
+            />
+          )}
+          renderComposer={composerFor}
+        />
+      </ThreadSheet>
+    );
+  };
   const chatSheet = () => {
     const stream = state.lodge && thread ? buildSessionStream(thread, roots, replies, state, seen) : null;
     const solo = Boolean(state.lodge && thread && activeNow.w && !state.groups?.[thread]);
@@ -3343,7 +3448,13 @@ export function App() {
           fromSession={newSessionModal.fromSession}
           onClose={() => setNewSessionModal(null)}
           onCreated={(res) => {
-            void refresh().then(() => open(res.thread));
+            void refresh().then(() => {
+              if (unifiedWolt && unifiedWolt.wolt === newSessionModal.wolt) {
+                setUnifiedWolt((u) => (u ? { ...u, focus: u.focus ? res.thread : null, target: res.thread } : u));
+              } else {
+                open(res.thread);
+              }
+            });
           }}
         />
       )}
@@ -3542,8 +3653,8 @@ export function App() {
               onText={(t) => sayIn(c.id, t)}
               onFiles={(f, t) => files(f, t, c.id)}
               onMic={() => {
-                setThread(c.id);
-                mic();
+                if (!unifiedWolt) setThread(c.id);
+                mic({ thread: c.id });
               }}
               lodgeCommandsAllowed={c.group ? lodgeGroup(c.id) : !!c.wolt}
               groupCommands={lodgeGroup(c.id)}
@@ -3564,18 +3675,20 @@ export function App() {
         {/* on a phone the chat list stays underneath an open chat, so swiping the chat away shows where you're going */}
         {lodgeDesk && (
           <Rail
-            at={thread ? "messages" : spot}
+            at={hasOpenChat ? "messages" : spot}
             waiting={chatsByWolt(roots, replies, state, seen).filter((c) => c.fresh && c.last.kind === "wolt").length}
             onHome={() => {
               setThread("");
+              setUnifiedWolt(null);
               place("home");
             }}
             onMessages={() => {
-              if (thread) shutList(!listShut);
+              if (hasOpenChat) shutList(!listShut);
               else place("messages");
             }}
             onWolts={() => {
               setThread("");
+              setUnifiedWolt(null);
               place("wolts");
             }}
             onApps={() => setAppsOpen(true)}
@@ -3589,8 +3702,8 @@ export function App() {
           <>
             <div
               className="flex-1 min-w-0 flex"
-              aria-hidden={thread ? true : undefined}
-              inert={!!thread}
+              aria-hidden={hasOpenChat ? true : undefined}
+              inert={hasOpenChat}
               data-covered={covered || undefined}
             >
               <Covered.Provider value={covered}>
@@ -3615,23 +3728,25 @@ export function App() {
                 />
               </Covered.Provider>
             </div>
-            {thread && !mapChat && (
+            {hasOpenChat && !mapChat && (
               <div ref={swipe.el} {...swipe.handlers} className="absolute inset-0 z-[20] min-w-0 flex bg-paper">
-                <div className="flex-1 min-w-0 relative">{chatSheet()}</div>
+                <div className="flex-1 min-w-0 relative">{unifiedWolt ? unifiedChatSheet() : chatSheet()}</div>
               </div>
             )}
           </>
         ) : lodgeDesk ? (
           (() => {
-            if (thread ? listShut : spot !== "messages") return null;
+            if (hasOpenChat ? listShut : spot !== "messages") return null;
             return (
               <DeskList
                 state={state}
                 ctx={ctx}
                 chats={deskChats}
                 current={thread}
-                onCollapse={thread ? () => shutList(true) : undefined}
+                currentWolt={unifiedWolt?.wolt}
+                onCollapse={hasOpenChat ? () => shutList(true) : undefined}
                 onOpen={open}
+                onOpenWoltChat={openWoltChat}
                 onOpenSession={(wolt, name) => void openSession(wolt, name)}
                 onNew={() => setStarting(true)}
                 onWolt={toWolt}
@@ -3660,7 +3775,9 @@ export function App() {
         )}
         {twoPane && (
           <div className="flex-1 min-w-0 relative flex">
-            {thread ? (
+            {unifiedWolt ? (
+              <div className="flex-1 min-w-0 relative">{unifiedChatSheet()}</div>
+            ) : thread ? (
               <>
                 {lodgeDesk ? (
                   <div className="flex-1 min-w-0 flex flex-col">
@@ -3882,6 +3999,7 @@ export function App() {
               say={sayIn}
               composer={composerFor}
               onActive={setThread}
+              markRead={mark}
               bridge={dockRef}
               overlays={
                 <>

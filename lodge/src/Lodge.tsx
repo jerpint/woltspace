@@ -276,8 +276,10 @@ type DeskListProps = {
   ctx: Ctx;
   chats: Chat[];
   current: string;
+  currentWolt?: string;
   onCollapse?: () => void;
   onOpen: (id: string) => void;
+  onOpenWoltChat?: (wolt: string, focusChatId?: string) => void;
   onOpenSession?: (wolt: string, sessionName: string) => void;
   onNew: () => void;
   onWolt: (wolt: string) => void;
@@ -297,7 +299,9 @@ export function DeskList(props: DeskListProps) {
         ctx={props.ctx}
         chats={props.chats}
         current={props.current}
+        currentWolt={props.currentWolt}
         onOpenChat={props.onOpen}
+        onOpenWoltChat={props.onOpenWoltChat}
         onOpenSession={props.onOpenSession}
         onStartWolt={props.onWolt}
         onHello={props.onHello}
