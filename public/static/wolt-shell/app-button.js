@@ -11,7 +11,8 @@
  * of its two window buttons was tapped. The bar here is for a chat that is not there yet, or can't be.
  * Messages: frame -> page {shellphone: 1, type: "embed-ready" | "embed-close"}, {..., type: "embed-expand", expanded};
  *           page -> frame {shellphone: 1, type: "embed-ping"}, {..., type: "embed-size", big}, {..., type: "app-screen", screen},
- *           {..., type: "embed-hidden"}: the drawer closed, so a voice note being recorded is dropped.
+ *           {..., type: "embed-hidden"}: the drawer closed, so a voice note being recorded is dropped and nothing
+ *           that arrives is marked read; {..., type: "embed-shown"}: it is open again.
  * Place the button with the CSS variables --wolt-button-bottom and --wolt-button-right on :root.
  */
 function woltButton(settings) {
@@ -204,12 +205,14 @@ function woltButton(settings) {
   }
   function show() {
     drawer.hidden = false; open.hidden = true; sent = '';
-    start(); tell(); (bar.hidden ? frame : close).focus();
+    start(); openOrNot(); tell(); (bar.hidden ? frame : close).focus();
     clearInterval(beat); beat = setInterval(tell, 500);
   }
+  function openOrNot() {  // said each time it changes, and again when the chat says it is ready: it may have loaded anew
+    if (ready && frame) frame.contentWindow.postMessage({ shellphone: 1, type: drawer.hidden ? 'embed-hidden' : 'embed-shown' }, LODGE);
+  }
   function hide() {
-    if (ready && frame) frame.contentWindow.postMessage({ shellphone: 1, type: 'embed-hidden' }, LODGE);
-    drawer.hidden = true; open.hidden = false; clearInterval(beat); clearTimeout(wait); if (!ready && frame) { frame.remove(); frame = null; } open.focus();
+    drawer.hidden = true; openOrNot(); open.hidden = false; clearInterval(beat); clearTimeout(wait); if (!ready && frame) { frame.remove(); frame = null; } open.focus();
   }
   function resize(to) {
     big = to;
@@ -236,7 +239,7 @@ function woltButton(settings) {
     clearTimeout(wait);
     if (root.activeElement) frame.focus();  // the bar's button had it, and the bar goes: the chat has its own
     ready = say.hidden = bar.hidden = true;
-    sent = ''; resize(big); tell();
+    sent = ''; resize(big); openOrNot(); tell();
   });
   document.addEventListener('selectionchange', pick);
   document.addEventListener('pointerup', unpick, true);
