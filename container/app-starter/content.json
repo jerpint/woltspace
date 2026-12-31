@@ -1,0 +1,18 @@
+{
+  "title": "App starter",
+  "sections": [
+    {
+      "name": "Start here",
+      "items": [
+        { "id": "content", "title": "Change the content", "text": ["Everything you read here is in content.json.", "Change it, reload the page, and you see the new text. No build needed."], "ask": "What will this app show?" },
+        { "id": "pages", "title": "Change the pages", "text": ["The tabs and pages are in web/src/pages.tsx. They are made of the parts in web/src/kit.tsx.", "Run npm run build in web/ after a change."], "ask": "Which tabs does it need?" }
+      ]
+    },
+    {
+      "name": "The wolt button",
+      "items": [
+        { "id": "button", "title": "Ask about what you see", "text": ["Tap the beaver and look above the message box: that note is what your wolt gets.", "It names this page, the question below, and what you typed."], "ask": "What should the wolt know about each page?" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,105 @@
+#!/usr/bin/env woltspace-python
+"""Make an app from the starter: tabs, a list, a page with a field that saves, and the wolt button.
+
+Usage:
+    new-app <name> [--title "..."] [--description "..."] [--keeper WOLT]
+
+It copies container/app-starter into the apps folder, picks a free port, installs with npm and builds. The app is
+private and is not started. Needs Node 20.19+ or 22.12+ with npm, only here: the lodge itself never needs them.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+
+import apps
+
+STARTER = Path(os.path.realpath(__file__)).parents[1] / "app-starter"
+PORTS = range(4000, 6000)
+
+
+def stop(why: str) -> None:
+    sys.exit(f"new-app: {why}")
+
+
+def node_is_new_enough(said: str) -> bool:
+    m = re.fullmatch(r"v(\d+)\.(\d+)\.\d+.*", said.strip())
+    version = (int(m[1]), int(m[2])) if m else (0, 0)
+    return version >= (22, 12) or (version[0] == 20 and version >= (20, 19))
+
+
+def free_port() -> int:
+    taken = {app.port for app in apps.discover_apps()}
+    for port in PORTS:
+        if port in taken:
+            continue
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)):  # nothing answers there
+                return port
+    stop("no free port between 4000 and 5999")
+
+
+def main() -> None:
+    ask = argparse.ArgumentParser(prog="new-app", description="Make an app from the starter.")
+    ask.add_argument("name", help="small letters, digits and dashes; also its address")
+    ask.add_argument("--title", help="what the app calls itself (default: from the name)")
+    ask.add_argument("--description", default="")
+    ask.add_argument("--keeper", default=os.environ.get("WOLTSPACE_WOLT_NAME") or "", help="the wolt that owns it")
+    args = ask.parse_args()
+
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,40}[a-z0-9]", args.name):
+        stop("a name is 2 to 42 small letters, digits and dashes, and starts with a letter")
+    if not apps.WOLTS_DIR.is_dir():
+        stop(f"no lodge at {apps.WOLTS_DIR}: run it from a wolt session, or set WOLTSPACE_WOLTS_DIR")
+    if not args.keeper:
+        stop("say which wolt owns it: --keeper WOLT")
+    if not (apps.WOLTS_DIR / args.keeper / "wolt" / "wolt.json").is_file():
+        stop(f"there is no wolt called {args.keeper}")
+    folder = apps.APPS_DIR / args.name
+    if apps.app_dir(args.name).exists():
+        stop(f"{args.name} is already there: {apps.app_dir(args.name)}")
+    npm, node = shutil.which("npm"), shutil.which("node")
+    said = subprocess.run([node, "--version"], capture_output=True, text=True).stdout if node else ""
+    if not npm or not node_is_new_enough(said):
+        stop(f"needs Node 20.19+ or 22.12+ with npm; found {said.strip() or 'none'}")
+
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        # The manifest goes in last: the lodge sees the app only once it is whole.
+        shutil.copytree(STARTER, folder, ignore=shutil.ignore_patterns(
+            "woltspace.json", "gitignore", "node_modules", "dist*", "data", "__pycache__"))
+        shutil.copyfile(STARTER / "gitignore", folder / ".gitignore")
+        content = json.loads((folder / "content.json").read_text(encoding="utf-8"))
+        content["title"] = args.title or args.name.replace("-", " ").capitalize()
+        (folder / "content.json").write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print("Installing and building, about a minute", flush=True)
+        for step in (["ci", "--no-audit", "--no-fund"], ["run", "build"]):
+            done = subprocess.run([npm, *step], cwd=folder / "web", capture_output=True, text=True)
+            if done.returncode:
+                raise RuntimeError(f"npm {' '.join(step)} failed:\n{(done.stdout + done.stderr)[-2000:]}")
+        manifest = json.loads((STARTER / "woltspace.json").read_text(encoding="utf-8"))
+        manifest |= {"name": args.name, "keeper": args.keeper, "description": args.description or content["title"],
+                     "port": free_port(), "emoji": apps.random_emoji()}
+        (folder / "woltspace.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    except BaseException as error:
+        shutil.rmtree(folder, ignore_errors=True)  # ours: it was not there before
+        if isinstance(error, (RuntimeError, OSError)):
+            stop(f"{error}\nNothing was left behind.")
+        raise
+    print(f"Made {folder}\n"
+          f"  Start it: Lodge, Apps, {args.name}, or curl -X POST $WOLTSPACE_API/apps/{args.name}/start\n"
+          f"  Open it:  /app/{args.name}/\n"
+          f"  Change it: README.md in that folder says which file does what\n"
+          f"  Check it: cd {folder}/web && npm run check")
+
+
+if __name__ == "__main__":
+    main()

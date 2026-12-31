@@ -26,6 +26,9 @@ with zipfile.ZipFile(DIST / f'woltspace-{python_version}-py3-none-any.whl') as w
                 *(path for path in (ROOT / 'container/skills').rglob('*')
                   if path.is_file() and '__pycache__' not in path.parts
                   and path.suffix != '.pyc'),
+                *(path for path in (ROOT / 'container/app-starter').rglob('*')
+                  if path.is_file() and not {'node_modules', 'dist', '__pycache__'} & set(path.parts)),
+                ROOT / 'container/bin/new-app',
                 ROOT / 'docs/shared-skills.md', ROOT / 'container/bin/notify']
     for source in required:
         relative = source.relative_to(ROOT).as_posix()
