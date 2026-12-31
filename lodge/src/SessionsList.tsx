@@ -55,6 +55,7 @@ export function SessionsList({
   embedded,
   noSearch,
   tiles,
+  header,
   footer,
 }: {
   state: State;
@@ -75,6 +76,7 @@ export function SessionsList({
   embedded?: boolean;
   noSearch?: boolean; // finding things is the menu's job (⌘K): the list keeps one slim line of its own
   tiles?: boolean; // in the lodge's bar: narrow, the chats are a column of faces; the list itself comes with the open bar
+  header?: ReactNode; // above everything, the search included
   footer?: ReactNode;
 }) {
   const [live, setLive] = useState<LodgeSession[] | null>(controlledLive ?? null);
@@ -465,6 +467,7 @@ export function SessionsList({
   if (embedded) {
     return (
       <div className="bg-home">
+        {header}
         {controls}
         {body}
       </div>
@@ -479,6 +482,7 @@ export function SessionsList({
       {tiles ? (
         <>
           <div className="rail-wide flex-1 min-h-0 flex flex-col">
+            {header}
             {controls}
             {body}
           </div>
@@ -514,6 +518,7 @@ export function SessionsList({
         </>
       ) : (
         <>
+          {header}
           {controls}
           {body}
         </>

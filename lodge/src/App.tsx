@@ -46,6 +46,7 @@ import { WolvesSheet } from "./Wolves";
 import { AddAgentSheet } from "./AddAgent";
 import { ToSheet } from "./NewChat";
 import { chatsByWolt, type Chat } from "./Home";
+import { UpdateOffer } from "./UpdateOffer";
 import { SessionsList } from "./SessionsList";
 import {
   ChatContinuationFooter,
@@ -2058,6 +2059,7 @@ export function App() {
         }}
         onStartWolt={toWolt}
         onHello={hello}
+        header={<UpdateOffer dismissible update={state.update} />}
       />
     </div>
   ) : null;
@@ -3774,6 +3776,7 @@ export function App() {
         people={state.members.people}
         push={push}
         freshCount={freshCount}
+        update={state.update}
         onThreads={() => setThread("")}
         onAgent={() => setAdding(true)}
         onEveryone={() => setThread("")}

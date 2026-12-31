@@ -24,6 +24,7 @@ import { LinkModal, roomInvite } from "./InviteModal";
 import { LinkRoom } from "./LinkRoom";
 import type { Person, Wolt } from "./room";
 import { IconButton } from "./ui/Button";
+import { UpdateOffer, type Update } from "./UpdateOffer";
 import { MenuRow } from "./ui/parts";
 import { Press } from "./ui/Press";
 import { installApp, installHelp, installKind, watchInstall } from "./install";
@@ -46,6 +47,7 @@ export function Menu({
   people,
   push,
   freshCount,
+  update,
   onThreads,
   onAgent,
   onEveryone,
@@ -75,6 +77,7 @@ export function Menu({
   people: Person[];
   push: { state: "ask" | "on" | "off" | "none"; turnOn: () => void };
   freshCount: number;
+  update?: Update; // a newer Woltspace release: offered here always, whatever was put away on the chat list
   onThreads: () => void;
   onAgent: () => void;
   onEveryone: () => void;
@@ -106,6 +109,7 @@ export function Menu({
           </div>
         </div>
         <div className="flex-1 overflow-y-auto overscroll-contain pb-5">
+          <UpdateOffer update={update} />
           {nav && (
             <>
               <div className={sec}>The lodge</div>
