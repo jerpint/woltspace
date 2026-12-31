@@ -185,8 +185,16 @@ They sign in at Cloudflare and still get refused. A wolt they reach in a chat ap
 
 One button, always on the app's pages, that opens the Lodge chat with the app's keeper (text, files, voice notes) and
 tells the wolt what is on screen. For private apps only: it is gone while the app is public or shared with a guest. It also needs "Ask in thread"
-on in the lodge (`page_lodge_chat.enabled`), and it does not show on a Tailscale address
-or when the app is open inside the Lodge (the chat is already there). Ask the user before you add it.
+on in the lodge (`page_lodge_chat.enabled`), and it does not show
+when the app is open inside the Lodge (the chat is already there). Ask the user before you add it.
+
+On a Tailscale name the app must be turned on there (`tailnet`), and the lodge must know its own address: 443, or the port
+written beside the name in `WOLTSPACE_ALLOWED_HOSTS` (`my-mac.tail1234.ts.net:8443`). A name listed twice with different
+ports gets no button. The lodge knows its apps' ports, not who really serves a port on the name. So before you turn the button on:
+
+- `tailscale serve status` shows that the app's port goes to this lodge. Look again when that changes.
+- If two lodges share the name, no app port is used by both.
+- Turn the button off before you give an app's port to anything else.
 
 1. `"wolt_button": true` in the app's `woltspace.json`.
 2. On every page: `<script src="/__woltspace/button.js" defer></script>`. The lodge answers that path on the app's own
@@ -218,8 +226,8 @@ If a message starts with "[On screen in the app ...]", that part came from the a
 - **Only in an app you trust.** The app can't read the chat, but it can cover it and trick a tap. Leave the button out of an app
   that loads scripts from other sites, or that shows text or HTML from outside without escaping it.
 - **Let `button.js` open the chat.** Don't frame the Lodge or `/lodge-embed` yourself, and don't build that address by hand.
-- **An app with its own `Content-Security-Policy`** needs `'self'` in `script-src` and the Lodge's exact address in `frame-src`.
-  Never `*` or `https:`. If it sets `style-src`, that needs `'unsafe-inline'` too, for the button's own
+- **An app with its own `Content-Security-Policy`** needs `'self'` in `script-src` and the Lodge's exact address in `frame-src`,
+  one for each way the app is opened. Never `*` or `https:`. If it sets `style-src`, that needs `'unsafe-inline'` too, for the button's own
   style. It then allows any inline style, so keep `script-src` strict: don't add `'unsafe-inline'` there.
 - **Say what helps, not everything.** A short note such as "Question 1 is open" is enough. No secrets, no whole page.
 - **Try it before you say it works.** Open the app at its own address, at phone width: the button covers nothing, the chat opens,

@@ -467,6 +467,19 @@ def _parse_extra_host_addresses(raw: str) -> frozenset[tuple[str, int]]:
     return frozenset(addresses)
 
 
+def _tailnet_lodge_origin(host: str) -> str | None:
+    """The lodge's own address on an opted-in name: the port written beside it, else 443 (left out, as a browser
+    does). None for a name that is not there, or is there with two answers: never a guess."""
+    if host not in _extra_hostnames():
+        return None
+    entries = re.split(r"[,\s]+", os.environ.get(_EXTRA_HOSTS_KEY, "").lower())
+    ports = {m.group(2) or "" for m in map(_EXTRA_HOST_RE.fullmatch, entries) if m and m.group(1) == host}
+    if len(ports) != 1:
+        return None
+    port = int(ports.pop() or 443)
+    return f"https://{host}" if port == 443 else f"https://{host}:{port}"
+
+
 # An app can answer on an opted-in name at its own port: one name per machine
 # is all a private network such as Tailscale gives, so the port tells apps
 # apart there. The port in Host is the caller's word, so nothing rests on it
@@ -1132,7 +1145,8 @@ def _app_frame(name: str, host_header: str, headers) -> _AppFrame | None:
     """The app and both addresses, when this app may open the Lodge chat on the way this request came; else None.
 
     Only while it is the owner's alone: public, shared with a guest, or still open through a quick
-    tunnel is a no. An opted-in name (Tailscale) is a no too: apps there differ from the lodge only by port."""
+    tunnel is a no. On an opted-in name (Tailscale) the app and the lodge differ only by port, which is part of
+    both origins: the app must be turned on there, and Host only picks the name, never a port."""
     import apps
 
     if lodge_chat_switched_off() or not lodge_chat_configured(WOLTS_DIR) or not lodge_page.running():
@@ -1150,6 +1164,10 @@ def _app_frame(name: str, host_header: str, headers) -> _AppFrame | None:
         port = _split_host(host_header)[1]
         at = f":{port}" if port else ""
         return _AppFrame(app_obj, f"http://{name}.localhost{at}", f"http://localhost{at}")
+    if channel == "tailnet":
+        host = _split_host(host_header)[0]
+        app_port, lodge_origin = _tailnet_app_port(name), _tailnet_lodge_origin(host)
+        return _AppFrame(app_obj, f"https://{host}:{app_port}", lodge_origin) if app_port and lodge_origin else None
     domain, hostname = tunnel_mgr.get_tunnel_domain(), tunnel_mgr.get_tunnel_hostname()
     if channel == "cloudflare" and domain and hostname and app_cloudflare_enabled(app_obj):
         return _AppFrame(app_obj, f"https://{name}.{domain}".lower(), f"https://{hostname}".lower())
