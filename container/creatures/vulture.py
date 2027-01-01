@@ -44,8 +44,8 @@ from pathlib import Path
 
 from env_compat import get_env
 from sessions import (
-    SessionRegistry, _schedule_pickup, claim_resume_id, recover_resume_id, stamp_resume_id,
-    still_as_seen, stop_and_settle, stored_resume_id, taken_resume_ids,
+    PROTECTED_SESSIONS, SessionRegistry, _schedule_pickup, claim_resume_id, recover_resume_id,
+    stamp_resume_id, still_as_seen, stop_and_settle, stop_terminal, stored_resume_id, taken_resume_ids,
 )
 from harnesses import session_has_agent_process
 from paths import space_vulture_dir
@@ -61,9 +61,6 @@ LAST_RUN_FILE = STATE_DIR / "last-run"
 
 # Sessions younger than this are never reaped (grace period for startup)
 GRACE_PERIOD_SECONDS = 120
-
-# Don't kill the main tmux session
-PROTECTED_SESSIONS = {"main"}
 
 # Records already done whose tmux may linger; pass 2 cleans that tmux up.
 # stopped and archived: a stop that wrote the record although its tmux kill failed.
@@ -138,7 +135,7 @@ def _tmux_sessions() -> set[str]:
 
 def _kill_tmux_session(record: dict) -> bool:
     """Stop the terminal a session's record names, through the process-control boundary."""
-    return get_runtime().stop(RuntimeHandle.from_record(record))
+    return stop_terminal(record, get_runtime())
 
 
 def _rest_via_api(session_name: str, idle_since: int) -> bool:
