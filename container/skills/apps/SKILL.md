@@ -49,7 +49,7 @@ Then write `woltspace.json` — **this is required** for the platform to discove
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `name` | yes | Matches directory name, globally unique |
+| `name` | yes | Matches directory name, globally unique; must start with a letter and use only letters, digits, hyphens, or underscores |
 | `keeper` | yes | Your wolt name — who owns this |
 | `description` | no | What the app does |
 | `stack` | no | `python`, `vite`, `node`, or `html` |

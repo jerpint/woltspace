@@ -389,7 +389,8 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR), context_processors=[si
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-_APP_HOST_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
+_APP_LINK_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
+_INVALID_APP_LINK_NAME_MSG = "app name must start with a letter and use only letters, digits, hyphens, or underscores"
 
 
 def _split_host(host_header: str) -> tuple[str, int | None]:
@@ -553,7 +554,7 @@ def _allowed_http_hostname(hostname: str) -> bool:
     if hostname and hostname in _extra_hostnames():
         return True
     if hostname.endswith(".localhost"):
-        return bool(_APP_HOST_RE.fullmatch(hostname.removesuffix(".localhost")))
+        return bool(_APP_LINK_NAME_RE.fullmatch(hostname.removesuffix(".localhost")))
 
     tunnel_hostname = tunnel_mgr.get_tunnel_hostname().lower().rstrip(".")
     if tunnel_hostname and hostname == tunnel_hostname:
@@ -572,7 +573,7 @@ def _allowed_http_hostname(hostname: str) -> bool:
     tunnel_domain = tunnel_mgr.get_tunnel_domain().lower().rstrip(".")
     if tunnel_domain and hostname.endswith(f".{tunnel_domain}"):
         app_name = hostname.removesuffix(f".{tunnel_domain}")
-        return bool(_APP_HOST_RE.fullmatch(app_name))
+        return bool(_APP_LINK_NAME_RE.fullmatch(app_name))
     return False
 
 
@@ -1163,7 +1164,7 @@ def _app_frame(name: str, host_header: str, headers) -> _AppFrame | None:
 
     if lodge_chat_switched_off() or not lodge_chat_configured(WOLTS_DIR) or not lodge_page.running():
         return None
-    app_obj = get_app(name) if _APP_HOST_RE.fullmatch(name) and name == name.lower() else None
+    app_obj = get_app(name) if _APP_LINK_NAME_RE.fullmatch(name) and name == name.lower() else None
     if app_obj is None or app_obj.name != name or not app_obj.wolt_button or app_obj.public:
         return None
     if not (WOLTS_DIR / app_obj.keeper / "wolt" / "wolt.json").is_file():
@@ -3259,13 +3260,25 @@ async def auto_grant_revoke(request: Request):
 # Centralized app management. Uses woltspace.json manifests.
 # App names are globally unique. Keeper (owning wolt) is in woltspace.json.
 
-_APP_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+_APP_MANAGED_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
 
 
 def _invalid_app_name(name: str) -> JSONResponse | None:
-    if not _APP_NAME_RE.fullmatch(name):
+    if not _APP_MANAGED_NAME_RE.fullmatch(name):
         return JSONResponse({"error": "invalid app name"}, status_code=400)
     return None
+
+
+def _with_app_name_warning(name: str, state: dict) -> dict:
+    if _APP_LINK_NAME_RE.fullmatch(name):
+        return state
+    return {
+        **state,
+        "warning": (
+            f"App '{name}' started, but app links require a name starting with a letter. "
+            'Rename its folder and "name" in woltspace.json so links can open it.'
+        ),
+    }
 
 @app.get("/tunnel")
 async def tunnel_status():
@@ -3370,7 +3383,7 @@ async def app_start(name: str):
     try:
         state = await asyncio.to_thread(start_app, name)
         print(f"[apps] started {name} on port {state['port']}")
-        return state
+        return _with_app_name_warning(name, state)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except RuntimeError as e:
@@ -3401,7 +3414,8 @@ async def app_restart(name: str):
     if invalid := _invalid_app_name(name):
         return invalid
     try:
-        return await asyncio.to_thread(restart_app, name)
+        state = await asyncio.to_thread(restart_app, name)
+        return _with_app_name_warning(name, state)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
     except RuntimeError as exc:
@@ -3915,8 +3929,8 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
     app port (no proxy). Accessing /app/{name}/ while it's running
     redirects to the direct port URL so the browser lands on the right origin.
     """
-    if not re.match(r"^[a-zA-Z][a-zA-Z0-9_-]*$", app_name):
-        return JSONResponse({"error": "invalid app name"}, status_code=400)
+    if not _APP_LINK_NAME_RE.fullmatch(app_name):
+        return JSONResponse({"error": _INVALID_APP_LINK_NAME_MSG}, status_code=400)
     adir = app_dir(app_name)
     if not adir.exists():
         return HTMLResponse(_app_not_found(app_name), status_code=404)
