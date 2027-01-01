@@ -66,6 +66,7 @@ function woltButton(settings) {
     '.bar button{flex:none;width:44px;height:44px;padding:0;border:0;background:transparent;color:inherit;display:grid;place-items:center;font:18px/1 system-ui,sans-serif;cursor:pointer}' +
     '.frame{flex:1 1 auto;width:100%;min-height:0;border:0;display:block;background:#faf6ee}' +
     '.say{padding:18px;color:#2a2622;font:16px/1.5 system-ui,sans-serif}.say a{color:#0b63ce}' +
+    '.cover{position:fixed;inset:0;z-index:2147483002;touch-action:none}' +
     '@media (max-width:600px){.drawer{left:8px;right:8px;width:auto;bottom:max(8px,env(safe-area-inset-bottom,0px));height:56dvh}' +
     '.drawer.big{width:auto;height:calc(100dvh - 16px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))}}';
 
@@ -110,7 +111,7 @@ function woltButton(settings) {
   var host = node('div'), root = host.attachShadow({ mode: 'closed' }), style = node('style');
   host.id = 'wolt-button-host';
   style.appendChild(document.createTextNode(CSS));
-  var open = node('button', 'open'), drawer = node('div', 'drawer');
+  var open = node('button', 'open'), drawer = node('div', 'drawer'), cover = node('div', 'cover');
   var bar = node('div', 'bar'), size = node('button', 'size'), close = node('button', 'close', '\u2715'), say = node('div', 'say');
   open.type = size.type = close.type = 'button';
   var face = settings.face;
@@ -122,16 +123,17 @@ function woltButton(settings) {
   close.setAttribute('aria-label', 'Close chat');
   drawer.setAttribute('role', 'dialog');
   drawer.setAttribute('aria-label', 'Chat with ' + settings.wolt);
-  drawer.hidden = say.hidden = true;
+  cover.setAttribute('aria-hidden', 'true');
+  drawer.hidden = say.hidden = cover.hidden = true;
   say.setAttribute('role', 'status');
   [node('span', 'name', 'Ask ' + settings.wolt), size, close].forEach(function (n) { bar.appendChild(n); });
   [bar, say].forEach(function (n) { drawer.appendChild(n); });
-  [style, open, drawer].forEach(function (n) { root.appendChild(n); });
+  [style, open, drawer, cover].forEach(function (n) { root.appendChild(n); });
   document.body.appendChild(host);
 
   var KEEP = 'wolt-button-big', big = false;
   try { big = localStorage.getItem(KEEP) === '1'; } catch (_e) { /* no storage: starts small */ }
-  var frame = null, ready = false, sent = '', beat = 0, wait = 0, quote = '', quotedOn = '';
+  var frame = null, ready = false, sent = '', beat = 0, wait = 0, guard = 0, quote = '', quotedOn = '';
 
   function text(value, max) { return typeof value === 'string' ? value.slice(0, max) : ''; }
   function onScreen() {
@@ -203,13 +205,17 @@ function woltButton(settings) {
     }
   }
   function show() {
+    clearTimeout(guard); cover.hidden = true;
     drawer.hidden = false; open.hidden = true; sent = '';
     start(); tell(); (bar.hidden ? frame : close).focus();
     clearInterval(beat); beat = setInterval(tell, 500);
   }
-  function hide() {
+  function hide(byTap) {
     if (ready && frame) frame.contentWindow.postMessage({ shellphone: 1, type: 'embed-hidden' }, LODGE);
-    drawer.hidden = true; open.hidden = false; clearInterval(beat); clearTimeout(wait); if (!ready && frame) { frame.remove(); frame = null; } open.focus();
+    drawer.hidden = true; open.hidden = false; clearInterval(beat); clearTimeout(wait); if (!ready && frame) { frame.remove(); frame = null; }
+    clearTimeout(guard); cover.hidden = !byTap;
+    if (byTap) guard = setTimeout(function () { cover.hidden = true; }, 500);
+    open.focus();
   }
   function resize(to) {
     big = to;
@@ -227,10 +233,14 @@ function woltButton(settings) {
     drawer.style.height = kb > 48 ? Math.max(200, Math.min(Math.round(vv.height) - 12, big ? 9999 : 420)) + 'px' : '';
   }
 
+  function swallow(e) { e.preventDefault(); e.stopPropagation(); }
+  ['pointerdown', 'pointerup', 'touchstart', 'touchmove', 'touchend', 'mousedown', 'mouseup', 'click', 'dblclick'].forEach(function (t) {
+    cover.addEventListener(t, swallow, { passive: false });
+  });
   window.addEventListener('message', function (e) {
     if (!frame || e.source !== frame.contentWindow || e.origin !== LODGE) return;
     var type = e.data && e.data.type;
-    if (type === 'embed-close') hide();
+    if (type === 'embed-close' && !drawer.hidden) hide(true);
     if (type === 'embed-expand') resize(Boolean(e.data.expanded));
     if (type !== 'embed-ready') return;
     clearTimeout(wait);
@@ -241,9 +251,9 @@ function woltButton(settings) {
   document.addEventListener('selectionchange', pick);
   document.addEventListener('pointerup', unpick, true);
   open.addEventListener('click', show);
-  close.addEventListener('click', hide);
+  close.addEventListener('click', function () { hide(true); });
   size.addEventListener('click', function () { resize(!big); });
   resize(big);
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !drawer.hidden) hide(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !drawer.hidden) hide(false); });
   if (window.visualViewport) ['resize', 'scroll'].forEach(function (t) { window.visualViewport.addEventListener(t, fit); });
 }

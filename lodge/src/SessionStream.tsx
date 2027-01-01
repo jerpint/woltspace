@@ -1,29 +1,28 @@
 // Shared UI bar and threads sheet for session-bound Lodge streams and page-linked Slack threads.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, FileText, Lock, MessagesSquare, X, Zap } from "lucide-react";
-import { fetchWoltSessions, type SessionItem } from "./room";
+import { fetchWoltSessions, type Msg, type SessionItem, type State } from "./room";
 import {
   type SessionStreamModel,
   type ThreadSummary,
+  chatOriginOf,
   chatSessionOf,
-  chatWoltOf,
+  newestWoltChat,
   replyCount,
   shortSession,
+  woltChats,
 } from "./sessionModel";
 
 export function useWoltRecentSession(wolt: string) {
   const [live, setLive] = useState<SessionItem[]>([]);
   const [old, setOld] = useState<SessionItem[]>([]);
-  const [ready, setReady] = useState(false);
   useEffect(() => {
     if (!wolt) return;
     let on = true;
-    setReady(false);
     Promise.all([fetchWoltSessions(wolt, false), fetchWoltSessions(wolt, true)]).then(([a, b]) => {
       if (on) {
         setLive(a || []);
         setOld(b || []);
-        setReady(true);
       }
     });
     return () => {
@@ -35,7 +34,7 @@ export function useWoltRecentSession(wolt: string) {
     : old[0]
       ? { name: old[0].name, resting: true }
       : null;
-  return { recent, ready };
+  return { recent };
 }
 import { ago, threadTitle } from "./Threads";
 import { IconButton } from "./ui/Button";
@@ -46,22 +45,169 @@ import { Sheet } from "./ui/Sheet";
 
 export * from "./sessionModel";
 
-export function latestKnownSession(
-  recentName: string | undefined,
-  wolt: string,
-  roots: import("./room").Msg[],
-  replies: Map<string, import("./room").Msg[]>,
-  state: import("./room").State,
-): string {
-  if (recentName) return recentName;
-  for (let i = roots.length - 1; i >= 0; i--) {
-    const r = roots[i];
-    const list = replies.get(r.id) || [];
-    if (chatWoltOf(r, [r, ...list], state) !== wolt) continue;
-    const s = chatSessionOf(r.id, r, list, state);
-    if (s && s !== "recent" && s !== "new") return s;
-  }
-  return "";
+export function useEmbedSeed({
+  wName,
+  inApp,
+  appRefused,
+  hasError,
+  view,
+  roots,
+  replies,
+  state,
+  navd,
+  threadId,
+  restoring,
+  setView,
+  setThreadId,
+  setComposerSlot,
+  setSessionTarget,
+}: {
+  wName: string;
+  inApp: boolean;
+  appRefused: boolean;
+  hasError: boolean;
+  view: "draft" | "thread" | "stream";
+  roots: Msg[];
+  replies: Map<string, Msg[]>;
+  state: State;
+  navd: boolean;
+  threadId: string;
+  restoring: { current: boolean };
+  setView: (v: "draft" | "thread" | "stream") => void;
+  setThreadId: (id: string) => void;
+  setComposerSlot: (id: string) => void;
+  setSessionTarget: (s: string) => void;
+}) {
+  const [activeSession, setActiveSession] = useState("");
+  const [preferredChatId, setPreferredChatId] = useState("");
+  const seeded = useRef("");
+  const remembered = useRef("");
+  const ownRoots = useMemo(() => woltChats(wName, roots, replies, state), [wName, roots, replies, state]);
+  const plainRoots = useMemo(() => roots.filter((r) => !chatOriginOf(r.id, r, state)), [roots, state]);
+  const newestChat = useMemo(() => newestWoltChat(wName, roots, replies, state), [wName, roots, replies, state]);
+  const latestSes = newestChat?.session || "";
+  if (state.cached && wName && ownRoots.length > 0) remembered.current = wName;
+
+  const loading =
+    view === "stream" &&
+    !navd &&
+    !activeSession &&
+    remembered.current !== wName &&
+    (!state.me || Boolean(state.more) || (inApp && !wName && !appRefused && !hasError));
+
+  const selectSession = useCallback(
+    (ses: string) => {
+      seeded.current = wName;
+      restoring.current = false;
+      setActiveSession((prev) => {
+        setPreferredChatId((cur) =>
+          prev === ses && cur && plainRoots.some((r) => r.id === cur)
+            ? cur
+            : ses
+              ? newestWoltChat(wName, plainRoots, replies, state, ses)?.id || ""
+              : "",
+        );
+        return ses;
+      });
+    },
+    [wName, plainRoots, replies, state, restoring],
+  );
+
+  const lockChat = useCallback(() => {
+    if (!wName || seeded.current === wName) return;
+    seeded.current = wName;
+    restoring.current = false;
+    const curSes = activeSession || latestSes;
+    if (curSes) setActiveSession(curSes);
+    if (!preferredChatId && curSes) {
+      const pid = newestWoltChat(wName, plainRoots, replies, state, curSes)?.id || "";
+      if (pid) setPreferredChatId(pid);
+    }
+  }, [wName, activeSession, latestSes, preferredChatId, plainRoots, replies, state, restoring]);
+
+  useEffect(() => {
+    if (!state.me || state.cached || state.more || !wName) return;
+    const plainFor = (ses: string) => (ses ? newestWoltChat(wName, plainRoots, replies, state, ses)?.id || "" : "");
+    if (restoring.current) {
+      restoring.current = false;
+      seeded.current = wName;
+      const found = threadId ? roots.find((r) => r.id === threadId) : undefined;
+      if (found) {
+        const ses = chatSessionOf(found.id, found, replies.get(found.id) || [], state);
+        if (ses) setActiveSession(ses);
+        setPreferredChatId(chatOriginOf(found.id, found, state) ? plainFor(ses) : found.id);
+        return;
+      }
+      setThreadId("");
+      setComposerSlot("");
+      if (newestChat) {
+        if (newestChat.session) setActiveSession(newestChat.session);
+        setPreferredChatId(newestChat.origin ? plainFor(newestChat.session) : newestChat.id);
+        setView("stream");
+      } else {
+        setSessionTarget("new");
+        setView("draft");
+      }
+      return;
+    }
+    if (seeded.current === wName) {
+      if (activeSession && !preferredChatId) {
+        const pid = plainFor(activeSession);
+        if (pid) setPreferredChatId(pid);
+      }
+      return;
+    }
+    seeded.current = wName;
+    if (!newestChat) {
+      if (!navd) {
+        setSessionTarget("new");
+        setView("draft");
+      }
+      return;
+    }
+    if (newestChat.session) setActiveSession(newestChat.session);
+    setPreferredChatId(newestChat.origin ? plainFor(newestChat.session) : newestChat.id);
+    if (navd) return;
+    if (newestChat.origin || !newestChat.session) {
+      setThreadId(newestChat.id);
+      setComposerSlot(newestChat.id);
+      setView("thread");
+    } else {
+      setView("stream");
+    }
+  }, [
+    state.me,
+    state.cached,
+    state.more,
+    wName,
+    navd,
+    roots,
+    plainRoots,
+    replies,
+    state,
+    threadId,
+    newestChat,
+    activeSession,
+    preferredChatId,
+    restoring,
+    setView,
+    setThreadId,
+    setComposerSlot,
+    setSessionTarget,
+  ]);
+
+  return {
+    ownRoots,
+    newestChat,
+    latestSes,
+    loading,
+    lockChat,
+    activeSession,
+    setActiveSession,
+    selectSession,
+    preferredChatId,
+    setPreferredChatId,
+  };
 }
 
 export function formatDraftSessionLabel(

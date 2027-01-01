@@ -543,4 +543,100 @@ test("EmbedChat holds rapid 2nd send until root settles without remounting Compo
     "I2: missing ?thread= falls back cleanly to stream view",
   );
   await act(async () => root3.unmount());
+
+  // Site page Chat pill (no quote, no thread) uses the same newest-1:1-chat rule, ignoring a wolt without chats -> draft
+  mockState.members.wolts = [
+    { wolt: "alpha", creature: "raccoon", owner: me },
+    { wolt: "gamma", creature: "otter", owner: me },
+  ];
+  mockState.who.c_newer_pine = { alpha: "in" };
+  mockState.sessions.c_newer_pine = ses2;
+  mockState.messages = [
+    ...mockState.messages,
+    { id: "c_newer_pine", n: 90, at: 999, kind: "human", email: me, text: "Newest site chat on quiet-pine" },
+  ];
+  history.replaceState(null, "", "/lodge-embed?wolt=alpha&page=%2Fwolt%2Falpha%2Fsite%2Findex.html");
+  const root4 = createRoot(host);
+  await act(async () => {
+    root4.render(React.createElement(EmbedChat));
+    await new Promise((r) => setTimeout(r, 70));
+  });
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "stream");
+  assert.match(host.textContent, /quiet-pine/);
+  assert.match(host.textContent, /Newest site chat on quiet-pine/);
+  await act(async () => root4.unmount());
+
+  history.replaceState(null, "", "/lodge-embed?wolt=gamma&page=%2Fwolt%2Fgamma%2Fsite%2Findex.html");
+  const root5 = createRoot(host);
+  await act(async () => {
+    root5.render(React.createElement(EmbedChat));
+    await new Promise((r) => setTimeout(r, 70));
+  });
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "draft");
+  assert.match(host.textContent, /\+ new session/);
+  await act(async () => root5.unmount());
+
+  // Auto-opened page-linked newest chat does not persist as tab's ?thread=, and Back to session prefers newest plain chat
+  const parentMsgs6 = [];
+  const fakeParent6 = { postMessage: (msg) => parentMsgs6.push(msg) };
+  Object.defineProperty(window, "parent", { value: fakeParent6, configurable: true });
+  t.after(() => {
+    Object.defineProperty(window, "parent", { value: window, configurable: true });
+  });
+  mockState.who.c_older_pine = { alpha: "in" };
+  mockState.sessions.c_older_pine = ses2;
+  mockState.who.c_page_top = { alpha: "in" };
+  mockState.sessions.c_page_top = ses2;
+  mockState.origins.c_page_top = { page: "/wolt/alpha/site/index.html", preview: "Auto-open quote" };
+  mockState.messages = [
+    { id: "c_older_pine", n: 0.2, at: 10, kind: "human", email: me, text: "Oldest plain chat on quiet-pine" },
+    {
+      id: "r_older_pine",
+      n: 0.3,
+      at: 15,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "c_older_pine",
+      text: "Oldest plain reply",
+    },
+    ...mockState.messages,
+    {
+      id: "r_newer_pine",
+      n: 91,
+      at: 1005,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "c_newer_pine",
+      text: "Newest plain reply on quiet-pine",
+    },
+    { id: "c_page_top", n: 92, at: 1200, kind: "human", email: me, text: "Auto-opened page thread" },
+  ];
+  history.replaceState(null, "", "/lodge-embed?wolt=alpha&page=%2Fwolt%2Falpha%2Fsite%2Findex.html");
+  const root6 = createRoot(host);
+  await act(async () => {
+    root6.render(React.createElement(EmbedChat));
+    await new Promise((r) => setTimeout(r, 70));
+  });
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "thread");
+  assert.match(host.textContent, /Auto-opened page thread/);
+  assert.doesNotMatch(location.search, /thread=/, "auto-opened page thread is not saved as tab thread");
+  assert.equal(
+    parentMsgs6.filter((m) => m.type === "embed-state").at(-1)?.thread,
+    "",
+    "embed-state stays empty for an auto-opened page thread until chosen or replied in",
+  );
+
+  await click(host.querySelector('[title="Back to session stream"]'));
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "stream");
+  assert.match(host.textContent, /Newest plain reply on quiet-pine/);
+  assert.doesNotMatch(host.textContent, /Oldest plain reply/);
+  const beforeBackSend = posts.filter((p) => p.url.startsWith("/api/messages")).length;
+  await typeIn(host.querySelector("[data-composer] textarea"), "Send into newest plain chat");
+  await click(host.querySelector('[aria-label="Send"]'));
+  const afterBackSend = posts.filter((p) => p.url.startsWith("/api/messages"));
+  assert.equal(afterBackSend.length, beforeBackSend + 1);
+  assert.equal(afterBackSend.at(-1).body.thread, "c_newer_pine");
+  await act(async () => root6.unmount());
 });
