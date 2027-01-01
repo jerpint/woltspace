@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Lodge app is off · woltspace</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#17120d">
+<style>
+  :root {
+    color-scheme: dark;
+    --paper: #17120d;
+    --panel: #211a13;
+    --surface: #2a2119;
+    --line: #3b3026;
+    --line-strong: #4a3d30;
+    --ink: #f2e9dc;
+    --ink-soft: #c9b9a4;
+    --dim: #a39280;
+    --acc: #ff5a2b;
+    --waiting: #ffb920;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    min-height: 100dvh;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    display: grid;
+    place-items: center;
+    padding: 24px 16px;
+  }
+  main.card {
+    width: 100%;
+    max-width: 500px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 22px 20px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--waiting);
+    background: rgba(255, 185, 32, 0.1);
+    border: 1px solid rgba(255, 185, 32, 0.28);
+    border-radius: 999px;
+    padding: 4px 10px;
+    margin-bottom: 14px;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--waiting);
+    flex-shrink: 0;
+  }
+  h1 {
+    font-size: clamp(21px, 4.5vw, 25px);
+    line-height: 1.22;
+    letter-spacing: -0.01em;
+    margin-bottom: 8px;
+  }
+  p.lead {
+    color: var(--ink-soft);
+    font-size: 14.5px;
+    margin-bottom: 16px;
+  }
+  .cmds {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: 12px 14px;
+    margin-bottom: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .cmd-row code {
+    display: block;
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+    margin-bottom: 2px;
+    overflow-wrap: anywhere;
+  }
+  .cmd-row span {
+    display: block;
+    font-size: 12.5px;
+    color: var(--dim);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 42px;
+    padding: 9px 15px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    font-weight: 600;
+    text-decoration: none;
+    flex: 1 1 180px;
+    text-align: center;
+  }
+  .btn-primary {
+    background: var(--acc);
+    color: #ffffff;
+    border: 1px solid var(--acc);
+  }
+  .btn-primary:hover { filter: brightness(1.07); }
+  .btn-secondary {
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--line-strong);
+  }
+  .btn-secondary:hover { border-color: var(--dim); }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="pill"><span class="dot" aria-hidden="true"></span><span>phone connector off</span></div>
+    <h1>The Lodge app is off</h1>
+    <p class="lead">The Woltspace server is up, but the bundled Lodge page connector isn’t running right now. You can still open the split-screen terminal below or start the Lodge from a shell.</p>
+    <div class="cmds" aria-label="How to start the Lodge app">
+      <div class="cmd-row">
+        <code>woltspace connector restart phone</code>
+        <span>Restart the bundled Lodge page connector.</span>
+      </div>
+      <div class="cmd-row">
+        <code>woltspace restart</code>
+        <span>Restart the whole lodge (if the connector was turned off or rebuilt).</span>
+      </div>
+      <div class="cmd-row">
+        <code>woltspace status</code>
+        <span>Check connector state and next steps.</span>
+      </div>
+    </div>
+    <div class="actions">
+      <a class="btn btn-primary" href="/tui">Open terminal (/tui) &rarr;</a>
+      <a class="btn btn-secondary" href="/">Retry Lodge</a>
+    </div>
+  </main>
+</body>
+</html>

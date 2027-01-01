@@ -237,13 +237,6 @@ print(json.dumps(fr.build_report({}, {}, environment="server environment", obser
     assert (rows[7]["flag"], rows[7]["state"]) == ("WOLTSPACE_PUBLIC_TUNNEL", "off")
 
 
-def test_settings_stays_up_when_the_flag_report_fails(lodge, monkeypatch):
-    monkeypatch.setattr(app_module, "_flags_report", lambda: 1 / 0)
-    page = _get("/settings")
-    assert page.status_code == 200
-    assert "The flag report could not be built" in page.text and 'id="sessions"' in page.text
-
-
 BOOT = """
 import json, os, sys
 from woltspace.layout import RuntimeLayout
@@ -317,7 +310,7 @@ def lodge(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_settings_and_the_route_show_one_report(lodge):
+def test_flags_route_returns_live_report(lodge):
     response = _get("/api/flags")
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     report = response.json()
@@ -326,19 +319,13 @@ def test_settings_and_the_route_show_one_report(lodge):
     assert rows["WOLTSPACE_PUBLIC_TUNNEL"]["state"] == "off"
     assert rows["teams.discovery"]["state"] == "on"
     assert rows["sessions.archive"]["note"] == "on through the older keep_days setting"
-    page = _get("/settings").text
-    assert report["coverage"] in page and "woltspace flags" in page
-    flags_panel = page[page.index('id="flags"'):]
-    for row in report["rows"]:
-        item = flags_panel[flags_panel.index(f"<code>{row['flag']}</code>"):]
-        assert f'<span class="ds-pill">{row["state"]}</span>' in item[:600], row["flag"]
 
 
 def test_the_route_only_reads_and_stays_behind_the_settings_boundary(lodge, monkeypatch):
     assert _get("/api/flags", method="POST").status_code == 405
     monkeypatch.setenv("WOLTSPACE_TEAMS_OWNER_HOST", "teams.owner.test")
     owner_host = "teams.owner.test"
-    assert _get("/settings", owner_host).status_code == _get("/api/flags", owner_host).status_code != 200
+    assert _get("/tui", owner_host).status_code == _get("/api/flags", owner_host).status_code != 200
 
 
 # --- the CLI: the server's report, or this shell's, labelled -------------------

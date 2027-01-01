@@ -495,10 +495,6 @@ class TestShippedManifest:
         assert "`max` can't be saved" in text
         assert "top-level key, above the first `[table]` line" in text
 
-    def test_wolt_settings_point_to_the_wolt_for_effort(self):
-        page = (ROOT / "public" / "static" / "wolt-page.js").read_text()
-        assert "Effort and other engine settings: ask your wolt." in page
-
     def test_hold_keeps_its_name_through_the_copy_rename(self, tmp_path):
         skills = tmp_path / "wolts" / "nw" / ".claude" / "skills"
         skills.mkdir(parents=True)

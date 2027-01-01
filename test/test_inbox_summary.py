@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import inbox  # noqa: E402
-import server.app as server_app  # noqa: E402
 from server import inbox_routes  # noqa: E402
 
 BODY = "DUMMY_BODY_MARKER"
@@ -82,13 +81,3 @@ def test_viewing_changes_nothing(store):
     for _ in range(3):
         assert client.get("/inbox/summary").status_code == 200
     assert {t: rows(store.root, f"SELECT * FROM {t}") for t in tables} == before
-
-
-def test_the_page_is_off_the_lodge_nav(tmp_path, monkeypatch):
-    """The lodge's sidebar has no Inbox tab; the page itself still answers at /inbox."""
-    monkeypatch.setattr(server_app, "WOLTS_DIR", tmp_path)
-    client = TestClient(server_app.app, base_url="http://localhost:7777")
-    page = client.get("/inbox")
-    assert page.status_code == 200 and "/static/inbox.js" in page.text
-    assert "nav-inbox" not in page.text
-    assert "nav-inbox" not in client.get("/connectors").text

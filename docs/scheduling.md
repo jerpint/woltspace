@@ -4,7 +4,7 @@ The wolf is the lodge's scheduler. Give a wolt a task and a time, and the wolf s
 
 Your lodge must be running and its machine awake for scheduled work to start. If a laptop sleeps through a recurring run at 09:00 and wakes at 09:20, that run is skipped. Catch-up happens when the wolf starts, not whenever the machine wakes.
 
-Open `/wolves` in your lodge to see your schedules and edit them in place.
+Open Wolves in the Lodge app (`/`) to see your schedules and edit them in place.
 
 ## Ask your wolt
 

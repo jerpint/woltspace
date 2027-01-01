@@ -295,3 +295,54 @@ def test_a_shadowed_local_folder_is_reported_once_a_process(tmp_path, caplog):
         for _ in range(3):
             assert list(registry.folders(wolts, bundled)) == ["echo"]
     assert sum("is ignored: a bundled one has that name" in r.getMessage() for r in caplog.records) == 1
+
+
+class TestRootFallbackAndRemovedClassicPages:
+    def test_root_and_view_query_forward_when_lodge_page_running(self, monkeypatch):
+        from starlette.responses import PlainTextResponse
+        from starlette.testclient import TestClient
+        from server import app as server_app, lodge_page
+
+        seen = []
+
+        async def fake_forward(request):
+            seen.append((request.url.path, request.url.query))
+            return PlainTextResponse("lodge-ok")
+
+        monkeypatch.setattr(lodge_page, "running", lambda socket=None: True)
+        monkeypatch.setattr(lodge_page, "forward", fake_forward)
+        client = TestClient(server_app.app, base_url="http://localhost:7777")
+
+        for url in ("/", "/?view=wolts"):
+            r = client.get(url)
+            assert r.status_code == 200 and r.text == "lodge-ok"
+        assert seen == [("/", ""), ("/", "view=wolts")]
+
+    def test_root_and_view_query_render_lodge_off_when_stopped(self, monkeypatch):
+        from starlette.testclient import TestClient
+        from server import app as server_app, lodge_page
+
+        monkeypatch.setattr(lodge_page, "running", lambda socket=None: False)
+        client = TestClient(server_app.app, base_url="http://localhost:7777")
+
+        for url in ("/", "/?view=wolts"):
+            r = client.get(url)
+            assert r.status_code == 200
+            assert r.headers.get("cache-control") == "no-store"
+            assert "The Lodge app is off" in r.text
+            assert 'href="/tui"' in r.text
+
+    def test_deleted_classic_routes_return_404_and_tui_drops_wolt_back(self, monkeypatch):
+        from starlette.testclient import TestClient
+        from server import app as server_app, lodge_page
+
+        monkeypatch.setattr(lodge_page, "running", lambda socket=None: False)
+        client = TestClient(server_app.app, base_url="http://localhost:7777")
+
+        for path in ("/classic", "/terminal", "/settings", "/connectors",
+                     "/teams", "/inbox", "/wolves", "/a/demo", "/w/demo"):
+            assert client.get(path).status_code == 404, path
+
+        tui = client.get("/tui")
+        assert tui.status_code == 200
+        assert 'id="wolt-back"' not in tui.text
