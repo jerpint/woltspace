@@ -1,5 +1,6 @@
 // The chat opened by an app's wolt button: it hears one parent, says only that it is ready, and sends what it shows.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
@@ -278,4 +279,211 @@ test("the framed chat trusts the lodge's record of the app, not the app", async 
     assert.deepEqual(msg, { shellphone: 1, type: "embed-ready" }, "no chat, session or message id goes to the app");
   }
   await act(async () => root.unmount());
+});
+
+const BUTTON_JS = readFileSync(new URL("../../public/static/wolt-shell/app-button.js", import.meta.url), "utf8");
+const LODGE_ORIGIN = "https://lodge.example";
+
+function mountAppButton(t) {
+  const page = new JSDOM(
+    '<!doctype html><html><head><title>Lesson 11</title></head><body><p id="copy">the mask</p><button id="under" type="button">Enter</button></body></html>',
+    { url: `${APP}/lesson/11`, runScripts: "outside-only", pretendToBeVisual: true },
+  );
+  const win = page.window;
+  t.after(() => win.close());
+
+  let now = 0;
+  let seq = 1;
+  const timers = new Map();
+  const addTimer = (fn, ms, repeat) => {
+    const id = seq++;
+    timers.set(id, { fn, at: now + Math.max(0, Number(ms) || 0), ms: Math.max(1, Number(ms) || 1), repeat });
+    return id;
+  };
+  win.setTimeout = (fn, ms) => addTimer(fn, ms, false);
+  win.clearTimeout = (id) => timers.delete(id);
+  win.setInterval = (fn, ms) => addTimer(fn, ms, true);
+  win.clearInterval = (id) => timers.delete(id);
+  const advance = (ms) => {
+    const end = now + ms;
+    while (true) {
+      let pick = null;
+      let pickId = 0;
+      for (const [id, entry] of timers) {
+        if (entry.at <= end && (!pick || entry.at < pick.at || (entry.at === pick.at && id < pickId))) {
+          pick = entry;
+          pickId = id;
+        }
+      }
+      if (!pick) break;
+      now = pick.at;
+      if (pick.repeat) pick.at = now + pick.ms;
+      else timers.delete(pickId);
+      pick.fn();
+    }
+    now = end;
+  };
+
+  let shadow = null;
+  const origAttach = win.HTMLElement.prototype.attachShadow;
+  win.HTMLElement.prototype.attachShadow = function (init) {
+    assert.equal(init.mode, "closed");
+    shadow = origAttach.call(this, init);
+    return shadow;
+  };
+  const posted = [];
+  const frameWin = { postMessage: (msg, target) => posted.push([JSON.parse(JSON.stringify(msg)), target]) };
+  const origCreate = win.document.createElement.bind(win.document);
+  win.document.createElement = (tag, opts) => {
+    const el = origCreate(tag, opts);
+    if (String(tag).toLowerCase() === "iframe") {
+      let src = "";
+      Object.defineProperty(el, "src", {
+        get: () => src,
+        set: (v) => {
+          src = String(v);
+        },
+        configurable: true,
+      });
+      Object.defineProperty(el, "contentWindow", { value: frameWin, configurable: true });
+    }
+    return el;
+  };
+
+  win.eval(BUTTON_JS);
+  win.woltButton({ app: "lessons", lodge: LODGE_ORIGIN, wolt: "alpha", face: null });
+  const host = win.document.getElementById("wolt-button-host");
+  assert.ok(host && shadow);
+  assert.equal(host.shadowRoot, null, "shadow root stays closed to the app");
+  return {
+    win,
+    host,
+    shadow,
+    open: shadow.querySelector(".open"),
+    drawer: shadow.querySelector(".drawer"),
+    bar: shadow.querySelector(".bar"),
+    close: shadow.querySelector(".close"),
+    cover: shadow.querySelector(".cover"),
+    posted,
+    advance,
+    fromFrame: (data) =>
+      win.dispatchEvent(new win.MessageEvent("message", { origin: LODGE_ORIGIN, source: frameWin, data })),
+  };
+}
+
+test("closing by either X covers the page for 500 ms, swallows taps, and returns focus to the wolt button", (t) => {
+  const b = mountAppButton(t);
+  let leaked = 0;
+  for (const kind of ["pointerdown", "touchstart", "mousedown", "click", "dblclick"])
+    b.win.document.body.addEventListener(kind, () => leaked++);
+
+  assert.equal(b.cover.hidden, true);
+  b.open.click();
+  assert.equal(b.drawer.hidden, false);
+
+  // 1) Our own fallback bar's X
+  b.close.click();
+  leaked = 0;
+  assert.equal(b.drawer.hidden, true);
+  assert.equal(b.open.hidden, false);
+  assert.equal(b.cover.hidden, false);
+  assert.equal(b.shadow.activeElement, b.open);
+  for (const kind of ["pointerdown", "touchstart", "touchend", "mousedown", "click", "dblclick"]) {
+    const ev = new b.win.Event(kind, { bubbles: true, cancelable: true, composed: true });
+    b.cover.dispatchEvent(ev);
+    assert.equal(ev.defaultPrevented, true, `${kind} is prevented on the cover`);
+  }
+  assert.equal(leaked, 0, "swallowed taps never bubble out to the app");
+  assert.equal(b.shadow.activeElement, b.open);
+  b.advance(499);
+  assert.equal(b.cover.hidden, false);
+  b.advance(1);
+  assert.equal(b.cover.hidden, true);
+
+  // 2) "embed-close" from the chat's frame
+  b.open.click();
+  b.fromFrame({ shellphone: 1, type: "embed-ready" });
+  assert.equal(b.bar.hidden, true);
+  const before = b.posted.length;
+  b.fromFrame({ shellphone: 1, type: "embed-close" });
+  leaked = 0;
+  assert.deepEqual(b.posted[before], [{ shellphone: 1, type: "embed-hidden" }, LODGE_ORIGIN]);
+  assert.equal(b.drawer.hidden, true);
+  assert.equal(b.cover.hidden, false);
+  assert.equal(b.shadow.activeElement, b.open);
+  const secondTap = new b.win.MouseEvent("click", { bubbles: true, cancelable: true, composed: true });
+  b.cover.dispatchEvent(secondTap);
+  assert.equal(secondTap.defaultPrevented, true);
+  assert.equal(leaked, 0);
+  b.advance(500);
+  assert.equal(b.cover.hidden, true);
+});
+
+test("closing with Escape puts up no cover", (t) => {
+  const b = mountAppButton(t);
+  b.open.click();
+  assert.equal(b.drawer.hidden, false);
+  b.win.document.dispatchEvent(new b.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(b.drawer.hidden, true);
+  assert.equal(b.cover.hidden, true);
+  assert.equal(b.shadow.activeElement, b.open);
+});
+
+test("once the cover is gone, the wolt button opens the chat again", (t) => {
+  const b = mountAppButton(t);
+  b.open.click();
+  b.fromFrame({ shellphone: 1, type: "embed-ready" });
+  const frame = b.shadow.querySelector("iframe");
+  b.fromFrame({ shellphone: 1, type: "embed-close" });
+  assert.equal(b.cover.hidden, false);
+  b.advance(500);
+  assert.equal(b.cover.hidden, true);
+  b.open.click();
+  assert.equal(b.drawer.hidden, false);
+  assert.equal(b.cover.hidden, true);
+  assert.equal(b.shadow.querySelector("iframe"), frame, "ready frame is kept and reopened");
+
+  // Reopening from keyboard focus while the cover is still up clears it too
+  b.fromFrame({ shellphone: 1, type: "embed-close" });
+  assert.equal(b.cover.hidden, false);
+  b.open.click();
+  assert.equal(b.drawer.hidden, false);
+  assert.equal(b.cover.hidden, true);
+});
+
+test("selected text survives a tap on the button or the cover, and clears on a tap outside", (t) => {
+  const b = mountAppButton(t);
+  const copy = b.win.document.getElementById("copy");
+  const range = b.win.document.createRange();
+  range.selectNodeContents(copy);
+  const sel = b.win.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  b.win.document.dispatchEvent(new b.win.Event("selectionchange"));
+
+  // A tap on the wolt button collapses the live selection before click, yet keeps the latched quote
+  sel.removeAllRanges();
+  b.open.dispatchEvent(new b.win.Event("pointerup", { bubbles: true, composed: true }));
+  b.advance(60);
+  b.open.click();
+  b.fromFrame({ shellphone: 1, type: "embed-ready" });
+  const screens = () => b.posted.filter(([m]) => m.type === "app-screen").map(([m]) => m.screen);
+  assert.equal(screens().at(-1).quote, "the mask");
+
+  // Re-select, close by tap, tap the cover, then after the cover is gone tap outside to clear
+  sel.addRange(range);
+  b.win.document.dispatchEvent(new b.win.Event("selectionchange"));
+  b.fromFrame({ shellphone: 1, type: "embed-close" });
+  sel.removeAllRanges();
+  b.cover.dispatchEvent(new b.win.Event("pointerup", { bubbles: true, cancelable: true, composed: true }));
+  b.advance(500);
+  b.open.click();
+  assert.equal(screens().at(-1).quote, "the mask", "a tap swallowed by the cover does not clear selected text");
+
+  b.fromFrame({ shellphone: 1, type: "embed-close" });
+  b.advance(500);
+  copy.dispatchEvent(new b.win.Event("pointerup", { bubbles: true, composed: true }));
+  b.advance(60);
+  b.open.click();
+  assert.equal(screens().at(-1).quote, undefined, "a tap outside with nothing selected clears it");
 });
