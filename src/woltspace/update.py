@@ -145,7 +145,12 @@ def _start_address(status: dict[str, Any]) -> tuple[str, int]:
             raise ValueError
     except ValueError as exc:
         raise UpdateError("status did not report a valid lodge host and port") from exc
-    return parsed.hostname, parsed.port
+    # The endpoint is where to reach the lodge from this machine: a lodge that listens on every interface reports
+    # 127.0.0.1 there. Started again on that, it would be gone for every other device, so the address it was started
+    # on wins when the lodge recorded it.
+    owner = status.get("owner")
+    listens_on = str(owner.get("host") or "").strip() if isinstance(owner, dict) else ""
+    return listens_on or parsed.hostname, parsed.port
 
 
 def _status(executable: str) -> dict[str, Any]:

@@ -106,6 +106,15 @@ class TestInstanceLockWithAConnectorRunning:
             finally:
                 first.stop()
 
+    def test_the_owner_record_keeps_the_address_the_lodge_listens_on(self, tmp_path):
+        import dataclasses
+
+        layout = dataclasses.replace(_layout(tmp_path), host="0.0.0.0")
+        with DataRootLock(layout, "instance-one"):
+            owner = read_owner(layout)
+            assert owner.host == "0.0.0.0"  # what a restart starts it on again
+            assert owner.endpoint == "http://127.0.0.1:18811"  # how to reach it from here
+
     def test_a_rejected_start_leaves_the_owner_metadata_intact(self, tmp_path):
         layout = _layout(tmp_path)
         with DataRootLock(layout, "instance-one"):

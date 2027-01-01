@@ -335,6 +335,34 @@ def test_update_flags_another_lodge_on_the_shared_install(native, monkeypatch, c
     assert len(degraded) == 1 and "pid 9" in degraded[0] and "/a" in degraded[0]
 
 
+def test_a_lodge_listening_on_every_interface_is_started_again_on_the_same_address(native, monkeypatch, capsys):
+    # the endpoint is the loopback form of 0.0.0.0; the owner record keeps what the lodge was started on
+    statuses = iter([
+        {"state": "healthy", "endpoint": "http://127.0.0.1:7778", "owner": {"pid": 1, "host": "0.0.0.0"}, "connectors": []},
+        {"state": "stopped"},
+        {"state": "healthy", "connectors": []},
+    ])
+    calls = []
+
+    def run(argv):
+        calls.append(argv)
+        if argv[-2:] == ["status", "--json"]: return completed(argv, stdout=json.dumps(next(statuses)))
+        return completed(argv)
+
+    monkeypatch.setattr(updater, "_run", run)
+    assert updater.restart(argparse.Namespace(json=True)) == 0
+    assert ["/tools/woltspace", "start", "--host", "0.0.0.0", "--port", "7778"] in calls
+    assert json.loads(capsys.readouterr().out)["endpoint"] == "http://127.0.0.1:7778"
+
+
+def test_start_address_falls_back_to_the_endpoint_for_an_older_owner_record():
+    endpoint = {"endpoint": "http://127.0.0.1:7778"}
+    assert updater._start_address({**endpoint, "owner": {"pid": 1}}) == ("127.0.0.1", 7778)
+    assert updater._start_address({**endpoint, "owner": {"pid": 1, "host": ""}}) == ("127.0.0.1", 7778)
+    assert updater._start_address({**endpoint, "owner": None}) == ("127.0.0.1", 7778)
+    assert updater._start_address({**endpoint, "owner": {"host": "192.168.1.20"}}) == ("192.168.1.20", 7778)
+
+
 def test_restart_endpoint_brackets_ipv6(native, monkeypatch, capsys):
     statuses = iter([
         {"state": "healthy", "endpoint": "http://[::1]:7778", "owner": {"pid": 1}, "connectors": []},
