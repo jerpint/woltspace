@@ -1,6 +1,6 @@
 // Unified single-scroll Lodge list: Active (all running sessions & active groups) then Recent (stopped chats & groups),
 // with one "Live only" toggle, Search and New chat. What is over is in Recent, once. Zero tabs, zero counts, zero Background split.
-import { ChevronDown, ChevronRight, PanelLeftClose, Search, SquarePen, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Search } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import type { Chat } from "./Home";
 import { woltColor, woltFace, type Ctx, voiceInk } from "./Message";
@@ -19,9 +19,10 @@ import {
 } from "./sessionsListModel";
 import { threadTitle } from "./Threads";
 import { IconButton } from "./ui/Button";
-import { GentleButton } from "./GentleButton";
 import { Face } from "./ui/Face";
 import { Press } from "./ui/Press";
+import { SessionsListControls, UnifiedEntryList, useListMode } from "./UnifiedChatList";
+import { buildWoltChatGroups, type UnifiedListEntry } from "./unifiedChats";
 import { Welcome, starterWolt } from "./Welcome";
 
 const RECENT_OPEN_KEY = "lodge-list-recent-open"; // Recent starts folded; unfolding it is remembered on this device
@@ -41,9 +42,11 @@ export function SessionsList({
   ctx,
   chats,
   current,
+  currentWolt,
   sessions: controlledLive,
   earlierSessions: controlledEarlier,
   onOpenChat,
+  onOpenWoltChat,
   onOpenSession,
   onStartWolt,
   onHello,
@@ -61,9 +64,11 @@ export function SessionsList({
   ctx: Ctx;
   chats: Chat[];
   current?: string;
+  currentWolt?: string;
   sessions?: LodgeSession[]; // optional: pass directly in tests or previews; otherwise fetched from /api/sessions
   earlierSessions?: LodgeSession[];
   onOpenChat: (threadId: string) => void;
+  onOpenWoltChat?: (wolt: string, focusChatId?: string) => void;
   onOpenSession?: (wolt: string, sessionName: string) => void;
   onStartWolt?: (wolt: string) => void;
   onHello?: (wolt: string) => Promise<unknown>;
@@ -84,6 +89,8 @@ export function SessionsList({
   const [query, setQuery] = useState("");
   const [resuming, setResuming] = useState("");
   const [actionErr, setActionErr] = useState("");
+  const [rawMode, setListMode] = useListMode();
+  const mode = onOpenWoltChat ? rawMode : "sessions";
 
   const foldRecent = (open: boolean) => {
     setShowRecent(open);
@@ -170,6 +177,10 @@ export function SessionsList({
   const { active, recent } = useMemo(
     () => splitActiveAndRecent(visibleChats, unlinkedLive, liveByChatId, state, liveByGroupId),
     [visibleChats, unlinkedLive, liveByChatId, state, liveByGroupId],
+  );
+  const unified = useMemo(
+    () => (mode === "chats" ? buildWoltChatGroups(active, recent, state) : null),
+    [mode, active, recent, state],
   );
   const visibleEarlier = useMemo(
     () =>
@@ -259,87 +270,42 @@ export function SessionsList({
     );
   };
 
-  const slim = (
-    <div className="flex-none flex items-center gap-1 pl-3 pr-2 py-2 border-b border-line">
-      {onSearch ? (
-        <GentleButton
-          type="button"
-          data-chat-search
-          aria-label="Search chats, wolts and commands"
-          onClick={onSearch}
-          className="flex-1 min-w-0 h-8 flex items-center gap-2 px-2.5 rounded-field bg-panel border border-line text-dim hover:border-acc cursor-pointer transition-colors"
-        >
-          <Search size={14} className="flex-none" aria-hidden />
-          <span className="flex-1 min-w-0 truncate text-left text-body">Search</span>
-          <kbd className="flex-none font-mono text-caption">⌘K</kbd>
-        </GentleButton>
-      ) : (
-        <span className="flex-1 font-mono font-semibold text-meta tracking-wider uppercase text-dim">Chats</span>
-      )}
-      {onNew && (
-        <IconButton
-          label="New chat"
-          size="sm"
-          tone="plain"
-          icon={<SquarePen size={16} aria-hidden />}
-          onClick={onNew}
-        />
-      )}
-    </div>
-  );
-  const fullControls = (
-    <div className={`flex-none ${embedded ? "px-4 pt-3 pb-2" : "px-3 py-2 border-b border-line"} flex flex-col gap-2`}>
-      <div className="flex items-center gap-1.5">
-        <label
-          className={`flex-1 min-w-0 flex items-center gap-2 ${embedded ? "h-11 px-3 rounded-xl" : "h-9 px-2.5 rounded-field"} bg-panel border border-line focus-within:border-acc`}
-        >
-          <Search size={embedded ? 17 : 15} className="text-dim flex-none" aria-hidden />
-          <input
-            data-chat-search
-            type="search"
-            aria-label="Search chats"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search"
-            className={`flex-1 min-w-0 border-0 outline-0 bg-transparent ${embedded ? "text-lead" : "text-body"} text-ink`}
-          />
-          {query && (
-            <IconButton
-              press="none"
-              label="Clear search"
-              size="sm"
-              tone="plain"
-              icon={<X size={embedded ? 16 : 14} aria-hidden />}
-              onClick={() => setQuery("")}
-            />
-          )}
-        </label>
-        {!embedded && onNew && (
-          <IconButton
-            label="New chat"
-            size="sm"
-            tone="outline"
-            icon={<SquarePen size={16} aria-hidden />}
-            onClick={onNew}
-          />
-        )}
-        {!embedded && onCollapse && (
-          <IconButton
-            label="Collapse the list"
-            size="sm"
-            tone="outline"
-            icon={<PanelLeftClose size={16} aria-hidden />}
-            onClick={onCollapse}
-          />
-        )}
-      </div>
-    </div>
-  );
+  const renderUnified = (entries: UnifiedListEntry[], tile?: boolean) =>
+    onOpenWoltChat ? (
+      <UnifiedEntryList
+        entries={entries}
+        state={state}
+        ctx={ctx}
+        current={current}
+        currentWolt={currentWolt}
+        compact={tile || compact}
+        tile={tile}
+        liveByGroupId={liveByGroupId}
+        creatureOf={creatureOf}
+        onOpenChat={onOpenChat}
+        onOpenWoltChat={onOpenWoltChat}
+        onOpenSession={onOpenSession}
+      />
+    ) : null;
 
-  const controls = noSearch ? slim : fullControls;
+  const controls = (
+    <SessionsListControls
+      query={query}
+      onQuery={setQuery}
+      noSearch={noSearch}
+      embedded={embedded}
+      onSearch={onSearch}
+      onNew={onNew}
+      onCollapse={onCollapse}
+      showMode={Boolean(onOpenWoltChat)}
+      mode={mode}
+      onMode={setListMode}
+    />
+  );
   const greet = !query.trim() && !chats.length && !active.length && onHello ? starterWolt(state) : undefined;
-  const older = recent.length + visibleEarlier.length;
-  const nothingShown = active.length === 0 && older === 0;
+  const activeCount = unified ? unified.activeEntries.length : active.length;
+  const older = (unified ? unified.recentEntries.length : recent.length) + visibleEarlier.length;
+  const nothingShown = activeCount === 0 && older === 0;
 
   const body = (
     <div className={embedded ? "pb-6" : "flex-1 min-h-0 overflow-y-auto overscroll-contain pb-4"}>
@@ -355,24 +321,26 @@ export function SessionsList({
         )
       ) : (
         <>
-          {active.length > 0 && (
+          {activeCount > 0 && (
             <section aria-label="Active">
               {secHead("Active")}
-              {active.map((entry) =>
-                entry.kind === "chat" ? (
-                  renderChat(entry.chat, entry.live)
-                ) : (
-                  <LiveSessionRow
-                    key={entry.item.session.name}
-                    item={entry.item}
-                    ctx={ctx}
-                    selected={entry.item.chat?.id === current}
-                    compact={compact}
-                    creatureOf={creatureOf}
-                    onClick={() => openSession(entry.item)}
-                  />
-                ),
-              )}
+              {unified
+                ? renderUnified(unified.activeEntries)
+                : active.map((entry) =>
+                    entry.kind === "chat" ? (
+                      renderChat(entry.chat, entry.live)
+                    ) : (
+                      <LiveSessionRow
+                        key={entry.item.session.name}
+                        item={entry.item}
+                        ctx={ctx}
+                        selected={entry.item.chat?.id === current}
+                        compact={compact}
+                        creatureOf={creatureOf}
+                        onClick={() => openSession(entry.item)}
+                      />
+                    ),
+                  )}
             </section>
           )}
 
@@ -402,7 +370,9 @@ export function SessionsList({
               }
               {(showRecent || !!query.trim()) && (
                 <>
-                  {recent.map((c) => renderChat(c, liveByChatId.get(c.id)))}
+                  {unified
+                    ? renderUnified(unified.recentEntries)
+                    : recent.map((c) => renderChat(c, liveByChatId.get(c.id)))}
                   {actionErr && <p className="px-4 py-2 m-0 text-small text-acc">{actionErr}</p>}
                   {(allLoose || query.trim() ? visibleEarlier : visibleEarlier.slice(0, LOOSE_SHOWN)).map((item) => (
                     <EarlierSessionRow
@@ -495,21 +465,23 @@ export function SessionsList({
                 onClick={onSearch}
               />
             )}
-            {active.map((entry) =>
-              entry.kind === "chat" ? (
-                renderChat(entry.chat, entry.live, true)
-              ) : (
-                <LiveSessionRow
-                  key={entry.item.session.name}
-                  item={entry.item}
-                  ctx={ctx}
-                  selected={entry.item.chat?.id === current}
-                  tile
-                  creatureOf={creatureOf}
-                  onClick={() => openSession(entry.item)}
-                />
-              ),
-            )}
+            {unified
+              ? renderUnified(unified.activeEntries, true)
+              : active.map((entry) =>
+                  entry.kind === "chat" ? (
+                    renderChat(entry.chat, entry.live, true)
+                  ) : (
+                    <LiveSessionRow
+                      key={entry.item.session.name}
+                      item={entry.item}
+                      ctx={ctx}
+                      selected={entry.item.chat?.id === current}
+                      tile
+                      creatureOf={creatureOf}
+                      onClick={() => openSession(entry.item)}
+                    />
+                  ),
+                )}
           </div>
         </>
       ) : (

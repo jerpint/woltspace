@@ -32,9 +32,14 @@ accident. A change that goes against a line here is a change to this file first,
 
 ## One of each
 
-11. **One list.** Active on top, Recent under it, one scroll. No tabs, no "Earlier": what is over is in Recent, once.
-    A group is Active while a seat runs. Recent is a fold that starts closed, and a search looks inside it. There
-    is no switch that filters the list.
+11. **One list, two views (Sessions / Chats).** Active on top, Recent under it, one scroll. No tabs, no "Earlier":
+    what is over is in Recent, once. A group is Active while a seat runs. Recent is a fold that starts closed, and a
+    search looks inside it. A view switch (**Sessions** / **Chats**, remembered per device) lets the owner either
+    work per session (one row per session + groups, the default) or per wolt (**Chats**: all direct 1:1 sessions of
+    each wolt combined into one thread while groups stay their own rows). **Chats** is strictly a view over the same
+    underlying 1:1 sessions: wolts see no change, each outgoing message still posts to one explicit target session
+    shown in the composer's `To:` bar, a top session strip (`All` / `<session>` / `+ New`) zooms in and out of any
+    session, and tapping a session divider pill switches the composer target without leaving the thread.
 12. **One rule for a chat's name**, everywhere it is shown: the owner's rename, else the session's title, else its
     first words.
 13. **One head line per chat**: who is on the other end and how it stands. A one-wolt chat shows its session, state

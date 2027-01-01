@@ -71,6 +71,7 @@ import { starterWolt } from "./Welcome";
 import type { Msg, State } from "./room";
 import { buildSessionStream, replyCount, SessionContextBar } from "./SessionStream";
 import { pickPreferredWoltChat } from "./sessionsListModel";
+import { UnifiedWoltView } from "./UnifiedWoltView";
 import { place as placeOf, terminalFor, type From, type Surface } from "./opener";
 import { setSide, sideOf, useSide } from "./side";
 import { everyVisible } from "./visible.js";
@@ -95,6 +96,7 @@ type Data = {
   draftHere?: (wolt: string) => void; // a new chat with this wolt, shown where it was asked for (the map's popup), no tab  // a new chat with this wolt, even when there is one already (the wolt card's New chat)
   restoring?: boolean; // waiting on this device's saved voice outbox after a reload before pruning unsent tabs
   onActive: (thread: string) => void;
+  markRead?: (thread: string, n: number) => void;
 }; // onActive: the chat in use (it is read, and the sheets and the recorder act on it)
 type Face = "chat" | "term";
 const Live = createContext<
@@ -876,8 +878,104 @@ function WoltsTab() {
   );
 }
 
+function WoltChatTab({ params }: IDockviewPanelProps<{ woltChat: string; focus?: string }>) {
+  const d = useContext(Live);
+  const to = useContext(Open);
+  const wolt = params.woltChat;
+  const [focus, setFocus] = useState<string | null>(params.focus || null);
+  const [target, setTarget] = useState<string>(params.focus || "");
+  const [link, setLink] = useState<TermLink | null>(null);
+  const [termOn, setTermOn] = useState(false);
+  const stick = useRef<(on?: boolean) => void>(() => {});
+
+  useEffect(() => {
+    if (params.focus !== undefined) {
+      setFocus(params.focus || null);
+      if (params.focus) setTarget(params.focus);
+    }
+  }, [params.focus]);
+
+  const focusedChat = focus && d ? d.chats.find((c) => c.id === focus) : undefined;
+  const term = focusedChat && d ? dockTerm(d, focusedChat) : { link: "", frame: "" };
+  const face: Face = focusedChat && d ? d.face(focusedChat.id) : "chat";
+  const showTerm = Boolean(focusedChat && face === "term" && term.frame);
+  const setView = (v: Face) => {
+    if (!focusedChat || !d) return;
+    if (v === "term") setTermOn(true);
+    d.setFace(focusedChat.id, v);
+  };
+  useEffect(() => {
+    if (face === "term" && term.frame) setTermOn(true);
+  }, [face, term.frame]);
+
+  if (!d || !to) return null;
+
+  return (
+    <div className="h-full min-h-0 flex flex-col">
+      <UnifiedWoltView
+        wolt={wolt}
+        focusChatId={focus}
+        targetChatId={target}
+        state={d.state}
+        chats={d.chats}
+        replies={d.replies}
+        onFocusChat={(id) => {
+          setFocus(id);
+          if (id) setTarget(id);
+        }}
+        onTargetChat={setTarget}
+        onOpenThread={(id) => to.chat(id)}
+        onNewSession={(opts) => d.newSession?.(opts)}
+        onMarkRead={d.markRead}
+        hideComposer={showTerm}
+        renderFocusBar={(focusChat, focusSession) => {
+          const shownLink = (showTerm && link) || d.lodgeLink || null;
+          const lineDown = shownLink && shownLink.state !== "connected" ? shownLink : null;
+          return (
+            <ChatSessionBar
+              right={term.link ? <FaceSwitch view={face} set={setView} term={term} /> : undefined}
+              link={lineDown ? <LinkPill link={lineDown} /> : undefined}
+              thread={focusChat.id}
+              wolt={wolt}
+              session={focusSession}
+              state={d.state}
+              terminal={term.link || undefined}
+              onTerminal={term.frame ? () => setView(face === "term" ? "chat" : "term") : undefined}
+              onNewSession={() => d.newSession?.({ wolt, fromThread: focusChat.id, fromSession: focusSession })}
+              onOpenThread={(id) => to.chat(id)}
+            />
+          );
+        }}
+        renderFeed={({ list, place: feedPlace, focusChat, unifiedMeta, targetThreadId, onPickSession }) => (
+          <ChatView
+            list={list}
+            seen={d.seen}
+            ctx={{
+              ...d.ctx,
+              openPage: (id: string) => to.open({ kind: "page", id, thread: focusChat?.id || targetThreadId }, "chat"),
+            }}
+            state={d.state}
+            stick={stick}
+            place={feedPlace}
+            unifiedMeta={unifiedMeta}
+            targetThreadId={targetThreadId}
+            onPickSession={onPickSession}
+            terminal={
+              focusChat && term.frame && (termOn || showTerm)
+                ? { url: term.frame, wolt, shown: showTerm, onLink: setLink }
+                : undefined
+            }
+          />
+        )}
+        renderComposer={(targetChat) => <div className="border-t border-line">{d.composer(targetChat)}</div>}
+      />
+    </div>
+  );
+}
+
 const KINDS = {
   chat: ChatTab,
+  woltChat: WoltChatTab,
   site: SiteTab,
   board: GoneTab,
   page: PageTab,
@@ -899,7 +997,10 @@ const pagesOf = (all: Msg[]) => {
 
 // A tab's label, dressed like the desk's own tabs: the wolt's face, a dot when it works (green) or waits on you (amber),
 // its name in its colour when the tab is the open one. Dockview still owns the tab itself: its place, its drag, its drop.
-function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; wolt?: string; page?: string }>) {
+function TabLabel({
+  api,
+  params,
+}: IDockviewPanelHeaderProps<{ thread?: string; woltChat?: string; wolt?: string; page?: string }>) {
   const d = useContext(Live)!;
   const [on, setOn] = useState(api.isVisible); // the tab shown in its own group, whether or not that group is the one in use
   useEffect(() => {
@@ -909,10 +1010,15 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
   const [card, setCard] = useState(false),
     timer = useRef(0); // the hover card: what this chat is, after a short rest of the pointer
   const pg = params.page ? pagesOf(d.ctx.all).find((x) => x.id === params.page) : undefined;
-  const c = params.thread ? d.chats.find((x) => x.id === params.thread || x.root.cid === params.thread) : undefined,
-    wolt = c ? (c.group ? c.group[0] : c.wolt) : params.wolt || pg?.wolt || "";
-  const busy = !!c && !c.group && !!d.state.working?.[c.wolt],
-    wait = !!c && waits(c);
+  const c = params.thread ? d.chats.find((x) => x.id === params.thread || x.root.cid === params.thread) : undefined;
+  const unifiedWolt = params.woltChat || "";
+  const unifiedChats = unifiedWolt ? d.chats.filter((x) => !x.group && x.wolt === unifiedWolt) : [];
+  const unifiedUnread = unifiedChats.reduce((sum, x) => sum + (x.unread || 0), 0);
+  const unifiedWait = unifiedChats.some(waits);
+  const unifiedFresh = unifiedChats.some((x) => x.fresh);
+  const wolt = c ? (c.group ? c.group[0] : c.wolt) : unifiedWolt || params.wolt || pg?.wolt || "";
+  const busy = unifiedWolt ? !!d.state.working?.[unifiedWolt] : !!c && !c.group && !!d.state.working?.[c.wolt];
+  const wait = unifiedWolt ? unifiedWait : !!c && waits(c);
   const creatureOf = (w: string) => d.ctx.wolts.find((x) => x.wolt === w)?.creature;
   const session = c ? c.last.meta?.session || c.root.meta?.session || "" : "";
   const hover = (v: boolean) => {
@@ -929,7 +1035,15 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
           onPointerEnter={() => hover(true)}
           onPointerLeave={() => hover(false)}
           onPointerDown={() => hover(false)}
-          title={c ? undefined : pg ? pg.title : `${woltName(wolt, d.ctx.wolts)}'s site`}
+          title={
+            c
+              ? undefined
+              : unifiedWolt
+                ? `${woltName(unifiedWolt, d.ctx.wolts)} · all sessions`
+                : pg
+                  ? pg.title
+                  : `${woltName(wolt, d.ctx.wolts)}'s site`
+          }
         >
           {/* the wolt itself, alive (commie's LiveWolt): its window and what moves in it tell working, waiting on you, resting;
         a group shows its wolts side by side, each alive on its own; the count of new messages sits on the corner */}
@@ -950,13 +1064,13 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
                 creature={creatureOf(wolt)}
                 state={wait ? "waiting" : busy ? "working" : "idle"}
                 color={woltColor(wolt, d.ctx.wolts)}
-                unread={c?.unread || 0}
+                unread={unifiedWolt ? unifiedUnread : c?.unread || 0}
                 size={30}
               />
             )}
           </span>
           <span
-            className={`min-w-0 truncate font-mono text-small ${on ? "font-semibold" : c?.fresh ? "font-semibold text-ink" : "text-ink-soft"}`}
+            className={`min-w-0 truncate font-mono text-small ${on ? "font-semibold" : c?.fresh || unifiedFresh ? "font-semibold text-ink" : "text-ink-soft"}`}
             style={on && !c?.group ? { color: voiceInk(woltColor(wolt, d.ctx.wolts)) } : undefined}
           >
             {c ? (
@@ -965,6 +1079,8 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
                 {/* two chats with one wolt: each tab says which session it talks to */}
                 {c.tag && <span className="font-normal text-dim"> · {c.tag}</span>}
               </>
+            ) : unifiedWolt ? (
+              woltName(unifiedWolt, d.ctx.wolts)
             ) : api.id === "home" ? (
               <>
                 <HomeIcon size={12} className="inline -mt-0.5 text-dim" /> home
@@ -1275,6 +1391,7 @@ export default function Dock({
     live = useRef(data);
   live.current = data;
   const [current, setCurrent] = useState("");
+  const [currentWolt, setCurrentWolt] = useState("");
   // the bar with the chat list: shown beside the tabs, or hidden. Its button, ⌘B, or dragging its edge to nothing hides it
   const [railW, setRailW] = useState(() => {
     try {
@@ -1492,6 +1609,21 @@ export default function Dock({
     const home = (findChatPanel(a, chatNow) || a.panels.find((x) => x.id.startsWith("chat:")))?.group;
     show(`chat:${id}`, "chat", chatTitle(c), { thread: id }, home);
   };
+  const openWoltChat = (wolt: string, focusChatId?: string) => {
+    const a = api.current;
+    if (!a || !wolt) return;
+    const id = `woltChat:${wolt}`;
+    const existing = a.getPanel(id);
+    if (existing) {
+      existing.api.updateParameters({ woltChat: wolt, focus: focusChatId || "" });
+      existing.api.setActive();
+      return;
+    }
+    const home = (
+      findChatPanel(a, chatNow) || a.panels.find((x) => x.id.startsWith("chat:") || x.id.startsWith("woltChat:"))
+    )?.group;
+    show(id, "woltChat", woltName(wolt, data.ctx.wolts), { woltChat: wolt, focus: focusChatId || "" }, home);
+  };
   // a chat joined to a session you watch wake (App's watch): it opens on its terminal face, its site beside it, in
   // front of Home or the map; its chat face is one tap away, as on every chat
   const watch = (thread: string) => {
@@ -1551,8 +1683,16 @@ export default function Dock({
         for (const id of ["home", "wolts", "map"])
           e.api.getPanel(id)?.api.close(); /* the rail's places were tabs once: they are views over the desk now */
         for (const p of [...e.api.panels]) {
-          const x = p.params as { thread?: string; wolt?: string; page?: string } | undefined;
-          if (!x?.thread && !x?.wolt && !x?.page && p.id !== "home" && p.id !== "wolts" && p.id !== "map")
+          const x = p.params as { thread?: string; woltChat?: string; wolt?: string; page?: string } | undefined;
+          if (
+            !x?.thread &&
+            !x?.woltChat &&
+            !x?.wolt &&
+            !x?.page &&
+            p.id !== "home" &&
+            p.id !== "wolts" &&
+            p.id !== "map"
+          )
             p.api.close();
         } // a tab saved with nothing to show
         restored = e.api.panels.length > 0;
@@ -1579,7 +1719,9 @@ export default function Dock({
               : "messages",
       );
       const id = panelThread(ev.panel);
+      const wc = (ev.panel?.params as { woltChat?: string } | undefined)?.woltChat || "";
       setCurrent(id);
+      setCurrentWolt(wc);
       if (id) {
         recent.current = [...recent.current.filter((x) => x !== id), id].slice(-40);
         setChatNow(id);
@@ -1694,7 +1836,9 @@ export default function Dock({
                   ctx={data.ctx}
                   chats={data.chats}
                   current={current}
+                  currentWolt={currentWolt}
                   onOpen={away(openChat)}
+                  onOpenWoltChat={away(openWoltChat)}
                   onOpenSession={(w, name) => {
                     setHomeOn(false);
                     openSession(w, name);
@@ -1773,8 +1917,10 @@ export default function Dock({
                   ctx={data.ctx}
                   chats={data.chats}
                   current={current}
+                  currentWolt={currentWolt}
                   onCollapse={() => setList(false)}
                   onOpen={openChat}
+                  onOpenWoltChat={openWoltChat}
                   onOpenSession={(w, name) => {
                     setHomeOn(false);
                     openSession(w, name);
