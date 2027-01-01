@@ -23,6 +23,9 @@ class InstanceOwner:
     endpoint: str
     isolation: str
     hostname: str
+    # The address it listens on, as it was started (`0.0.0.0`, a LAN address): `endpoint` is only how to reach it from
+    # this machine. A restart needs this one. Empty in a record written before it was kept.
+    host: str = ""
 
     def to_record(self) -> dict:
         return {
@@ -32,6 +35,7 @@ class InstanceOwner:
             "endpoint": self.endpoint,
             "isolation": self.isolation,
             "hostname": self.hostname,
+            "host": self.host,
         }
 
     @classmethod
@@ -43,6 +47,7 @@ class InstanceOwner:
             endpoint=str(data.get("endpoint", "")),
             isolation=str(data.get("isolation", "")),
             hostname=str(data.get("hostname", "")),
+            host=str(data.get("host", "")),
         )
 
 
@@ -89,6 +94,7 @@ class DataRootLock:
             endpoint=self.layout.endpoint,
             isolation=self.layout.isolation,
             hostname=socket.gethostname(),
+            host=self.layout.host,
         )
         try:
             write_owner(self.layout, owner)
