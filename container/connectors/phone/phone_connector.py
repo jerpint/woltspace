@@ -457,23 +457,6 @@ def chat_for_session(session: str, *, include_embeds: bool = False) -> dict | No
     return None
 
 
-def seat_for_session(session: str) -> dict | None:
-    """The group seat a session speaks from, for a wolt still in that open group. In several groups: the one
-    waiting on it now, else the one it was last given words from."""
-    if not session:
-        return None
-    seats = [c for c in chats() if c.get("parent") and c.get("session") == session and member_now(c)]
-    return max(seats, key=lambda c: (c.get("working_until") or 0, c.get("seen_n") or 0), default=None)
-
-
-def asking_session(c: dict, tap: str) -> str:
-    """Which session a tapped Allow or Deny is for: the chat's own, and in a group the one that asked there."""
-    if not c.get("members"):
-        return c.get("session") or ""
-    request = WAITING.get(PERMISSION_REPLY.fullmatch(tap)[2])
-    return request.session if request and request.thread == c["thread"] else ""
-
-
 def _link_continuation(conn: sqlite3.Connection, old_thread: str, new_thread: str) -> None:
     """Record `new_thread` in `old_thread`'s `continued_in` list inside an open transaction."""
     row = conn.execute("select data from chats where thread=?", (old_thread,)).fetchone()
@@ -2648,12 +2631,7 @@ def group_context(group, slot, high):
     lines = []
     for row, in reversed(rows):
         m = json.loads(row)
-        # what a terminal asks, and the taps that answer it, are between that wolt and the owner
-        if (m.get("meta") or {}).get("via") == VIA_PUSH or PERMISSION_REPLY.fullmatch(str(m.get("text") or "")):
-            continue
         who = "you" if m["kind"] == "human" else f"{m.get('wolt')} (wolt)"
-        if m["kind"] == "human" and (to := (m.get("meta") or {}).get("wolt")):
-            who = f"you (typed to {to} in its terminal)"
         lines.append(f"{who}: " + " ".join(m.get("text", "").split())[:600])
     while lines and len("\n".join(lines).encode()) > 4000:
         lines.pop(0)
@@ -4418,7 +4396,7 @@ class Page(http.server.BaseHTTPRequestHandler):
             new = []
             m = append("human", cid, email=me, text=text, thread=thread, also=lambda conn, line: new.append(line))
             if new:  # not the same tap sent twice
-                permissions_side().answer(c, asking_session(c, text), text)
+                permissions_side().answer(c, c.get("session") or "", text)
             return self.answer(200, m)
         resolved_session = ""
         if not c:  # a new chat: it says which one wolt is in it

@@ -83,7 +83,6 @@ class Request:
         self.settles = settles  # its engine says when the terminal answered: the screen is not read for it
         self.mid = mid  # message id of the posted card, when patched on answer/close
         self.done, self.decision = threading.Event(), None
-        self.thread = ""  # the chat that shows its buttons
 
 
 def validate_questions(tool_input: dict) -> list[dict] | None:
@@ -270,12 +269,12 @@ class Mirror:
             return
         tool, tool_input = str(data.get("tool_name") or "a tool"), data.get("tool_input") or {}
         if name == "PermissionRequest":
-            c = self.asked_in(session)
+            c = self.chats.chat_for_session(session)
             if c and tool not in ELSEWHERE:
                 return self.permission(c, session, tool, tool_input, gone, data.get("engine_settles") is True,
                                        str(data.get("request_id") or ""), data.get("terminal_only") is True,
                                        data.get("subagent") is True)
-            if (c and not c.get("parent") and tool == "AskUserQuestion" and data.get("subagent") is not True
+            if (c and tool == "AskUserQuestion" and data.get("subagent") is not True
                     and data.get("terminal_only") is not True
                     and (spec_questions := validate_questions(tool_input)) is not None):
                 return self.question(c, session, tool_input, spec_questions, gone,
@@ -321,38 +320,29 @@ class Mirror:
         # Read whether or not a chat shows this session, so a noted line does not linger.
         prompt = str(data.get("prompt") or "").strip()
         ours = name == "UserPromptSubmit" and chat_mirror.lodge_typed(self.wolts_dir, session, prompt)
-        c = self.asked_in(session)  # the owner's one-wolt chat, else the wolt's seat in a group; never a page thread
+        c = self.chats.chat_for_session(session)  # the owner's one-wolt chat; never a group or a page thread
         # A session launched with the whole mirror keeps reporting it after the switch is turned down to permissions.
         if not chat_mirror.enabled(self.wolts_dir):
             return
         if not c:
             self.mark(session)  # its chat may open during this turn, on the session's own first message
             return
-        group = c.get("parent")  # a seat in a group: its lines go in the group's chat
-        thread = group or c["thread"]
         if name == "UserPromptSubmit":
             theirs = bool(prompt) and not ours and not not_the_owners(prompt)
             self.started(session, theirs)
             if theirs:
                 owners = self.chats.owners()
-                # in a group the page says whose terminal it was typed in
-                self.chats.append("human", email=owners[0] if owners else "", text=prompt[:8000], thread=thread,
-                                  meta={"via": "terminal", **({"wolt": c["wolt"]} if group else {})})
+                self.chats.append("human", email=owners[0] if owners else "", text=prompt[:8000],
+                                  thread=c["thread"], meta={"via": "terminal"})
         else:
             # Only a turn the owner started is theirs to read here: one they typed in the terminal, or one
             # this chat is waiting on. A turn woken by another wolt's mail, a hook or a background task is not.
-            # In a group only that: a wolt handed a group message may have nothing to add, and says so by not posting.
-            asked = self.started(session, False) or bool(not group and c.get("working_until"))
+            asked = self.started(session, False) or bool(c.get("working_until"))
             text = str(data.get("last_assistant_message") or "").strip()
-            if text and asked and not self.notified(session, thread):
+            if text and asked and not self.notified(session, c["thread"]):
                 self.chats.said(c, text, {"via": "terminal", "session": session})
             self.chats.keep(c["thread"], c["wolt"], working_until=None)
         self.mark(session)  # where the next look for the session's own words starts
-
-    def asked_in(self, session: str) -> dict | None:
-        """Where a session's dialog is told of: its one-wolt chat, else its wolt's seat in a group."""
-        seat = getattr(self.chats, "seat_for_session", None)
-        return self.chats.chat_for_session(session) or (seat(session) if seat else None)
 
     def started(self, session: str, by_owner: bool) -> bool:
         """Note whether the turn now starting is one the owner typed in the terminal; return what was noted."""
@@ -429,7 +419,6 @@ class Mirror:
             while code in WAITING:
                 code = hidden(secrets.token_hex(CODE // 2))
             request = WAITING[code] = Request(session, tool, tool_input, settles, rid, buttons)  # before the buttons: a tap can be quick
-            request.thread = c.get("parent", c["thread"])  # the chat that shows the buttons: a tap elsewhere is not one
         if rid and (session, rid) in SETTLED:  # it ended while this was being put up
             WAITING.pop(code, None)
             return None
@@ -500,7 +489,7 @@ class Mirror:
                         self.told.pop(session, None)
                     continue
                 self.pending(session, mark)  # before the notice: a message typed now must not answer the dialog
-                c = self.asked_in(session)
+                c = self.chats.chat_for_session(session)
                 if c and self.told.get(session) != asked:
                     self.told[session] = asked
                     shown = (asked or "(see the terminal)")[:1500].replace("```", "'''")
@@ -539,7 +528,7 @@ class Mirror:
                 msg = ("Your message waits: a question is open in the terminal. "
                        "Answer the question above, or in the terminal, and the message is sent after that.")
             else:
-                tap = any(r.buttons and r.thread == told[0] for r in waiting)  # only where the buttons are
+                tap = any(r.buttons for r in waiting) and in_dm  # the buttons are in the 1:1 chat
                 how = "Tap Allow or Deny, or answer" if tap else "Answer it"
                 msg = f"Your message waits: a question is open in the terminal. {how} there, and the message is sent after that."
             self.say(c, session, msg)
