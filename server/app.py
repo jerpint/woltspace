@@ -811,6 +811,11 @@ class _AppProxyTarget(NamedTuple):
     guests: tuple[str, ...]
 
 
+# How long an app may keep the proxy waiting. 60 seconds before its first byte, as for the Lodge page,
+# and under the 100 after which Cloudflare gives up by itself; 3 to connect, as it runs on this machine.
+# Once the app has answered, its stream may be quiet for as long as somebody reads it.
+_APP_PROXY_TIMEOUT = httpx.Timeout(60.0, connect=3.0)
+
 _app_ports: dict[str, tuple[float, _AppProxyTarget]] = {}
 _app_ports_gen = 0
 
@@ -991,19 +996,24 @@ async def subdomain_proxy(request: Request, call_next):
             upstream = f"http://localhost:{port}{path}{qs}"
             # Use a streaming proxy so SSE/chunked responses (like Vite HMR)
             # flow through without buffering the entire response first.
-            client = httpx.AsyncClient()
             headers = _proxy_request_headers(request)
             headers["host"] = f"localhost:{port}"
             if verified:
                 headers["x-woltspace-verified-email"] = verified
             body = await request.body()
-            req = client.build_request(
-                method=request.method,
-                url=upstream,
-                headers=headers,
-                content=body,
-            )
-            resp = await client.send(req, stream=True, follow_redirects=False)
+            client = httpx.AsyncClient(timeout=_APP_PROXY_TIMEOUT)
+            try:
+                req = client.build_request(
+                    method=request.method,
+                    url=upstream,
+                    headers=headers,
+                    content=body,
+                )
+                resp = await client.send(req, stream=True, follow_redirects=False)
+            except BaseException:  # a caller who left (cancelled) too
+                await client.aclose()
+                raise
+            req.extensions["timeout"]["read"] = None  # read again for the body, which may be quiet
             # Preserve content-length so 206 Partial Content (video Range requests)
             # validate correctly in browsers. transfer-encoding/content-encoding
             # are hop-by-hop and re-added by StreamingResponse.
@@ -1032,6 +1042,8 @@ async def subdomain_proxy(request: Request, call_next):
                 f"<h1>Cannot reach app '{app_name}' on port {port}</h1>",
                 status_code=502,
             )
+        except httpx.TimeoutException:
+            return HTMLResponse(f"<h1>App '{app_name}' took too long to answer</h1>", status_code=504)
         except Exception as e:
             return HTMLResponse(f"<h1>Proxy error: {e}</h1>", status_code=502)
     return await call_next(request)
