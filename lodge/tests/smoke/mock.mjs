@@ -196,6 +196,7 @@ export function mockLodge(root, at = Date.now()) {
     },
     rx: 0,
     terminals: {},
+    session_info: { c1: { status: "running" }, c3: { status: "running" } },
     status: { nell: { now: "checking the week's schedule" } },
     layout: [
       { type: "strip" },
