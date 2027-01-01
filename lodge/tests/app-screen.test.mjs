@@ -34,7 +34,13 @@ const me = "pal@example.com";
 const posts = [];
 let allowed = true;
 let broken = 0;
+let stateBroken = 0;
 let session;
+let stateDelayMs = 0;
+let paginateState = false;
+let holdState = null;
+let holdBatch2 = null;
+let sessionsFor = (_url) => [];
 const state = {
   title: "lodge",
   me,
@@ -47,6 +53,8 @@ const state = {
   working: {},
   seen: {},
   tabs: [],
+  groups: {},
+  origins: {},
   sessions: { c9: "beta-old-oak-a1b2c3" },
   who: { c9: { beta: "in" } },
   messages: [{ id: "c9", n: 0.5, at: 1, kind: "human", email: me, text: "a private chat with beta" }],
@@ -64,8 +72,8 @@ globalThis.fetch = async (input, init = {}) => {
     const m = {
       id: `s${posts.length}`,
       cid: body.cid,
-      n: posts.length,
-      at: 1,
+      n: 100 + posts.length,
+      at: 100 + posts.length,
       kind: "human",
       email: me,
       ...body,
@@ -75,8 +83,19 @@ globalThis.fetch = async (input, init = {}) => {
     state.messages = [...state.messages, m];
     return json(m);
   }
-  if (url.startsWith("/api/sessions")) return json({ sessions: [] });
-  if (url.startsWith("/api/state")) return json(state);
+  if (url.startsWith("/api/sessions")) return json({ sessions: sessionsFor(url) });
+  if (url.startsWith("/api/state")) {
+    if (stateBroken) return new Response("The Lodge page is not answering.", { status: stateBroken });
+    if (holdState) await holdState;
+    if (stateDelayMs > 0) await new Promise((r) => setTimeout(r, stateDelayMs));
+    if (paginateState) {
+      const after = Number(new URL(url, "https://lodge.example").searchParams.get("after") || "0");
+      if (after > 0 && holdBatch2) await holdBatch2;
+      else if (after > 0) await new Promise((r) => setTimeout(r, 70));
+      return json({ ...state, messages: state.messages.filter((m) => m.n > after).slice(0, 500) });
+    }
+    return json(state);
+  }
   return json({ ok: true });
 };
 
@@ -486,4 +505,659 @@ test("selected text survives a tap on the button or the cover, and clears on a t
   b.advance(60);
   b.open.click();
   assert.equal(screens().at(-1).quote, undefined, "a tap outside with nothing selected clears it");
+});
+
+async function mountAppEmbed(t, { clear = true } = {}) {
+  allowed = true;
+  broken = 0;
+  session = undefined;
+  if (clear) localStorage.clear();
+  history.replaceState(null, "", "/lodge-embed?app=lessons");
+  const parent = { postMessage() {} };
+  Object.defineProperty(window, "parent", { value: parent, configurable: true });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  let unmounted = false;
+  const unmount = async () => {
+    if (unmounted) return;
+    unmounted = true;
+    await act(async () => root.unmount());
+    host.remove();
+    Object.defineProperty(window, "parent", { value: window, configurable: true });
+  };
+  t.after(unmount);
+  await act(async () => root.render(React.createElement(EmbedChat)));
+  await wait(70);
+  const send = async (words) => {
+    const box = host.querySelector("[data-composer] textarea");
+    assert.ok(box, "composer textarea is present");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set.call(box, words);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () =>
+      host.querySelector('[aria-label="Send"]').dispatchEvent(new MouseEvent("click", { bubbles: true })),
+    );
+    await wait(70);
+  };
+  return { host, send, unmount };
+}
+
+test("1. opened from an app with no chat chosen, opens the 1:1 chat with the newest real message and sends into it", async (t) => {
+  const sesMain = "alpha-quiet-pine-222222";
+  const sesOlder = "alpha-work-oak-111111";
+  state.groups = { g1: { gid: "g1", lead: "alpha", members: ["alpha", "beta"], closed: false } };
+  state.origins = {};
+  state.who = {
+    c_old: { alpha: "in" },
+    c_same_older: { alpha: "in" },
+    c_new: { alpha: "in" },
+    g1: { alpha: "in", beta: "in" },
+  };
+  state.sessions = { c_old: sesOlder, c_same_older: sesMain, c_new: sesMain };
+  state.messages = [
+    { id: "c_old", n: 1, at: 100, kind: "human", email: me, text: "Old chat on work-oak" },
+    { id: "c_same_older", n: 2, at: 200, kind: "human", email: me, text: "First chat on quiet-pine" },
+    {
+      id: "r_same_older",
+      n: 3,
+      at: 210,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "c_same_older",
+      text: "Older reply on quiet-pine",
+    },
+    { id: "c_new", n: 4, at: 500, kind: "human", email: me, text: "Newest 1 Jan question" },
+    {
+      id: "r_new",
+      n: 5,
+      at: 520,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "c_new",
+      text: "Newest 1 Jan reply",
+    },
+    {
+      id: "note_old",
+      n: 6,
+      at: 800,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "c_old",
+      text: "system notice",
+      meta: { note: "lodge" },
+    },
+    { id: "g1", n: 7, at: 900, kind: "human", email: me, text: "Group message newer than everything" },
+  ];
+  sessionsFor = (url) =>
+    url.includes("earlier=1") ? [] : [{ name: sesMain, title: "Quiet pine", summary: "", at: 520, terminal: "" }];
+
+  const { host, send } = await mountAppEmbed(t);
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "stream");
+  assert.match(host.textContent, /Newest 1 Jan reply/);
+  assert.doesNotMatch(host.textContent, /Older reply on quiet-pine/);
+  assert.doesNotMatch(host.textContent, /Group message newer than everything/);
+
+  const before = posts.length;
+  await send("Follow up in newest chat");
+  assert.equal(posts.length, before + 1);
+  assert.equal(posts.at(-1).thread, "c_new");
+});
+
+test("2. busy background sessions with an older chat or no chat do not displace the newest 1:1 chat", async (t) => {
+  const sesListener = "alpha-room-listener-999999";
+  const sesCron = "alpha-daily-cron-888888";
+  const sesJan = "alpha-jan-chat-333333";
+  stateDelayMs = 15;
+  t.after(() => {
+    stateDelayMs = 0;
+  });
+  state.groups = {};
+  state.origins = {};
+  state.who = { c_jan01: { alpha: "in" }, c_dec17: { alpha: "in" } };
+  state.sessions = { c_jan01: sesJan, c_dec17: sesCron };
+  state.messages = [
+    { id: "c_jan01", n: 1, at: 50, kind: "human", email: me, text: "Started my main chat" },
+    { id: "c_dec17", n: 2, at: 100, kind: "human", email: me, text: "17 December background chat" },
+    {
+      id: "r_jan01",
+      n: 3,
+      at: 500,
+      kind: "human",
+      email: me,
+      thread: "c_jan01",
+      text: "1 Jan newest human message",
+    },
+  ];
+  sessionsFor = (url) =>
+    url.includes("earlier=1")
+      ? [{ name: sesJan, title: "Jan chat", summary: "", at: 500, terminal: "" }]
+      : [
+          { name: sesListener, title: "Room listener", summary: "", at: 9999, terminal: "" },
+          { name: sesCron, title: "Daily cron", summary: "", at: 8888, terminal: "" },
+        ];
+
+  const { host, send } = await mountAppEmbed(t);
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "stream");
+  assert.match(host.textContent, /jan-chat/);
+  assert.match(host.textContent, /1 Jan newest human message/);
+  assert.doesNotMatch(host.textContent, /17 December background chat/);
+
+  const before = posts.length;
+  await send("Wake newest resting chat");
+  assert.equal(posts.length, before + 1);
+  assert.equal(posts.at(-1).thread, "c_jan01");
+
+  // Picking another session by hand still switches to it
+  await act(async () =>
+    host.querySelector('[title="Switch viewed session"]').dispatchEvent(new MouseEvent("click", { bubbles: true })),
+  );
+  await wait(40);
+  const cronBtn = [...document.querySelectorAll("button")].find((b) => /daily-cron/.test(b.textContent));
+  assert.ok(cronBtn, "SessionSheet lists live daily-cron session");
+  await act(async () => cronBtn.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  await wait(40);
+  assert.match(host.textContent, /17 December background chat/);
+});
+
+test("3. no 1:1 chat with that wolt yet opens a new draft that does not land in a busy background session", async (t) => {
+  const sesListener = "alpha-room-listener-999999";
+  state.groups = { g1: { gid: "g1", lead: "alpha", members: ["alpha", "beta"], closed: false } };
+  state.origins = {};
+  state.who = { c_beta: { beta: "in" }, g1: { alpha: "in", beta: "in" } };
+  state.sessions = { c_beta: "beta-old-oak-a1b2c3" };
+  state.messages = [
+    { id: "c_beta", n: 1, at: 100, kind: "human", email: me, text: "Chat with beta" },
+    { id: "g1", n: 2, at: 200, kind: "human", email: me, text: "Group chat including alpha" },
+  ];
+  sessionsFor = (url) =>
+    url.includes("earlier=1")
+      ? []
+      : [{ name: sesListener, title: "Room listener", summary: "", at: 9999, terminal: "" }];
+
+  const { host, send } = await mountAppEmbed(t);
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "draft");
+  assert.match(host.textContent, /\+ new session/);
+  assert.doesNotMatch(host.textContent, /room-listener/);
+
+  const before = posts.length;
+  await send("Start my first chat with alpha");
+  assert.equal(posts.length, before + 1);
+  assert.deepEqual(posts.at(-1).who, { alpha: "in" });
+  assert.equal(posts.at(-1).thread, undefined);
+  assert.equal(posts.at(-1).session, "new");
+});
+
+test("4. once open, stays on its chat while other chats receive new messages", async (t) => {
+  const sesJan = "alpha-jan-chat-333333";
+  const sesOther = "alpha-other-elm-444444";
+  state.groups = {};
+  state.origins = {};
+  state.who = { c_same_older: { alpha: "in" }, c_jan01: { alpha: "in" }, c_other: { alpha: "in" } };
+  state.sessions = { c_same_older: sesJan, c_jan01: sesJan, c_other: sesOther };
+  state.messages = [
+    { id: "c_same_older", n: 1, at: 100, kind: "human", email: me, text: "Earlier chat on jan-chat" },
+    { id: "c_other", n: 2, at: 200, kind: "human", email: me, text: "Chat on other-elm" },
+    { id: "c_jan01", n: 3, at: 500, kind: "human", email: me, text: "Opened newest chat" },
+  ];
+  sessionsFor = (url) =>
+    url.includes("earlier=1")
+      ? []
+      : [
+          { name: sesOther, title: "Other elm", summary: "", at: 900, terminal: "" },
+          { name: sesJan, title: "Jan chat", summary: "", at: 500, terminal: "" },
+        ];
+
+  const { host, send } = await mountAppEmbed(t);
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "stream");
+  assert.match(host.textContent, /Opened newest chat/);
+  assert.doesNotMatch(host.textContent, /Chat on other-elm/);
+
+  state.messages = [
+    ...state.messages,
+    {
+      id: "m_other_new",
+      n: 50,
+      at: 9000,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "c_other",
+      text: "Fresh reply on other-elm",
+    },
+    {
+      id: "m_same_new",
+      n: 51,
+      at: 9500,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "c_same_older",
+      text: "Fresh reply on same session older chat",
+    },
+  ];
+  await act(async () => {
+    window.dispatchEvent(new Event("room:refresh"));
+  });
+  await wait(70);
+
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "stream");
+  assert.match(host.textContent, /jan-chat/);
+  assert.match(host.textContent, /Opened newest chat/);
+  assert.doesNotMatch(host.textContent, /Fresh reply on other-elm/);
+  assert.doesNotMatch(host.textContent, /Fresh reply on same session older chat/);
+
+  const before = posts.length;
+  await send("Stay right here");
+  assert.equal(posts.length, before + 1);
+  assert.equal(posts.at(-1).thread, "c_jan01");
+});
+
+test("5. waits for multi-batch >500-message history (rendered apart) before picking the newest chat", async (t) => {
+  const sesBusy = "alpha-room-listener-999999";
+  const sesMid = "alpha-other-elm-444444";
+  const sesNew = "alpha-quiet-pine-222222";
+  paginateState = true;
+  t.after(() => {
+    paginateState = false;
+  });
+  state.groups = {};
+  state.origins = {};
+  state.who = { c_old: { alpha: "in" }, c_mid: { alpha: "in" }, c_new: { alpha: "in" } };
+  state.sessions = { c_old: sesBusy, c_mid: sesMid, c_new: sesNew };
+  const msgs = [{ id: "c_old", n: 1, at: 1, kind: "human", email: me, text: "Ancient batch-1 chat" }];
+  for (let i = 2; i <= 520; i++) {
+    msgs.push({
+      id: `f_${i}`,
+      n: i,
+      at: i,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "c_old",
+      text: `old line ${i}`,
+    });
+  }
+  msgs.push(
+    { id: "c_mid", n: 521, at: 521, kind: "human", email: me, text: "Yesterday remembered chat" },
+    { id: "c_new", n: 522, at: 522, kind: "human", email: me, text: "Today batch-2 newest chat" },
+  );
+  state.messages = msgs;
+  sessionsFor = (url) =>
+    url.includes("earlier=1")
+      ? []
+      : [
+          { name: sesBusy, title: "Listener", summary: "", at: 9999, terminal: "" },
+          { name: sesNew, title: "Quiet pine", summary: "", at: 522, terminal: "" },
+        ];
+
+  const { host, send } = await mountAppEmbed(t);
+  // Batch 1 rendered on its own; let Batch 2 (>500) arrive and settle
+  await wait(160);
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "stream");
+  assert.match(host.textContent, /quiet-pine/);
+  assert.match(host.textContent, /Today batch-2 newest chat/);
+  assert.doesNotMatch(host.textContent, /Ancient batch-1 chat/);
+
+  const before = posts.length;
+  await send("Reply after batch 2");
+  assert.equal(posts.length, before + 1);
+  assert.equal(posts.at(-1).thread, "c_new");
+});
+
+test("6. a session picked by hand before the room answers is kept once /api/state arrives", async (t) => {
+  const sesMid = "alpha-other-elm-444444";
+  const sesNew = "alpha-quiet-pine-222222";
+  state.groups = {};
+  state.origins = {};
+  state.who = { c_mid: { alpha: "in" }, c_new: { alpha: "in" } };
+  state.sessions = { c_mid: sesMid, c_new: sesNew };
+  state.messages = [
+    { id: "c_mid", n: 1, at: 100, kind: "human", email: me, text: "Picked session chat" },
+    { id: "c_new", n: 2, at: 500, kind: "human", email: me, text: "Newer unpicked chat" },
+  ];
+  sessionsFor = (url) =>
+    url.includes("earlier=1")
+      ? []
+      : [
+          { name: sesNew, title: "Quiet pine", summary: "", at: 500, terminal: "" },
+          { name: sesMid, title: "Other elm", summary: "", at: 100, terminal: "" },
+        ];
+
+  let releaseState;
+  holdState = new Promise((r) => {
+    releaseState = r;
+  });
+  t.after(() => {
+    holdState = null;
+    releaseState?.();
+  });
+
+  allowed = true;
+  broken = 0;
+  localStorage.clear();
+  const { messages: cachedMsgs, ...cachedState } = state;
+  localStorage.setItem("lodge-snapshot", JSON.stringify({ state: cachedState, msgs: cachedMsgs }));
+  history.replaceState(null, "", "/lodge-embed?app=lessons");
+  const parent = { postMessage() {} };
+  Object.defineProperty(window, "parent", { value: parent, configurable: true });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    Object.defineProperty(window, "parent", { value: window, configurable: true });
+  });
+  await act(async () => root.render(React.createElement(EmbedChat)));
+  await wait(60);
+
+  // Pick other-elm by hand BEFORE live /api/state resolves
+  await act(async () =>
+    host.querySelector('[title="Switch viewed session"]').dispatchEvent(new MouseEvent("click", { bubbles: true })),
+  );
+  await wait(40);
+  const pickBtn = [...document.querySelectorAll("button")].find((b) => /other-elm/.test(b.textContent));
+  assert.ok(pickBtn, "SessionSheet lists other-elm");
+  await act(async () => pickBtn.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  await wait(40);
+  assert.match(host.textContent, /Picked session chat/);
+
+  // Now let live /api/state resolve: the manual pick must NOT be overwritten
+  holdState = null;
+  releaseState();
+  await wait(80);
+  assert.match(host.textContent, /other-elm/);
+  assert.match(host.textContent, /Picked session chat/);
+  assert.doesNotMatch(host.textContent, /Newer unpicked chat/);
+
+  const box = host.querySelector("[data-composer] textarea");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set.call(box, "Send to picked");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const before = posts.length;
+  await act(async () =>
+    host.querySelector('[aria-label="Send"]').dispatchEvent(new MouseEvent("click", { bubbles: true })),
+  );
+  await wait(60);
+  assert.equal(posts.length, before + 1);
+  assert.equal(posts.at(-1).thread, "c_mid");
+});
+
+test("7. shows a calm loading line with no composer until all batches load, and shows room errors instead of loading forever", async (t) => {
+  const sesBusy = "alpha-room-listener-999999";
+  const sesNew = "alpha-quiet-pine-222222";
+  state.groups = {};
+  state.origins = {};
+  state.who = { c_old: { alpha: "in" }, c_new: { alpha: "in" } };
+  state.sessions = { c_old: sesBusy, c_new: sesNew };
+  const msgs = [{ id: "c_old", n: 1, at: 1, kind: "human", email: me, text: "Ancient batch-1 chat" }];
+  for (let i = 2; i <= 510; i++) {
+    msgs.push({ id: `b_${i}`, n: i, at: i, kind: "wolt", wolt: "alpha", owner: me, thread: "c_old", text: `old ${i}` });
+  }
+  msgs.push({ id: "c_new", n: 511, at: 511, kind: "human", email: me, text: "Newest batch-2 chat" });
+  state.messages = msgs;
+  sessionsFor = () => [
+    { name: sesBusy, title: "Listener", summary: "", at: 9999, terminal: "" },
+    { name: sesNew, title: "Quiet pine", summary: "", at: 511, terminal: "" },
+  ];
+
+  // First check: if /api/state fails (502), user sees the room error, not "Loading" forever and no composer
+  stateBroken = 502;
+  let releaseBatch2;
+  const errMount = await mountAppEmbed(t);
+  t.after(() => {
+    stateBroken = 0;
+    paginateState = false;
+    holdBatch2 = null;
+    releaseBatch2?.();
+  });
+  assert.match(errMount.host.textContent, /Can't reach the room/);
+  assert.doesNotMatch(errMount.host.textContent, /Loading chat/);
+  assert.equal(Boolean(errMount.host.querySelector("[data-composer]")), false);
+  await errMount.unmount();
+
+  // Second check: while Batch 1 (1..500, state.more=true) is loaded and Batch 2 is held, loading line shows & no composer
+  stateBroken = 0;
+  paginateState = true;
+  holdBatch2 = new Promise((r) => {
+    releaseBatch2 = r;
+  });
+  const { host, send } = await mountAppEmbed(t);
+  t.after(() => {
+    paginateState = false;
+    holdBatch2 = null;
+    releaseBatch2?.();
+  });
+  assert.equal(
+    Boolean(host.querySelector("[data-embed-loading]")),
+    true,
+    "loading view is shown while state.more is true",
+  );
+  assert.match(host.textContent, /Loading chat/);
+  assert.doesNotMatch(host.textContent, /Ancient batch-1 chat/);
+  assert.equal(Boolean(host.querySelector("[data-composer]")), false, "no composer before newest chat is known");
+
+  holdBatch2 = null;
+  releaseBatch2();
+  await wait(90);
+  assert.equal(
+    Boolean(host.querySelector("[data-embed-loading]")),
+    false,
+    "loading line goes away once newest chat is known",
+  );
+  assert.match(host.textContent, /Newest batch-2 chat/);
+  const before = posts.length;
+  await send("Now safe to send");
+  assert.equal(posts.length, before + 1);
+  assert.equal(posts.at(-1).thread, "c_new");
+});
+
+test("8. a remembered screen shows at once and does not change chat under typing when newer batches finish loading", async (t) => {
+  const sesBusy = "alpha-room-listener-999999";
+  const sesMid = "alpha-other-elm-444444";
+  const sesNew = "alpha-quiet-pine-222222";
+  state.groups = {};
+  state.origins = {};
+  state.who = { c_old: { alpha: "in" }, c_mid: { alpha: "in" }, c_new: { alpha: "in" } };
+  state.sessions = { c_old: sesBusy, c_mid: sesMid, c_new: sesNew };
+  const full = [{ id: "c_old", n: 1, at: 1, kind: "human", email: me, text: "Ancient chat" }];
+  for (let i = 2; i <= 510; i++) {
+    full.push({ id: `k_${i}`, n: i, at: i, kind: "wolt", wolt: "alpha", owner: me, thread: "c_old", text: `old ${i}` });
+  }
+  const midMsg = { id: "c_mid", n: 511, at: 511, kind: "human", email: me, text: "Remembered yesterday chat" };
+  full.push(midMsg, { id: "c_new", n: 512, at: 512, kind: "human", email: me, text: "Newer uncached chat" });
+  state.messages = full;
+  sessionsFor = () => [
+    { name: sesNew, title: "Quiet pine", summary: "", at: 512, terminal: "" },
+    { name: sesMid, title: "Other elm", summary: "", at: 511, terminal: "" },
+  ];
+
+  paginateState = true;
+  let releaseState;
+  holdState = new Promise((r) => {
+    releaseState = r;
+  });
+
+  localStorage.clear();
+  const { messages: _m, ...cachedState } = state;
+  localStorage.setItem(
+    "lodge-snapshot",
+    JSON.stringify({
+      state: {
+        ...cachedState,
+        sessions: { c_old: sesBusy, c_mid: sesMid },
+        who: { c_old: { alpha: "in" }, c_mid: { alpha: "in" } },
+      },
+      msgs: [full[0], midMsg],
+    }),
+  );
+  const { host } = await mountAppEmbed(t, { clear: false });
+  t.after(() => {
+    paginateState = false;
+    holdState = null;
+    releaseState?.();
+  });
+
+  assert.equal(
+    Boolean(host.querySelector("[data-embed-loading]")),
+    false,
+    "remembered chat shows at once without loading screen",
+  );
+  assert.match(host.textContent, /Remembered yesterday chat/);
+  const ta = host.querySelector("[data-composer] textarea");
+  assert.ok(ta, "composer is ready on the remembered chat");
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set.call(
+      ta,
+      "Words typed before loading finishes",
+    );
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await wait(25);
+
+  // Release both paginated batches (including newer c_new): typing must lock c_mid and keep the words
+  holdState = null;
+  releaseState();
+  await wait(180);
+
+  assert.match(host.textContent, /Remembered yesterday chat/);
+  assert.doesNotMatch(host.textContent, /Newer uncached chat/);
+  const taAfter = host.querySelector("[data-composer] textarea");
+  assert.equal(taAfter, ta, "composer never remounts under typing");
+  assert.equal(taAfter.value, "Words typed before loading finishes");
+
+  const before = posts.length;
+  await act(async () =>
+    host.querySelector('[aria-label="Send"]').dispatchEvent(new MouseEvent("click", { bubbles: true })),
+  );
+  await wait(60);
+  assert.equal(posts.length, before + 1);
+  assert.equal(posts.at(-1).thread, "c_mid");
+});
+
+test("9. pressing + before the room answers on a wolt with no chats still drafts a new session, not recent", async (t) => {
+  const sesBusy = "alpha-room-listener-999999";
+  state.groups = {};
+  state.origins = {};
+  state.who = {};
+  state.sessions = {};
+  state.messages = [];
+  sessionsFor = () => [{ name: sesBusy, title: "Listener", summary: "", at: 9999, terminal: "" }];
+
+  let releaseState;
+  holdState = new Promise((r) => {
+    releaseState = r;
+  });
+
+  const { host, send } = await mountAppEmbed(t);
+  t.after(() => {
+    holdState = null;
+    releaseState?.();
+  });
+  const plus = host.querySelector('[aria-label="Start a new page thread"],[title="Start a new page thread"]');
+  assert.ok(plus, "+ button is present in header");
+  await act(async () => plus.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  await wait(40);
+
+  holdState = null;
+  releaseState();
+  await wait(80);
+
+  assert.equal(host.querySelector("[data-lodge-embed]").getAttribute("data-lodge-embed"), "draft");
+  assert.match(host.textContent, /\+ new session/);
+  assert.doesNotMatch(host.textContent, /room-listener/);
+
+  const before = posts.length;
+  await send("Draft after early +");
+  assert.equal(posts.length, before + 1);
+  assert.equal(posts.at(-1).session, "new");
+});
+
+test("10. pressing + while loading when chats exist drafts a new session instead of recent", async (t) => {
+  const sesBusy = "alpha-room-listener-999999";
+  const sesNew = "alpha-quiet-pine-222222";
+  state.groups = {};
+  state.origins = {};
+  state.who = { c_old: { alpha: "in" }, c_new: { alpha: "in" } };
+  state.sessions = { c_old: sesBusy, c_new: sesNew };
+  const msgs = [{ id: "c_old", n: 1, at: 1, kind: "human", email: me, text: "Ancient chat" }];
+  for (let i = 2; i <= 505; i++) {
+    msgs.push({
+      id: `p_${i}`,
+      n: i,
+      at: i,
+      kind: "wolt",
+      wolt: "alpha",
+      owner: me,
+      thread: "c_old",
+      text: `line ${i}`,
+    });
+  }
+  msgs.push({ id: "c_new", n: 506, at: 506, kind: "human", email: me, text: "Today chat" });
+  state.messages = msgs;
+  sessionsFor = () => [{ name: sesBusy, title: "Listener", summary: "", at: 9999, terminal: "" }];
+
+  paginateState = true;
+  let releaseBatch2;
+  holdBatch2 = new Promise((r) => {
+    releaseBatch2 = r;
+  });
+  const { host, send } = await mountAppEmbed(t);
+  t.after(() => {
+    paginateState = false;
+    holdBatch2 = null;
+    releaseBatch2?.();
+  });
+
+  const plus = host.querySelector('[aria-label="Start a new page thread"],[title="Start a new page thread"]');
+  await act(async () => plus.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  await wait(30);
+  holdBatch2 = null;
+  releaseBatch2();
+  await wait(80);
+
+  assert.match(host.textContent, /\+ new session/);
+  const before = posts.length;
+  await send("New chat from early +");
+  assert.equal(posts.length, before + 1);
+  assert.equal(posts.at(-1).session, "new");
+});
+
+test("11. sending from a remembered stream before a session is known targets new instead of recent", async (t) => {
+  const sesBusy = "alpha-room-listener-999999";
+  const pageMsg = { id: "c_page_only", n: 1, at: 100, kind: "human", email: me, text: "Remembered page note" };
+  state.groups = {};
+  state.origins = { c_page_only: { page: "/wolt/alpha/site/index.html", preview: "q" } };
+  state.who = { c_page_only: { alpha: "in" } };
+  state.sessions = {};
+  state.messages = [pageMsg];
+  sessionsFor = () => [{ name: sesBusy, title: "Listener", summary: "", at: 9999, terminal: "" }];
+
+  let releaseState;
+  holdState = new Promise((r) => {
+    releaseState = r;
+  });
+  localStorage.clear();
+  const { messages: _m, ...cachedState } = state;
+  localStorage.setItem("lodge-snapshot", JSON.stringify({ state: cachedState, msgs: [pageMsg] }));
+  const { send } = await mountAppEmbed(t, { clear: false });
+  t.after(() => {
+    holdState = null;
+    releaseState?.();
+  });
+
+  const before = posts.length;
+  await send("First plain message while streamSes is empty");
+  assert.equal(posts.length, before + 1);
+  assert.equal(posts.at(-1).session, "new");
+  holdState = null;
+  releaseState();
+  await wait(40);
 });

@@ -9,11 +9,11 @@ import {
   chatSessionOf,
   formatDraftSessionLabel,
   isRoutingNote,
-  latestKnownSession,
   parsePageQuoteMessage,
   readEmbedQuery,
   sessionStreamFor,
   shortSession,
+  useEmbedSeed,
   useWoltRecentSession,
 } from "./SessionStream";
 import { threadTitle, useSeen } from "./Threads";
@@ -40,7 +40,6 @@ export function useEmbedController() {
   const [sesTarget, setSessionTarget] = useState("recent");
   const [threadId, setThreadId] = useState(startQuote ? "" : init.thread);
   const [composerSlot, setComposerSlot] = useState(startQuote ? "" : init.thread);
-  const [activeSession, setActiveSession] = useState("");
   const restoring = useRef(Boolean(!startQuote && init.thread));
   const msgsRef = useRef(msgs);
   msgsRef.current = msgs;
@@ -53,7 +52,7 @@ export function useEmbedController() {
 
   const wName = inApp ? onApp.app?.wolt || "" : wolt || state.members.wolts[0]?.wolt || "";
   const wObj = state.members.wolts.find((w) => w.wolt === wName);
-  const { recent, ready: sesReady } = useWoltRecentSession(wName);
+  const { recent } = useWoltRecentSession(wName);
 
   const openThread = useCallback((id: string) => {
     setNavd(true);
@@ -72,41 +71,34 @@ export function useEmbedController() {
     return { roots: top, replies: map };
   }, [msgs]);
 
-  const latestSes = useMemo(
-    () => latestKnownSession(recent?.name, wName, roots, replies, state),
-    [recent?.name, wName, roots, replies, state],
-  );
-
-  useEffect(() => {
-    if (!activeSession && latestSes) setActiveSession(latestSes);
-  }, [activeSession, latestSes]);
-
-  useEffect(() => {
-    if (!restoring.current || !state.me || state.cached) return;
-    restoring.current = false;
-    const found = threadId ? roots.find((r) => r.id === threadId) : undefined;
-    if (!found) {
-      setThreadId("");
-      setComposerSlot("");
-      setView("stream");
-      return;
-    }
-    const ses = chatSessionOf(found.id, found, replies.get(found.id) || [], state);
-    if (ses) setActiveSession(ses);
-  }, [state.me, state.cached, roots, replies, state, threadId]);
-
-  useEffect(() => {
-    const stateReady = Boolean(state.me || state.cached);
-    if (
-      !navd &&
-      view === "stream" &&
-      stateReady &&
-      sesReady &&
-      !latestSes &&
-      (inApp ? wName : roots.length === 0 && curPage)
-    )
-      setView("draft");
-  }, [navd, view, state.me, state.cached, sesReady, latestSes, roots.length, curPage, inApp, wName]);
+  const {
+    ownRoots,
+    newestChat,
+    latestSes,
+    loading,
+    lockChat,
+    activeSession,
+    setActiveSession,
+    selectSession,
+    preferredChatId,
+    setPreferredChatId,
+  } = useEmbedSeed({
+    wName,
+    inApp,
+    appRefused: onApp.refused,
+    hasError: Boolean(error),
+    view,
+    roots,
+    replies,
+    state,
+    navd,
+    threadId,
+    restoring,
+    setView,
+    setThreadId,
+    setComposerSlot,
+    setSessionTarget,
+  });
 
   useEffect(() => {
     if (!threadId || msgs.some((m) => m.id === threadId)) return;
@@ -155,7 +147,7 @@ export function useEmbedController() {
 
   useEffect(() => {
     if (restoring.current) return;
-    const persisted = view === "thread" && isSettledThread ? threadId : "";
+    const persisted = navd && view === "thread" && isSettledThread ? threadId : "";
     if (framed && !inApp) {
       window.parent.postMessage({ shellphone: 1, type: "embed-state", thread: persisted }, location.origin);
     }
@@ -169,13 +161,14 @@ export function useEmbedController() {
       }
       if (u.search !== location.search) history.replaceState(null, "", `${u.pathname}${u.search}${u.hash}`);
     }
-  }, [framed, inApp, view, threadId, isSettledThread]);
+  }, [framed, inApp, navd, view, threadId, isSettledThread]);
 
-  const streamSes = activeSession || latestSes;
+  const streamSes = loading ? "" : activeSession || latestSes;
+  const primaryHint = activeSession ? preferredChatId : newestChat?.id || "";
   const lodgeState = useMemo(() => ({ ...state, lodge: true }), [state]);
   const streamData = useMemo(
-    () => sessionStreamFor(wName, streamSes, roots, replies, lodgeState, seen),
-    [wName, streamSes, roots, replies, lodgeState, seen],
+    () => sessionStreamFor(wName, streamSes, roots, replies, lodgeState, seen, primaryHint),
+    [wName, streamSes, roots, replies, lodgeState, seen, primaryHint],
   );
 
   useEffect(() => {
@@ -219,7 +212,7 @@ export function useEmbedController() {
     return {
       label: `New reply in ${shortT}`,
       onOpen: () => {
-        setActiveSession(threadSes);
+        selectSession(threadSes);
         setNavd(true);
         setView("stream");
       },
@@ -238,10 +231,12 @@ export function useEmbedController() {
     state.me,
     threadId,
     openThread,
+    selectSession,
   ]);
 
-  const draftLabel = formatDraftSessionLabel(wName, sesTarget, recent);
-  const previewSes = sesTarget === "recent" ? recent?.name || "" : sesTarget === "new" ? "" : sesTarget;
+  const draftTarget = sesTarget === "recent" && !newestChat ? "new" : sesTarget;
+  const draftLabel = formatDraftSessionLabel(wName, draftTarget, recent);
+  const previewSes = draftTarget === "recent" ? recent?.name || "" : draftTarget === "new" ? "" : draftTarget;
 
   const goesTo = view === "draft" ? previewSes : view === "thread" ? threadSes : streamSes;
   const { screen, tell } = useToldOnce(onApp.screen, goesTo, (chat) =>
@@ -255,7 +250,7 @@ export function useEmbedController() {
 
   const targetNow = (): SendTarget => ({
     replyTo: view === "thread" ? threadId : view === "stream" ? streamData.primaryChatId : "",
-    ses: view === "draft" ? sesTarget : streamSes || "recent",
+    ses: view === "draft" ? draftTarget : streamSes || "new",
     previewSes: view === "draft" ? previewSes : streamSes,
     origin: view === "draft" && draftOrigin.page ? draftOrigin : undefined,
     screen,
@@ -300,6 +295,7 @@ export function useEmbedController() {
     if (real?.id) {
       for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
       if (real.session) setActiveSession(real.session);
+      if (!real.thread && !real.origin?.page) setPreferredChatId(real.id);
       const shown = retries.current.get(cid)?.tgt.screen;
       if (shown) tell(real.thread || real.id, shown);
       if (!real.thread) {
@@ -429,14 +425,16 @@ export function useEmbedController() {
   };
 
   const onText = async (text: string) => {
-    if (!wName) return;
+    if (!wName || loading) return;
+    lockChat();
     const tgt = targetNow();
     const cid = begin("t", { text }, tgt);
     await dispatchSend(cid, { kind: "text", text, tgt, wolt: wName });
   };
 
   const onFiles = async (list: File[], text: string) => {
-    if (!wName) return;
+    if (!wName || loading) return;
+    lockChat();
     const tgt = targetNow();
     const local = list.map((f) => ({
       name: f.name,
@@ -449,6 +447,8 @@ export function useEmbedController() {
   };
 
   const onVoiceStart = (seconds: number) => {
+    if (loading) return "";
+    lockChat();
     const tgt = targetNow();
     const cid = begin("v", { text: "", audio: "local", seconds }, tgt);
     vTgt.current.set(cid, tgt);
@@ -506,7 +506,7 @@ export function useEmbedController() {
     wName,
     wObj,
     curPage,
-    roots,
+    roots: ownRoots,
     view,
     setView,
     setNavd,
@@ -525,7 +525,9 @@ export function useEmbedController() {
     threadOrigin,
     siblingNotice,
     streamSes,
-    setActiveSession,
+    loading,
+    lockChat,
+    setActiveSession: selectSession,
     streamData,
     onText,
     onFiles,

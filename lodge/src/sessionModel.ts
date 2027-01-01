@@ -157,6 +157,50 @@ export function chatOriginOf(chatId: string, root: Msg | undefined, state: State
   return mapped?.page ? { page: mapped.page, quote: mapped.preview || "" } : undefined;
 }
 
+export type NewestChat = { id: string; session: string; origin?: PageOrigin };
+
+export function woltChats(wolt: string, roots: Msg[], replies: Map<string, Msg[]>, state: State): Msg[] {
+  if (!wolt) return [];
+  return roots.filter((r) => !r.draft && chatWoltOf(r, [r, ...(replies.get(r.id) || [])], state) === wolt);
+}
+
+export function newestWoltChat(
+  wolt: string,
+  roots: Msg[],
+  replies: Map<string, Msg[]>,
+  state: State,
+  inSession = "",
+): NewestChat | null {
+  if (!wolt) return null;
+  let best: NewestChat | null = null;
+  let bestAt = -Infinity;
+  let bestN = -Infinity;
+  for (const r of roots) {
+    if (r.draft || r.pending || r.failed) continue;
+    const rList = replies.get(r.id) || [];
+    const all = [r, ...rList];
+    if (chatWoltOf(r, all, state) !== wolt) continue;
+    const raw = chatSessionOf(r.id, r, rList, state);
+    const session = raw === "recent" || raw === "new" ? "" : raw;
+    if (inSession && session !== inSession) continue;
+    let tail: Msg | undefined;
+    for (let i = all.length - 1; i >= 0; i--) {
+      const m = all[i];
+      if (!m.pending && !m.failed && isReplyMsg(m)) {
+        tail = m;
+        break;
+      }
+    }
+    if (!tail) continue;
+    if (tail.at > bestAt || (tail.at === bestAt && tail.n > bestN)) {
+      bestAt = tail.at;
+      bestN = tail.n;
+      best = { id: r.id, session, origin: chatOriginOf(r.id, r, state) };
+    }
+  }
+  return best;
+}
+
 function hydrateRoot(root: Msg, state: State): Msg {
   if (root.origin?.page) return root;
   const origin = chatOriginOf(root.id, root, state);
