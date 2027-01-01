@@ -70,7 +70,7 @@ import { woltName } from "./room";
 import { starterWolt } from "./Welcome";
 import type { Msg, State } from "./room";
 import { buildSessionStream, replyCount, SessionContextBar } from "./SessionStream";
-import { pickPreferredWoltChat } from "./sessionsListModel";
+import { isHumanVisibleChat, pickPreferredWoltChat } from "./sessionsListModel";
 import { place as placeOf, terminalFor, type From, type Surface } from "./opener";
 import { setSide, sideOf, useSide } from "./side";
 import { everyVisible } from "./visible.js";
@@ -1337,7 +1337,8 @@ export default function Dock({
   const reset = () => {
     const a = api.current;
     if (!a) return;
-    const keep = chatNow || current || data.chats[0]?.id || "";
+    const seedChats = data.chats.filter((c) => isHumanVisibleChat(c, data.state));
+    const keep = chatNow || current || (seedChats[0] || data.chats[0])?.id || "";
     a.clear();
     try {
       localStorage.removeItem(SAVED);
@@ -1560,7 +1561,10 @@ export default function Dock({
     } catch {
       e.api.clear();
     }
-    if (!restored) for (const id of first.length ? first : data.chats.slice(0, 2).map((c) => c.id)) openChat(id);
+    const seedChats = data.chats.filter((c) => isHumanVisibleChat(c, data.state));
+    if (!restored)
+      for (const id of first.length ? first : (seedChats.length ? seedChats : data.chats).slice(0, 2).map((c) => c.id))
+        openChat(id);
     e.api.onDidLayoutChange(() => {
       try {
         localStorage.setItem(SAVED, JSON.stringify(e.api.toJSON()));

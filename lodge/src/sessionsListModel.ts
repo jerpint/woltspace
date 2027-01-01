@@ -7,6 +7,31 @@ import type { LodgeSession } from "./sessionsApi";
 export type SessionSort = "recent" | "status" | "wolt";
 export type SessionState = "waiting" | "working" | "resting" | "stopped";
 export type ChatLifecycle = SessionState | "ended" | "frozen" | "unconfirmed";
+export type ListAudience = "human" | "all";
+
+export const LIST_AUDIENCE_KEY = "lodge-list-audience";
+export const LIST_AUDIENCE_EVENT = "lodge:list-audience";
+
+export function readListAudience(storage?: Pick<Storage, "getItem"> | null): ListAudience {
+  try {
+    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+    return store?.getItem(LIST_AUDIENCE_KEY) === "all" ? "all" : "human";
+  } catch {
+    return "human";
+  }
+}
+
+export function writeListAudience(next: ListAudience, storage?: Pick<Storage, "setItem"> | null): void {
+  try {
+    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+    store?.setItem(LIST_AUDIENCE_KEY, next);
+  } catch {
+    // keep working in memory when storage is unavailable
+  }
+  if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+    window.dispatchEvent(new CustomEvent<ListAudience>(LIST_AUDIENCE_EVENT, { detail: next }));
+  }
+}
 
 export type ActiveListEntry =
   | { kind: "chat"; chat: Chat; live?: EnrichedSession; lastAt: number }
@@ -27,6 +52,10 @@ export type EnrichedSession = {
 
 export const LIVE_STATUSES = new Set(["running"]);
 export const STOPPED_STATUSES = new Set(["resting", "stopped", "orphaned"]);
+
+export function isFailedStatus(status?: string): boolean {
+  return (status || "").toLowerCase() === "failed";
+}
 
 export function shortSessionTag(name: string, wolt: string): string {
   const prefix = `${wolt}-`;
@@ -113,8 +142,10 @@ export function pickPreferredWoltChat(
 ): Chat | undefined {
   const mine = chats.filter((c) => !c.group && c.wolt === wolt);
   const writable = mine.filter((c) => !state.frozen?.[c.id] && !state.ended?.[c.id] && !state.unconfirmed?.[c.id]);
-  const live = writable.find((c) => LIVE_STATUSES.has((state.session_info?.[c.id]?.status || "").toLowerCase()));
-  return live || writable[0];
+  const humanWritable = writable.filter((c) => isHumanVisibleChat(c, state));
+  const pool = humanWritable.length ? humanWritable : writable;
+  const live = pool.find((c) => LIVE_STATUSES.has((state.session_info?.[c.id]?.status || "").toLowerCase()));
+  return live || pool[0];
 }
 
 export function buildSessionItems(
@@ -282,6 +313,85 @@ export function splitActiveAndRecent(
   active.sort((a, b) => b.lastAt - a.lastAt);
   recent.sort((a, b) => b.last.at - a.last.at);
   return { active, recent };
+}
+
+export function chatNeedsAttention(chat: Chat, state: Pick<State, "ended" | "session_info">): boolean {
+  return (
+    Boolean(chat.fresh) ||
+    chat.last?.question?.state === "open" ||
+    Boolean(chat.last?.failed) ||
+    isFailedStatus(state.ended?.[chat.id]) ||
+    isFailedStatus(state.session_info?.[chat.id]?.status)
+  );
+}
+
+export function isHumanVisibleChat(
+  chat: Chat,
+  state: Pick<State, "ended" | "session_info">,
+  current?: string,
+): boolean {
+  return chat.human !== false || chat.id === current || chatNeedsAttention(chat, state);
+}
+
+export function sliceVisibleEarlier(
+  items: EnrichedSession[],
+  showAll: boolean,
+  limit = 3,
+): { shown: EnrichedSession[]; moreCount: number } {
+  if (showAll) return { shown: items, moreCount: 0 };
+  const shown = items.filter((item, idx) => idx < limit || isFailedStatus(item.session.status));
+  return { shown, moreCount: items.length - shown.length };
+}
+
+export function filterByAudience(opts: {
+  audience: ListAudience;
+  query: string;
+  current?: string;
+  visibleChats: Chat[];
+  unlinkedLive: EnrichedSession[];
+  visibleEarlier: EnrichedSession[];
+  liveByChatId: Map<string, EnrichedSession>;
+  liveByGroupId?: Map<string, EnrichedSession[]>;
+  state: Pick<State, "working_in" | "session_info" | "frozen" | "ended" | "unconfirmed" | "groups">;
+}): {
+  visibleChats: Chat[];
+  unlinkedLive: EnrichedSession[];
+  visibleEarlier: EnrichedSession[];
+  hiddenActiveCount: number;
+  hiddenRecentCount: number;
+} {
+  if (opts.audience === "all" || opts.query.trim() !== "") {
+    return {
+      visibleChats: opts.visibleChats,
+      unlinkedLive: opts.unlinkedLive,
+      visibleEarlier: opts.visibleEarlier,
+      hiddenActiveCount: 0,
+      hiddenRecentCount: 0,
+    };
+  }
+
+  const keptChats: Chat[] = [];
+  let hiddenActiveChats = 0;
+  let hiddenRecentChats = 0;
+  for (const chat of opts.visibleChats) {
+    if (isHumanVisibleChat(chat, opts.state, opts.current)) {
+      keptChats.push(chat);
+      continue;
+    }
+    const live = opts.liveByChatId.get(chat.id);
+    const groupSeats = chat.group ? opts.liveByGroupId?.get(chat.id) : undefined;
+    if (isChatActive(chat, live, opts.state, groupSeats)) hiddenActiveChats++;
+    else hiddenRecentChats++;
+  }
+
+  const keptVisibleEarlier = opts.visibleEarlier.filter((item) => isFailedStatus(item.session.status));
+  return {
+    visibleChats: keptChats,
+    unlinkedLive: [],
+    visibleEarlier: keptVisibleEarlier,
+    hiddenActiveCount: hiddenActiveChats + opts.unlinkedLive.length,
+    hiddenRecentCount: hiddenRecentChats + (opts.visibleEarlier.length - keptVisibleEarlier.length),
+  };
 }
 
 export function groupSessionsByWolt(items: EnrichedSession[]): Array<{ wolt: string; sessions: EnrichedSession[] }> {

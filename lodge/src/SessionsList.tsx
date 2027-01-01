@@ -1,25 +1,27 @@
-// Unified single-scroll Lodge list: Active (all running sessions & active groups) then Recent (stopped chats & groups),
-// with one "Live only" toggle, Search and New chat. What is over is in Recent, once. Zero tabs, zero counts, zero Background split.
-import { ChevronDown, ChevronRight, PanelLeftClose, Search, SquarePen, X } from "lucide-react";
+// Unified single-scroll Lodge list: Active (running sessions & active groups) then Recent (stopped chats & groups),
+// with one For you / All audience switch, Search and New chat. What is over is in Recent, once.
+import { ChevronDown, ChevronRight, Search } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import type { Chat } from "./Home";
 import { woltColor, woltFace, type Ctx, voiceInk } from "./Message";
 import type { State } from "./room";
 import { fetchSessions, resumeLodgeSession, type LodgeSession } from "./sessionsApi";
 import { DirectChatRow, EarlierSessionRow, GroupChatRow, LiveSessionRow } from "./SessionRows";
+import { SessionsListHeader, useListAudience } from "./SessionsListHeader";
 import {
   buildSessionItems,
   chatLifecycle,
   explicitChatTitle,
   filterAndSortSessions,
+  filterByAudience,
   filterChats,
   liveGroupsFromSessions,
+  sliceVisibleEarlier,
   splitActiveAndRecent,
   type EnrichedSession,
 } from "./sessionsListModel";
 import { threadTitle } from "./Threads";
-import { IconButton } from "./ui/Button";
-import { GentleButton } from "./GentleButton";
+import { IconButton, LinkButton } from "./ui/Button";
 import { Face } from "./ui/Face";
 import { Press } from "./ui/Press";
 import { Welcome, starterWolt } from "./Welcome";
@@ -82,6 +84,7 @@ export function SessionsList({
   const [allLoose, setAllLoose] = useState(false); // sessions that never had a chat: a few, and the rest on a tap
   const [showRecent, setShowRecent] = useState(readRecentOpen); // the list opens on what is running; Recent unfolds on a tap
   const [query, setQuery] = useState("");
+  const [audience, setAudience] = useListAudience();
   const [resuming, setResuming] = useState("");
   const [actionErr, setActionErr] = useState("");
 
@@ -151,7 +154,7 @@ export function SessionsList({
   }, [enrichedLive]);
   const liveByGroupId = useMemo(() => liveGroupsFromSessions(enrichedLive), [enrichedLive]);
 
-  const visibleChats = useMemo(
+  const allVisibleChats = useMemo(
     () =>
       filterChats(chats, {
         query,
@@ -159,7 +162,7 @@ export function SessionsList({
       }),
     [chats, query, liveByChatId, state.names, state.session_info, titleOf],
   );
-  const unlinkedLive = useMemo(
+  const allUnlinkedLive = useMemo(
     () =>
       filterAndSortSessions(
         enrichedLive.filter((x) => x.shadow),
@@ -167,17 +170,32 @@ export function SessionsList({
       ),
     [enrichedLive, query],
   );
-  const { active, recent } = useMemo(
-    () => splitActiveAndRecent(visibleChats, unlinkedLive, liveByChatId, state, liveByGroupId),
-    [visibleChats, unlinkedLive, liveByChatId, state, liveByGroupId],
-  );
-  const visibleEarlier = useMemo(
+  const allVisibleEarlier = useMemo(
     () =>
       filterAndSortSessions(
         enrichedEarlier.filter((x) => !x.chat && x.groupIds.length === 0), // one with a chat is already a row: its chat
         { query, wolt: "all", sort: "recent" },
       ),
     [enrichedEarlier, query],
+  );
+  const { visibleChats, unlinkedLive, visibleEarlier, hiddenActiveCount, hiddenRecentCount } = useMemo(
+    () =>
+      filterByAudience({
+        audience,
+        query,
+        current,
+        visibleChats: allVisibleChats,
+        unlinkedLive: allUnlinkedLive,
+        visibleEarlier: allVisibleEarlier,
+        liveByChatId,
+        liveByGroupId,
+        state,
+      }),
+    [audience, query, current, allVisibleChats, allUnlinkedLive, allVisibleEarlier, liveByChatId, liveByGroupId, state],
+  );
+  const { active, recent } = useMemo(
+    () => splitActiveAndRecent(visibleChats, unlinkedLive, liveByChatId, state, liveByGroupId),
+    [visibleChats, unlinkedLive, liveByChatId, state, liveByGroupId],
   );
   const strangers = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -259,86 +277,31 @@ export function SessionsList({
     );
   };
 
-  const slim = (
-    <div className="flex-none flex items-center gap-1 pl-3 pr-2 py-2 border-b border-line">
-      {onSearch ? (
-        <GentleButton
-          type="button"
-          data-chat-search
-          aria-label="Search chats, wolts and commands"
-          onClick={onSearch}
-          className="flex-1 min-w-0 h-8 flex items-center gap-2 px-2.5 rounded-field bg-panel border border-line text-dim hover:border-acc cursor-pointer transition-colors"
-        >
-          <Search size={14} className="flex-none" aria-hidden />
-          <span className="flex-1 min-w-0 truncate text-left text-body">Search</span>
-          <kbd className="flex-none font-mono text-caption">⌘K</kbd>
-        </GentleButton>
-      ) : (
-        <span className="flex-1 font-mono font-semibold text-meta tracking-wider uppercase text-dim">Chats</span>
-      )}
-      {onNew && (
-        <IconButton
-          label="New chat"
-          size="sm"
-          tone="plain"
-          icon={<SquarePen size={16} aria-hidden />}
-          onClick={onNew}
-        />
-      )}
-    </div>
+  const controls = (
+    <SessionsListHeader
+      query={query}
+      onQueryChange={setQuery}
+      audience={audience}
+      onAudienceChange={setAudience}
+      hiddenActiveCount={hiddenActiveCount}
+      embedded={embedded}
+      noSearch={noSearch}
+      onSearch={onSearch}
+      onNew={onNew}
+      onCollapse={onCollapse}
+    />
   );
-  const fullControls = (
-    <div className={`flex-none ${embedded ? "px-4 pt-3 pb-2" : "px-3 py-2 border-b border-line"} flex flex-col gap-2`}>
-      <div className="flex items-center gap-1.5">
-        <label
-          className={`flex-1 min-w-0 flex items-center gap-2 ${embedded ? "h-11 px-3 rounded-xl" : "h-9 px-2.5 rounded-field"} bg-panel border border-line focus-within:border-acc`}
-        >
-          <Search size={embedded ? 17 : 15} className="text-dim flex-none" aria-hidden />
-          <input
-            data-chat-search
-            type="search"
-            aria-label="Search chats"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search"
-            className={`flex-1 min-w-0 border-0 outline-0 bg-transparent ${embedded ? "text-lead" : "text-body"} text-ink`}
-          />
-          {query && (
-            <IconButton
-              press="none"
-              label="Clear search"
-              size="sm"
-              tone="plain"
-              icon={<X size={embedded ? 16 : 14} aria-hidden />}
-              onClick={() => setQuery("")}
-            />
-          )}
-        </label>
-        {!embedded && onNew && (
-          <IconButton
-            label="New chat"
-            size="sm"
-            tone="outline"
-            icon={<SquarePen size={16} aria-hidden />}
-            onClick={onNew}
-          />
-        )}
-        {!embedded && onCollapse && (
-          <IconButton
-            label="Collapse the list"
-            size="sm"
-            tone="outline"
-            icon={<PanelLeftClose size={16} aria-hidden />}
-            onClick={onCollapse}
-          />
-        )}
-      </div>
-    </div>
-  );
-
-  const controls = noSearch ? slim : fullControls;
-  const greet = !query.trim() && !chats.length && !active.length && onHello ? starterWolt(state) : undefined;
+  const hasHiddenBackground = !query.trim() && audience === "human" && (hiddenActiveCount > 0 || hiddenRecentCount > 0);
+  const greet =
+    !query.trim() && !hasHiddenBackground && !chats.length && !active.length && onHello
+      ? starterWolt(state)
+      : undefined;
   const older = recent.length + visibleEarlier.length;
+  const { shown: shownEarlier, moreCount: moreEarlier } = sliceVisibleEarlier(
+    visibleEarlier,
+    allLoose || query.trim() !== "",
+    LOOSE_SHOWN,
+  );
   const nothingShown = active.length === 0 && older === 0;
 
   const body = (
@@ -347,6 +310,17 @@ export function SessionsList({
         greet && onHello ? (
           <div className="p-3">
             <Welcome compact={helloCompact} wolt={greet} state={state} onHello={onHello} />
+          </div>
+        ) : hasHiddenBackground ? (
+          <div className="px-4 py-6 text-center text-body text-dim flex flex-col items-center gap-2">
+            <p className="m-0">
+              {hiddenActiveCount > 0
+                ? `No chats for you right now · ${hiddenActiveCount} running in background.`
+                : "No chats for you yet · background sessions are in All."}
+            </p>
+            <LinkButton tone="warm" onClick={() => setAudience("all")}>
+              Show all sessions
+            </LinkButton>
           </div>
         ) : (
           <p className="px-4 py-6 text-center text-body text-dim">
@@ -404,7 +378,7 @@ export function SessionsList({
                 <>
                   {recent.map((c) => renderChat(c, liveByChatId.get(c.id)))}
                   {actionErr && <p className="px-4 py-2 m-0 text-small text-acc">{actionErr}</p>}
-                  {(allLoose || query.trim() ? visibleEarlier : visibleEarlier.slice(0, LOOSE_SHOWN)).map((item) => (
+                  {shownEarlier.map((item) => (
                     <EarlierSessionRow
                       key={item.session.name}
                       item={item}
@@ -416,13 +390,13 @@ export function SessionsList({
                       onResume={() => void handleResume(item)}
                     />
                   ))}
-                  {!allLoose && !query.trim() && visibleEarlier.length > LOOSE_SHOWN && (
+                  {moreEarlier > 0 && (
                     <Press
                       press="none"
                       onClick={() => setAllLoose(true)}
                       className="w-full px-4 py-2.5 border-0 border-b border-line bg-transparent text-dim hover:bg-wash hover:text-ink font-mono text-ui cursor-pointer text-left"
                     >
-                      {visibleEarlier.length - LOOSE_SHOWN} more without a chat
+                      {moreEarlier} more without a chat
                     </Press>
                   )}
                 </>
