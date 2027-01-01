@@ -510,6 +510,12 @@ function Asks({
   );
 }
 
+// a group's line typed in one wolt's terminal: say whose, the others were not sent it
+function TypedIn({ m }: { m: Msg }) {
+  if (m.kind !== "human" || m.meta?.via !== "terminal" || !m.meta.wolt) return null;
+  return <div className="mt-1 font-mono text-label text-dim">typed in {m.meta.wolt}'s terminal</div>;
+}
+
 function OtherSession({ m, ctx }: { m: Msg; ctx?: Ctx }) {
   const ses = m.meta?.from || "",
     short = m.wolt ? ses.replace(`${m.wolt}-`, "").replace(/-[0-9a-f]{6}$/, "") : ses;
@@ -707,6 +713,7 @@ export function Message({
               )}
               {m.failed && !m.audio && <Unsent m={m} ctx={ctx} />}
               {m.meta?.from && <OtherSession m={m} ctx={ctx} />}
+              <TypedIn m={m} />
               <Card msg={m} all={ctx.all} />
               {m.page && <PageInline m={m} ctx={ctx} />}
               <div className="flex justify-end items-center gap-1 -mb-0.5 font-mono text-tag text-dim">
@@ -819,6 +826,7 @@ export function Message({
               )}
               {m.failed && !m.audio && <Unsent m={m} ctx={ctx} />}
               {m.meta?.from && <OtherSession m={m} ctx={ctx} />}
+              <TypedIn m={m} />
               <Card msg={m} all={ctx.all} />
               {m.page && <PageInline m={m} ctx={ctx} />}
               <div className="flex justify-end items-center gap-1 mt-0.5 font-mono text-tag text-dim">

@@ -2652,6 +2652,8 @@ def group_context(group, slot, high):
         if (m.get("meta") or {}).get("via") == VIA_PUSH or PERMISSION_REPLY.fullmatch(str(m.get("text") or "")):
             continue
         who = "you" if m["kind"] == "human" else f"{m.get('wolt')} (wolt)"
+        if m["kind"] == "human" and (to := (m.get("meta") or {}).get("wolt")):
+            who = f"you (typed to {to} in its terminal)"
         lines.append(f"{who}: " + " ".join(m.get("text", "").split())[:600])
     while lines and len("\n".join(lines).encode()) > 4000:
         lines.pop(0)

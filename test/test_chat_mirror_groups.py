@@ -127,9 +127,34 @@ def test_the_other_wolts_are_not_told_about_requests_and_taps(lodge):
     assert "Permission needed" not in context and "Allow" not in context
 
 
-def test_words_in_a_group_are_not_copied_from_the_terminal(lodge):
+def turn(side, prompt, answer, session="beta-s"):
+    side.event({"session": session, "hook_event_name": "UserPromptSubmit", "prompt": prompt})
+    side.event({"session": session, "hook_event_name": "Stop", "last_assistant_message": answer})
+
+
+def test_what_is_typed_in_a_members_terminal_shows_in_the_group(lodge):
+    mod = lodge["mod"]
+    turn(mod.mirror(), "typed there", "done")
+    typed, answer = lines(mod)
+    assert typed["kind"] == "human" and typed["text"] == "typed there"
+    assert typed["meta"] == {"via": "terminal", "wolt": "beta"}  # the page says whose terminal
+    assert answer["wolt"] == "beta" and answer["text"] == "done"
+    assert mod.CLIENT.events == []  # it is shown, never delivered: nobody is woken by it
+    assert "you (typed to beta in its terminal): typed there" in mod.group_context(mod.chat("g1"), mod.chat("g1:alpha"), 10**9)
+
+
+def test_a_turn_the_owner_did_not_type_copies_nothing_into_a_group(lodge):
+    mod = lodge["mod"]
+    mod.keep("g1:beta", "beta", working_until=time.time() + 300)  # handed a group message, by mail
+    turn(mod.mirror(), "<task-notification>mail</task-notification>", "nothing to add")
+    assert lines(mod) == []
+    assert not mod.chat("g1:beta").get("working_until")  # the turn ended: it no longer shows as working
+
+
+def test_a_wolt_that_posted_to_the_group_itself_is_not_repeated(lodge):
     mod = lodge["mod"]
     side = mod.mirror()
     side.event({"session": "beta-s", "hook_event_name": "UserPromptSubmit", "prompt": "typed there"})
+    mod.said(mod.chat("g1:beta"), "my own words", {"via": "notify (message)"})
     side.event({"session": "beta-s", "hook_event_name": "Stop", "last_assistant_message": "done"})
-    assert lines(mod) == []
+    assert [m["text"] for m in lines(mod)] == ["typed there", "my own words"]

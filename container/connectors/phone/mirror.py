@@ -321,26 +321,30 @@ class Mirror:
         # Read whether or not a chat shows this session, so a noted line does not linger.
         prompt = str(data.get("prompt") or "").strip()
         ours = name == "UserPromptSubmit" and chat_mirror.lodge_typed(self.wolts_dir, session, prompt)
-        c = self.chats.chat_for_session(session)  # the owner's one-wolt chat; never a group or a page thread
+        c = self.asked_in(session)  # the owner's one-wolt chat, else the wolt's seat in a group; never a page thread
         # A session launched with the whole mirror keeps reporting it after the switch is turned down to permissions.
         if not chat_mirror.enabled(self.wolts_dir):
             return
         if not c:
             self.mark(session)  # its chat may open during this turn, on the session's own first message
             return
+        group = c.get("parent")  # a seat in a group: its lines go in the group's chat
+        thread = group or c["thread"]
         if name == "UserPromptSubmit":
             theirs = bool(prompt) and not ours and not not_the_owners(prompt)
             self.started(session, theirs)
             if theirs:
                 owners = self.chats.owners()
-                self.chats.append("human", email=owners[0] if owners else "", text=prompt[:8000],
-                                  thread=c["thread"], meta={"via": "terminal"})
+                # in a group the page says whose terminal it was typed in
+                self.chats.append("human", email=owners[0] if owners else "", text=prompt[:8000], thread=thread,
+                                  meta={"via": "terminal", **({"wolt": c["wolt"]} if group else {})})
         else:
             # Only a turn the owner started is theirs to read here: one they typed in the terminal, or one
             # this chat is waiting on. A turn woken by another wolt's mail, a hook or a background task is not.
-            asked = self.started(session, False) or bool(c.get("working_until"))
+            # In a group only that: a wolt handed a group message may have nothing to add, and says so by not posting.
+            asked = self.started(session, False) or bool(not group and c.get("working_until"))
             text = str(data.get("last_assistant_message") or "").strip()
-            if text and asked and not self.notified(session, c["thread"]):
+            if text and asked and not self.notified(session, thread):
                 self.chats.said(c, text, {"via": "terminal", "session": session})
             self.chats.keep(c["thread"], c["wolt"], working_until=None)
         self.mark(session)  # where the next look for the session's own words starts
