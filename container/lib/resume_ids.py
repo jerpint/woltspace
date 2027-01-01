@@ -23,7 +23,7 @@ def stored_resume_id(data: dict) -> str:
     if resume_id:
         return resume_id
     legacy = data.get("claude_session_id") or ""
-    return legacy if _UUID_RE.match(legacy) else ""
+    return legacy if isinstance(legacy, str) and _UUID_RE.match(legacy) else ""
 
 
 def stop_seen(data: dict) -> dict:
