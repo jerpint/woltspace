@@ -4,7 +4,7 @@
 import { woltFace } from "./Message";
 import { GentleButton } from "./GentleButton";
 import { IconButton } from "./ui/Button";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   File as FileIcon,
@@ -74,6 +74,7 @@ export function Composer({
   terminalAvailable,
   canSend = true,
   onNeedTarget,
+  focusOnOpen = false,
   inputRef,
 }: {
   draft: string;
@@ -93,6 +94,7 @@ export function Composer({
   actions?: boolean; // a lodge phone: the ⚡ button, everything you can do with this chat's wolt
   canSend?: boolean;
   onNeedTarget?: () => void;
+  focusOnOpen?: boolean;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   const prevDraft = useRef(draft);
@@ -115,6 +117,9 @@ export function Composer({
   };
   const box = useRef<HTMLTextAreaElement>(null),
     pick = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (focusOnOpen) box.current?.focus({ preventScroll: true });
+  }, [focusOnOpen]);
   const [files, setFilesNow] = useState(() => attached.get(draft) || []); // attached, not sent yet
   const setFiles = (f: { f: File; url?: string }[]) => {
     setFilesNow(f);
@@ -219,10 +224,8 @@ export function Composer({
     } else if (t) onText(t);
     else return;
     setText("");
-    requestAnimationFrame(() => {
-      grow();
-      box.current?.blur();
-    }); // sent: the keyboard goes down so you see the chat
+    box.current?.focus({ preventScroll: true });
+    requestAnimationFrame(grow);
   };
   const runCommand = (s: LodgeCommand) => {
     setSlashCursor(-1);

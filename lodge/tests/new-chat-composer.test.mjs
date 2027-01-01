@@ -334,7 +334,7 @@ export default function Dock({ overlays, newChat, chats, thread, composer, ctx }
     cur?.root?.failed
       ? React.createElement('button', { type: 'button', onClick: () => ctx.retry?.(cur.root.cid || cur.root.id) }, 'tap to send again')
       : null,
-    cur ? React.createElement('div', { 'data-dock-chat': cur.id }, composer(cur)) : null,
+    cur ? React.createElement('div', { 'data-dock-chat': cur.id }, composer(cur, true)) : null,
     overlays,
   );
 }`;
@@ -861,6 +861,7 @@ test("Open new-chat Composer holds second message while first is sending or fail
     assert.equal(uploads.length, 1);
     const tempHash = location.hash;
     assert.match(tempHash, /^#c=f/);
+    assert.equal(document.activeElement, host.querySelector("[data-composer] textarea"));
 
     // While first upload is still sending: Talk (mic) is blocked & explains why
     const chatTalk = host.querySelector('[data-composer] [aria-label="Talk"]');
@@ -902,6 +903,7 @@ test("Open new-chat Composer holds second message while first is sending or fail
     assert.equal(uploads.length, 2);
     assert.equal(uploads[1].params.get("thread"), "srv_up_1");
     assert.equal(uploads[1].text, "follow-up words still typing");
+    assert.equal(document.activeElement, settledTa, "sending files keeps the chat input focused");
 
     // 2) Failed first voice note: typing under it keeps words in box with failed reason until first note is retried!
     await click(document.querySelector('[aria-label="New chat"]'));

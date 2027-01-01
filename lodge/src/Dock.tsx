@@ -49,6 +49,7 @@ import {
   type SplitviewReadyEvent,
   type DockviewApi,
   type DockviewGroupPanel,
+  type DockviewPanelApi,
   type DockviewReadyEvent,
   type IDockviewPanelHeaderProps,
   type IDockviewPanelProps,
@@ -83,7 +84,7 @@ type Data = {
   seen?: Record<string, number>;
   say: (thread: string, text: string) => void;
   site: (wolt: string, answer?: (text: string) => void) => ReactNode; // answer: where words its site offers to send go
-  composer: (chat: Chat) => ReactNode; // the desk's real message box, for one chat
+  composer: (chat: Chat, active?: boolean) => ReactNode; // the desk's real message box, for one chat
   lodgeBase: string; // the lodge's own address, when this page may frame it (the room says so, as for a wolt's site): else ""
   lodgeLink?: TermLink; // how this page's own line to the lodge stands: the pill in a chat's bar, while the chat shows
   termHere?: string; // this page's own address, when the lodge's terminal page is here and may be framed (opener.ts terminalFor)
@@ -103,6 +104,7 @@ const Live = createContext<
       face: (thread: string) => Face;
       setFace: (thread: string, v: Face) => void;
       side: (thread: string, show: (key: string) => void) => () => void;
+      activeChatPanel?: string;
     })
   | null
 >(null); // what the tabs draw from: the same state the rest of the page has
@@ -228,6 +230,12 @@ function FaceSwitch({
       {seg("term", "terminal")}
     </span>
   );
+}
+
+const composerId = (tab: DockviewPanelApi) => `composer-${tab.id}`;
+function focusTabComposer(tab: DockviewPanelApi) {
+  if (!tab.isVisible) return;
+  tab.getWindow().document.getElementById(composerId(tab))?.querySelector("textarea")?.focus({ preventScroll: true });
 }
 
 function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
@@ -356,6 +364,8 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
     split.current = e.api;
     e.api.addPanel({ id: "chat", component: "slot", params: { slot: "chat" }, minimumSize: 300 });
     e.api.addPanel({ id: "side", component: "slot", params: { slot: "side" }, minimumSize: 36 });
+    // Splitview focuses the pane it just added. Give focus back to the chat once both panes exist.
+    if (d.activeChatPanel === api.id) focusTabComposer(api);
     for (const ms of [0, 120, 400]) window.setTimeout(fit, ms); // the split lays itself out first, over a few frames: the side is set once that has settled
   };
   // The side keeps its width and the chat takes the rest: when the tab's own room changes (the window, a pane's edge,
@@ -539,8 +549,8 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
     </div>
   );
   const box2 = showTerm ? null : (
-    <div data-composer className="flex-none relative border-t border-line">
-      {d.composer(chat)}
+    <div id={composerId(api)} data-composer className="flex-none relative border-t border-line">
+      {d.composer(chat, d.activeChatPanel === api.id)}
     </div>
   ); // in the terminal you type into the terminal itself  // the message box, the whole width of the tab: under the chat and under its side
   if (!wolt)
@@ -587,7 +597,6 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
         </div>
       </div>
     );
-  void api;
   return (
     <TabSides.Provider value={{ chat: talk, side }}>
       <div className="h-full min-h-0 flex flex-col">
@@ -859,7 +868,7 @@ function MapTab() {
                   );
                 })()}
               </div>
-              {!showTerm && <div className="flex-none relative border-t border-line">{d.composer(chat)}</div>}
+              {!showTerm && <div className="flex-none relative border-t border-line">{d.composer(chat, true)}</div>}
             </>
           )}
         </div>
@@ -901,6 +910,17 @@ const pagesOf = (all: Msg[]) => {
 // its name in its colour when the tab is the open one. Dockview still owns the tab itself: its place, its drag, its drop.
 function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; wolt?: string; page?: string }>) {
   const d = useContext(Live)!;
+  const label = useRef<HTMLDivElement>(null);
+  // Dockview handles changing tabs. A click on the selected tab also returns focus to its composer.
+  useEffect(() => {
+    const tab = label.current?.closest<HTMLElement>('[role="tab"]');
+    if (!tab || !params.thread) return;
+    const refocus = (event: MouseEvent) => {
+      if (event.target instanceof Element && !event.target.closest("button")) focusTabComposer(api);
+    };
+    tab.addEventListener("click", refocus);
+    return () => tab.removeEventListener("click", refocus);
+  }, [api, params.thread]);
   const [on, setOn] = useState(api.isVisible); // the tab shown in its own group, whether or not that group is the one in use
   useEffect(() => {
     const sub = api.onDidVisibilityChange((e) => setOn(e.isVisible));
@@ -925,6 +945,7 @@ function TabLabel({ api, params }: IDockviewPanelHeaderProps<{ thread?: string; 
     <Popover.Root open={!!c && card}>
       <Popover.Anchor asChild>
         <div
+          ref={label}
           className={`relative h-full flex items-center gap-1.5 pl-1.5 ${on ? "pr-1" : "pr-2.5"} max-w-[220px] select-none`}
           onPointerEnter={() => hover(true)}
           onPointerLeave={() => hover(false)}
@@ -1247,6 +1268,7 @@ function Palette({
 export default function Dock({
   first,
   overlays,
+  chatCovered,
   bridge,
   thread,
   newChat,
@@ -1259,6 +1281,7 @@ export default function Dock({
 }: Data & {
   first: string[];
   overlays: ReactNode;
+  chatCovered: boolean;
   thread: string;
   newChat: () => void;
   apps: () => void;
@@ -1475,7 +1498,8 @@ export default function Dock({
     if (!c || !a) return;
     const existing = findChatPanel(a, id);
     if (existing) {
-      existing.api.setActive();
+      if (a.activePanel === existing) focusTabComposer(existing.api);
+      else existing.api.setActive();
       return;
     }
     const open = a.panels.filter((x) => x.id.startsWith("chat:"));
@@ -1616,6 +1640,7 @@ export default function Dock({
         face: (t) => faces[t] || "chat",
         setFace,
         side,
+        activeChatPanel: !chatCovered && !over && !palette && !who ? api.current?.activePanel?.id : undefined,
       }}
     >
       <Open.Provider value={opens}>
