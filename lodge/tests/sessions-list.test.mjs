@@ -1118,6 +1118,70 @@ test("For you keeps linked Chat Mirror prompts in Active + tiles, and keeps fail
   assert.match(recentSec.textContent, /1 more without a chat/);
 });
 
+test("For you shows a chatless live session while a dialog waits in its terminal, and hides it again after", async (t) => {
+  localStorage.removeItem("lodge-list-audience");
+  t.after(() => localStorage.removeItem("lodge-list-audience"));
+  const session = (name, waiting) => ({
+    name,
+    wolt: "fern",
+    title: `Job ${name}`,
+    summary: "",
+    at: NOW - 20,
+    terminal: "",
+    status: "running",
+    ...(waiting ? { waiting } : {}),
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(() => act(async () => root.unmount()));
+  const show = (waiting, chats = []) =>
+    act(async () =>
+      root.render(
+        React.createElement(SessionsList, {
+          state: { ...NEUTRAL_STATE, working: {} },
+          ctx: NEUTRAL_CTX,
+          chats,
+          sessions: [session("fern-blocked-111111", waiting), session("fern-quiet-222222")],
+          earlierSessions: [],
+          tiles: true,
+          onOpenChat: () => {},
+          onOpenSession: () => {},
+        }),
+      ),
+    );
+
+  await show(true);
+  const rows = host.querySelector('section[aria-label="Active"]').querySelectorAll("button");
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].textContent, /Job fern-blocked-111111.*waiting on you/);
+  const tiles = host.querySelectorAll("[data-chat-tiles] button");
+  assert.equal(tiles.length, 1);
+  assert.match(tiles[0].getAttribute("aria-label"), /fern-blocked-111111: waiting on you/);
+  assert.match(host.textContent, /1 background/);
+
+  // Opening it makes a chat with only the lodge's own line in it: the dialog is still up, so it stays.
+  const line = { id: "c-stub", n: 1, at: NOW, kind: "wolt", wolt: "fern", text: "fern is working in its terminal." };
+  const stub = { id: "c-stub", wolt: "fern", tag: "blocked", fresh: false, human: false, root: line, last: line };
+  await show(true, [stub]);
+  assert.equal(host.querySelectorAll('section[aria-label="Active"] button').length, 1);
+  assert.match(host.querySelector("[data-chat-tiles] button").getAttribute("aria-label"), /waiting on you/);
+  assert.match(host.textContent, /1 background/);
+
+  await show(false, [stub]);
+  assert.equal(host.querySelector('section[aria-label="Active"]'), null);
+  assert.equal(host.querySelectorAll("[data-chat-tiles] button").length, 0);
+  assert.match(host.textContent, /2 background/);
+
+  // A linked chat speaks for itself: after a tap the flag is still up while the wolt already works on.
+  const chat = { id: "c1", wolt: "fern", fresh: false, last: { kind: "wolt", at: NOW }, root: {} };
+  const linked = { ...session("fern-linked-333333", true), chat: "c1" };
+  const state = { working: {}, working_in: { fern: ["c1"] }, sessions: {} };
+  assert.equal(model.buildSessionItems([linked], [chat], state)[0].state, "working");
+  const ended = model.buildSessionItems([session("fern-old-444444", true)], [], state, { earlier: true });
+  assert.equal(ended[0].state, "stopped");
+});
+
 test("SessionsList shows honest background empty-state copy when only background sessions run", async (t) => {
   localStorage.removeItem("lodge-list-audience");
   t.after(() => localStorage.removeItem("lodge-list-audience"));

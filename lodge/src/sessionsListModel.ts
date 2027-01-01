@@ -175,7 +175,9 @@ export function buildSessionItems(
       byWoltTag.get(`${session.wolt}\0${tag}`);
     const groupIds = session.groups?.length ? session.groups : session.group ? [session.group] : [];
     const shadow = !chat && groupIds.length === 0;
-    const waiting = Boolean(chat?.fresh && chat.last.kind === "wolt");
+    // The dialog's own flag stays up after a tap, until the turn moves on: a chat with real messages says it better.
+    const waiting =
+      Boolean(chat?.fresh && chat.last.kind === "wolt") || Boolean(session.waiting && (!chat || chat.human === false));
     const working = isSessionWorking(session, chat, state);
     const itemState: SessionState = opts.earlier ? "stopped" : waiting ? "waiting" : working ? "working" : "resting";
     const titleFromChat = chat && opts.chatTitle ? opts.chatTitle(chat) : "";
@@ -374,22 +376,23 @@ export function filterByAudience(opts: {
   let hiddenActiveChats = 0;
   let hiddenRecentChats = 0;
   for (const chat of opts.visibleChats) {
-    if (isHumanVisibleChat(chat, opts.state, opts.current)) {
+    const live = opts.liveByChatId.get(chat.id);
+    if (isHumanVisibleChat(chat, opts.state, opts.current) || live?.state === "waiting") {
       keptChats.push(chat);
       continue;
     }
-    const live = opts.liveByChatId.get(chat.id);
     const groupSeats = chat.group ? opts.liveByGroupId?.get(chat.id) : undefined;
     if (isChatActive(chat, live, opts.state, groupSeats)) hiddenActiveChats++;
     else hiddenRecentChats++;
   }
 
+  const keptUnlinkedLive = opts.unlinkedLive.filter((item) => item.state === "waiting");
   const keptVisibleEarlier = opts.visibleEarlier.filter((item) => isFailedStatus(item.session.status));
   return {
     visibleChats: keptChats,
-    unlinkedLive: [],
+    unlinkedLive: keptUnlinkedLive,
     visibleEarlier: keptVisibleEarlier,
-    hiddenActiveCount: hiddenActiveChats + opts.unlinkedLive.length,
+    hiddenActiveCount: hiddenActiveChats + (opts.unlinkedLive.length - keptUnlinkedLive.length),
     hiddenRecentCount: hiddenRecentChats + (opts.visibleEarlier.length - keptVisibleEarlier.length),
   };
 }

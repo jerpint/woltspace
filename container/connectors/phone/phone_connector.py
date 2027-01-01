@@ -1141,6 +1141,12 @@ def wolt_sessions(wolt="", earlier=False, *, auto_resumable_only=False):
                 groups_by_session.setdefault(sess, []).append(c["parent"])
     except Exception:
         pass
+    waiting = set()  # live sessions a terminal dialog is open in; what a stopped one left behind is never read
+    try:
+        if not earlier and (side := mirror()):
+            waiting = side.waiting_sessions()
+    except Exception:
+        pass
     out = []
     for x in (d if isinstance(d, list) else d.get("sessions", [])):
         row_wolt = str(x.get("wolt") or "")
@@ -1169,6 +1175,8 @@ def wolt_sessions(wolt="", earlier=False, *, auto_resumable_only=False):
                 item["harness"] = str(x["harness"])[:40]
             if x.get("model"):
                 item["model"] = str(x["model"])[:80]
+            if x["name"] in waiting:
+                item["waiting"] = True
             if x["name"] in chat_by_session:
                 item["chat"] = chat_by_session[x["name"]]
             if x["name"] in groups_by_session:
