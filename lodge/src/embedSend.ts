@@ -8,15 +8,14 @@ import {
   chatOriginOf,
   chatSessionOf,
   formatDraftSessionLabel,
-  isRoutingNote,
   latestKnownSession,
   parsePageQuoteMessage,
   readEmbedQuery,
   sessionStreamFor,
-  shortSession,
   useWoltRecentSession,
 } from "./SessionStream";
-import { threadTitle, useSeen } from "./Threads";
+import { useSiblingNotice } from "./siblingNotice";
+import { useSeen } from "./Threads";
 
 export type EmbedView = "draft" | "thread" | "stream";
 type SendTarget = { replyTo: string; ses: string; previewSes: string; origin?: PageOrigin; screen?: Screen };
@@ -112,8 +111,9 @@ export function useEmbedController() {
     if (!threadId || msgs.some((m) => m.id === threadId)) return;
     const real = msgs.find((m) => m.cid === threadId);
     if (real) {
-      if (!real.thread) settledRoots.current.set(threadId, real.id);
-      setThreadId(real.id);
+      // a new chat can land in a chat its session has already (settle)
+      settledRoots.current.set(threadId, real.thread || real.id);
+      setThreadId(real.thread || real.id);
     }
   }, [msgs, threadId]);
 
@@ -178,7 +178,9 @@ export function useEmbedController() {
     [wName, streamSes, roots, replies, lodgeState, seen],
   );
 
+  const shown = onApp.open; // nothing is read behind a closed drawer
   useEffect(() => {
+    if (!shown) return;
     if (view === "thread" && isSettledThread) {
       const tail = activeReplies.at(-1) || activeRoot;
       if (tail) mark(threadId, tail.n);
@@ -187,58 +189,37 @@ export function useEmbedController() {
       const pTail = (replies.get(pId) || []).at(-1) || roots.find((r) => r.id === pId);
       if (pTail) mark(pId, pTail.n);
     }
-  }, [view, isSettledThread, threadId, activeReplies, activeRoot, streamData.primaryChatId, replies, roots, mark]);
-
-  const siblingNotice = useMemo(() => {
-    if (view !== "thread" || !threadSes || threadSes === "recent" || threadSes === "new") return null;
-    const tStream =
-      threadSes === streamSes ? streamData : sessionStreamFor(wName, threadSes, roots, replies, lodgeState, seen);
-    const hasNew = (chatId: string, list: Msg[]) => {
-      const floor = seen[chatId] || activeRoot?.n || 0;
-      return list.some(
-        (m) =>
-          m.n > floor &&
-          !m.pending &&
-          !m.failed &&
-          (m.kind === "human" || m.kind === "wolt") &&
-          !isRoutingNote(m) &&
-          !(m.kind === "human" && m.email === state.me),
-      );
-    };
-    const pId = tStream.primaryChatId;
-    const pRoot = pId ? roots.find((r) => r.id === pId) : undefined;
-    const pList = pId ? [...(pRoot ? [pRoot] : []), ...(replies.get(pId) || [])] : [];
-    const primaryFresh = Boolean(pId && pId !== threadId && hasNew(pId, pList));
-    const freshSibs = tStream.threads.filter((t) => t.id !== threadId && hasNew(t.id, [t.root, ...t.replies]));
-    if (!primaryFresh && freshSibs.length === 0) return null;
-    if (!primaryFresh && freshSibs.length === 1) {
-      const sib = freshSibs[0];
-      return { label: `New reply in “${threadTitle(sib.root)}”`, onOpen: () => openThread(sib.id) };
-    }
-    const shortT = shortSession(wName, threadSes) || wName || "session";
-    return {
-      label: `New reply in ${shortT}`,
-      onOpen: () => {
-        setActiveSession(threadSes);
-        setNavd(true);
-        setView("stream");
-      },
-    };
   }, [
+    shown,
     view,
+    isSettledThread,
+    threadId,
+    activeReplies,
+    activeRoot,
+    streamData.primaryChatId,
+    replies,
+    roots,
+    mark,
+  ]);
+
+  const siblingNotice = useSiblingNotice({
+    thread: view === "thread" ? threadId : "",
     threadSes,
     streamSes,
     streamData,
     wName,
     roots,
     replies,
-    lodgeState,
+    state: lodgeState,
     seen,
-    activeRoot?.n,
-    state.me,
-    threadId,
+    floor: activeRoot?.n || 0,
     openThread,
-  ]);
+    openStream: () => {
+      setActiveSession(threadSes);
+      setNavd(true);
+      setView("stream");
+    },
+  });
 
   const draftLabel = formatDraftSessionLabel(wName, sesTarget, recent);
   const previewSes = sesTarget === "recent" ? recent?.name || "" : sesTarget === "new" ? "" : sesTarget;
@@ -300,26 +281,27 @@ export function useEmbedController() {
     if (real?.id) {
       for (const f of real.files || []) if (!/^(\/|https?:)/.test(f.url)) f.url = `/${f.url}`;
       if (real.session) setActiveSession(real.session);
-      const shown = retries.current.get(cid)?.tgt.screen;
-      if (shown) tell(real.thread || real.id, shown);
-      if (!real.thread) {
-        settledRoots.current.set(cid, real.id);
-        for (const [k, spec] of retries.current.entries()) {
-          if (spec.tgt.replyTo === cid) retries.current.set(k, { ...spec, tgt: { ...spec.tgt, replyTo: real.id } });
+      const spec = retries.current.get(cid);
+      // A new chat sent to a session that has a chat already is put in that chat: the answer names it as its thread.
+      const home = real.thread || real.id;
+      const opened = spec ? !spec.tgt.replyTo : !real.thread; // sent as a new chat
+      if (spec?.tgt.screen) tell(home, spec.tgt.screen);
+      if (opened) {
+        settledRoots.current.set(cid, home);
+        for (const [k, other] of retries.current.entries()) {
+          if (other.tgt.replyTo === cid) retries.current.set(k, { ...other, tgt: { ...other.tgt, replyTo: home } });
         }
       }
       retries.current.delete(cid);
-      setThreadId((cur) => (cur === cid ? real.id : cur));
+      setThreadId((cur) => (cur === cid ? home : cur));
       setMsgs((m) => {
         const swapped = m.some((x) => x.id === real.id)
           ? m.filter((x) => x.id !== cid)
           : m.map((x) => (x.id === cid ? real : x));
-        return swapped
-          .map((x) => (!real.thread && x.thread === cid ? { ...x, thread: real.id } : x))
-          .sort((a, b) => a.n - b.n);
+        return swapped.map((x) => (opened && x.thread === cid ? { ...x, thread: home } : x)).sort((a, b) => a.n - b.n);
       });
       window.dispatchEvent(new Event("room:refresh"));
-      return real.id;
+      return opened ? home : real.id;
     }
     setMsgs((m) => m.map((x) => (x.id === cid ? { ...x, pending: false, failed: true, progress: undefined } : x)));
     setError(r ? ((await r.json().catch(() => ({}))) as { error?: string }).error || "That didn't send." : "Offline.");
@@ -398,29 +380,49 @@ export function useEmbedController() {
 
   const dispatchSend = async (cid: string, spec: RetrySpec): Promise<string | null> => {
     retries.current.set(cid, spec);
-    if (inApp && !(await onApp.check())) {
-      await settle(cid, null);
-      setError("Not sent: the lodge didn't confirm this app. Try again.");
-      return null;
+    // A new chat is on its way before anything is awaited: a reply right behind it waits, and hears how it ended.
+    let done = (_id: string | null) => {};
+    if (!spec.tgt.replyTo) {
+      const voice = voiceResolvers.current.get(cid);
+      voiceResolvers.current.delete(cid);
+      if (voice) done = voice;
+      else
+        pendingRoots.current.set(
+          cid,
+          new Promise<string | null>((res) => {
+            done = res;
+          }),
+        );
+    }
+    const ended = (id: string | null) => {
+      if (!spec.tgt.replyTo) pendingRoots.current.delete(cid);
+      done(id);
+      return id;
+    };
+    if (inApp) {
+      const now = await onApp.check();
+      if (!now) {
+        await settle(cid, null);
+        setError("Not sent: the lodge didn't confirm this app. Try again.");
+        return ended(null);
+      }
+      if (now.wolt !== spec.wolt) {
+        // The app has another wolt now: this waits, unsent, as a new chat with that one.
+        await settle(cid, null);
+        const tgt = { replyTo: "", ses: "recent", previewSes: "", screen: spec.tgt.screen };
+        retries.current.set(cid, { ...spec, wolt: now.wolt, tgt });
+        setMsgs((m) => m.map((x) => (x.id === cid ? { ...x, thread: undefined, session: undefined } : x)));
+        setActiveSession("");
+        setSessionTarget("recent");
+        setThreadId(cid);
+        setComposerSlot(cid);
+        setView("thread");
+        setError(`Not sent: this app's wolt is now ${now.wolt}. Tap your message to send it to ${now.wolt}.`);
+        return ended(null);
+      }
     }
     onApp.sent(spec.tgt.screen);
-    if (!spec.tgt.replyTo) {
-      const existingRes = voiceResolvers.current.get(cid);
-      let done!: (id: string | null) => void;
-      if (!existingRes) {
-        const p = new Promise<string | null>((res) => {
-          done = res;
-        });
-        pendingRoots.current.set(cid, p);
-      } else {
-        done = existingRes;
-        voiceResolvers.current.delete(cid);
-      }
-      const realId = await settle(cid, await sendHttp(cid, spec, ""));
-      pendingRoots.current.delete(cid);
-      done(realId);
-      return realId;
-    }
+    if (!spec.tgt.replyTo) return ended(await settle(cid, await sendHttp(cid, spec, "")));
     const realThread = await resolveThread(spec.tgt.replyTo);
     if (!realThread) return await settle(cid, null);
     const updated: RetrySpec = { ...spec, tgt: { ...spec.tgt, replyTo: realThread } };

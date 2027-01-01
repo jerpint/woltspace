@@ -35,17 +35,21 @@ export function useAppScreen() {
   const [spent, setSpent] = useState(""); // a selection already sent: it goes with one message, not with all
   const [big, setBig] = useState(false);
   const [hidden, setHidden] = useState(0); // how often the drawer was closed: nothing records behind a closed drawer
+  const [open, setOpen] = useState(true); // the drawer is on screen: a closed one keeps its frame, and reads nothing
   const origin = useRef("");
+  const closeTo = useRef(""); // the app's address as last confirmed: an app cut off since can still be told to close
 
   // Asked again before each message: an app that was shared meanwhile is cut off.
-  const check = useCallback(async (): Promise<boolean> => {
-    if (!name) return true;
+  // The answer is the app as the lodge knows it now: its wolt may have changed since the chat opened.
+  const check = useCallback(async (): Promise<EmbedApp | null> => {
+    if (!name) return null;
     const got = await embedApp(name);
-    if (got === undefined) return false; // no answer is not a yes
+    if (got === undefined) return null; // no answer is not a yes
     setApp(got);
     setRefused(!got);
     origin.current = got?.origin || "";
-    return Boolean(got);
+    if (got) closeTo.current = got.origin;
+    return got;
   }, [name]);
 
   useEffect(() => {
@@ -56,7 +60,11 @@ export function useAppScreen() {
       const d = e.data as { type?: string; big?: unknown } | null;
       if (d?.type === "embed-ping") return up();
       if (d?.type === "embed-size") return setBig(d.big === true);
-      if (d?.type === "embed-hidden") return setHidden((n) => n + 1);
+      if (d?.type === "embed-hidden") {
+        setOpen(false);
+        return setHidden((n) => n + 1);
+      }
+      if (d?.type === "embed-shown") return setOpen(true);
       const s = parseAppScreen(e.data, name);
       if (s) setNow(s);
     };
@@ -83,10 +91,13 @@ export function useAppScreen() {
     check,
     big,
     hidden,
+    open,
     // the drawer around the chat is the app's: closing and resizing it are the only things ever asked of it
     ask: (type: "embed-close" | "embed-expand", more = {}) => {
-      if (origin.current) window.parent.postMessage({ shellphone: 1, type, ...more }, origin.current);
+      const to = origin.current || (type === "embed-close" ? closeTo.current : "");
+      if (to) window.parent.postMessage({ shellphone: 1, type, ...more }, to);
     },
+    closable: () => Boolean(origin.current || closeTo.current),
     drop: () => setOff({ screen: at, quote: quote || "" }),
     sent: (s?: Screen) => s?.quote && setSpent(s.quote),
   };

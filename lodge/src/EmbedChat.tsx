@@ -95,9 +95,21 @@ export function EmbedChat() {
 
   if (c.onApp.refused)
     return (
-      <p className="m-0 p-4 text-small text-ink">
-        This app can’t open the chat. The wolt button works only in a private app that has it turned on.
-      </p>
+      <div className="p-4 flex items-start gap-2 text-ink">
+        <p className="m-0 flex-1 text-small">
+          This app can’t open the chat. The wolt button works only in a private app that has it turned on.
+        </p>
+        {/* the app's own bar is gone once the chat has opened, so the way out is here */}
+        {c.onApp.closable() && (
+          <IconButton
+            press="none"
+            label="Close the chat"
+            size="sm"
+            icon={<X size={13} aria-hidden />}
+            onClick={() => c.onApp.ask("embed-close")}
+          />
+        )}
+      </div>
     );
   return (
     <div data-lodge-embed={c.view} className="h-full flex flex-col overflow-hidden bg-paper text-ink">
@@ -212,7 +224,9 @@ export function EmbedChat() {
       )}
 
       {c.screen && <ScreenCard screen={c.screen} onDismiss={c.onApp.drop} className="flex-none mx-3 mb-1.5" />}
-      <div className="flex-none relative">
+      {/* Until the lodge has said whose app this is there is nobody to write to, and words typed then would be lost
+          as the chat settles on that wolt's session: the box comes with the answer. */}
+      <div className="flex-none relative" hidden={c.inApp && !c.wName}>
         <Composer
           key={`c:${compId}`}
           draft={`embed:${compId}`}
@@ -221,6 +235,7 @@ export function EmbedChat() {
           working={c.state.working || {}}
           host={c.state.host}
           me={c.state.me}
+          canSend={Boolean(c.wName)}
           onText={c.onText}
           onFiles={c.onFiles}
           onMic={() => {
