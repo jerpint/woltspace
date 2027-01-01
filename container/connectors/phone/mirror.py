@@ -83,6 +83,7 @@ class Request:
         self.settles = settles  # its engine says when the terminal answered: the screen is not read for it
         self.mid = mid  # message id of the posted card, when patched on answer/close
         self.done, self.decision = threading.Event(), None
+        self.thread = ""  # the chat that shows its buttons
 
 
 def validate_questions(tool_input: dict) -> list[dict] | None:
@@ -269,12 +270,12 @@ class Mirror:
             return
         tool, tool_input = str(data.get("tool_name") or "a tool"), data.get("tool_input") or {}
         if name == "PermissionRequest":
-            c = self.chats.chat_for_session(session)
+            c = self.asked_in(session)
             if c and tool not in ELSEWHERE:
                 return self.permission(c, session, tool, tool_input, gone, data.get("engine_settles") is True,
                                        str(data.get("request_id") or ""), data.get("terminal_only") is True,
                                        data.get("subagent") is True)
-            if (c and tool == "AskUserQuestion" and data.get("subagent") is not True
+            if (c and not c.get("parent") and tool == "AskUserQuestion" and data.get("subagent") is not True
                     and data.get("terminal_only") is not True
                     and (spec_questions := validate_questions(tool_input)) is not None):
                 return self.question(c, session, tool_input, spec_questions, gone,
@@ -343,6 +344,11 @@ class Mirror:
                 self.chats.said(c, text, {"via": "terminal", "session": session})
             self.chats.keep(c["thread"], c["wolt"], working_until=None)
         self.mark(session)  # where the next look for the session's own words starts
+
+    def asked_in(self, session: str) -> dict | None:
+        """Where a session's dialog is told of: its one-wolt chat, else its wolt's seat in a group."""
+        seat = getattr(self.chats, "seat_for_session", None)
+        return self.chats.chat_for_session(session) or (seat(session) if seat else None)
 
     def started(self, session: str, by_owner: bool) -> bool:
         """Note whether the turn now starting is one the owner typed in the terminal; return what was noted."""
@@ -419,6 +425,7 @@ class Mirror:
             while code in WAITING:
                 code = hidden(secrets.token_hex(CODE // 2))
             request = WAITING[code] = Request(session, tool, tool_input, settles, rid, buttons)  # before the buttons: a tap can be quick
+            request.thread = c.get("parent", c["thread"])  # the chat that shows the buttons: a tap elsewhere is not one
         if rid and (session, rid) in SETTLED:  # it ended while this was being put up
             WAITING.pop(code, None)
             return None
@@ -489,7 +496,7 @@ class Mirror:
                         self.told.pop(session, None)
                     continue
                 self.pending(session, mark)  # before the notice: a message typed now must not answer the dialog
-                c = self.chats.chat_for_session(session)
+                c = self.asked_in(session)
                 if c and self.told.get(session) != asked:
                     self.told[session] = asked
                     shown = (asked or "(see the terminal)")[:1500].replace("```", "'''")
@@ -528,7 +535,7 @@ class Mirror:
                 msg = ("Your message waits: a question is open in the terminal. "
                        "Answer the question above, or in the terminal, and the message is sent after that.")
             else:
-                tap = any(r.buttons for r in waiting) and in_dm  # the buttons are in the 1:1 chat
+                tap = any(r.buttons and r.thread == told[0] for r in waiting)  # only where the buttons are
                 how = "Tap Allow or Deny, or answer" if tap else "Answer it"
                 msg = f"Your message waits: a question is open in the terminal. {how} there, and the message is sent after that."
             self.say(c, session, msg)
