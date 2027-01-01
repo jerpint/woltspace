@@ -36,8 +36,8 @@ accident. A change that goes against a line here is a change to this file first,
     A group is Active while a seat runs. Recent is a fold that starts closed, and a search looks inside it. There
     is no switch that filters the list.
     A newer Woltspace release is offered at the top of the list and in the ☰ menu, and only when there is one: on
-    the installed release line it installs from the page on the second tap; a newer line has migration notes and
-    does not. Either one has "Ask a wolt": the update, done with you by a wolt you pick. The one on the list can be
+    the installed release line it installs from the page; a newer line has migration notes and
+    does not. Either one has "Ask a wolt": the update, done with you by a wolt you pick. The offer is always open: no tap to read it. The one on the list can be
     put away for that release; the menu keeps it.
 12. **One rule for a chat's name**, everywhere it is shown: the owner's rename, else the session's title, else its
     first words.

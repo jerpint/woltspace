@@ -52,14 +52,11 @@ test("with no newer release nothing is drawn", async (t) => {
   assert.equal(host.innerHTML, "");
 });
 
-test("a release on the installed line: one tap opens it, the second installs exactly that release", async (t) => {
+test("a release on the installed line is shown open, and Update now installs exactly that release", async (t) => {
   asked.length = 0;
   const host = await mount(t, { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true });
-  const pill = host.querySelector("button[aria-expanded]");
-  assert.equal(pill.textContent.trim(), "Update to 0.6.9");
-  assert.equal(pill.getAttribute("aria-expanded"), "false");
-  assert.equal(named(host, "Update now"), undefined, "the first tap installs nothing");
-  await click(pill);
+  assert.equal(host.querySelector("h2").textContent.trim(), "Update to 0.6.9");
+  assert.equal(host.querySelector("button[aria-expanded]"), null, "nothing to open first");
   assert.match(host.textContent, /0\.6\.8 → 0\.6\.9/);
   assert.equal(host.querySelector("a").href, NOTES);
   assert.deepEqual(asked, []);
@@ -76,7 +73,6 @@ test("a refusal is said, and the button is back", async (t) => {
     answer = () => new Response(JSON.stringify({ ok: true }), { status: 202 });
   });
   const host = await mount(t, { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true });
-  await click(host.querySelector("button[aria-expanded]"));
   await click(named(host, "Update now"));
   assert.match(host.textContent, /Last try failed: the update is already running/);
   assert.ok(named(host, "Update now"));
@@ -84,16 +80,14 @@ test("a refusal is said, and the button is back", async (t) => {
 
 test("a newer release line is shown with its notes and no install button", async (t) => {
   const host = await mount(t, { installed: "0.6.8", target: "0.7.0", notes: NOTES, direct: false });
-  const pill = host.querySelector("button[aria-expanded]");
-  assert.equal(pill.textContent.trim(), "Woltspace 0.7.0 is out");
-  await click(pill);
+  assert.equal(host.querySelector("h2").textContent.trim(), "Woltspace 0.7.0 is out");
   assert.match(host.textContent, /new release line/);
   assert.equal(named(host, "Update now"), undefined);
 });
 
 test("what the lodge says about a running or failed install is shown", async (t) => {
   const running = await mount(t, { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true, running: true });
-  assert.equal(running.querySelector("button[aria-expanded]").textContent.trim(), "Updating…");
+  assert.equal(running.querySelector("h2").textContent.trim(), "Updating…");
   const failed = await mount(t, {
     installed: "0.6.8",
     target: "0.6.9",
@@ -101,7 +95,6 @@ test("what the lodge says about a running or failed install is shown", async (t)
     direct: true,
     error: "no network",
   });
-  await click(failed.querySelector("button[aria-expanded]"));
   assert.match(failed.textContent, /Last try failed: no network/);
 });
 
@@ -115,12 +108,12 @@ test("the one on the chat list is put away for that release only; the menu's has
   const again = await mount(t, update, { dismissible: true });
   assert.equal(again.innerHTML, "", "still away after the page is opened again");
   const menu = await mount(t, update);
-  assert.equal(menu.querySelector("button[aria-expanded]").textContent.trim(), "Update to 0.6.9");
+  assert.equal(menu.querySelector("h2").textContent.trim(), "Update to 0.6.9");
   assert.equal(menu.querySelector('button[aria-label="Not now"]'), null);
   const next = await mount(t, { ...update, target: "0.6.10" }, { dismissible: true });
-  assert.equal(next.querySelector("button[aria-expanded]").textContent.trim(), "Update to 0.6.10");
+  assert.equal(next.querySelector("h2").textContent.trim(), "Update to 0.6.10");
   const running = await mount(t, { ...update, running: true }, { dismissible: true });
-  assert.equal(running.querySelector("button[aria-expanded]").textContent.trim(), "Updating…");
+  assert.equal(running.querySelector("h2").textContent.trim(), "Updating…");
   assert.equal(running.querySelector('button[aria-label="Not now"]'), null);
 });
 
@@ -141,7 +134,6 @@ test("an install that fails after it was accepted says why on the same card, and
     host.remove();
   });
   await show(update);
-  await click(host.querySelector("button[aria-expanded]"));
   await click(named(host, "Update now"));
   assert.match(host.textContent, /Updating…/);
   await show({ ...update }); // a state from before the tap: still this page's install
@@ -159,7 +151,7 @@ test("an install that fails after it was accepted says why on the same card, and
   assert.match(host.textContent, /Last try failed: no network/);
 });
 
-test("another release than the one the card was about starts closed, with nothing carried over", async (t) => {
+test("another release than the one the card was about is shown with nothing carried over", async (t) => {
   const update = { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true };
   const host = document.createElement("div");
   document.body.append(host);
@@ -170,13 +162,11 @@ test("another release than the one the card was about starts closed, with nothin
     host.remove();
   });
   await show({ ...update, attempt: 1, error: "no network" });
-  await click(host.querySelector("button[aria-expanded]"));
   assert.match(host.textContent, /Last try failed: no network/);
   await show({ ...update, target: "0.6.10", attempt: 1 });
-  const pill = host.querySelector("button[aria-expanded]");
-  assert.equal(pill.textContent.trim(), "Update to 0.6.10");
-  assert.equal(pill.getAttribute("aria-expanded"), "false");
-  assert.equal(named(host, "Update now"), undefined, "the new release needs its own first tap");
+  assert.equal(host.querySelector("h2").textContent.trim(), "Update to 0.6.10");
+  assert.doesNotMatch(host.textContent, /Last try failed/);
+  assert.ok(named(host, "Update now"));
 });
 
 function card(t) {
@@ -198,7 +188,6 @@ test("a lodge program that started again knows nothing of the install: its state
   const update = { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true, since: 100 };
   const { host, show } = card(t);
   await show(update);
-  await click(host.querySelector("button[aria-expanded]"));
   await click(named(host, "Update now"));
   assert.match(host.textContent, /Updating…/);
   await show({ ...update, since: 200 }); // the install rolled back: same release on offer, a new count
@@ -215,15 +204,13 @@ test("an answer that comes back after the offer changed says nothing about the n
   const update = { installed: "0.6.8", target: "0.6.9", notes: NOTES, direct: true, since: 100 };
   const { host, show } = card(t);
   await show(update);
-  await click(host.querySelector("button[aria-expanded]"));
   await click(named(host, "Update now"));
   assert.match(host.textContent, /Updating…/);
   await show({ ...update, target: "0.6.10" });
-  assert.equal(host.querySelector("button[aria-expanded]").textContent.trim(), "Update to 0.6.10");
+  assert.equal(host.querySelector("h2").textContent.trim(), "Update to 0.6.10");
   await act(async () =>
     settle(new Response(JSON.stringify({ error: "that release is not on offer here" }), { status: 409 })),
   );
-  await click(host.querySelector("button[aria-expanded]"));
   assert.doesNotMatch(host.textContent, /Last try failed/);
   assert.doesNotMatch(host.textContent, /Updating…/);
   assert.ok(named(host, "Update now"));
@@ -238,7 +225,6 @@ test("Ask a wolt hands over a written request, for either kind of release, and i
     ["0.7.0", false],
   ]) {
     const host = await mount(t, { installed: "0.6.8", target, notes: NOTES, direct });
-    await click(host.querySelector("button[aria-expanded]"));
     await click(named(host, "Ask a wolt"));
     const request = requests.pop();
     assert.ok(request.includes(`from Woltspace 0.6.8 to ${target}`), request);

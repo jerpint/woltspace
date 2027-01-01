@@ -1,12 +1,11 @@
 // A newer Woltspace release, at the top of the chat list and in the ☰ menu. The lodge asks once a day
 // (`woltspace update --check`) and says so in its state; nothing is drawn until it does. A release on the installed
-// line installs from here, on the second tap. One on a newer line has migration notes: it is shown with its notes and
-// no button. The one on the chat list can be put away (✕): that is remembered on this device for that release only,
+// line installs from here. One on a newer line has migration notes: it is shown with its notes and no install
+// button. The card is always open: what it offers is read without a tap. The one on the chat list can be put away (✕): that is remembered on this device for that release only,
 // and the menu keeps offering it.
 import { useRef, useState } from "react";
 import { ArrowUpCircle, X } from "lucide-react";
 import { Button, IconButton } from "./ui/Button";
-import { GentleButton } from "./GentleButton";
 import { send } from "./room";
 import type { Update } from "./update";
 import { askWolt } from "./askWolt";
@@ -48,17 +47,15 @@ function putAway(): string {
 }
 
 export function UpdateOffer({ update, dismissible }: { update?: Update; dismissible?: boolean }) {
-  const [open, setOpen] = useState(false);
   const [away, setAway] = useState(putAway);
   const [sending, setSending] = useState(""); // the release whose install is being asked for right now
   // the install this page started: the lodge's count of it, and which run of the lodge's program counted it
   const [pending, setPending] = useState<{ attempt: number; since?: number } | null>(null);
   const [error, setError] = useState("");
-  // another release than the one this card was about: it starts closed, and needs its own first tap
+  // another release than the one this card was about: nothing of the last one's install is carried over
   const [shown, setShown] = useState(update?.target);
   if (update && shown !== update.target) {
     setShown(update.target);
-    setOpen(false);
     setPending(null);
     setError("");
   }
@@ -94,17 +91,12 @@ export function UpdateOffer({ update, dismissible }: { update?: Update; dismissi
   return (
     <section aria-label="Woltspace update" className="flex-none m-3 rounded-card border border-line bg-panel">
       <div className="flex items-center">
-        <GentleButton
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 border-0 bg-transparent text-ink cursor-pointer text-left rounded-card hover:bg-wash"
-        >
+        <h2 className="flex-1 min-w-0 m-0 flex items-center gap-2 px-3 py-2 text-ink font-semibold text-small">
           <ArrowUpCircle size={16} className="flex-none text-acc" aria-hidden />
-          <span className="flex-1 min-w-0 truncate text-small font-semibold">
+          <span className="flex-1 min-w-0 truncate">
             {running ? "Updating…" : update.direct ? `Update to ${update.target}` : `Woltspace ${update.target} is out`}
           </span>
-        </GentleButton>
+        </h2>
         {dismissible && !running && (
           <IconButton
             size="sm"
@@ -117,44 +109,40 @@ export function UpdateOffer({ update, dismissible }: { update?: Update; dismissi
           />
         )}
       </div>
-      {open && (
-        <div className="px-3 pb-3 text-small text-dim">
-          <p className="m-0 mb-2">
-            Woltspace {update.installed} → {update.target}.{" "}
-            <a href={update.notes} target="_blank" rel="noreferrer" className="text-acc underline">
-              Release notes
-            </a>
-          </p>
-          {running ? (
-            <p className="m-0">The lodge is restarting. This page comes back by itself in about a minute.</p>
-          ) : update.direct ? (
-            <>
-              <p className="m-0 mb-2.5">
-                A wolt you pick updates the lodge with you and checks it after. The lodge restarts for about a minute.
-                Sessions keep running.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button tone="main" size="sm" onClick={ask}>
-                  Ask a wolt
-                </Button>
-                <Button size="sm" onClick={() => void go()}>
-                  Update now
-                </Button>
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="m-0 mb-2.5">
-                This is a new release line with migration steps. A wolt can do them with you.
-              </p>
+      <div className="px-3 pb-3 text-small text-dim">
+        <p className="m-0 mb-2">
+          Woltspace {update.installed} → {update.target}.{" "}
+          <a href={update.notes} target="_blank" rel="noreferrer" className="text-acc underline">
+            Release notes
+          </a>
+        </p>
+        {running ? (
+          <p className="m-0">The lodge is restarting. This page comes back by itself in about a minute.</p>
+        ) : update.direct ? (
+          <>
+            <p className="m-0 mb-2.5">
+              A wolt you pick updates the lodge with you and checks it after. The lodge restarts for about a minute.
+              Sessions keep running.
+            </p>
+            <div className="flex flex-wrap gap-2">
               <Button tone="main" size="sm" onClick={ask}>
                 Ask a wolt
               </Button>
-            </>
-          )}
-          {failed && !running && <p className="m-0 mt-2 text-acc">Last try failed: {failed}</p>}
-        </div>
-      )}
+              <Button size="sm" onClick={() => void go()}>
+                Update now
+              </Button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="m-0 mb-2.5">This is a new release line with migration steps. A wolt can do them with you.</p>
+            <Button tone="main" size="sm" onClick={ask}>
+              Ask a wolt
+            </Button>
+          </>
+        )}
+        {failed && !running && <p className="m-0 mt-2 text-acc">Last try failed: {failed}</p>}
+      </div>
     </section>
   );
 }
