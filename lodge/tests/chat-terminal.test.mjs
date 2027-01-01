@@ -2,7 +2,21 @@ import assert from "node:assert/strict";
 import { createServer } from "vite";
 const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "error" });
 try {
-  const { chatTerminal } = await vite.ssrLoadModule("/src/chatTerminal.ts");
+  const { chatTerminal, groupSeat, seatTerminal } = await vite.ssrLoadModule("/src/chatTerminal.ts");
+  // a group: each wolt's own running session in that chat, never another chat's, another wolt's or a stopped one
+  const row = (wolt, name, status, groups) => ({ wolt, name, status, groups });
+  const rows = [
+    row("nell", "nell-old", "stopped", ["g1"]),
+    row("nell", "nell-else", "running", ["g2"]),
+    row("pip", "pip-x", "running", ["g1"]),
+    row("nell", "nell-here", "running", ["g1"]),
+  ];
+  assert.equal(groupSeat(rows, "g1", "nell").name, "nell-here");
+  assert.equal(groupSeat(rows, "g2", "pip"), undefined);
+  assert.deepEqual(seatTerminal(rows[3], "https://lodge.example"), {
+    link: "https://lodge.example/tui?session=nell-here&view=terminal",
+    frame: "https://lodge.example/tui?session=nell-here&view=terminal",
+  });
   const m = (wolt, session, terminal) => ({ wolt, meta: session ? { session } : {}, terminal });
   const old = "https://lodge.example/tui?session=old",
     current = "https://lodge.example/tui?session=new";

@@ -6,7 +6,6 @@ import { Switch } from "./ui/Switch";
 import { IconButton } from "./ui/Button";
 import { GroupSeatsBar } from "./GroupSeatsBar";
 import { fetchSessions, type LodgeSession } from "./sessionsApi";
-import { LIVE_STATUSES } from "./sessionsListModel";
 import {
   createContext,
   useContext,
@@ -72,6 +71,7 @@ import type { Msg, State } from "./room";
 import { buildSessionStream, replyCount, SessionContextBar } from "./SessionStream";
 import { pickPreferredWoltChat } from "./sessionsListModel";
 import { place as placeOf, terminalFor, type From, type Surface } from "./opener";
+import { groupSeat, seatTerminal } from "./chatTerminal";
 import { setSide, sideOf, useSide } from "./side";
 import { everyVisible } from "./visible.js";
 
@@ -102,6 +102,8 @@ const Live = createContext<
       card: (wolt: string) => void;
       face: (thread: string) => Face;
       setFace: (thread: string, v: Face) => void;
+      picked: (thread: string) => string | undefined; // a group chat's tab: whose terminal its face shows
+      setPick: (thread: string, wolt: string) => void;
       side: (thread: string, show: (key: string) => void) => () => void;
     })
   | null
@@ -257,21 +259,14 @@ function ChatTab({ params, api }: IDockviewPanelProps<{ thread: string }>) {
       stop();
     };
   }, [groupId]);
-  const seats = (groupId && d.termHere ? d.state.groups?.[groupId]?.members || [] : []).flatMap((w) => {
-    const ses = groupRows.find(
-      (x) =>
-        x.wolt === w &&
-        (x.group === groupId || x.groups?.includes(groupId)) &&
-        LIVE_STATUSES.has((x.status || "").toLowerCase()),
-    );
-    if (!ses) return [];
-    const url = new URL("/tui", d.termHere);
-    url.searchParams.set("session", ses.name);
-    url.searchParams.set("view", "terminal");
-    return [{ wolt: w, link: ses.terminal || url.href, frame: url.href }];
+  const own = d.termHere || ""; // no address of our own: nothing here may be framed
+  const seats = (groupId && own ? d.state.groups?.[groupId]?.members || [] : []).flatMap((w) => {
+    const ses = groupSeat(groupRows, groupId, w);
+    return ses ? [{ wolt: w, ...seatTerminal(ses, own) }] : [];
   });
   const ALL = "*";
-  const [pick, setPick] = useState<string>(ALL); // the wolt whose terminal shows; ALL, the start, for every running one
+  const pick = d.picked(params.thread) || ALL, // the wolt whose terminal shows; ALL, the start, for every running one
+    setPick = (w: string) => d.setPick(params.thread, w);
   const tiles =
     pick === ALL
       ? seats
@@ -1501,10 +1496,20 @@ export default function Dock({
   // each chat tab shows its chat or its terminal (its face), remembered while the page is open
   const [faces, setFaces] = useState<Record<string, Face>>({});
   const setFace = (thread: string, v: Face) => setFaces((f) => (f[thread] === v ? f : { ...f, [thread]: v }));
+  const [picks, setPicks] = useState<Record<string, string>>({}); // a group chat's tab: the wolt whose terminal shows
+  const setPick = (thread: string, w: string) => setPicks((p) => (p[thread] === w ? p : { ...p, [thread]: w }));
   // a chat's terminal, where opener.ts says: framed as its tab's other face when the lodge allows it, else in the browser
-  const openTerminal = (thread: string, from: From) => {
+  const openTerminal = (thread: string, from: From, wolt: string) => {
     const c = data.chats.find((x) => x.id === thread);
-    if (!c || c.group) return;
+    if (!c) return;
+    if (c.group) {
+      // the wolt asked for, on the tab's terminal face
+      if (!data.termHere) return;
+      openChat(thread);
+      setPick(thread, wolt);
+      setFace(thread, "term");
+      return;
+    }
     const p = placeOf(
       { kind: "terminal", wolt: c.wolt, thread },
       { layout: "dock", from, terminal: dockTerm(data, c) },
@@ -1523,7 +1528,7 @@ export default function Dock({
     };
   };
   const open = (s: Shown, from: From) => {
-    if (s.kind === "terminal") return openTerminal(s.thread, from);
+    if (s.kind === "terminal") return openTerminal(s.thread, from, s.wolt);
     const c = s.thread ? data.chats.find((x) => x.id === s.thread) : undefined;
     const p = placeOf(s, { layout: "dock", from, oneWolt: !!c && !c.group });
     const there = p.at === "side" ? chatSides.current.get(p.thread) : undefined;
@@ -1615,6 +1620,8 @@ export default function Dock({
         card,
         face: (t) => faces[t] || "chat",
         setFace,
+        picked: (t) => picks[t],
+        setPick,
         side,
       }}
     >

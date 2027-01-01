@@ -1,4 +1,23 @@
 import type { Msg } from "./room";
+import type { LodgeSession } from "./sessionsApi";
+import { LIVE_STATUSES } from "./sessionsListModel";
+
+// A group has no one terminal: each wolt's is its own session's, the one running for this chat.
+export const groupSeat = (rows: LodgeSession[], thread: string, wolt: string): LodgeSession | undefined =>
+  rows.find(
+    (x) =>
+      x.wolt === wolt &&
+      (x.group === thread || x.groups?.includes(thread)) &&
+      LIVE_STATUSES.has((x.status || "").toLowerCase()),
+  );
+
+// That session's terminal: the address to link to, and the one to frame (`own`: the page's own, where it may).
+export function seatTerminal(ses: LodgeSession, own: string): { link: string; frame: string } {
+  const url = new URL("/tui", own);
+  url.searchParams.set("session", ses.name);
+  url.searchParams.set("view", "terminal");
+  return { link: ses.terminal || url.href, frame: url.href };
+}
 
 // Only link to the terminal for the session currently bound to this one-wolt chat.
 // `here` is the page's own address (the browser's, by default): see localTerminal.

@@ -32,6 +32,8 @@ import { PeekWindow } from "./PeekWindow";
 import { FitRow } from "./FitRow";
 import { Press } from "./ui/Press";
 import { DOCK_MIN, MEDIUM_MIN, place as placeOf, terminalFor, type From } from "./opener";
+import { fetchSessions } from "./sessionsApi";
+import { groupSeat, seatTerminal } from "./chatTerminal";
 import { setSide, useSide } from "./side";
 import type { Shown } from "./Dock";
 import { wear, worn } from "./hats";
@@ -1722,7 +1724,16 @@ export function App() {
     pages: roomPages,
     freshChat: (place) => !!place && !state.groups?.[place],
     openTerminal: (place, wolt) => {
-      if (!place || state.groups?.[place]) return undefined;
+      if (!place) return undefined;
+      const group = state.groups?.[place];
+      if (group) {
+        if (!termHere || !group.members.includes(wolt)) return undefined;
+        return () =>
+          void withSeat(place, wolt, (t) => {
+            if (dockRef.current) dockRef.current.open({ kind: "terminal", wolt, thread: place }, "chat");
+            else setTermOver({ url: t.frame, wolt });
+          });
+      }
       const root = msgs.find((m) => m.id === place);
       if (!root) return undefined;
       const chat = chatsByWolt([root], replies, state, seen)[0];
@@ -1730,14 +1741,16 @@ export function App() {
       return () => openTerminal(place, wolt, "chat");
     },
     peek: (place, wolt, dive) => {
-      if (!chatTerm(place, wolt).frame) return undefined;
+      const group = !!state.groups?.[place];
+      if (group ? !termHere : !chatTerm(place, wolt).frame) return undefined;
       return (row) => {
         // the size "dive in" would draw the terminal at: a dock chat's own pane, else the whole page under its top bar
         const size = (dockRef.current && paneSize(row)) || {
           w: window.innerWidth,
           h: (window.visualViewport?.height ?? window.innerHeight) - TERM_HEAD,
         };
-        setPeeking({ place, wolt, dive, size });
+        if (group) void withSeat(place, wolt, (t) => setPeeking({ place, wolt, dive, size, frame: t.frame }));
+        else setPeeking({ place, wolt, dive, size });
       };
     },
     // who's working where ("" the main chat, else a thread); a room that doesn't say where: everywhere, as before
@@ -1924,6 +1937,7 @@ export function App() {
     wolt: string;
     dive: () => void;
     size: { w: number; h: number };
+    frame?: string; // a group's: the tapped wolt's own session (a one-wolt chat's is looked up as it shows)
   } | null>(null); // a look at one first (PeekWindow)
   const [sessions, setSessions] = useState<{ wolt: string; current: string; terminal?: string } | null>(null); // draft page-quote session picker
   const [newSessionModal, setNewSessionModal] = useState<{
@@ -2933,6 +2947,12 @@ export function App() {
       <SiteView key={wolt} wolt={wolt} full={full} answer={answer} />
     );
   const openTerminal = (id: string, wolt: string, from: From) => openHere({ kind: "terminal", wolt, thread: id }, from);
+  // a group wolt's terminal: which session it is gets asked when it is tapped
+  const withSeat = async (thread: string, wolt: string, use: (t: { link: string; frame: string }) => void) => {
+    const ses = groupSeat((await fetchSessions()) || [], thread, wolt);
+    if (ses) use(seatTerminal(ses, termHere));
+    else report(`${woltName(wolt, state.members.wolts)} has no terminal running for this chat.`);
+  };
   const lodgeGroup = (id: string) => Boolean(state.lodge && id && state.groups?.[id]); // a group chat on the lodge's own phone
   // Execute native shortcuts without putting a command message into the conversation.
   function runLodgeCommand(
@@ -3320,10 +3340,10 @@ export function App() {
   // the sheets a chat's message box opens (sessions, apps) and the recorder: the usual desk and the dock both show them
   const sheets = (
     <>
-      {peeking && chatTerm(peeking.place, peeking.wolt).frame && (
+      {peeking && (peeking.frame || chatTerm(peeking.place, peeking.wolt).frame) && (
         <PeekWindow
           name={woltName(peeking.wolt, state.members.wolts)}
-          frame={chatTerm(peeking.place, peeking.wolt).frame}
+          frame={peeking.frame || chatTerm(peeking.place, peeking.wolt).frame}
           size={peeking.size}
           onClose={() => setPeeking(null)}
           onDive={() => {

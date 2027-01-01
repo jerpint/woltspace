@@ -144,6 +144,7 @@ const dockOpened = [];
 globalThis.fetch = async (input) => {
   const raw = typeof input === "string" ? input : input.url;
   const url = new URL(raw, "https://lodge.example");
+  if (url.pathname === "/api/sessions") return new Response(JSON.stringify({ sessions: mockState.seats || [] }));
   if (url.pathname === "/api/state") {
     const after = Number(url.searchParams.get("after") || "0");
     return new Response(
@@ -470,21 +471,38 @@ test("the working line's box takes the width of its words, and follows them when
   assert.equal(box.style.width, fits());
 });
 
-test("state 4 (group chat, other wolt, and no terminal): stays a plain div with no visual or tap change", async (t) => {
-  // Group chat: plain div, nothing opens
-  const groupHost = await mountAt(
-    t,
-    390,
-    {
-      working: { alpha: true },
-      working_in: { alpha: ["g1"] },
-      groups: { g1: { gid: "g1", lead: "alpha", members: ["alpha", "beta"], closed: false } },
-      who: { g1: { alpha: "in", beta: "in" } },
-      sessions: { g1: "alpha-group-slot-444444" },
-      messages: [{ id: "g1", n: 1, at: 100, kind: "human", email: me, text: "team sync", title: "team sync" }],
-    },
-    "g1",
-  );
+const groupChat = {
+  working: { alpha: true },
+  working_in: { alpha: ["g1"] },
+  groups: { g1: { gid: "g1", lead: "alpha", members: ["alpha", "beta"], closed: false } },
+  who: { g1: { alpha: "in", beta: "in" } },
+  messages: [{ id: "g1", n: 1, at: 100, kind: "human", email: me, text: "team sync", title: "team sync" }],
+};
+const seat = { wolt: "alpha", name: "alpha-group-seat-444444", status: "running", group: "g1", groups: ["g1"] };
+
+test("group chat: the working line peeks at that wolt's own session in this chat", async (t) => {
+  const host = await mountAt(t, 390, { ...groupChat, seats: [seat] }, "g1");
+  const row = host.querySelector(".gnaw-row");
+  assert.equal(row.tagName, "BUTTON");
+  await click(row);
+  const look = document.querySelector('iframe[title="alpha\'s terminal, a peek"]');
+  assert.equal(look.getAttribute("src"), "https://lodge.example/tui?session=alpha-group-seat-444444&view=terminal");
+  await click(document.querySelector('[role="dialog"] button[aria-label="Close"]'));
+  await dive(row);
+  const full = host.querySelector('iframe[title="alpha\'s terminal"]');
+  assert.equal(full.getAttribute("src"), "https://lodge.example/tui?session=alpha-group-seat-444444&view=terminal");
+});
+
+test("group chat: a wolt with no running session there opens nothing", async (t) => {
+  const host = await mountAt(t, 390, { ...groupChat, seats: [{ ...seat, status: "stopped" }] }, "g1");
+  await click(host.querySelector(".gnaw-row"));
+  assert.equal(document.querySelector('[role="dialog"] iframe'), null);
+  assert.equal(windowOpened.length, 0);
+});
+
+test("state 4 (a group with no terminal here, other wolt, and no terminal): stays a plain div with no visual or tap change", async (t) => {
+  // a room that can't frame a terminal: the group's working line is as it was
+  const groupHost = await mountAt(t, 390, { ...groupChat, terminal_here: false }, "g1");
   const groupRow = groupHost.querySelector(".gnaw-row");
   assert.ok(groupRow, "expected working line in group chat");
   assert.equal(groupRow.tagName, "DIV", "group chat working line stays a plain div");
