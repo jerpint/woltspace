@@ -2385,11 +2385,26 @@ def _woltspace_command(*args: str) -> list[str]:
     return [sys.executable, "-m", "woltspace", *args]
 
 
+def _woltspace_environment() -> dict[str, str]:
+    """This program's environment, plus which lodge the command is about.
+
+    A connector is started with little more than its own folder, so the lodge's data folder is not named in it. The
+    command would then look at the default one: for a lodge kept anywhere else it would find nothing running there,
+    install under the running lodge and never start it again. This program's folder is `<lodge data>/.space/phone`.
+    """
+    env = dict(os.environ)
+    space = DATA.resolve().parent
+    if not (env.get("WOLTSPACE_WOLTS_DIR") or env.get("WOLTS_DIR")) and space.name == ".space":
+        env["WOLTSPACE_WOLTS_DIR"] = str(space.parent)
+    return env
+
+
 def check_update() -> dict | None:
     """What a newer release there is, or None: nothing newer, a lodge its host updates, or no answer."""
     try:
         done = subprocess.run(_woltspace_command("update", "--check", "--json"), capture_output=True, text=True,
-                              timeout=60, check=False, cwd=str(DATA), stdin=subprocess.DEVNULL)
+                              timeout=60, check=False, cwd=str(DATA), stdin=subprocess.DEVNULL,
+                              env=_woltspace_environment())
         got = json.loads(done.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -2461,7 +2476,8 @@ def start_update(version) -> tuple[int, dict]:
             with open(DATA / "update.log", "wb") as log:
                 _update["run"] = subprocess.Popen(
                     _woltspace_command("update", "--version", info["target"], "--yes", "--json"), stdin=subprocess.DEVNULL,
-                    stdout=log, stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(DATA))
+                    stdout=log, stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(DATA),
+                    env=_woltspace_environment())
         except OSError as exc:
             return 500, {"error": f"could not start the update: {exc}"}
         _update["ran"], _update["attempt"] = dict(info), _update["attempt"] + 1

@@ -106,6 +106,38 @@ def test_the_tap_installs_only_the_release_on_offer_and_only_once(mod, monkeypat
     assert len(started) == 1
 
 
+def test_the_install_is_told_which_lodge_it_is_about(mod, monkeypatch, tmp_path):
+    # a connector's environment does not name the lodge's data folder: the command would look at the default one
+    monkeypatch.delenv("WOLTSPACE_WOLTS_DIR", raising=False)
+    monkeypatch.delenv("WOLTS_DIR", raising=False)
+    data = tmp_path / "elsewhere" / "wolts" / ".space" / "phone"
+    data.mkdir(parents=True)
+    monkeypatch.setattr(mod, "DATA", data)
+    started = []
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda argv, **kwargs: started.append(kwargs) or _Run())
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs)
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    mod.check_update()
+    mod._update["info"] = {"installed": "0.6.8", "target": "0.6.9", "notes": "n", "direct": True}
+    assert mod.start_update("0.6.9")[0] == 202
+    lodge = str((tmp_path / "elsewhere" / "wolts").resolve())
+    assert seen[0]["env"]["WOLTSPACE_WOLTS_DIR"] == lodge
+    assert started[0]["env"]["WOLTSPACE_WOLTS_DIR"] == lodge
+    assert started[0]["env"]["PATH"]  # the rest of the environment is kept
+
+    # named already, or a folder that is not a lodge's: nothing is guessed
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", "/said/already")
+    assert mod._woltspace_environment()["WOLTSPACE_WOLTS_DIR"] == "/said/already"
+    monkeypatch.delenv("WOLTSPACE_WOLTS_DIR")
+    monkeypatch.setattr(mod, "DATA", tmp_path)
+    assert "WOLTSPACE_WOLTS_DIR" not in mod._woltspace_environment()
+
+
 def test_a_failed_install_says_why_and_can_be_tried_again(mod, monkeypatch, tmp_path):
     monkeypatch.setattr(mod.subprocess, "Popen", lambda argv, **kwargs: _Run())
     mod._update["info"] = {"installed": "0.6.8", "target": "0.6.9", "notes": "n", "direct": True}
