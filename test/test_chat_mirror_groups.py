@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone"))
-from mirror import HOLDING, TAPPED, WAITING  # noqa: E402
+from mirror import HOLDING, TAPPED, TERMINAL_ONLY, WAITING  # noqa: E402
 from test_phone_group_controls import ME, group_env  # noqa: E402,F401
 
 DIALOG = "\u2500" * 40 + "\n Do you want to proceed?\n \u276f 1. Yes\n Esc to cancel"
@@ -133,3 +133,15 @@ def test_words_in_a_group_are_not_copied_from_the_terminal(lodge):
     side.event({"session": "beta-s", "hook_event_name": "UserPromptSubmit", "prompt": "typed there"})
     side.event({"session": "beta-s", "hook_event_name": "Stop", "last_assistant_message": "done"})
     assert lines(mod) == []
+
+
+def test_after_a_restart_a_group_tap_says_only_the_terminal_can_answer(lodge):
+    mod = lodge["mod"]
+    thread, _ = ask(mod)
+    allow = buttons(mod)[0]
+    for code in list(WAITING):  # the connector came back: nothing waits, and the dialog is still up
+        WAITING.pop(code).done.set()
+    thread.join(5)
+    mod.mirror().pending("beta-s", True)
+    assert tap(lodge, allow)[0] == 200
+    assert lines(mod)[-1]["text"] == TERMINAL_ONLY and lines(mod)[-1]["wolt"] == "beta"

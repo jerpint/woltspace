@@ -466,12 +466,21 @@ def seat_for_session(session: str) -> dict | None:
     return max(seats, key=lambda c: (c.get("working_until") or 0, c.get("seen_n") or 0), default=None)
 
 
-def asking_session(c: dict, tap: str) -> str:
-    """Which session a tapped Allow or Deny is for: the chat's own, and in a group the one that asked there."""
+def asking_in(c: dict, tap: str) -> tuple[dict, str]:
+    """The chat and session a tapped Allow or Deny is for: the chat's own, and in a group the seat that asked there.
+    With nothing waiting on the tap (the connector restarted), a seat whose dialog is still up answers for it."""
     if not c.get("members"):
-        return c.get("session") or ""
+        return c, c.get("session") or ""
     request = WAITING.get(PERMISSION_REPLY.fullmatch(tap)[2])
-    return request.session if request and request.thread == c["thread"] else ""
+    if request and request.thread != c["thread"]:
+        return c, ""
+    side = permissions_side()
+    for seat in chats():
+        session = seat.get("session") or ""
+        if seat.get("parent") == c["thread"] and session and (request.session == session if request
+                                                              else side.pending(session)):
+            return seat, session
+    return c, ""
 
 
 def _link_continuation(conn: sqlite3.Connection, old_thread: str, new_thread: str) -> None:
@@ -4416,7 +4425,8 @@ class Page(http.server.BaseHTTPRequestHandler):
             new = []
             m = append("human", cid, email=me, text=text, thread=thread, also=lambda conn, line: new.append(line))
             if new:  # not the same tap sent twice
-                permissions_side().answer(c, asking_session(c, text), text)
+                asked, session = asking_in(c, text)
+                permissions_side().answer(asked, session, text)
             return self.answer(200, m)
         resolved_session = ""
         if not c:  # a new chat: it says which one wolt is in it
