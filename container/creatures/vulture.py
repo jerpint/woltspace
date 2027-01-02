@@ -44,8 +44,8 @@ from pathlib import Path
 
 from env_compat import get_env
 from sessions import (
-    SessionRegistry, _schedule_pickup, claim_resume_id, recover_resume_id, stamp_resume_id,
-    still_as_seen, stop_and_settle, stored_resume_id, taken_resume_ids,
+    PROTECTED_SESSIONS, SessionRegistry, _schedule_pickup, claim_resume_id, recover_resume_id,
+    stamp_resume_id, still_as_seen, stop_and_settle, stop_terminal, stored_resume_id, taken_resume_ids,
 )
 from harnesses import session_has_agent_process
 from paths import space_vulture_dir
@@ -61,9 +61,6 @@ LAST_RUN_FILE = STATE_DIR / "last-run"
 
 # Sessions younger than this are never reaped (grace period for startup)
 GRACE_PERIOD_SECONDS = 120
-
-# Don't kill the main tmux session
-PROTECTED_SESSIONS = {"main"}
 
 # Records already done whose tmux may linger; pass 2 cleans that tmux up.
 # stopped and archived: a stop that wrote the record although its tmux kill failed.
@@ -136,9 +133,9 @@ def _tmux_sessions() -> set[str]:
     return get_runtime().list_session_names(include_main=True)
 
 
-def _kill_tmux_session(session_name: str) -> bool:
-    """Stop one exact named session through the process-control boundary."""
-    return get_runtime().stop(RuntimeHandle(session_name, session_name))
+def _kill_tmux_session(record: dict) -> bool:
+    """Stop the terminal a session's record names, through the process-control boundary."""
+    return stop_terminal(record, get_runtime())
 
 
 def _rest_via_api(session_name: str, idle_since: int) -> bool:
@@ -235,7 +232,7 @@ def _settle_if_still_dead(reg: SessionRegistry, wolt: str, name: str, now: int,
         with reg.edit(name, wolt=wolt) as record:
             if still_as_seen(record, current):
                 settled.append(_settle_dead(record, now, reason))
-    elif not stop_and_settle(reg, name, current, lambda seen: stop(),
+    elif not stop_and_settle(reg, name, current, stop,
                           lambda record: settled.append(_settle_dead(record, now, reason)),
                           wolt=wolt):
         return None
@@ -286,7 +283,7 @@ def _reap_unresumable(reg: SessionRegistry, data: dict, used: int, now: int, dry
         return False  # unknown activity is active
     if fresh is None or fresh > used or now - fresh < UNRESUMABLE_IDLE_CAP:
         return False
-    if not stop_and_settle(reg, name, current, lambda seen: _kill_tmux_session(name),
+    if not stop_and_settle(reg, name, current, _kill_tmux_session,
                            lambda record: record.update(status="reaped", finished_at=now, last_activity=now),
                            wolt=wolt):
         return False
@@ -420,7 +417,7 @@ def reap(dry_run: bool = False) -> dict:
                 status = _settle_if_still_dead(
                     reg, wolt_name, session_name, now, "agent-process-missing",
                     lambda current: session_has_agent_process(current) is False,
-                    stop=lambda: _kill_tmux_session(session_name),
+                    stop=_kill_tmux_session,
                 )
                 if status is None:
                     continue
@@ -439,7 +436,7 @@ def reap(dry_run: bool = False) -> dict:
                 if not current or current.get("status") not in LEFTOVER_STATUSES:
                     continue
                 if not stop_and_settle(reg, session_name, current,
-                                    lambda seen: _kill_tmux_session(session_name),
+                                    _kill_tmux_session,
                                     lambda record: record.update(status=current["status"]),
                                     wolt=wolt_name):
                     continue

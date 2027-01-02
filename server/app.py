@@ -1952,6 +1952,7 @@ def _rest_session_locked(safe: str, idle_since: int):
         claim_native_id,
         stamp_resume_id,
         stop_and_settle,
+        stop_terminal,
     )
     registry = SessionRegistry(WOLTS_DIR)
     data = registry.get(safe, check_alive=False)
@@ -1994,7 +1995,7 @@ def _rest_session_locked(safe: str, idle_since: int):
         return JSONResponse({"error": "session is not idle long enough; rest aborted"}, status_code=409)
     stopped = stop_and_settle(
         registry, safe, data,
-        lambda seen: get_runtime().stop(RuntimeHandle.from_record(seen)),
+        lambda seen: stop_terminal(seen, get_runtime()),
         lambda record: record.update(status="resting", rested_at=now, rest_reason="idle"),
         wolt=wolt,
     )

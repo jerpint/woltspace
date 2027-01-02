@@ -27,8 +27,8 @@ from paths import space_wolf_dir
 from wolfcore import forget_last_run
 from session_expiry import hold_active
 from session_runtime import RuntimeHandle, get_runtime
-from sessions import (SessionRegistry, claim_resume_id, stamp_resume_id, stop_and_settle, stored_resume_id,
-                      wait_out_stopping)
+from sessions import (SessionRegistry, claim_resume_id, stamp_resume_id, stop_and_settle, stop_terminal,
+                      stored_resume_id, wait_out_stopping)
 
 ARCHIVE_DIRNAME = ".archive"
 
@@ -133,7 +133,7 @@ def _end_session(registry: SessionRegistry, name: str, wolt: str, now: int, *,
         resumable = data.get("status") in ("running", "resting") and stored_resume_id(data)
         stopped = stop_and_settle(
             registry, name, data,
-            lambda seen: get_runtime().stop(handle) or not get_runtime().is_alive(handle),
+            lambda seen: stop_terminal(seen, get_runtime()) or not get_runtime().is_alive(handle),
             lambda record: record.update(status="resting", rested_at=now, rest_reason="archived")
             if resumable else record.update(status="stopped", finished_at=now),
             wolt=wolt,

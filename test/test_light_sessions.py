@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
 from starlette.testclient import TestClient
 
 
@@ -61,6 +62,20 @@ def test_lodge_view_is_bounded_slim_and_tmux_open_aware(tmp_path, monkeypatch):
     tmux.assert_called_once_with()
     forbidden = {"prompt", "prompt_preview", "target", "runtime", "dir", "workdir"}
     assert all(not forbidden.intersection(row) for row in rows.values())
+
+
+@pytest.mark.parametrize("ids, resumable", [
+    ({"claude_session_id": "0f4c2a10-1111-4222-8333-444455556666"}, True),
+    ({"harness_session_id": "ses_any-shape"}, True),
+    ({"claude_session_id": "n00b-old-session"}, False),  # never resumable: see stored_resume_id
+    ({"claude_session_id": 7}, False),
+    ({}, False),
+])
+def test_the_status_says_openable_only_when_a_resume_has_an_id(ids, resumable):
+    record = sessions._lodge_record({"name": "pal", **ids})
+    assert (record["openable"], record["auto_resumable"]) == (resumable, resumable)
+    failed = sessions._lodge_record({"name": "pal", "resume_failed": True, **ids})
+    assert (failed["openable"], failed["auto_resumable"]) == (resumable, False)
 
 
 def test_lodge_route_is_distinct_from_the_full_sessions_contract(monkeypatch):
