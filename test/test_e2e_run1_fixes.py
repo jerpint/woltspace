@@ -191,7 +191,7 @@ class TestPlatformFilesGetRealMimeTypes:
         ("favicon.svg", "image/svg+xml"),
         ("manifest.json", "application/json"),
         ("wolt-shell/shell.css", "text/css"),
-        ("onboard.html", "text/html"),
+        ("index.html", "text/html"),
     ])
     def test_each_extension_is_answered_as_itself(self, tmp_path, monkeypatch,
                                                   name, expected):
