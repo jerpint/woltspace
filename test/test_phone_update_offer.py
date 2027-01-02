@@ -130,6 +130,19 @@ def test_the_install_is_told_which_lodge_it_is_about(mod, monkeypatch, tmp_path)
     assert started[0]["env"]["WOLTSPACE_WOLTS_DIR"] == lodge
     assert started[0]["env"]["PATH"]  # the rest of the environment is kept
 
+    # the command starts the lodge again: what is this program's own does not go with it
+    monkeypatch.setenv("WOLTSPACE_CONNECTOR_TOKEN", "secret")
+    monkeypatch.setenv("WOLTSPACE_CONNECTOR_DATA", str(data))
+    monkeypatch.setenv("WOLTSPACE_CONNECTOR_SOCKET", "/run/phone.sock")
+    monkeypatch.setenv("PYTHONPATH", "/bundle/container/lib")
+    mod._update["run"] = None
+    mod.check_update()
+    assert mod.start_update("0.6.9")[0] == 202
+    for given in (seen[-1]["env"], started[-1]["env"]):
+        assert "PYTHONPATH" not in given
+        assert not [key for key in given if key.startswith("WOLTSPACE_CONNECTOR_")]
+        assert given["WOLTSPACE_WOLTS_DIR"] == lodge and given["PATH"]
+
     # named already, or a folder that is not a lodge's: nothing is guessed
     monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", "/said/already")
     assert mod._woltspace_environment()["WOLTSPACE_WOLTS_DIR"] == "/said/already"

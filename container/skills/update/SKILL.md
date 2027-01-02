@@ -38,6 +38,8 @@ Read the command's final old/new version, health and degradation report. It rech
 
 Migration instructions are not executed by uv. Carry out only actions covered by user permission and workspace rules, and report the rest as pending. Package installation does not mean migrations are done, and do not promise a rollback after a migration changed the lodge's data.
 
+Known limit: the restarted lodge gets the environment of whatever ran the update, not of the shell that first started it. This holds for an update from a session and for the Lodge page's "Update now", whose connector runs with a small environment. A setting that was only exported in that shell (an API key, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `WOLTSPACE_ALLOWED_HOSTS`) can be gone afterwards, and new sessions may then sign in differently or not at all. Settings in the `.env` of the lodge's data folder are kept. After an update, check that a new session still starts signed in; when a setting is missing, tell the owner which one, and that it belongs in `.env` followed by `woltspace restart`.
+
 If the old release predates `woltspace update`, follow the manual uv procedure in the linked documentation once. External/container lodges stay with host tooling.
 
 To restart the lodge without updating it (after a configuration change), run `woltspace restart`. It keeps the same host and port and reports health the same way.

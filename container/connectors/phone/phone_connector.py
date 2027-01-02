@@ -2386,13 +2386,17 @@ def _woltspace_command(*args: str) -> list[str]:
 
 
 def _woltspace_environment() -> dict[str, str]:
-    """This program's environment, plus which lodge the command is about.
+    """This program's environment, plus which lodge the command is about, minus what is this program's own.
 
     A connector is started with little more than its own folder, so the lodge's data folder is not named in it. The
     command would then look at the default one: for a lodge kept anywhere else it would find nothing running there,
     install under the running lodge and never start it again. This program's folder is `<lodge data>/.space/phone`.
+
+    The command starts the lodge again, and the lodge hands its environment on to every session and app. So what was
+    given to this program alone stays here: its token, socket and folders (`WOLTSPACE_CONNECTOR_*`), and the
+    `PYTHONPATH` that puts the lodge's own modules first.
     """
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH" and not k.startswith("WOLTSPACE_CONNECTOR_")}
     space = DATA.resolve().parent
     if not (env.get("WOLTSPACE_WOLTS_DIR") or env.get("WOLTS_DIR")) and space.name == ".space":
         env["WOLTSPACE_WOLTS_DIR"] = str(space.parent)
