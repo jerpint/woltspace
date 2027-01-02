@@ -83,6 +83,44 @@ def test_app_routes_reject_bad_names_before_filesystem_helpers(monkeypatch):
     get.assert_not_called()
 
 
+def test_app_start_warns_on_leading_digit_and_link_rejects_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(apps, "APPS_DIR", tmp_path)
+    monkeypatch.setattr(apps, "LEGACY_PROJECTS_DIR", tmp_path / "legacy")
+    for call in ("start_app", "restart_app"):
+        monkeypatch.setattr(server_app, call, lambda name: {"name": name, "port": 4010, "pid": 123})
+    client = TestClient(server_app.app, base_url="http://localhost:7777")
+
+    # Starting a digit-prefixed app succeeds with a warning to rename it.
+    started_digit = client.post("/apps/2048/start")
+    assert started_digit.status_code == 200
+    body = started_digit.json()
+    assert body["port"] == 4010
+    assert "starting with a letter" in body["warning"]
+    assert "woltspace.json" in body["warning"]
+
+    assert client.post("/apps/2048/restart").json()["warning"] == body["warning"]
+
+    # Starting a letter-prefixed app succeeds with no warning.
+    started_letter = client.post("/apps/game-2048/start")
+    assert started_letter.status_code == 200
+    assert "warning" not in started_letter.json()
+
+    # The link route refuses a leading digit with clear text, and serves a letter-prefixed app.
+    bad_link = client.get("/app/2048")
+    assert bad_link.status_code == 400
+    assert "must start with a letter" in bad_link.json()["error"]
+
+    good_dir = tmp_path / "game-2048"
+    good_dir.mkdir()
+    (good_dir / "woltspace.json").write_text(
+        '{"name": "game-2048", "port": 4010, "keeper": "pal"}', encoding="utf-8"
+    )
+    (good_dir / "index.html").write_text("<h1>2048</h1>", encoding="utf-8")
+    good_link = client.get("/app/game-2048")
+    assert good_link.status_code == 200
+    assert "2048" in good_link.text
+
+
 def test_keeper_update_failure_paths_are_400(monkeypatch):
     monkeypatch.setattr(server_app, "_configured_wolts", lambda: [{"dir": "n00b"}])
     client = TestClient(server_app.app, base_url="http://localhost:7777")

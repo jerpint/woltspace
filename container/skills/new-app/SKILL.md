@@ -17,7 +17,7 @@ Before creating an app, make sure they want one:
 
 ## 2. Create the directory
 
-Apps live in the global apps directory (shared across all wolts):
+Apps live in the global apps directory (shared across all wolts). Pick a name that starts with a letter (letters, digits, hyphens, or underscores only) so app links can open it:
 
 ```bash
 mkdir -p /workspace/wolts/apps/{name}
@@ -77,7 +77,7 @@ This is **required** — the platform only discovers apps that have `woltspace.j
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `name` | yes | App name (matches directory name, globally unique) |
+| `name` | yes | App name (matches directory name, globally unique; must start with a letter and use only letters, digits, hyphens, or underscores) |
 | `keeper` | yes | Your wolt name — who owns this app |
 | `description` | no | What the app does |
 | `stack` | no | Tech stack: `python`, `vite`, `node`, `html` |
