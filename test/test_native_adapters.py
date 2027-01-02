@@ -902,7 +902,7 @@ def test_the_codex_observer_outlasts_every_old_window_and_stops_with_its_attempt
         deadlines.append(deadline - clock[0])
         return "t1" if clock[0] > 200 else None  # held at a trust prompt past the old 90/120/180 s windows
 
-    def watch(sock, thread_id, directory_, attempt, on_known):
+    def watch(sock, thread_id, directory_, attempt, on_known, seen=None):
         watches.append(on_known is not None)
         if on_known:
             on_known()  # the first usable status
@@ -924,11 +924,106 @@ def test_the_codex_observer_backs_off_on_failed_tries_and_starts_over_after_a_wo
     native = na.prepare(wolts, "pal-x", "codex", "a1")
     assert native
     directory, pauses, saw = Path(native["addr"]), [], iter([False] * 4 + [True] + [False] * 3)
-    monkeypatch.setattr(launch, "time", types.SimpleNamespace(monotonic=lambda: 0.0, sleep=pauses.append))
+    clock = [0.0]
+
+    def watch(*args):
+        if worked := next(saw):
+            clock[0] += launch.STEADY  # a connection that held, then dropped
+        return worked
+    monkeypatch.setattr(launch, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=pauses.append))
     monkeypatch.setattr(launch, "codex_thread", lambda plan, cwd, deadline: "t1")
-    monkeypatch.setattr(launch, "watch_codex", lambda *args: next(saw))  # no status 4 times, then a status and a drop
+    monkeypatch.setattr(launch, "watch_codex", watch)  # no status 4 times, then a status and a drop
     launch.observe_codex({"sock": "s"}, "/w", directory, native, lambda: len(pauses) < 8)
     assert pauses == [0.5, 1, 2, 4, 0.5, 1, 2, 4]
+
+
+def test_a_codex_watch_that_sees_a_status_and_ends_at_once_keeps_backing_off(lodge, monkeypatch):
+    """A connection that dies right after its first status, every time (a reply it cannot take), is a failing
+    try: the observer slows down instead of reconnecting twice a second for as long as the session lives."""
+    wolts, _ = lodge
+    native = na.prepare(wolts, "pal-x", "codex", "a1")
+    assert native
+    directory, pauses = Path(native["addr"]), []
+    monkeypatch.setattr(launch, "time", types.SimpleNamespace(monotonic=lambda: 0.0, sleep=pauses.append))
+    monkeypatch.setattr(launch, "codex_thread", lambda plan, cwd, deadline: "t1")
+    monkeypatch.setattr(launch, "watch_codex", lambda *args: True)
+    launch.observe_codex({"sock": "s"}, "/w", directory, native, lambda: len(pauses) < 8)
+    assert pauses == [0.5, 1, 2, 4, 8, 10, 10, 10]
+
+
+def test_a_rewatch_announces_a_turn_end_only_after_a_watch_that_left_a_turn_running(lodge, monkeypatch):
+    from websockets.exceptions import ConnectionClosed
+    wolts, _ = lodge
+    native = na.prepare(wolts, "pal-x", "codex", "a1")
+    assert native
+    directory, announced = Path(native["addr"]), []
+    monkeypatch.setattr(launch, "announce_ready", lambda attempt, kind="ready": announced.append(kind))
+
+    class Conn:
+        def __init__(self, frames):
+            self.frames = list(frames)
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            return False
+        def send(self, raw):
+            pass
+        def recv(self, timeout=None):
+            if not self.frames:
+                raise ConnectionClosed(None, None)
+            return json.dumps(self.frames.pop(0))
+
+    def status(kind):
+        return {"method": "thread/status/changed", "params": {"threadId": "t1", "status": {"type": kind}}}
+    idle = {"id": 2, "result": {"thread": {"status": {"type": "idle"}}}}
+    seen = {}
+    launch._watch_codex(Conn([idle]), "t1", directory, "a1", lambda: None, seen=seen)  # the attempt's first watch
+    for _ in range(50):  # the connection drops after each first status, and the thread is as idle as it was
+        launch._watch_codex(Conn([idle]), "t1", directory, "a1", None, seen=seen)
+    assert announced == []  # no turn ended
+    launch._watch_codex(Conn([idle, status("active")]), "t1", directory, "a1", None, seen=seen)  # dropped mid-turn
+    launch._watch_codex(Conn([idle]), "t1", directory, "a1", None, seen=seen)  # the turn ended while it was down
+    launch._watch_codex(Conn([idle]), "t1", directory, "a1", None, seen=seen)
+    assert announced == ["turn_end"]
+    launch._watch_codex(Conn([idle, status("active"), status("idle")]), "t1", directory, "a1", None, seen=seen)
+    assert announced == ["turn_end", "turn_end"]  # one seen on the connection itself
+
+
+def test_the_codex_watch_and_rpc_take_a_reply_larger_than_the_librarys_default_frame(lodge, tmp_path):
+    """Joining a thread answers with the whole of it. A long conversation's is megabytes: it must not end the
+    connection (1009, message too big), or the watch reconnects for ever."""
+    from websockets.sync.server import unix_serve
+    wolts, _ = lodge
+    native = na.prepare(wolts, "pal-x", "codex", "a1")
+    assert native
+    directory = Path(native["addr"])
+    sock, big, states = str(directory / "app.sock"), "x" * (3 << 20), []
+
+    def app_server(conn):
+        for raw in conn:
+            message = json.loads(raw)
+            if message.get("id") == 1:
+                conn.send(json.dumps({"id": 1, "result": {}}))
+            if message.get("id") == 2:
+                conn.send(json.dumps({"id": 2, "result": {"thread": {"id": "t1", "status": {"type": "idle"},
+                                                                     "turns": [big]}}}))
+                if True:  # then a large notification, and the status that follows it
+                    conn.send(json.dumps({"method": "thread/started", "params": {"threadId": "t1", "turns": [big]}}))
+                    conn.send(json.dumps({"method": "thread/status/changed",
+                                          "params": {"threadId": "t1", "status": {"type": "active"}}}))
+                    time.sleep(0.3)
+                    states.append(na.engine_state(directory))
+                    break
+    with unix_serve(app_server, sock, max_size=None) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            [read] = launch._codex_rpc(sock, [("thread/read", {"threadId": "t1"})])
+            assert len(read["thread"]["turns"][0]) == len(big)
+            states.clear()
+            launch.watch_codex(sock, "t1", directory, "a1", on_known=lambda: None)
+        finally:
+            server.shutdown()
+    assert states[-1:] == ["busy"]  # it lived past both large frames and saw the status after them
 
 
 def test_a_codex_watch_says_whether_it_saw_a_status(lodge):

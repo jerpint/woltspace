@@ -38,6 +38,11 @@ own lane is the rest of this description:
     (ready kind=turn_end) is a wake that hints once if mail is still queued.
   submitted, pending, unknown, unavailable and failed are transport facts; none changes
   custody, and none is retried here. Mail waits for the agent's own fetch and ack.
+  A hint that reached an attempt is not sent to it again for the same mail, whatever asks
+  (a turn end, another session's, a rewatch): only mail newer than the hint, or a new attempt,
+  is hinted at once. Mail still queued is hinted again after REMIND's waits, each longer,
+  and then no more. Under that, one attempt gets at most HINT_CAP hints per HINT_WINDOW
+  (_hold): a wake that something calls for in a loop costs the engine a few turns, not a quota.
 - no live session: all mail brings the wolt up (the owner's rule). The wolt's
   newest resting session is resumed without a prompt (the post-publication pickup
   and its backend's ready call hint it); with none, one fresh session, reserved
@@ -96,6 +101,13 @@ RECHECK, RECHECKS = 10.0, 6  # a lane with no callback to wait for: seconds betw
 # then slower looks, so mail that nothing calls back for (a paste engine busy in a long command, with no
 # turn-end signal) is not left until the next message: SLOW seconds, doubling up to SLOW_CAP, SLOW_LOOKS of them
 SLOW, SLOW_CAP, SLOW_LOOKS = 30.0, 300.0, 150  # about twelve hours of looks at most
+# A hint costs the engine a turn. One that reached an attempt is repeated for the same mail only after
+# these waits (seconds), then never; and however the wakes come, an attempt gets HINT_CAP hints per HINT_WINDOW.
+REMIND = (60.0, 600.0, 3600.0)
+HINT_CAP, HINT_WINDOW = 20, 600.0
+_SENT: dict[tuple[str, str], dict] = {}  # (root, session): the hints its current attempt was sent (this process's memory)
+_REMINDERS: set[tuple] = set()  # lanes with a reminder timer running
+_clock = time.time  # the brake's clock
 _RECHECKS: dict[tuple, int] = {}  # (root, wolt, lane): looks spent in a row
 _TIMERS: set[tuple] = set()  # lanes with a recheck timer running
 
@@ -391,6 +403,19 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
             if claim == "refused":
                 answer(("blocked", {"reason": "hint_unowned"}))
             return  # stale: a wait, as above
+        newest = max((m["seq"] for m in facts.get("waiting") or ()), default=-1)
+        if (wait := _hold(root, live, fresh.get("attempt"), newest)) != 0.0:
+            # this attempt was already hinted for this mail (or has had its share of hints): not again now
+            log.info("inbox hint for %s via %s: held (%s)", wolt, live,
+                     "no more for this mail" if wait is None else f"{wait:.0f}s")
+            if wait:
+                _remind(root, wolt, lane, wait)
+            with _GUARD:
+                mark = (_SENT.get(key) or {}).get("mark", -1)
+            if upto <= mark:  # the hint it has was sent after this lane's mail was committed: the same outcome
+                mine["mark"], mine["result"] = mark, ("hinted", {"session": live})
+                answer(mine["result"])
+            return  # otherwise a wait, unanswered: newer mail, a new attempt or the reminder hints
         # every seq at or below the mark was committed before the hint goes out: the session's
         # fetch after it sees them all, whichever lane they are in
         mine["mark"], work["effect"] = store.high_water(wolt), True
@@ -419,6 +444,7 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         log.info("inbox hint for %s via %s: %s (%s)", wolt, live, status, code)
         if status == "submitted" or (status, code) == ("pending", "placed"):  # only a hint that reached the engine
             mine["result"] = ("hinted", {"session": live})
+            _sent(root, live, fresh.get("attempt"), mine["mark"], newest)
         elif (status, code) == ("unavailable", "no_native") and _mark_unreachable(root, registry, wolt, live,
                                                                                   facts["wake"], fresh):
             if lane is None:  # this lane brings the wolt up another way: resumes another session or starts one
@@ -456,6 +482,63 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
         mine["done"].set()
     if retry:
         _wake_lane(store, registry, root, wolt, lane, False, told, again + 1)
+
+
+def _hold(root: str, session: str, attempt: str | None, newest: int, now: float | None = None) -> float | None:
+    """Whether a hint may go to this attempt now: 0.0 yes; seconds to wait first; None: no more
+    for this mail. Yes for an attempt never hinted and for mail newer than its last hint (`newest`:
+    the lane's newest queued seq). The same mail again only after REMIND's next wait, and after the
+    last one never. Whatever the reason, not while the attempt had HINT_CAP hints in HINT_WINDOW."""
+    now = _clock() if now is None else now
+    with _GUARD:
+        sent = _SENT.get((root, session))
+        if not sent or sent["attempt"] != attempt:
+            return 0.0
+        recent = [at for at in sent["times"] if now - at < HINT_WINDOW]
+        if len(recent) >= HINT_CAP:
+            if not sent.get("capped"):  # said once per stretch: something asks for wakes in a loop
+                sent["capped"] = True
+                log.warning("inbox hints to %s capped: %d in %.0fs; its mail stays queued", session, len(recent),
+                            HINT_WINDOW)
+            return max(1.0, recent[0] + HINT_WINDOW - now)
+        sent.pop("capped", None)
+        if newest > sent["mark"]:
+            return 0.0
+        if sent["repeats"] >= len(REMIND):
+            return None
+        return max(0.0, sent["at"] + REMIND[sent["repeats"]] - now)
+
+
+def _sent(root: str, session: str, attempt: str | None, mark: int | None, newest: int,
+          now: float | None = None) -> None:
+    """A hint reached this attempt: it covers the mailbox up to `mark`. One for mail it was
+    already hinted for counts as a repeat."""
+    now = _clock() if now is None else now
+    with _GUARD:
+        sent = _SENT.get((root, session))
+        if not sent or sent["attempt"] != attempt:
+            sent = _SENT[(root, session)] = {"attempt": attempt, "mark": -1, "repeats": 0, "times": [], "at": now}
+            again = False
+        else:
+            again = newest <= sent["mark"]
+        sent["repeats"] = sent["repeats"] + 1 if again else 0
+        sent["mark"], sent["at"] = max(sent["mark"], -1 if mark is None else mark, newest), now
+        sent["times"] = [at for at in sent["times"] if now - at < HINT_WINDOW] + [now]
+
+
+def _remind(root: str, wolt: str, lane: str | None, wait: float) -> None:
+    """One look at the lane when its held hint is due. One timer per lane."""
+    key = (root, wolt, lane)
+    with _GUARD:
+        if key in _REMINDERS:
+            return
+        _REMINDERS.add(key)
+
+    def fire():
+        with _GUARD:
+            _REMINDERS.discard(key)
+        _schedule(root, wolt, lane=lane)
+    _timer(wait, fire)
 
 
 def _later(root: str, wolt: str, lane: str | None) -> bool:

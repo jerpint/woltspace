@@ -257,6 +257,7 @@ def test_a_native_or_unknown_mode_session_is_never_pasted_into(lodge, paste):
                    ("unavailable", "no_native"), ("failed", "OSError")):
         sys.modules["native_adapters"].deliver = lambda record, hint, r=result: lodge.calls.delivered.append(r) or r
         inbox_wake._wake(str(lodge.root), "pal")
+        inbox_wake._SENT.clear()  # each result on its own: a hint that was submitted is not repeated
     with lodge.registry.edit("pal-live", wolt="pal") as row:  # neither mode nor locator: unknown, never a paste
         row.pop("native"), row.pop("inbox_adapter")
     inbox_wake._wake(str(lodge.root), "pal")

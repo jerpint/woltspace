@@ -40,7 +40,7 @@ def lodge(tmp_path, monkeypatch):
         monkeypatch.setattr(module, attr, tmp_path)
     # no real recheck timer outlives its test (the timers fixture holds them to fire by hand)
     monkeypatch.setattr(inbox_wake, "_timer", lambda delay, fire: None)
-    for table in (inbox_wake._RECHECKS, inbox_wake._TIMERS, inbox_wake._HINTS):
+    for table in (inbox_wake._RECHECKS, inbox_wake._TIMERS, inbox_wake._HINTS, inbox_wake._SENT, inbox_wake._REMINDERS):
         table.clear()
     calls = types.SimpleNamespace(spawned=[], stopped=[], delivered=[], prepared=[], retired=[])
 
@@ -242,6 +242,7 @@ def test_a_live_session_gets_one_hint_after_the_lock_and_custody_is_unchanged(lo
     lodge.registry.create("pal-live", wolt="pal")
     for result in ("submitted", "unknown", "failed", "unavailable", "pending"):
         lodge.calls.delivered.clear()
+        inbox_wake._SENT.clear()  # each result on its own: a hint that was submitted is not repeated
         sys.modules["native_adapters"].deliver = (
             lambda record, hint, r=result: lodge.calls.delivered.append((record["name"], hint, held(lodge.root)))
             or (r, "x"))
@@ -446,6 +447,9 @@ def test_once_hints_each_attempt_once_and_retries_while_nothing_was_placed(lodge
     lodge.registry.update("pal-live", attempt="a2")  # a resume: a new attempt
     inbox_wake._wake(str(lodge.root), "pal", once=True)
     assert lodge.calls.delivered == ["a1", "a1", "a2"]
+    inbox_wake._wake(str(lodge.root), "pal")  # a plain wake with nothing new: this attempt has its hint
+    assert len(lodge.calls.delivered) == 3
+    mail(lodge, "k2")
     inbox_wake._wake(str(lodge.root), "pal")  # a new arrival hints regardless
     assert len(lodge.calls.delivered) == 4
 
@@ -690,7 +694,8 @@ def test_a_running_reservation_is_waited_for_until_it_is_due_then_hinted(lodge, 
     sys.modules["native_adapters"].deliver = lambda record_, hint: lodge.calls.delivered.append(1) or result
     for _ in range(2):
         inbox_wake._wake(str(lodge.root), "pal")
-    assert len(lodge.calls.delivered) == (2 if result else 0)  # every pass hints while mail waits
+    # every pass tries while no hint has reached it; one that did is not repeated for the same mail
+    assert len(lodge.calls.delivered) == {None: 0, ("submitted", "ok"): 1, ("pending", "not_ready"): 2}[result]
     assert [o["how"] for o in wake_state(lodge).get("outcomes", [])] == (["hinted"] if result == ("submitted", "ok") else [])
     assert not wake.starts and "hint_unreachable" not in record(lodge, "pal-r")
 
@@ -1088,7 +1093,7 @@ def test_while_the_preferred_live_session_has_not_fetched_only_it_is_hinted(lodg
     mail(lodge, route={"session": "pal-s1", "chat": None})
     inbox_wake._wake(str(lodge.root), "pal")
     inbox_wake._wake(str(lodge.root), "pal", once=again)
-    assert [d[0] for d in lodge.calls.delivered] == ["pal-s1"] * (1 if again else 2)
+    assert [d[0] for d in lodge.calls.delivered] == ["pal-s1"]  # and once: it has its hint for this mail
     lodge.store.fetch(lodge.store.grant("pal-s1", "pal"))  # it took the message: the preference is spent
     mail(lodge, "k2")
     inbox_wake._wake(str(lodge.root), "pal")
@@ -1702,7 +1707,7 @@ def timers(monkeypatch):
     """Recheck timers, held: fire them by hand."""
     held = []
     monkeypatch.setattr(inbox_wake, "_timer", lambda delay, fire: held.append(fire))
-    for table in (inbox_wake._RECHECKS, inbox_wake._TIMERS, inbox_wake._HINTS):
+    for table in (inbox_wake._RECHECKS, inbox_wake._TIMERS, inbox_wake._HINTS, inbox_wake._SENT, inbox_wake._REMINDERS):
         table.clear()
     return held
 
@@ -1852,7 +1857,7 @@ def test_a_paste_session_busy_for_long_is_looked_at_slowly_and_gets_the_hint_whe
     session takes input again. Then the budget starts over."""
     held = []
     monkeypatch.setattr(inbox_wake, "_timer", lambda delay, fire: held.append((delay, fire)))
-    for table in (inbox_wake._RECHECKS, inbox_wake._TIMERS, inbox_wake._HINTS):
+    for table in (inbox_wake._RECHECKS, inbox_wake._TIMERS, inbox_wake._HINTS, inbox_wake._SENT, inbox_wake._REMINDERS):
         table.clear()
     monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, **k: inbox_wake._wake(root, wolt))
     monkeypatch.setattr(inbox_wake, "_gone", lambda registry, wolt, name: False)
@@ -1877,7 +1882,7 @@ def test_a_paste_session_busy_for_long_is_looked_at_slowly_and_gets_the_hint_whe
 def test_slow_looks_end_and_the_lane_waits_for_the_next_wake(lodge, wake, notices, monkeypatch):
     held = []
     monkeypatch.setattr(inbox_wake, "_timer", lambda delay, fire: held.append(fire))
-    for table in (inbox_wake._RECHECKS, inbox_wake._TIMERS, inbox_wake._HINTS):
+    for table in (inbox_wake._RECHECKS, inbox_wake._TIMERS, inbox_wake._HINTS, inbox_wake._SENT, inbox_wake._REMINDERS):
         table.clear()
     monkeypatch.setattr(inbox_wake, "SLOW_LOOKS", 3)
     monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, **k: inbox_wake._wake(root, wolt))
@@ -2006,3 +2011,101 @@ def test_a_session_never_ready_for_a_paste_is_rechecked_then_said_once(lodge, wa
     monkeypatch.setattr(inbox_wake, "_paste", lambda *a, **k: ("submitted", "ok"))
     inbox_wake._wake(str(lodge.root), "pal")  # a later look reaches it
     assert len(notices.lines) == 1 and wake_state(lodge)["lanes"]["pal-a"]["hinted"]["attempt"] == "a1"
+
+
+# -- the brake: a hint costs the engine a turn -------------------------------------
+
+@pytest.fixture
+def braked(lodge, wake, monkeypatch):
+    """A live session whose agent never fetches, a clock to move, and the reminder timers asked for."""
+    state = types.SimpleNamespace(now=1000.0, timers=[])
+    monkeypatch.setattr(inbox_wake, "_clock", lambda: state.now)
+    monkeypatch.setattr(inbox_wake, "_timer", lambda delay, fire: state.timers.append((delay, fire)))
+    lodge.registry.create("pal-live", wolt="pal")
+    lodge.registry.update("pal-live", attempt="a1")
+    wake.live = "pal-live"
+    state.wakes = lambda n=1: [inbox_wake._wake(str(lodge.root), "pal") for _ in range(n)]
+    return state
+
+
+def test_mail_nobody_fetches_is_hinted_once_however_many_wakes_are_asked_for(lodge, braked):
+    mail(lodge)
+    braked.wakes(200)  # a watcher that announces a turn's end in a loop, a second session's turn ends, a rewatch
+    assert len(lodge.calls.delivered) == 1
+    assert rows(lodge.root, "SELECT state FROM inbox_messages") == [("queued",)]  # the mail itself is untouched
+
+
+def test_unread_mail_is_hinted_again_after_each_longer_wait_and_then_no_more(lodge, braked):
+    mail(lodge)
+    braked.wakes()
+    sent = [1]
+    for wait in inbox_wake.REMIND:
+        braked.now += wait - 1
+        braked.wakes(5)  # not yet
+        sent.append(len(lodge.calls.delivered))
+        braked.now += 1
+        braked.wakes(5)  # due: once
+        sent.append(len(lodge.calls.delivered))
+    braked.now += 10 * inbox_wake.REMIND[-1]
+    braked.wakes(5)
+    assert sent == [1, 1, 2, 2, 3, 3, 4] and len(lodge.calls.delivered) == 4  # the last reminder was the last
+
+
+def test_a_held_hint_arms_one_reminder_for_its_lane_and_none_when_no_more_are_due(lodge, braked, monkeypatch):
+    scheduled = []
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False, lane="*": scheduled.append(lane))
+    mail(lodge)
+    braked.wakes(4)
+    (delay, fire), = braked.timers  # one timer, however many wakes were held
+    assert delay == inbox_wake.REMIND[0]
+    fire()
+    assert scheduled == [None]  # the lane's own look
+    for wait in inbox_wake.REMIND:
+        braked.now += wait
+        braked.wakes()
+    braked.timers.clear()
+    braked.now += 10 * inbox_wake.REMIND[-1]
+    braked.wakes(3)
+    assert braked.timers == []
+
+
+def test_newer_mail_and_a_new_attempt_are_hinted_at_once(lodge, braked):
+    mail(lodge, "k1")
+    braked.wakes(3)
+    mail(lodge, "k2")  # mail this attempt was never told about
+    braked.wakes(3)
+    assert len(lodge.calls.delivered) == 2
+    lodge.registry.update("pal-live", attempt="a2")  # a relaunch: its agent has seen no hint
+    braked.wakes(3)
+    assert len(lodge.calls.delivered) == 3
+
+
+def test_a_hint_that_did_not_reach_the_engine_holds_nothing_back(lodge, braked):
+    sys.modules["native_adapters"].deliver = lambda record, hint: ("pending", "busy")
+    mail(lodge)
+    braked.wakes(3)
+    sys.modules["native_adapters"].deliver = lambda record, hint: lodge.calls.delivered.append(hint) or ("submitted", "ok")
+    braked.wakes(3)  # its turn end
+    assert len(lodge.calls.delivered) == 1
+
+
+def test_one_attempt_gets_a_capped_number_of_hints_in_a_window_whatever_asks(lodge, braked, monkeypatch):
+    monkeypatch.setattr(inbox_wake, "HINT_CAP", 4)
+    for i in range(inbox_wake.HINT_CAP + 3):  # new mail every time: each hint is allowed by itself
+        mail(lodge, f"k{i}")
+        braked.wakes()
+    assert len(lodge.calls.delivered) == inbox_wake.HINT_CAP
+    assert braked.timers and 0 < braked.timers[-1][0] <= inbox_wake.HINT_WINDOW  # looked at again when the window frees
+    braked.now += inbox_wake.HINT_WINDOW + 1
+    braked.wakes(3)
+    assert len(lodge.calls.delivered) == inbox_wake.HINT_CAP + 1
+
+
+def test_mail_a_held_hint_already_covers_is_answered_as_hinted(lodge, braked, notices):
+    """Mail for the wolt and mail for the session itself, both committed before the one hint:
+    the second lane places no hint of its own, and its sender is told the same outcome."""
+    plain, named = mail(lodge, "k1"), mail(lodge, "k2", route={"session": "pal-live", "chat": None})
+    for lane in (None, "pal-live"):  # each lane's own wake, as two workers would run them
+        inbox_wake._wake_lane(lodge.store, lodge.registry, str(lodge.root), "pal", lane, False, {})
+    assert len(lodge.calls.delivered) == 1
+    assert sorted(notices.lines) == [("hinted", [plain.seq], "pal-live", None), ("hinted", [named.seq], "pal-live", None)]

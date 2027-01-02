@@ -342,6 +342,7 @@ def test_lane_handles_pre_ready_paste_and_not_ready_wait(tmp_path, monkeypatch):
 
     # 2. Wake attempt active within 120s grace -> not_ready_wait -> arms _later, does NOT paste
     pasted.clear()
+    inbox_wake._SENT.clear()  # a case of its own: the paste above is not this one's earlier hint
     reg.update("pal-1", wolt="pal", ag_wake_attempt="att-1", at=time.time() - 20)
     inbox_wake._lane(fake_store, reg, str(tmp_path), "pal", None, False, {}, {"upto": 2}, 0)
     assert not pasted and later_calls == [("pal", None)]

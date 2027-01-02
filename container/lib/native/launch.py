@@ -50,6 +50,7 @@ CODEX_CONFIG = {  # each level of POLICY_FLAGS["codex"] as app-server config; a 
 DISCOVERY = FIRST_STATE = 10.0  # seconds: one thread discovery pass; a connection's first usable status
 JOIN_AGAIN = 1.0  # seconds before a codex thread that could not be joined is tried again
 BACKOFF, BACKOFF_CAP = 0.5, 10.0  # the codex observer's pause after each try, doubling to the cap
+STEADY = 30.0  # seconds a codex watch must have lasted for its end to count as a drop, not as one more failing try
 log = logging.getLogger("native.launch")
 
 
@@ -156,7 +157,8 @@ def _codex_rpc(sock: str, calls: list[tuple[str, dict]], strict: bool = False,
         if (rest := deadline - time.monotonic()) <= 0:
             raise TimeoutError("codex app-server: no reply before the deadline")
         return min(5, rest)
-    with unix_connect(sock, "ws://localhost/", open_timeout=left()) as conn:
+    # max_size None: a reply carries whole turns, and a long thread's is far past the library's 1 MiB default
+    with unix_connect(sock, "ws://localhost/", open_timeout=left(), max_size=None) as conn:
         out, n = [], 0
         for method, params in [("initialize", {"clientInfo": {"name": "woltspace-native", "version": "1"}}), *calls]:
             n += 1
@@ -349,22 +351,27 @@ class CodexApprovals:
                              daemon=True).start()
 
 
-def watch_codex(sock: str, thread: str, directory: Path, attempt: str, on_known=None) -> bool:
+def watch_codex(sock: str, thread: str, directory: Path, attempt: str, on_known=None, seen: dict | None = None) -> bool:
     """Busy/idle from the app-server's thread/status/changed for this thread; announce each turn's end.
     on_known runs once the first status is written; when the watch ends the state is unknown again.
     The first usable status must come within FIRST_STATE seconds of connecting, whatever else arrives.
+    seen: what the attempt's earlier watches saw last, kept by the observer across connections.
     True when this connection saw a usable status."""
     from websockets.sync.client import unix_connect
     try:
-        return _watch_codex(unix_connect(sock, "ws://localhost/", open_timeout=5), thread, directory, attempt, on_known,
-                            CodexMirror(sock, thread), CodexApprovals(None, thread))
+        # max_size None: joining a thread answers with all of it, and a long one is far past the library's
+        # 1 MiB default, which would end this connection on every try
+        conn = unix_connect(sock, "ws://localhost/", open_timeout=5, max_size=None)
+        return _watch_codex(conn, thread, directory, attempt, on_known,
+                            CodexMirror(sock, thread), CodexApprovals(None, thread), seen)
     finally:
         clear_state(directory)
 
 
-def _watch_codex(conn, thread, directory, attempt, on_known, mirror=None, approvals=None):
+def _watch_codex(conn, thread, directory, attempt, on_known, mirror=None, approvals=None, seen=None):
     from websockets.exceptions import ConnectionClosed
     lock = threading.Lock()
+    seen = {} if seen is None else seen  # "active": the last status any watch of this attempt saw
 
     def send(message: dict) -> None:
         with lock:
@@ -422,9 +429,11 @@ def _watch_codex(conn, thread, directory, attempt, on_known, mirror=None, approv
                 if on_known:
                     on_known()
                     on_known = None
-                elif (first or active) and not now:  # a turn ended, possibly while the watch was down
+                elif (active or first and seen.get("active", True)) and not now:
+                    # a turn ended: seen here, or while the watch was down (the last watch left it running).
+                    # A rewatch that finds idle what was idle before announces nothing: no turn ended
                     announce_ready(attempt, "turn_end")
-                first, active = False, now
+                first, active, seen["active"] = False, now, now
         finally:
             approvals.close()
 
@@ -435,14 +444,19 @@ def observe_codex(plan: dict, cwd: str, directory: Path, native: dict, alive) ->
     Each discovery pass and each first status is bounded; every try is followed by a capped pause,
     back to the shortest once a watch saw a status (a drop after a working connection, not a failing try)."""
     thread, pause, published = None, BACKOFF, []  # ready once a first busy/idle is known; rewatch after a drop
+    seen: dict = {}  # the last status its watches saw: a rewatch announces a turn's end only after a running one
     while alive() and not (directory / RETIRED).exists():
         try:
             thread = thread or codex_thread(plan, cwd, time.monotonic() + DISCOVERY)
             if thread:
                 ready = {"kind": native["kind"], "attempt": native["attempt"], "sock": plan["sock"],
                          "thread": thread, "session_id": thread}
-                if watch_codex(plan["sock"], thread, directory, native["attempt"],
-                               None if published else lambda ready=ready: published.append(write_ready(directory, ready))):
+                began = time.monotonic()
+                saw = watch_codex(plan["sock"], thread, directory, native["attempt"],
+                                  None if published else lambda ready=ready: published.append(write_ready(directory, ready)),
+                                  seen)
+                # a watch that saw a status and ended at once is a failing try too: it keeps backing off
+                if saw and time.monotonic() - began >= STEADY:
                     pause = BACKOFF
         except Exception:  # any failure leaves the state unknown until it is seen again
             log.debug("codex observer: try failed", exc_info=True)
