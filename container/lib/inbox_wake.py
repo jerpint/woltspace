@@ -544,13 +544,15 @@ def _named(store, registry, wolt: str, name: str, facts: dict,
 
 
 def _claim_native(registry, live: str, wolt: str, fresh: dict) -> str:
-    """A native codex attempt's thread, reported by its own engine, becomes the session's
+    """A native attempt's conversation id, reported by its own engine, becomes the session's
     conversation before any hint relies on it (sessions.claim_native_id); "accepted" when
     there is none to adopt yet."""
     import sqlite3
 
     import native_adapters
-    if (fresh.get("native") or {}).get("kind") not in ("codex-app-server", "antigravity-agentapi"):
+    if (fresh.get("native") or {}).get("kind") not in (
+        "codex-app-server", "antigravity-agentapi", "hermes-gateway",
+    ):
         return "accepted"
     status, _, ready = native_adapters.state(fresh)
     if status != "ready" or not (found := (ready or {}).get("session_id")):

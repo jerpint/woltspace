@@ -4,46 +4,257 @@
 # Every wolt gets its own Hermes home, <wolt>/.hermes (HERMES_HOME), natively
 # too. Hermes keeps a persona file, its own memory, sessions and settings in
 # that home, so a shared ~/.hermes would hand every wolt the same "You are
-# Hermes Agent" persona and one memory across wolts. Provider credentials are
-# NOT copied in: sessions get provider keys (OPENROUTER_API_KEY, ...) from the
-# lodge environment, the same way opencode and Pi do.
+# Hermes Agent" persona and one memory across wolts.
+#
+# In native (host) mode, host provider settings in ~/.hermes/config.yaml are
+# merged underneath Woltspace's managed keys (skills, memory off, queued input)
+# and missing env vars from ~/.hermes/.env are exported in-memory only — never
+# copied into the wolt directory. In container mode, shared auth/config under
+# /workspace/wolts/.hermes/ is seeded the same way wcodex/wopencode/wpi do.
 #
 # Benched against hermes-agent 0.19.0.
+
+BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # A launch with a native inbox attempt runs hermes against the session's own backend
 # (native/launch.py); any other launch runs hermes itself, as before.
 run_engine() {
     if [ -n "${WOLTSPACE_NATIVE_DIR:-}" ]; then
-        BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
         exec "$BIN_DIR/woltspace-python" "$BIN_DIR/../lib/native/launch.py" hermes "$@"
     fi
     exec hermes "$@"
 }
 
+# Safely export missing provider env vars from a host .env file without sourcing it.
+# Only provider keys/endpoints (known Hermes auth vars, *_API_KEY/*_BASE_URL, or
+# key_env names explicitly referenced in host config.yaml) are exported so runtime
+# variables like PYTHONPATH, LD_PRELOAD, NODE_OPTIONS or HERMES_HOME can never leak in.
+load_host_dotenv() {
+    local dotenv_path="$1"
+    local config_path="${2:-}"
+    [ -f "$dotenv_path" ] || return 0
+    local py=""
+    if [ -x "$BIN_DIR/woltspace-python" ]; then
+        py="$BIN_DIR/woltspace-python"
+    elif command -v python3 >/dev/null 2>&1; then
+        py="python3"
+    else
+        return 0
+    fi
+    local exports
+    exports=$("$py" - "$dotenv_path" "$config_path" <<'PY' 2>/dev/null || true
+import os, re, shlex, sys
+from pathlib import Path
+
+IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+ALLOWED_EXACT = frozenset({
+    "OPENROUTER_API_KEY", "NOUS_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL",
+    "ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+    "DEEPSEEK_API_KEY", "FIREWORKS_API_KEY", "XAI_API_KEY", "GROQ_API_KEY",
+    "MISTRAL_API_KEY", "GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY",
+    "KIMI_API_KEY", "KIMI_CODING_API_KEY", "MINIMAX_API_KEY", "OLLAMA_API_KEY",
+    "DEEPINFRA_API_KEY", "DASHSCOPE_API_KEY", "NOVITA_API_KEY", "HF_TOKEN",
+    "STEPFUN_API_KEY", "ARCEEAI_API_KEY", "GMI_API_KEY", "NVIDIA_API_KEY",
+    "LM_API_KEY", "UPSTAGE_API_KEY", "AZURE_FOUNDRY_API_KEY", "QWEN_API_KEY",
+})
+DENIED_PREFIXES = ("WOLTSPACE_", "WOLT_", "LD_", "DYLD_", "PYTHON", "NODE_", "CLOUDFLARE_", "TELEGRAM_", "SLACK_", "GITHUB_", "GH_")
+DENIED_EXACT = frozenset({"PATH", "HOME", "SHELL", "HERMES_HOME", "IFS", "ENV", "BASH_ENV"})
+
+referenced = set()
+cfg_arg = sys.argv[2] if len(sys.argv) > 2 else ""
+if cfg_arg and Path(cfg_arg).is_file():
+    try:
+        import yaml
+        cfg = yaml.safe_load(Path(cfg_arg).read_text(encoding="utf-8", errors="replace"))
+        if isinstance(cfg, dict):
+            provs = cfg.get("providers")
+            if isinstance(provs, dict):
+                for entry in provs.values():
+                    if isinstance(entry, dict) and isinstance(entry.get("key_env"), str):
+                        referenced.add(entry["key_env"].strip())
+            customs = cfg.get("custom_providers")
+            if isinstance(customs, list):
+                for entry in customs:
+                    if isinstance(entry, dict) and isinstance(entry.get("key_env"), str):
+                        referenced.add(entry["key_env"].strip())
+            model = cfg.get("model")
+            if isinstance(model, dict) and isinstance(model.get("key_env"), str):
+                referenced.add(model["key_env"].strip())
+    except Exception:
+        pass
+
+def allowed(key: str) -> bool:
+    if not IDENT.match(key) or key in DENIED_EXACT or key.startswith(DENIED_PREFIXES):
+        return False
+    if key in ALLOWED_EXACT or key in referenced:
+        return True
+    return key.endswith(("_API_KEY", "_BASE_URL"))
+
+try:
+    lines = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines()
+except OSError:
+    sys.exit(0)
+for raw in lines:
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        continue
+    if line.startswith("export "):
+        line = line[7:].strip()
+    key, sep, val = line.partition("=")
+    key = key.strip()
+    if not sep or not allowed(key) or os.environ.get(key):
+        continue
+    val = val.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        val = val[1:-1]
+    if val:
+        print(f"export {key}={shlex.quote(val)}")
+PY
+)
+    if [ -n "$exports" ]; then
+        eval "$exports"
+    fi
+}
+
+# Merge seed config.yaml (host ~/.hermes/config.yaml or shared container seed)
+# underneath Woltspace's managed keys, stripping any inline secrets so credentials
+# never land inside the wolt directory. Returns 0 if written, 1 to fall back.
+merge_hermes_config() {
+    local seed_cfg="$1" dst_cfg="$2" skills_dir="$3"
+    [ -f "$seed_cfg" ] || return 1
+    local py=""
+    if [ -x "$BIN_DIR/woltspace-python" ]; then
+        py="$BIN_DIR/woltspace-python"
+    elif command -v python3 >/dev/null 2>&1; then
+        py="python3"
+    else
+        return 1
+    fi
+    "$py" - "$seed_cfg" "$dst_cfg" "$skills_dir" <<'PY' 2>/dev/null
+import os, sys, tempfile
+from pathlib import Path
+import yaml
+
+SECRET_KEYS = frozenset({
+    "api_key", "apikey", "secret", "password", "token",
+    "access_token", "refresh_token", "private_key", "auth_token",
+})
+SECRET_SUFFIXES = ("_api_key", "_apikey", "_secret", "_password", "_token", "_private_key")
+SECRET_HEADERS = frozenset({"authorization", "proxy-authorization", "x-api-key", "api-key"})
+
+def scrub(obj, *, in_headers: bool = False):
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            kl = str(k).strip().lower()
+            if in_headers and kl in SECRET_HEADERS:
+                continue
+            if kl in SECRET_KEYS or kl.endswith(SECRET_SUFFIXES):
+                continue
+            out[k] = scrub(v, in_headers=(kl in ("headers", "extra_headers")))
+        return out
+    if isinstance(obj, list):
+        return [scrub(item, in_headers=in_headers) for item in obj]
+    return obj
+
+seed_path, dst_path, skills_dir = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+raw = yaml.safe_load(seed_path.read_text(encoding="utf-8"))
+data = scrub(raw) if isinstance(raw, dict) else {}
+
+skills = data.get("skills")
+if not isinstance(skills, dict):
+    skills = {}
+ext = skills.get("external_dirs")
+if isinstance(ext, list):
+    dirs = [d for d in ext if isinstance(d, str) and d != skills_dir]
+    dirs.insert(0, skills_dir)
+else:
+    dirs = [skills_dir]
+skills["external_dirs"] = dirs
+data["skills"] = skills
+
+memory = data.get("memory")
+if not isinstance(memory, dict):
+    memory = {}
+memory["memory_enabled"] = False
+memory["user_profile_enabled"] = False
+data["memory"] = memory
+
+display = data.get("display")
+if not isinstance(display, dict):
+    display = {}
+display["busy_input_mode"] = "queue"
+data["display"] = display
+
+header = "# Written by woltspace (whermes) on every session start (merged from host/shared config).\n"
+body = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+fd, tmp = tempfile.mkstemp(dir=str(dst_path.parent), prefix=".config.yaml.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(header + body)
+    os.replace(tmp, dst_path)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+PY
+}
+
+ORIG_HOME="${HOME:-}"
+ORIG_HERMES_HOME="${HERMES_HOME:-${ORIG_HOME:+$ORIG_HOME/.hermes}}"
+
 WOLTSPACE_HOME_DIR="${WOLTSPACE_WOLT_HOME:-$(echo "$PWD" | sed -n 's|\(/workspace/wolts/[^/]*\).*|\1|p')}"
 if [ -n "$WOLTSPACE_HOME_DIR" ] && [ -d "$WOLTSPACE_HOME_DIR" ]; then
+    SEED_CONFIG=""
     if [ "${WOLTSPACE_ISOLATION:-external}" != "host" ]; then
         # Container mode: the whole HOME is per wolt, like every other harness.
         export HOME="$WOLTSPACE_HOME_DIR"
+        SHARED_HERMES="${WOLTSPACE_WOLTS_DIR:-/workspace/wolts}/.hermes"
+        SEED_CONFIG="$SHARED_HERMES/config.yaml"
+    else
+        # Native mode: inherit host ~/.hermes/.env provider keys in-memory (never
+        # copy secrets into the wolt dir) and merge host ~/.hermes/config.yaml.
+        if [ -n "$ORIG_HERMES_HOME" ] && [ "$ORIG_HERMES_HOME" != "$WOLTSPACE_HOME_DIR/.hermes" ]; then
+            SEED_CONFIG="$ORIG_HERMES_HOME/config.yaml"
+            load_host_dotenv "$ORIG_HERMES_HOME/.env" "$SEED_CONFIG"
+        fi
     fi
     export HERMES_HOME="$WOLTSPACE_HOME_DIR/.hermes"
     mkdir -p "$HERMES_HOME"
 
-    # The lodge owns this file and rewrites it every start, so the skills path
-    # follows the wolt if its folder moves. (For now: per-wolt overrides merged
-    # on top would be the next step.) Settings:
-    #   skills.external_dirs   - the wolt's synced skills (woltspace + its own)
-    #   memory.*               - off: a wolt's memory lives in wolt/memory/
+    # Container mode: seed shared auth (and refresh atomically when the shared
+    # login is newer, after a re-auth), never symlink it (Hermes may rewrite
+    # auth.json on OAuth token refresh).
+    if [ "${WOLTSPACE_ISOLATION:-external}" != "host" ]; then
+        SHARED_AUTH="${WOLTSPACE_WOLTS_DIR:-/workspace/wolts}/.hermes/auth.json"
+        if [ -f "$SHARED_AUTH" ] && { [ ! -e "$HERMES_HOME/auth.json" ] || [ "$SHARED_AUTH" -nt "$HERMES_HOME/auth.json" ]; }; then
+            TMP_AUTH="$(mktemp "$HERMES_HOME/.auth.XXXXXX" 2>/dev/null || true)"
+            if [ -n "$TMP_AUTH" ] && cp "$SHARED_AUTH" "$TMP_AUTH" && chmod 600 "$TMP_AUTH" 2>/dev/null; then
+                mv -f "$TMP_AUTH" "$HERMES_HOME/auth.json"
+            else
+                rm -f "${TMP_AUTH:-}"
+            fi
+        fi
+    fi
+
+    # The lodge owns this file and regenerates it every start, so the skills path
+    # follows the wolt if its folder moves while preserving host/shared provider
+    # config (providers, custom_providers, model). Managed settings:
+    #   skills.external_dirs    - the wolt's synced skills (woltspace + its own)
+    #   memory.*                - off: a wolt's memory lives in wolt/memory/
     #   display.busy_input_mode - queue: a message that arrives while Hermes is
     #                             working waits for the turn to end instead of
     #                             interrupting it (Hermes' default)
-    # YAML single quotes: only a ' needs escaping (doubled), so any path is safe.
-    SKILLS_DIR="$WOLTSPACE_HOME_DIR/.claude/skills"
-    Q="'"
-    SKILLS_YAML="$Q${SKILLS_DIR//$Q/$Q$Q}$Q"
     # rm first: never write through a link planted at either path.
+    SKILLS_DIR="$WOLTSPACE_HOME_DIR/.claude/skills"
     rm -f "$HERMES_HOME/config.yaml"
-    cat > "$HERMES_HOME/config.yaml" <<EOF
+    if [ -z "$SEED_CONFIG" ] || ! merge_hermes_config "$SEED_CONFIG" "$HERMES_HOME/config.yaml" "$SKILLS_DIR"; then
+        # YAML single quotes: only a ' needs escaping (doubled), so any path is safe.
+        Q="'"
+        SKILLS_YAML="$Q${SKILLS_DIR//$Q/$Q$Q}$Q"
+        cat > "$HERMES_HOME/config.yaml" <<EOF
 # Written by woltspace (whermes) on every session start. Edits are replaced.
 skills:
   external_dirs: [$SKILLS_YAML]
@@ -53,6 +264,7 @@ memory:
 display:
   busy_input_mode: queue
 EOF
+    fi
 
     # Hermes seeds a default SOUL.md ("You are Hermes Agent ...") as the
     # primary identity when the file is missing. Write the wolt's own first;

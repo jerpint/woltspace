@@ -314,6 +314,41 @@ def test_hermes_plan_gives_the_gateway_the_flags_hermes_chat_would_give_its_own(
     assert plan["tui_env"] == {"HERMES_TUI_GATEWAY_URL": f"ws://127.0.0.1:{plan['port']}/ws"}
 
 
+def test_hermes_python_handles_env_shebangs_spaces_and_shell_shims(tmp_path, monkeypatch):
+    # Direct path with spaces
+    spaced_dir = tmp_path / "my venv" / "bin"
+    spaced_dir.mkdir(parents=True)
+    spaced_py = spaced_dir / "python3"
+    spaced_py.write_text("#!/bin/sh\nexit 0\n")
+    spaced_py.chmod(0o755)
+    direct = tmp_path / "hermes-direct"
+    direct.write_text(f"#!{spaced_py}\nprint('hi')\n")
+    direct.chmod(0o755)
+    assert launch._hermes_python(direct) == str(spaced_py)
+
+    # #!/usr/bin/env -S python3
+    env_script = tmp_path / "hermes-env"
+    env_script.write_text("#!/usr/bin/env -S python3\nprint('hi')\n")
+    env_script.chmod(0o755)
+    monkeypatch.setattr(launch.shutil, "which", lambda name: str(spaced_py) if name == "python3" else None)
+    assert launch._hermes_python(env_script) == str(spaced_py)
+
+    # Shell shim falling back to `hermes --version` Install directory
+    site = tmp_path / "my venv" / "lib" / "python3.13" / "site-packages"
+    site.mkdir(parents=True)
+    shim = tmp_path / "hermes-shim"
+    shim.write_text(f"#!/bin/sh\necho 'Hermes Agent v0.19.0'\necho 'Install directory: {site}'\n")
+    shim.chmod(0o755)
+    assert launch._hermes_python(shim) == str(spaced_py)
+
+    # Unresolvable shell script refuses cleanly instead of returning /bin/sh
+    broken = tmp_path / "hermes-broken"
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o755)
+    with pytest.raises(ValueError, match="could not locate Python interpreter"):
+        launch._hermes_python(broken)
+
+
 def test_the_codex_identity_is_the_one_loaded_user_thread_or_the_exact_resume(monkeypatch):
     threads = {"main": {"threadSource": "user", "cwd": "/w"},
                "title": {"threadSource": "thread_title", "ephemeral": True, "cwd": "/w"},
@@ -1001,6 +1036,26 @@ def test_a_native_id_another_session_owns_is_refused_and_never_rollout_recovered
     assert sessions.recover_resume_id(seen, set()) == ""  # no ready data yet
     na.write_ready(seen["native"]["addr"], {"kind": "codex-app-server", "attempt": "a1", "session_id": "t2"})
     assert sessions.recover_resume_id(seen, set()) == "t2"
+
+
+def test_hermes_gateway_session_id_is_claimed_and_recovered(lodge):
+    import inbox_wake
+    import sessions
+    wolts, _ = lodge
+    registry = sessions.SessionRegistry(wolts)
+    native = na.prepare(wolts, "pal-h", "hermes", "h1")
+    registry.create("pal-h", wolt="pal", harness="hermes")
+    registry.update("pal-h", wolt="pal", status="running",
+                    attempt="h1", native=native, inbox_adapter="native")
+    seen = registry.get("pal-h", check_alive=False)
+    assert sessions.recover_resume_id(seen, set()) == ""
+    na.write_ready(native["addr"], {
+        "kind": "hermes-gateway", "attempt": "h1", "pid": os.getpid(),
+        "gateway_session": "02769a35", "session_id": "20261219_210417_02fab2",
+    })
+    assert sessions.recover_resume_id(seen, set()) == "20261219_210417_02fab2"
+    assert inbox_wake._claim_native(registry, "pal-h", "pal", seen) == "accepted"
+    assert registry.get("pal-h", check_alive=False)["harness_session_id"] == "20261219_210417_02fab2"
 
 
 def test_a_tool_step_stamps_a_busy_turn_for_display_and_delivery_sees_what_it_saw(lodge):

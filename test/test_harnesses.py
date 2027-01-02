@@ -402,9 +402,49 @@ class TestHermesDiscovery:
         assert self._discover(a, 85.0, {"b-row"}) == "a-row"
         assert self._discover(a, 85.0) == "a-row"
 
+    def test_accepts_null_cwd_rows_from_hermes_tui(self, tmp_path, monkeypatch):
+        """`hermes chat --tui` / `tui_gateway` writes cwd=NULL unless explicitly chosen."""
+        home = self._db(tmp_path, monkeypatch, [
+            ("other-dir", 205.0, "/elsewhere"),
+            ("tui-row", 210.0, None),
+        ])
+        data = {"wolt": "testwolt", "dir": home, "created_at": 209}
+        assert self._discover(data, 195.0) == "tui-row"
+
+    def test_prefers_exact_cwd_over_null_cwd(self, tmp_path, monkeypatch):
+        home = self._db(tmp_path, monkeypatch, [("tui-row", 210.0, None)])
+        self._db_insert_raw(home, [("exact-row", 212.0, home)])
+        data = {"wolt": "testwolt", "dir": home, "created_at": 209}
+        assert self._discover(data, 195.0) == "exact-row"
+
+    def test_recovers_unique_unclaimed_session_including_null_cwd(self, tmp_path, monkeypatch):
+        from harnesses import _hermes_recover_session_id
+        home = self._db(tmp_path, monkeypatch, [
+            ("too-old", 50.0, None),
+            ("other-dir", 210.0, "/elsewhere"),
+            ("tui-row", 215.0, None),
+        ])
+        data = {"wolt": "testwolt", "dir": home, "created_at": 210}
+        assert _hermes_recover_session_id(data, set()) == "tui-row"
+        # Ambiguous null-cwd rows in the same window are never guessed.
+        self._db_insert_raw(home, [("tui-row-2", 218.0, None)])
+        assert _hermes_recover_session_id(data, set()) is None
+        assert _hermes_recover_session_id(data, {"tui-row-2"}) == "tui-row"
+
     def test_no_database_yet(self, tmp_path, monkeypatch):
         monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
         assert self._discover({"wolt": "testwolt", "dir": "/w"}, 0.0) is None
+
+    @staticmethod
+    def _db_insert_raw(home, rows):
+        import sqlite3
+        conn = sqlite3.connect(f"{home}/.hermes/state.db")
+        conn.executemany(
+            "INSERT INTO sessions (id, source, started_at, cwd) VALUES (?, 'cli', ?, ?)",
+            rows,
+        )
+        conn.commit()
+        conn.close()
 
     @staticmethod
     def _db_insert(home, rows):
@@ -1565,7 +1605,9 @@ class TestIsValidModel:
         assert not is_valid_model("opencode", None)
         assert is_valid_model("pi", "openrouter/anthropic/claude-sonnet-5")
         assert is_valid_model("hermes", "openrouter/nousresearch/hermes-4-405b")
-        assert not is_valid_model("hermes", "nous/hermes-4")
+        assert is_valid_model("hermes", "nous/hermes-4")
+        assert is_valid_model("hermes", "featherless/Qwen/Qwen2.5-72B-Instruct")
+        assert not is_valid_model("hermes", "")
         assert not is_valid_model("pi", "")
         assert not is_valid_model("pi", "openai/gpt-5.5")
 
@@ -1623,7 +1665,11 @@ def test_a_missing_engine_is_named_on_a_native_lodge(monkeypatch):
     assert seen == ["hermes"]
     assert all(entry["binary"] for entry in HARNESSES.values())
     assert HARNESSES["antigravity"]["binary"] == "agy"
+    monkeypatch.setattr(harnesses, "_engine_on_path", lambda binary: binary == "hermes")
+    assert harness_install_problem("hermes", isolation="host") == (
+        "Hermes requires `node` on PATH (not found).")
     monkeypatch.setattr(harnesses, "_engine_on_path", lambda binary: True)
+    assert harness_install_problem("hermes", isolation="host") == ""
     assert harness_install_problem("pi", isolation="host") == ""
 
 
