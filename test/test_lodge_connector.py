@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "container" / "lib"
 import connector_client  # noqa: E402
 import connector_contract  # noqa: E402
 import connector_protocol  # noqa: E402
+from upload_shape import as_sent  # noqa: E402
 
 SOURCE = Path(__file__).resolve().parents[1] / "container" / "connectors" / "phone" / "phone_connector.py"
 ME = "owner@example.com"
@@ -124,6 +125,52 @@ def test_a_new_chat_tells_the_lodge_its_wolt_once_then_sends_your_words(phone):
     ]
 
 
+def frame_of(event):
+    """An event as it crosses to the lodge: built and read back by the protocol, which refuses what is too long."""
+    kind, route, sender, body = event
+    frame = {"type": "event", "id": "e1", "kind": kind, "route": {"chat_id": route}, "sender": sender, "body": body}
+    return connector_protocol.decode(connector_protocol.encode(frame), connector_protocol.FROM_CONNECTOR)["body"]["text"]
+
+
+def test_your_longest_message_goes_whole_with_what_the_lodge_adds_on_top(phone, tmp_path, monkeypatch):
+    skill = tmp_path / "skill" / "SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text("one")
+    monkeypatch.setattr(phone, "GUIDE", skill)
+    words = "w" * 7991 + " the end."  # 8000 characters: the most the app keeps of one message
+    assert len(words) == 8000
+    quote = "q" * 2048
+    # A new chat opened from a page: the quote before your words, the guide line after them.
+    c, m = new_chat(phone, text=words)
+    phone.keep(c["thread"], "softie", origin={"page": "/wolt/softie/site/plan.html", "quote": quote})
+    asyncio.run(phone.hand_in(phone.chat(c["thread"]), m))
+    opener = frame_of(phone.CLIENT.events[-1])
+    assert opener.endswith(words + said_once(phone)) and quote in opener
+    # The next message in that chat, to the session it now has.
+    session = phone.chat(c["thread"]).get("session") or "softie-test-chat-123456"
+    phone.keep(c["thread"], "softie", chosen=True, session=session, origin_sent_session="softie-earlier-chat-123456")
+    monkeypatch.setattr(phone, "guide_hint", lambda to: said_once(phone))
+    second = phone.append("human", None, email=ME, text=words, thread=c["thread"])
+    asyncio.run(phone.hand_in(phone.chat(c["thread"]), second))
+    assert frame_of(phone.CLIENT.events[-1]).endswith(words + said_once(phone)) and quote in frame_of(phone.CLIENT.events[-1])
+
+    # In a group, with as much of the earlier talk as the phone quotes.
+    async def group():
+        g, opening = new_chat(phone, text="opening")
+        g = phone.keep(g["thread"], "softie", lead="softie", members=["softie", "commie"])
+        for i in range(25):
+            phone.append("human", email=ME, text=f"{i} " + "earlier " * 100, thread=g["thread"])
+        phone.CLIENT.events.clear()
+        m = phone.append("human", email=ME, text="@commie " + words[8:], thread=g["thread"])
+        await phone.group_delivery(g, m)
+        return m["text"], [frame_of(e) for e in phone.CLIENT.events if e[0] == "message"]
+    asked, got = asyncio.run(group())
+    assert len(asked) == 8000 and len(got) == 1
+    assert got[0].endswith(asked + said_once(phone)) and got[0].count("earlier") > 300
+    # Everything above fits what the lodge keeps of one message, with room for its own lines around it.
+    assert max(len(t.encode()) for t in (opener, got[0])) <= phone.LODGE_TAKES
+
+
 def test_each_session_is_told_once_where_the_apps_skill_is_and_again_when_it_changes(phone, tmp_path, monkeypatch):
     skill = tmp_path / "skill" / "SKILL.md"
     skill.parent.mkdir()
@@ -147,7 +194,7 @@ def test_each_session_is_told_once_where_the_apps_skill_is_and_again_when_it_cha
     long = "x" * 9000
     skill.write_text("three")
     say(c["thread"], long)
-    assert len(said()[-1]) == 8000 and said()[-1].endswith(said_once(phone))
+    assert said()[-1] == long[:8000] + said_once(phone)  # the line is added to your words, it never takes their place
     skill.unlink()  # a phone with no skill beside it says nothing
     say(other["thread"], "plain")
     assert said()[-1] == "plain"
@@ -371,6 +418,8 @@ def door(phone, tmp_path):
             headers["Sec-Fetch-Site"] = "same-origin"
         headers = {k: v for k, v in headers.items() if v is not None}
         headers.setdefault("Host", "localhost:7777")
+        if method == "POST":
+            path, body = as_sent(path, body, headers)  # an upload says what it is in its body, never in the address
         conn = Through("lodge")
         conn.request(method, path, body if isinstance(body, bytes) else json.dumps(body) if body is not None else None, headers)
         r = conn.getresponse()
@@ -626,6 +675,40 @@ def test_lodge_failure_ends_working(phone, line):
     asyncio.run(phone.on_send(notification(phone.route_of(c), line)))
     assert phone.state(0)["working_in"] == {}
     assert texts(phone, c["thread"])[-1] == line
+
+
+PAGE = {"Content-Type": "application/octet-stream"}  # an upload exactly as the page sends it
+
+
+def test_an_upload_says_everything_in_its_body_and_nothing_in_its_address(door):
+    phone, ask = door
+    c, _ = new_chat(phone)
+    head = lambda **about: json.dumps(about).encode() + b"\n"
+    about = dict(thread=c["thread"], cid="u1", text="line one\nline two \u00b7 caf\u00e9", files=[{"name": "my notes.txt", "size": 4}])
+    status, _, raw = ask("POST", "/api/files", head(**about) + b"a\nbc", **PAGE)
+    m = json.loads(raw)
+    assert status == 200 and m["text"] == about["text"] and m["files"][0]["name"] == "my notes.txt"
+    assert ask("GET", m["files"][0]["url"])[2] == b"a\nbc"  # the bytes after the first line, untouched
+    note = dict(thread=c["thread"], cid="u2", type="audio/ogg; codecs=opus", seconds=2.5, peaks=[1, 50, 99])
+    status, _, raw = ask("POST", "/api/voice", head(**note) + b"OggS-note", **PAGE)
+    m = json.loads(raw)
+    assert status == 200 and (m["seconds"], m["peaks"]) == (2.5, [1, 50, 99]) and m["audio"].endswith(".ogg")
+    before = written(phone)
+    # An address is written to logs, so the room takes nothing from it: the old shape, or one word beside the new.
+    old = f"/api/files?thread={c['thread']}&name=a.txt&size=3&text=my+own+words"
+    for path, body in [(old, b"abc"), ("/api/files?cid=u3", head(**dict(about, cid="u3")) + b"a\nbc"),
+                       ("/api/voice?seconds=1&thread=" + c["thread"], b"OggS-note")]:
+        status, _, raw = ask("POST", path, body, **PAGE)
+        assert status == 400 and "reload the app" in json.loads(raw)["error"], path
+    # No first line, one that is not a JSON object, one with no end, or sizes that do not add up.
+    long_line = head(**dict(about, cid="u4", text="x" * (phone.MAX_UPLOAD_HEAD + 1)))
+    for body in (b"", b"a\nbc", b"not json\nabc", b"[1]\nabc", b"[" * 50_000 + b"\nabc", head(**dict(about, cid="u5"))[:-1], long_line + b"a\nbc",
+                 head(**dict(about, cid="u6")) + b"abc", head(**dict(about, cid="u7", files=[{"name": "a", "size": "4"}])) + b"a\nbc",
+                 head(**dict(about, cid="u8", files="a")) + b"a\nbc"):
+        assert ask("POST", "/api/files", body, **PAGE)[0] == 400, body[:60]
+    for bad in (dict(note, cid="u9", type="text/html"), dict(note, cid="u10", type=None)):
+        assert ask("POST", "/api/voice", head(**bad) + b"OggS-note", **PAGE)[0] == 400, bad
+    assert written(phone) == before
 
 
 def test_upload_limits_and_cid_scope(door, monkeypatch):

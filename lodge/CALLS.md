@@ -16,8 +16,8 @@ Every change (`POST`) must come from the page itself, in a browser (`Sec-Fetch-S
 |---|---|---|
 | `/api/state` | GET | The room: members, chats, thread sessions/origins, and the messages after `after` (at most 500 an answer, oldest first) |
 | `/api/messages` | POST | Say something in a chat (or answer an open question with `question_reply`, or open a new chat with optional `session`, `origin`, `continued_from`). `screen` is what was on screen in the app it was written in: `{app, title, path, note, quote}` |
-| `/api/files` | POST | Send a file (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`); `screen` as for a message |
-| `/api/voice` | POST | Send a voice note (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`) |
+| `/api/files` | POST | Send a file (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`); `screen` as for a message. The address is the path alone. The body's first line is JSON that says the rest (`files` as `[{name, size}]`, `text`, `cid`, where it goes), and the files' bytes follow it |
+| `/api/voice` | POST | Send a voice note (in a chat, or opening a new chat with `wolt` and optional `session`, `page`, `quote`, `continued_from`). Same shape as a file: a first line of JSON (`type`, `seconds`, `peaks`, `cid`, where it goes), then the sound |
 | `/api/react` | POST | React to a message |
 | `/api/read` | POST | Say which messages were read, so every device shows the same chats as read |
 | `/api/rename` | POST | Rename a chat |

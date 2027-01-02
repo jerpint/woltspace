@@ -154,6 +154,7 @@ import access_settings
 import app_access
 from cloudflare_access import CloudflareError, NotReady
 from . import lodge_page
+from . import access_log
 import team_room
 from notify_prompt import session_send_reply_instruction
 from starlette.concurrency import run_in_threadpool
@@ -216,6 +217,7 @@ _watcher_stop = threading.Event()
 _watcher_threads: list[threading.Thread] = []
 _livereload_stops: set[threading.Event] = set()
 _livereload_log = logging.getLogger("woltspace.livereload")
+access_log.install()  # no request's query is written to the log
 # How a watcher that ran into the system's limits says so: mostly as its own error type, with the reason only in the text.
 _WATCH_LIMIT = re.compile(r"inotify|watch limit|too many open files|no space left|os error (?:24|28)\b", re.I)
 

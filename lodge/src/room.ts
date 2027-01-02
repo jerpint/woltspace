@@ -197,16 +197,17 @@ export type ChatTarget = {
   continued_from?: string;
 };
 const enc = encodeURIComponent;
-function targetQuery(t: ChatTarget): string {
-  if (t.thread) return `&thread=${enc(t.thread)}`;
-  if (t.group?.length) return `&group=1${t.group.map((w) => `&wolt=${enc(w)}`).join("")}`;
-  const p = [
-    t.wolt && `&wolt=${enc(t.wolt)}`,
-    t.session && `&session=${enc(t.session)}`,
-    t.continued_from && `&continued_from=${enc(t.continued_from)}`,
-  ].filter(Boolean);
-  if (t.origin?.page) p.push(`&page=${enc(t.origin.page)}&quote=${enc(t.origin.quote || "")}`);
-  return p.join("");
+// An upload's body: a line of JSON (what it is, where it goes), then the bytes. Its address says nothing: addresses
+// are written to logs.
+const BYTES = { "Content-Type": "application/octet-stream" };
+function upload(about: Record<string, unknown>, t: ChatTarget, parts: Blob[]) {
+  const { wolt, session, continued_from, origin: o } = t;
+  const to = t.thread
+    ? { thread: t.thread }
+    : t.group?.length
+      ? { group: t.group }
+      : { wolt, session, continued_from, ...(o?.page ? { page: o.page, quote: o.quote || "" } : {}) };
+  return new Blob([JSON.stringify({ ...about, screen: t.screen, ...to }) + "\n", ...parts]);
 }
 export async function fetchWoltSessions(wolt: string, earlier = false): Promise<SessionItem[] | null> {
   if (!wolt) return [];
@@ -248,8 +249,16 @@ export const postChatFiles = (
   onUp: (p: number) => void,
 ) =>
   sendWithProgress(
-    `/api/files?${o.files.map((f) => `name=${enc(f.name)}&size=${f.size}`).join("&")}&cid=${enc(o.cid)}&text=${enc(o.text)}${o.screen ? `&screen=${enc(JSON.stringify(o.screen))}` : ""}${targetQuery(o)}`,
-    { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Blob(o.files) },
+    "/api/files",
+    {
+      method: "POST",
+      headers: BYTES,
+      body: upload(
+        { files: o.files.map((f) => ({ name: f.name, size: f.size })), cid: o.cid, text: o.text },
+        o,
+        o.files,
+      ),
+    },
     onUp,
   );
 export const postChatVoice = (
@@ -257,8 +266,12 @@ export const postChatVoice = (
   onUp: (p: number) => void,
 ) =>
   sendWithProgress(
-    `/api/voice?seconds=${o.seconds}${o.peaks ? `&peaks=${o.peaks.join(",")}` : ""}&cid=${enc(o.cid)}${o.screen ? `&screen=${enc(JSON.stringify(o.screen))}` : ""}${targetQuery(o)}`,
-    { method: "POST", headers: { "Content-Type": o.type }, body: o.blob },
+    "/api/voice",
+    {
+      method: "POST",
+      headers: BYTES,
+      body: upload({ type: o.type, seconds: o.seconds, peaks: o.peaks, cid: o.cid }, o, [o.blob]),
+    },
     onUp,
   );
 
