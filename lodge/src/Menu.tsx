@@ -318,7 +318,8 @@ function loadRooms(): OtherRoom[] {
 }
 // One-tap add: a link to this app ending in #addroom=NAME&url=ENCODED_LINK saves that room on this phone,
 // then the address is cleaned. The part after # never reaches any server, so the lodge still never sees it.
-if (typeof location !== "undefined" && location.hash.startsWith("#addroom=")) {
+// Never in a frame: an app that opens the chat in one picks its address too.
+if (typeof location !== "undefined" && window.parent === window && location.hash.startsWith("#addroom=")) {
   try {
     const q = new URLSearchParams(location.hash.slice(1)),
       name = (q.get("addroom") || "").trim().slice(0, 40),

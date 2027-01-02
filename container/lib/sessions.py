@@ -211,9 +211,7 @@ def _lodge_record(raw: dict) -> dict:
         report = engine_report(raw)
         if report:
             record["engine"], record["engine_since"] = report
-    has_resume_id = bool(
-        raw.get("harness_session_id") or raw.get("claude_session_id")
-    )
+    has_resume_id = bool(stored_resume_id(raw))
     record["openable"] = has_resume_id
     record["auto_resumable"] = has_resume_id and not bool(raw.get("resume_failed"))
     record["_tmux_session_name"] = (
@@ -911,7 +909,7 @@ class SessionRegistry:
         """Settle a session a control plane left `stopping` when it died."""
         handle = RuntimeHandle.from_record(data)
         if runtime.is_alive(handle):
-            runtime.stop(handle)
+            stop_terminal(data, runtime)
         now = int(time.time())
         with self.edit(name, wolt=wolt) as current:
             if current is not None and current.get("status") == STOPPING:
@@ -1069,9 +1067,31 @@ def _tmux_spawn_in_session(
     return _runtime().spawn_in_session(handle, cwd, command)
 
 
-def _tmux_stop(session: str | dict | RuntimeHandle) -> bool:
-    """Stop one exact named tmux session."""
-    return _runtime().stop(_runtime_handle(session))
+# Terminals no session's record may stop, whatever it says.
+PROTECTED_SESSIONS = {"main"}
+
+
+def stop_terminal(record: dict, runtime) -> bool:
+    """Stop the terminal a session's record names, only if it is that session's own.
+
+    Every stop that goes by a record comes through here: a wrong record must not
+    end someone else's terminal. Every session runs in the terminal that carries
+    its name, so any other name is refused, as is a protected one. False when
+    refused, as for a stop that failed.
+    """
+    handle = RuntimeHandle.from_record(record)
+    name, terminal = record.get("name"), handle.tmux_session_name
+    if not terminal or terminal != name or terminal in PROTECTED_SESSIONS:
+        print(f"[sessions] not stopping terminal {terminal!r}: it is not session {name!r}'s own", file=sys.stderr)
+        return False
+    return runtime.stop(handle)
+
+
+def _tmux_stop(session: str | dict) -> bool:
+    """Stop one session's terminal, by its record or its name."""
+    if isinstance(session, str):
+        session = SessionRegistry(WOLTS_DIR).get(session, check_alive=False) or {"name": session}
+    return stop_terminal(session, _runtime())
 
 
 def _session_scope(session: str | dict | RuntimeHandle) -> RuntimeHandle:
@@ -2874,7 +2894,7 @@ def resume_session(name: str, prompt: str = "", *, only_resting: bool = False,
                 f"attach and look before retrying"
             )
         _delete_launch_prompt(registry.wolts_dir, staged_key)
-        _tmux_stop(whole_session)
+        _tmux_stop(data)
         tmux_alive = False
         respawn_detail = (
             "stale tmux session held nothing but a shell and would not revive "

@@ -1770,7 +1770,11 @@ export function App() {
   const [menu, setMenu] = useState(false);
   const [who, setWho] = useState<Who>(""); // someone's card, opened from the strip
   const [mapChat, setMapChat] = useState(false); // the open chat sits over the lodge map (a wolt tapped there), not in place of it
-  const open = (id: string) => setThread(id); // opened from the threads list, back returns to it
+  const chatInput = useRef<HTMLTextAreaElement>(null);
+  const open = (id: string) => {
+    if (id === thread) chatInput.current?.focus({ preventScroll: true });
+    setThread(id);
+  };
   // A lodge phone with a keyboard: hop between chats without the mouse, the way you hop between panes in a terminal.
   // Alt+↓/↑ the next and the previous chat (the list's own order), Alt+1…9 straight to one, Alt+` back to the chat you
   // were just in, ⌘K or Ctrl+K to the search box. After a hop the cursor is in the message box.
@@ -1853,8 +1857,8 @@ export function App() {
   useEffect(() => {
     const go = (id?: string) => {
       if (!id) return;
+      if (id === keys.current.thread) chatInput.current?.focus({ preventScroll: true });
       setThread(id);
-      window.setTimeout(() => document.querySelector<HTMLTextAreaElement>("[data-composer] textarea")?.focus(), 60);
     };
     const down = (e: KeyboardEvent) => {
       const k = keys.current;
@@ -3009,6 +3013,19 @@ export function App() {
   const activeNow = chatNow();
   const threadConflict = thread ? conflicts[thread] : undefined;
   const threadReadOnly = Boolean(state.lodge && thread && !state.groups?.[thread] && isReadOnlyChat(thread, state));
+  const chatCovered = Boolean(
+    starting ||
+      who ||
+      viewing ||
+      listening !== false ||
+      termOver ||
+      peeking ||
+      sessions ||
+      newSessionModal ||
+      appsOpen ||
+      wolves ||
+      lodgeSettings,
+  );
   const composer = (
     <>
       {state.lodge && thread && activeNow.w && !state.groups?.[thread] && (
@@ -3042,6 +3059,8 @@ export function App() {
           )}
           <Composer
             key={chatKey || "main"}
+            focusOnOpen={!!thread && !chatCovered && !sheetOn && !paging}
+            inputRef={chatInput}
             draft={thread || "main"}
             wolts={tagWolts}
             people={state.members.people}
@@ -3508,7 +3527,7 @@ export function App() {
     </>
   );
   // the real message box for one chat, wherever that chat is shown (a dock tab): its words, files, voice and tray go to that chat
-  const composerFor = (c: Chat) => {
+  const composerFor = (c: Chat, active = false) => {
     const why = waitWhy(c.id),
       slot = settledSlot.current.get(c.id) || c.root.cid || c.id;
     const chatSes =
@@ -3551,6 +3570,7 @@ export function App() {
             )}
             <Composer
               key={slot}
+              focusOnOpen={active && !chatCovered}
               draft={c.id}
               wolts={state.members.wolts.filter((w) => (c.group || [c.wolt]).includes(w.wolt))}
               people={state.members.people}
@@ -3904,6 +3924,7 @@ export function App() {
               composer={composerFor}
               onActive={setThread}
               bridge={dockRef}
+              chatCovered={chatCovered}
               overlays={
                 <>
                   {sheets}

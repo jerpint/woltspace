@@ -106,6 +106,109 @@ def test_through_cloudflare_the_script_needs_the_owners_way_in(button, manifest)
     assert not _allowed(base=f"https://{LODGE}")
 
 
+MAC = "mac.tail0000.ts.net"
+MAC_APP = f"https://{MAC}:4006"
+
+
+@pytest.fixture
+def on_tailscale(button, manifest, monkeypatch):  # noqa: F811
+    def listed(entries, **private):
+        monkeypatch.setenv("WOLTSPACE_ALLOWED_HOSTS", entries)
+        manifest("private", **{"port": 4006, "tailnet": True, "wolt_button": True, **private})
+        monkeypatch.setattr(server_app, "_tailnet_apps_kept", None)
+    return listed
+
+
+def _on_tailscale(lodge_at, name="private", app=MAC_APP):  # noqa: F811
+    """The script, the frame and the app's record on the opted-in name always agree; that one answer."""
+    record = _get(f"{lodge_at}/api/embed-app?app={name}")
+    assert _ancestors(f"{lodge_at}/lodge-embed?app={name}") == (app if record.status_code == 200 else "'none'")
+    script = _get(app + SCRIPT)
+    assert (script.status_code == 200) == (record.status_code == 200)
+    if script.status_code == 200:
+        assert f'"lodge": "{lodge_at}"' in script.text
+    return record.status_code == 200
+
+
+@pytest.mark.parametrize("entries, lodge_at", [
+    (MAC, f"https://{MAC}"), (f"{MAC}:443", f"https://{MAC}"), (f"{MAC}:8443", f"https://{MAC}:8443"),
+    (f"other.ts.net:9443, {MAC}:8443", f"https://{MAC}:8443")])
+def test_on_a_tailscale_name_the_port_tells_the_app_from_the_lodge(on_tailscale, entries, lodge_at):
+    on_tailscale(entries)
+    assert _on_tailscale(lodge_at)
+    assert _get(f"{lodge_at}/api/embed-app?app=private").json()["origin"] == MAC_APP
+
+
+@pytest.mark.parametrize("entries", [f"{MAC}:8443,{MAC}:10000", f"{MAC},{MAC}:8443", f"{MAC},{MAC}:443"])
+def test_a_name_listed_with_two_ports_has_no_button(on_tailscale, entries):
+    on_tailscale(entries)
+    for lodge_at in (f"https://{MAC}", f"https://{MAC}:8443"):
+        assert not _on_tailscale(lodge_at)
+
+
+def test_the_chat_opens_only_at_the_lodges_written_port(on_tailscale):
+    on_tailscale(f"{MAC}:8443")
+    assert _ancestors(f"https://{MAC}/lodge-embed?app=private") == "'none'"
+    assert _ancestors(f"https://{MAC}:10000/lodge-embed?app=private") == "'none'"
+
+
+@pytest.mark.parametrize("change", [{"tailnet": False}, {"public": True}, {"wolt_button": False}])
+def test_on_a_tailscale_name_an_app_needs_both_switches_and_no_guests(on_tailscale, monkeypatch, change):
+    on_tailscale(MAC)
+    assert _on_tailscale(f"https://{MAC}")
+    on_tailscale(MAC, **change)
+    assert not _on_tailscale(f"https://{MAC}")
+    on_tailscale(MAC)
+    monkeypatch.setattr(server_app.app_sharing, "shares", lambda root, name: ["pal@example.test"])
+    assert not _on_tailscale(f"https://{MAC}")
+
+
+def test_on_a_tailscale_name_another_app_never_gets_the_frame(on_tailscale, manifest, monkeypatch):  # noqa: F811
+    on_tailscale(MAC)
+    manifest("other", port=4007, tailnet=True)  # no button of its own
+    assert not _on_tailscale(f"https://{MAC}", "other", f"https://{MAC}:4007")
+    assert _on_tailscale(f"https://{MAC}")  # asked for by anyone, the chat still names the one app
+    manifest("other", port=4006, tailnet=True)  # two apps on one port: it is neither's
+    monkeypatch.setattr(server_app, "_tailnet_apps_kept", None)
+    assert not _on_tailscale(f"https://{MAC}")
+
+
+def test_nothing_from_cloudflare_or_an_unknown_name_opens_the_tailscale_chat(on_tailscale):
+    on_tailscale(MAC)
+    stamped = {"cf-ray": "1"}
+    assert _get(MAC_APP + SCRIPT, **stamped).status_code == 403
+    r = _get(f"https://{MAC}/lodge-embed?app=private", **stamped)
+    assert MAC_APP not in r.headers.get("content-security-policy", "")
+    assert _get("https://evil.ts.net/lodge-embed?app=private").status_code == 403
+
+
+@pytest.mark.parametrize("port", [4006, 4075, 8443])  # this lodge's app, another lodge's app, another lodge
+def test_a_page_on_another_port_can_not_write_to_the_lodge_or_open_its_chat(on_tailscale, port):
+    from test_app_public_proxy import _request
+
+    on_tailscale(f"{MAC}:9443")
+    lodge_at, page = f"https://{MAC}:9443", f"https://{MAC}:{port}"
+    for sent in ({"Origin": page}, {"Origin": page, "Sec-Fetch-Site": "same-site"}):
+        r = _request("POST", f"{lodge_at}/api/messages", **sent)
+        assert r.status_code == 403 and "cross-origin" in r.json()["error"]
+    if port != 4006:
+        assert _ancestors(f"{lodge_at}/lodge-embed?app=private") == MAC_APP != page
+
+
+@pytest.mark.parametrize("path", ["/%6Codge-embed", "/lodge%2Dembed", "/lodge-embe%64/"])
+def test_on_a_tailscale_name_too_the_chat_is_framed_only_as_written(on_tailscale, path):
+    on_tailscale(MAC)
+    assert _ancestors(f"https://{MAC}{path}?app=private") == "'none'"
+
+
+def test_the_lodge_sets_no_cookie_on_a_tailscale_name(on_tailscale):
+    """Cookies ignore ports, so an app there would get it."""
+    on_tailscale(MAC)
+    for url in (f"https://{MAC}/", f"https://{MAC}/lodge-embed?app=private", f"https://{MAC}/api/embed-app?app=private",
+                f"https://{MAC}/app/private/", MAC_APP + SCRIPT, MAC_APP + "/"):
+        assert "set-cookie" not in _get(url).headers, url
+
+
 @pytest.mark.parametrize("name", ["", "nope", "..", "Private", "private&app=other", "https://evil.test", "%27self%27"])
 def test_a_name_that_is_no_app_frames_nowhere(button, name):
     assert _ancestors(f"{LOCAL}/lodge-embed?app={name}") == "'none'"
@@ -117,6 +220,13 @@ def test_the_parent_address_is_never_read_from_the_request(button):
     assert r.headers["content-security-policy"] == f"frame-ancestors {LOCAL_APP}"
     # a lodge address other than the one the app's button opens
     assert _ancestors("http://127.0.0.1:7777/lodge-embed?app=private") == "'none'"
+
+
+@pytest.mark.parametrize("path", ["/%6Codge-embed", "/lodge%2Dembed", "/lodge-embe%64/"])
+def test_the_chats_address_spelled_another_way_frames_nowhere(button, path):
+    """The page there would not know itself as the small chat, and draw the whole Lodge in the app."""
+    assert _allowed() and _ancestors(f"{LOCAL}{path}?app=private") == "'none'"
+    assert _ancestors(f"https://{LODGE}{path}?app=private") == "'none'"
 
 
 def test_the_script_writes_no_html_and_posts_to_the_lodge_alone():

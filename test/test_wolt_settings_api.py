@@ -180,21 +180,6 @@ def test_wolt_cli_json_errors_exit_nonzero(capsys):
     assert "invalid pair" in capsys.readouterr().err
 
 
-def test_lodge_settings_no_longer_edits_individual_wolts():
-    template = (ROOT / "templates" / "settings.html").read_text()
-    script = (ROOT / "public" / "static" / "settings.js").read_text()
-    assert "Wolt harnesses" not in template
-    assert "data-wolt-select" not in script
-
-
-def test_wolt_settings_tab_uses_atomic_api_and_one_tap_choices():
-    source = (ROOT / "public" / "static" / "wolt-page.js").read_text()
-    assert "method: 'PATCH'" in source
-    assert "wolt-choice" in source
-    assert "applies from the next session" in source
-    assert "provider/model" in source
-
-
 def test_look_sets_and_clears_a_hat_without_touching_the_engine(tmp_path, monkeypatch):
     path = _layout(tmp_path)
     client = _client(tmp_path, monkeypatch)
@@ -236,3 +221,26 @@ def test_look_is_validated_before_one_write(tmp_path, monkeypatch):
     assert both.status_code == 200
     saved = json.loads(path.read_text())
     assert (saved["look"], saved["model"]) == ({"hat": "chef-hat"}, "sonnet")
+
+
+def test_settings_accepts_any_registered_harness(tmp_path, monkeypatch):
+    _layout(tmp_path)
+    client = _client(tmp_path, monkeypatch)
+
+    default = client.post("/harness/default", json={"harness": "opencode"})
+    override = client.post("/wolts/n00b/harness", json={"harness": "opencode"})
+
+    assert default.status_code == 200
+    assert override.status_code == 200
+    assert json.loads((tmp_path / "woltspace.json").read_text())["harness"]["default"] == "opencode"
+    assert json.loads((tmp_path / "n00b" / "wolt" / "wolt.json").read_text())["harness"] == "opencode"
+
+
+def test_configured_wolts_skips_broken_entries(tmp_path, monkeypatch):
+    _layout(tmp_path)
+    broken_dir = tmp_path / "splinter" / "wolt"
+    broken_dir.mkdir(parents=True)
+    (broken_dir / "wolt.json").write_text("not json")
+    monkeypatch.setattr(server_app, "WOLTS_DIR", tmp_path)
+
+    assert [wolt["name"] for wolt in server_app._configured_wolts()] == ["n00b"]

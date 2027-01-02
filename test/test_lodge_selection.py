@@ -81,10 +81,10 @@ def test_site_pages_carry_the_policy_and_the_script_when_on(lodge):
     assert r.headers["content-security-policy"] == "frame-ancestors 'self'"
     assert r.text.count(SCRIPT) == 1 and 'data-wolt="alpha"' in r.text
     assert r.text.index(SCRIPT) < r.text.index("</body>")
-    assert client.get("/classic").headers["permissions-policy"] == NONE
+    assert client.get("/tui").headers["permissions-policy"] == NONE
 
 
-@pytest.mark.parametrize("page", ["/tui", "/terminal", "/w/alpha", "/connectors", "/settings"])
+@pytest.mark.parametrize("page", ["/tui", "/placeholder.html"])
 def test_only_the_lodge_may_frame_its_other_pages(lodge, page):
     _, client = lodge
     r = client.get(page, follow_redirects=False)

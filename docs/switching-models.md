@@ -32,7 +32,7 @@ default model for the wolt's size. `"type"`, the creature, is not how you switch
 **One session only.** `woltspace session spawn NAME` takes `--harness` and `--model` too,
 and leaves the wolt's own setting alone.
 
-**The lodge's defaults** are on the Settings page (`/settings`): the engine for wolts that
+**The lodge's defaults** are in Settings in the Lodge app (`/`): the engine for wolts that
 have no choice of their own, and the model for each size on the engines that offer that choice.
 
 ## Which ids are valid?

@@ -234,7 +234,7 @@ class TestZombieTmuxCleanup:
             stats = reap()
 
         assert "zombie-session" in stats["tmux_killed"]
-        mock_kill.assert_called_once_with("zombie-session")
+        assert [call.args[0]["name"] for call in mock_kill.call_args_list] == ["zombie-session"]
         data = _read_wolt_session(tmp_path, "testwolt", "zombie-session")
         assert data["status"] == "reaped"
 
@@ -396,7 +396,7 @@ class TestDeathsAreReCheckedUnderTheLock:
              patch("creatures.vulture._kill_tmux_session", return_value=False) as kill:
             stats = reap()
 
-        kill.assert_called_once_with("stubborn")
+        assert [call.args[0]["name"] for call in kill.call_args_list] == ["stubborn"]
         assert stats["tmux_killed"] == []
         assert _read_wolt_session(tmp_path, "testwolt", "stubborn")["status"] == "running"
 
@@ -475,7 +475,7 @@ class TestRecoveredConversationIds:
              patch("creatures.vulture._kill_tmux_session", return_value=True) as kill:
             reap()
 
-        kill.assert_called_once_with("codex-zombie")
+        assert [call.args[0]["name"] for call in kill.call_args_list] == ["codex-zombie"]
         after = _read_wolt_session(tmp_path, "testwolt", "codex-zombie")
         assert after["status"] == "resting"
         assert after["harness_session_id"] == CODEX_ID
@@ -711,7 +711,7 @@ class TestUnresumableIdleCap:
         record, stats, kill, pickup = self._run(tmp_path, monkeypatch)
         assert record["status"] == "reaped" and record["finished_at"]
         assert stats == {"tmux_killed": ["lost"], "cleaned": ["lost"]}
-        kill.assert_called_once_with("lost")
+        assert [call.args[0]["name"] for call in kill.call_args_list] == ["lost"]
         pickup.assert_called_once_with("testwolt")
         assert "codex, no conversation id, idle-unresumable" in vulture.LOG_FILE.read_text()
 
@@ -742,7 +742,80 @@ def test_a_stopped_or_archived_leftover_loses_its_tmux_and_keeps_its_record(tmp_
          patch("creatures.vulture.session_has_agent_process", return_value=False), \
          patch("creatures.vulture._kill_tmux_session", return_value=True) as kill:
         stats = reap()
-    kill.assert_called_once_with("ended")
+    assert [call.args[0]["name"] for call in kill.call_args_list] == ["ended"]
     assert "ended" in stats["tmux_killed"] and "ended" in stats["cleaned"]
     after = _read_wolt_session(tmp_path, "testwolt", "ended")
     assert (after["status"], after["wake_inhibit"], after["stop"]) == (status, True, "stop-id-1")
+
+
+@pytest.mark.parametrize("runtime", [{"tmux_session_name": "pal"}, {}, None])
+@pytest.mark.parametrize("path", ["zombie", "leftover", "unresumable"])
+def test_a_stop_ends_the_sessions_own_terminal(tmp_path, monkeypatch, live_runtime, runtime, path):
+    from creatures import vulture
+    from sessions import SessionRegistry
+    from session_runtime import RuntimeHandle
+    data = _make_wolt_session(tmp_path, "testwolt", "pal", status="reaped" if path == "leftover" else "running")
+    old = int(time.time()) - 2 * vulture.UNRESUMABLE_IDLE_CAP
+    data.update(created_at=old, last_activity=old, **({} if runtime is None else {"runtime": runtime}))
+    _write_wolt_session(tmp_path, "testwolt", "pal", data)
+    live_runtime.live.add("pal")
+    live_runtime.stop = MagicMock(return_value=True)
+    live_runtime.last_keys = MagicMock(return_value={"pal": old})
+    monkeypatch.setattr(vulture, "WOLTS_DIR", tmp_path)
+    monkeypatch.setattr(vulture, "_schedule_pickup", lambda wolt: None)
+    monkeypatch.setattr(vulture, "_tmux_sessions", lambda: {"pal"})
+    monkeypatch.setattr(vulture, "session_has_agent_process", lambda record: False)
+    if path == "unresumable":
+        stats = {"tmux_killed": [], "cleaned": []}
+        vulture._rest_idle_sessions(SessionRegistry(tmp_path), {"pal"}, int(time.time()), 3600, False, stats)
+    else:
+        vulture.reap()
+    live_runtime.stop.assert_called_once_with(RuntimeHandle("pal", "pal"))
+
+
+@pytest.mark.parametrize("runtime", [
+    {"woltspace_session_id": "pal", "tmux_session_name": "main"},
+    {"woltspace_session_id": "pal", "tmux_session_name": "other"},  # another session's
+    {"woltspace_session_id": "pal", "tmux_session_name": "my-shell"},  # no session's
+    {"tmux_session_name": "my-shell"},
+])
+@pytest.mark.parametrize("path", ["zombie", "leftover", "rest", "stop", "delete", "kill", "restart", "archive"])
+def test_a_wrong_record_never_stops_a_terminal_that_is_not_its_own(
+        tmp_path, monkeypatch, live_runtime, capsys, runtime, path):
+    import server.app as server_app
+    import sessions
+    import wolt_archive
+    from bot import core
+    from creatures import vulture
+    (tmp_path / "testwolt").mkdir()
+    _make_wolt_session(tmp_path, "otherwolt", "other")
+    status = {"leftover": "reaped", "restart": "stopping"}.get(path, "running")
+    data = _make_wolt_session(tmp_path, "testwolt", "pal", status=status)
+    old = int(time.time()) - 90000
+    data.update(created_at=old, last_activity=old, harness_session_id="conv-1", runtime=runtime)
+    _write_wolt_session(tmp_path, "testwolt", "pal", data)
+    live = {"pal", "main", "other", "my-shell"}
+    live_runtime.live.update(live)
+    live_runtime.last_keys = MagicMock(return_value=dict.fromkeys(live, old))
+    for module in (sessions, vulture, server_app):
+        monkeypatch.setattr(module, "WOLTS_DIR", tmp_path)
+    monkeypatch.setattr(vulture, "_tmux_sessions", lambda: {"pal"})
+    monkeypatch.setattr(vulture, "session_has_agent_process", lambda record: False)
+    monkeypatch.setattr(server_app, "get_idle_timeout", lambda: 3600)
+    if path in ("zombie", "leftover"):
+        vulture.reap()
+    elif path == "rest":
+        assert server_app._rest_session_locked("pal", old).status_code == 409
+    elif path in ("stop", "delete"):
+        getattr(sessions, f"{path}_session")("pal")
+    elif path == "kill":
+        # bot.core took its own reference on first import, maybe while another test's fake was in place.
+        monkeypatch.setattr(core, "_tmux_stop", sessions._tmux_stop)
+        assert core.kill_session("pal") is False
+    elif path == "restart":
+        sessions.SessionRegistry(tmp_path).adopt_runtime_sessions()
+    else:
+        with pytest.raises(wolt_archive.ArchiveError, match="could not be stopped"):
+            wolt_archive._end_session(sessions.SessionRegistry(tmp_path), "pal", "testwolt", int(time.time()))
+    assert live_runtime.live == live
+    assert "not stopping terminal" in capsys.readouterr().err

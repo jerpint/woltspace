@@ -422,7 +422,8 @@ def run_doctor(
         layout.install_root / "server",
         layout.install_root / "container" / "lib" / "sessions.py",
         layout.install_root / "public" / "static",
-        layout.install_root / "templates" / "home.html",
+        layout.install_root / "templates" / "tui.html",
+        layout.install_root / "templates" / "lodge_off.html",
     )
     missing = [str(path) for path in required_assets if not path.exists()]
     checks.append(DoctorCheck(

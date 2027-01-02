@@ -80,7 +80,7 @@ lists in the host `woltspace` launcher.
 | name | purpose | consumed where | default |
 |---|---|---|---|
 | `WOLTSPACE_WOLTS_DIR` | The data root — every wolt, plus `.space/` platform state. The one host mount in container mode. | `layout.py`, `container/lib/paths.py`, `sessions.py`, `wolts.py`, `sites.py`, `apps.py`, `harnesses.py`, `server/config.py`, the bot adapters, the creatures, the host launcher | `~/.woltspace/wolts` native, `/workspace/wolts` in the container |
-| `WOLTSPACE_WOLT_DIR` | The active wolt's home directory. Where its `.env`, memory, site and sparks live. | `server/config.py`, `container/bot/core.py`, the bot adapters, `container/bin/gh-app-token`, `tui/src/tui-service.js`, `container/cron/digest.mjs` | the data root natively; `/workspace/wolt` in the container |
+| `WOLTSPACE_WOLT_DIR` | The active wolt's home directory. Where its `.env`, memory, site and sparks live. | `server/config.py`, `container/bot/core.py`, the bot adapters, `container/bin/gh-app-token`, `tui/src/tui-service.js` | the data root natively; `/workspace/wolt` in the container |
 | `WOLTSPACE_WOLT_NAME` | The active wolt's name — the wolt this process belongs to. Also the sender identity a wolt posts under. Exported into every session, cron and worktree shell, so it is *never* an instruction about which wolt to create: see `WOLTSPACE_INIT_WOLT_NAME`. | `container_entrypoint.resolve_wolt_name`, `server/config.py`, `container/bot/core.py`, the bot adapters, `container/bin/notify`, `container/bin/woltspace`, the host launcher | unset (resolved from `woltspace.json`, else the first wolt on disk) |
 | `WOLTSPACE_WOLT_SESSION` | Which session this process is. How `notify` and `push-view` route a message back to the chat that asked for it. | `container/bin/notify`, `container/bin/push-view`, `container/bin/woltspace` | unset (falls back to the tmux session name, then `main`) |
 | `WOLTSPACE_WOLT_HOME` | The wolt home a harness wrapper should treat as `$HOME`. Set per session so credentials and harness config stay inside the wolt. | `container/bin/wclaude`, `wcodex`, `wopencode` | derived from `$PWD` under the data root |
@@ -329,10 +329,6 @@ in `server/tunnel.py` and `container/lib/tunnel.py`.
 **GitHub** — `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`,
 `GITHUB_APP_PRIVATE_KEY`, minted into a short-lived token by
 `container/bin/gh-app-token`.
-
-**Spotify** — `SPOTIFY_ID`, `SPOTIFY_SECRET`, `SPOTIFY_USER`,
-`SPOTIFY_REFRESH_TOKEN`, `SPOTIFY_ACCESS_TOKEN`, for the digest's playlist
-curation in `container/cron/digest.mjs`.
 
 **Ambient** — `HOME`, `PATH`, `PORT`, `TUI_PORT`, `HUMAN_NAME`, `DEV_MODE`,
 `LANG`.

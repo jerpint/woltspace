@@ -493,7 +493,6 @@ def test_the_script_scan_actually_looks_at_the_scripts_that_matter():
         "container/bin/run-session.sh",
         "container/hooks/run-session.sh",
         "container/cron/check-update.sh",
-        "container/cron/digest.mjs",
         "tui/src/tui-service.js",
         "test/test-cli.sh",
         "test/run-tests.sh",

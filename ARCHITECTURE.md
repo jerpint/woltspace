@@ -79,8 +79,8 @@ container/
   creatures/                  Per-creature behavior modules (wolf, dog, vulture, …)
   skills/                     Platform skills exported into every wolt
 
-templates/                  Jinja2 — base.html, home.html (lodge), tui.html (split view)
-public/                     Static assets — onboard.html, favicon, sw.js, static/ (CSS/JS/sprites)
+templates/                  Jinja2 — tui.html (split view), lodge_off.html (connector-off fallback)
+public/                     Static assets — placeholder.html, favicon, sw.js, static/ (sprites, xterm, wolt-shell)
 test/                       Pytest suite (run with `uv run --extra test pytest test/`)
 container/migrations/       Per-version migration docs, shipped in the wheel (see VERSIONING.md)
 ```
@@ -205,7 +205,7 @@ Selection is config-driven; `server/tunnel.py` picks the right path at startup. 
 
 ## Onboarding
 
-A new install with no wolt and no auth boots into "onboard mode": the server falls back to `public/onboard.html`, the tmux main session runs bare `claude /login`, and there is no active wolt. Once the user authenticates and creates a wolt (lodge UI or the woltspace create-wolt skill), normal mode kicks in: viewport defaults to the new wolt's site, Claude relaunches under that wolt's identity, and the bot adapters can start.
+A new install with no wolt and no auth boots into "onboard mode": the tmux main session runs bare `claude /login`, and there is no active wolt. Once the user authenticates and creates a wolt (lodge UI or the woltspace create-wolt skill), normal mode kicks in: viewport defaults to the new wolt's site, Claude relaunches under that wolt's identity, and the bot adapters can start.
 
 The onboard fallback lives in `server/state.py` and the boot branching in `src/woltspace/container_entrypoint.py`.
 

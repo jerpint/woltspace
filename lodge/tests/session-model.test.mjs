@@ -40,6 +40,7 @@ const {
   buildSessionStream,
   canonicalSitePage,
   isReplyMsg,
+  newestWoltChat,
   parsePageQuoteMessage,
   readEmbedQuery,
   replyCount,
@@ -351,4 +352,54 @@ test("postChatFiles and postChatVoice encode new-thread session and origin query
     seenUrls[1],
     /^\/api\/voice\?.*wolt=alpha&session=alpha-plucky-oak-a1b2c3&page=%2Fwolt%2Falpha%2Fsite%2Fdoc\.html&quote=Quote%20B$/,
   );
+});
+
+test("newestWoltChat picks the 1:1 chat with the newest real human or wolt message, ignoring groups and system notes", () => {
+  const roots = [
+    { id: "c_dec17", n: 1, at: 100, kind: "human", email: me, text: "Old background chat" },
+    { id: "c_jan01", n: 2, at: 200, kind: "human", email: me, text: "Main chat root" },
+    {
+      id: "c_wake",
+      n: 3,
+      at: 900,
+      kind: "wolt",
+      wolt: "alpha",
+      text: "alpha is waking up",
+      meta: { note: "lodge" },
+    },
+    { id: "g1", n: 4, at: 950, kind: "human", email: me, text: "Group root" },
+  ];
+  const replies = new Map([
+    [
+      "c_dec17",
+      [{ id: "n_old", n: 5, at: 800, kind: "wolt", wolt: "alpha", text: "", meta: { note: "switch", session: ses2 } }],
+    ],
+    ["c_jan01", [{ id: "r_jan", n: 6, at: 500, kind: "wolt", wolt: "alpha", thread: "c_jan01", text: "Real reply" }]],
+    ["g1", [{ id: "r_grp", n: 7, at: 999, kind: "wolt", wolt: "alpha", thread: "g1", text: "Group reply" }]],
+  ]);
+  const state = {
+    title: "lodge",
+    me,
+    lodge: true,
+    members: { people: [], wolts: [{ wolt: "alpha", creature: "raccoon", owner: me }] },
+    working: {},
+    seen: {},
+    tabs: [],
+    groups: { g1: { gid: "g1", lead: "alpha", members: ["alpha", "beta"], closed: false } },
+    who: {
+      c_dec17: { alpha: "in" },
+      c_jan01: { alpha: "in" },
+      c_wake: { alpha: "in" },
+      g1: { alpha: "in", beta: "in" },
+    },
+    sessions: { c_dec17: ses2, c_jan01: ses1, c_wake: "alpha-empty-wake-000000" },
+    origins: {},
+  };
+  assert.deepEqual(newestWoltChat("alpha", roots, replies, state), { id: "c_jan01", session: ses1, origin: undefined });
+  assert.deepEqual(newestWoltChat("alpha", roots, replies, state, ses2), {
+    id: "c_dec17",
+    session: ses2,
+    origin: undefined,
+  });
+  assert.equal(newestWoltChat("beta", roots, replies, state), null);
 });

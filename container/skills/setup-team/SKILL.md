@@ -180,7 +180,7 @@ Tell the person:
 
 1. Open the lodge in the browser and start a chat with the team lead, by its name ("open maestro").
 2. Give it one task, with the repository's address if there is one. Start small.
-3. The team lead mails the others. Their sessions start on their own and can be watched in the lodge. The team lead's chat is the place to talk. The team also has a room on the lodge's Teams page (`/teams`), where the person can post to the lead, to some members or to everyone.
+3. The team lead mails the others. Their sessions start on their own and can be watched in the lodge. The team lead's chat is the place to talk. The team also has a room in the Lodge app's Teams section (`/`), where the person can post to the lead, to some members or to everyone.
 
 Suggest a first task that uses every role, so a bad login or key shows early.
 

@@ -89,7 +89,7 @@ export function EmbedChat() {
     c.view === "thread" ? settledThreadId : c.streamData.primaryChatId || c.streamData.threads[0]?.id || "";
   const compId = c.view === "thread" ? c.composerSlot || c.threadId : c.view === "draft" ? "draft" : `s:${c.streamSes}`;
   const freshThreads = c.streamData.threads.filter((t) => t.fresh).length;
-  const shortStream = shortSession(c.wName, c.streamSes);
+  const shortStream = c.loading ? "…" : shortSession(c.wName, c.streamSes);
   const shortThread = shortSession(c.wName, c.threadSes);
   const realReplyCount = useMemo(() => replyCount(c.activeReplies), [c.activeReplies]);
 
@@ -140,7 +140,7 @@ export function EmbedChat() {
         onNewThread={() => {
           c.setNavd(true);
           c.setDraftOrigin((o) => ({ page: c.curPage || o.page, quote: "" }));
-          c.setSessionTarget(c.streamSes || "recent");
+          c.setSessionTarget(c.streamSes || "new");
           c.setView("draft");
         }}
       />
@@ -158,7 +158,11 @@ export function EmbedChat() {
         </Press>
       )}
 
-      {c.view === "draft" ? (
+      {c.loading ? (
+        <div data-embed-loading className="flex-1 min-h-0 px-3 py-2.5 flex items-center justify-center">
+          {!c.error && <p className="m-0 text-small text-dim">Loading chat…</p>}
+        </div>
+      ) : c.view === "draft" ? (
         <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 flex flex-col gap-2">
           {c.draftOrigin.page ? (
             <QuoteCard
@@ -211,32 +215,37 @@ export function EmbedChat() {
         </div>
       )}
 
-      {c.screen && <ScreenCard screen={c.screen} onDismiss={c.onApp.drop} className="flex-none mx-3 mb-1.5" />}
-      <div className="flex-none relative">
-        <Composer
-          key={`c:${compId}`}
-          draft={`embed:${compId}`}
-          wolts={c.wObj ? [c.wObj] : c.state.members.wolts}
-          people={c.state.members.people}
-          working={c.state.working || {}}
-          host={c.state.host}
-          me={c.state.me}
-          onText={c.onText}
-          onFiles={c.onFiles}
-          onMic={() => {
-            if (!navigator.mediaDevices || !window.MediaRecorder) return c.setError("This browser can't record here.");
-            openedAt.current = c.onApp.hidden;
-            setListening(null);
-          }}
-          placeholder={
-            c.view === "draft"
-              ? `$ ask ${c.wName || "wolt"}…`
-              : c.view === "thread"
-                ? "$ reply in thread…"
-                : `$ message ${(shortStream && shortStream.length <= 10 ? shortStream : c.wName) || "session"}…`
-          }
-        />
-      </div>
+      {!c.loading && c.screen && (
+        <ScreenCard screen={c.screen} onDismiss={c.onApp.drop} className="flex-none mx-3 mb-1.5" />
+      )}
+      {!c.loading && (
+        <div className="flex-none relative" onInputCapture={c.lockChat} onCompositionStartCapture={c.lockChat}>
+          <Composer
+            key={`c:${compId}`}
+            draft={`embed:${compId}`}
+            wolts={c.wObj ? [c.wObj] : c.state.members.wolts}
+            people={c.state.members.people}
+            working={c.state.working || {}}
+            host={c.state.host}
+            me={c.state.me}
+            onText={c.onText}
+            onFiles={c.onFiles}
+            onMic={() => {
+              if (!navigator.mediaDevices || !window.MediaRecorder)
+                return c.setError("This browser can't record here.");
+              openedAt.current = c.onApp.hidden;
+              setListening(null);
+            }}
+            placeholder={
+              c.view === "draft"
+                ? `$ ask ${c.wName || "wolt"}…`
+                : c.view === "thread"
+                  ? "$ reply in thread…"
+                  : `$ message ${(shortStream && shortStream.length <= 10 ? shortStream : c.wName) || "session"}…`
+            }
+          />
+        </div>
+      )}
 
       {listening !== false && (
         <Listening

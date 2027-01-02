@@ -389,7 +389,8 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR), context_processors=[si
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-_APP_HOST_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
+_APP_LINK_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
+_INVALID_APP_LINK_NAME_MSG = "app name must start with a letter and use only letters, digits, hyphens, or underscores"
 
 
 def _split_host(host_header: str) -> tuple[str, int | None]:
@@ -467,6 +468,19 @@ def _parse_extra_host_addresses(raw: str) -> frozenset[tuple[str, int]]:
     return frozenset(addresses)
 
 
+def _tailnet_lodge_origin(host: str) -> str | None:
+    """The lodge's own address on an opted-in name: the port written beside it, else 443 (left out, as a browser
+    does). None for a name that is not there, or is there with two answers: never a guess."""
+    if host not in _extra_hostnames():
+        return None
+    entries = re.split(r"[,\s]+", os.environ.get(_EXTRA_HOSTS_KEY, "").lower())
+    ports = {m.group(2) or "" for m in map(_EXTRA_HOST_RE.fullmatch, entries) if m and m.group(1) == host}
+    if len(ports) != 1:
+        return None
+    port = int(ports.pop() or 443)
+    return f"https://{host}" if port == 443 else f"https://{host}:{port}"
+
+
 # An app can answer on an opted-in name at its own port: one name per machine
 # is all a private network such as Tailscale gives, so the port tells apps
 # apart there. The port in Host is the caller's word, so nothing rests on it
@@ -540,7 +554,7 @@ def _allowed_http_hostname(hostname: str) -> bool:
     if hostname and hostname in _extra_hostnames():
         return True
     if hostname.endswith(".localhost"):
-        return bool(_APP_HOST_RE.fullmatch(hostname.removesuffix(".localhost")))
+        return bool(_APP_LINK_NAME_RE.fullmatch(hostname.removesuffix(".localhost")))
 
     tunnel_hostname = tunnel_mgr.get_tunnel_hostname().lower().rstrip(".")
     if tunnel_hostname and hostname == tunnel_hostname:
@@ -559,7 +573,7 @@ def _allowed_http_hostname(hostname: str) -> bool:
     tunnel_domain = tunnel_mgr.get_tunnel_domain().lower().rstrip(".")
     if tunnel_domain and hostname.endswith(f".{tunnel_domain}"):
         app_name = hostname.removesuffix(f".{tunnel_domain}")
-        return bool(_APP_HOST_RE.fullmatch(app_name))
+        return bool(_APP_LINK_NAME_RE.fullmatch(app_name))
     return False
 
 
@@ -798,6 +812,11 @@ class _AppProxyTarget(NamedTuple):
     guests: tuple[str, ...]
 
 
+# How long an app may keep the proxy waiting. 60 seconds before its first byte, as for the Lodge page,
+# and under the 100 after which Cloudflare gives up by itself; 3 to connect, as it runs on this machine.
+# Once the app has answered, its stream may be quiet for as long as somebody reads it.
+_APP_PROXY_TIMEOUT = httpx.Timeout(60.0, connect=3.0)
+
 _app_ports: dict[str, tuple[float, _AppProxyTarget]] = {}
 _app_ports_gen = 0
 
@@ -978,19 +997,24 @@ async def subdomain_proxy(request: Request, call_next):
             upstream = f"http://localhost:{port}{path}{qs}"
             # Use a streaming proxy so SSE/chunked responses (like Vite HMR)
             # flow through without buffering the entire response first.
-            client = httpx.AsyncClient()
             headers = _proxy_request_headers(request)
             headers["host"] = f"localhost:{port}"
             if verified:
                 headers["x-woltspace-verified-email"] = verified
             body = await request.body()
-            req = client.build_request(
-                method=request.method,
-                url=upstream,
-                headers=headers,
-                content=body,
-            )
-            resp = await client.send(req, stream=True, follow_redirects=False)
+            client = httpx.AsyncClient(timeout=_APP_PROXY_TIMEOUT)
+            try:
+                req = client.build_request(
+                    method=request.method,
+                    url=upstream,
+                    headers=headers,
+                    content=body,
+                )
+                resp = await client.send(req, stream=True, follow_redirects=False)
+            except BaseException:  # a caller who left (cancelled) too
+                await client.aclose()
+                raise
+            req.extensions["timeout"]["read"] = None  # read again for the body, which may be quiet
             # Preserve content-length so 206 Partial Content (video Range requests)
             # validate correctly in browsers. transfer-encoding/content-encoding
             # are hop-by-hop and re-added by StreamingResponse.
@@ -1019,6 +1043,8 @@ async def subdomain_proxy(request: Request, call_next):
                 f"<h1>Cannot reach app '{app_name}' on port {port}</h1>",
                 status_code=502,
             )
+        except httpx.TimeoutException:
+            return HTMLResponse(f"<h1>App '{app_name}' took too long to answer</h1>", status_code=504)
         except Exception as e:
             return HTMLResponse(f"<h1>Proxy error: {e}</h1>", status_code=502)
     return await call_next(request)
@@ -1077,10 +1103,7 @@ async def request_origin_guard(request: Request, call_next):
     hostname, _port = _split_host(host_header)
     if hostname and hostname == _teams_owner_hostname():
         path, method = request.url.path, request.method
-        if path == "/" and method in {"GET", "HEAD"}:
-            return RedirectResponse("/teams", status_code=307)
-        shell = method in {"GET", "HEAD"} and (path == "/teams" or path.startswith("/static/"))
-        if not shell and method not in _OWNER_TEAMS_API_METHODS.get(path, ()):
+        if method not in _OWNER_TEAMS_API_METHODS.get(path, ()):
             return JSONResponse({"error": "not found"}, status_code=404)
     elif not _allowed_http_hostname(hostname):
         # Say who knocked: a refused Host is how a stray tunnel to this port shows itself.
@@ -1132,12 +1155,13 @@ def _app_frame(name: str, host_header: str, headers) -> _AppFrame | None:
     """The app and both addresses, when this app may open the Lodge chat on the way this request came; else None.
 
     Only while it is the owner's alone: public, shared with a guest, or still open through a quick
-    tunnel is a no. An opted-in name (Tailscale) is a no too: apps there differ from the lodge only by port."""
+    tunnel is a no. On an opted-in name (Tailscale) the app and the lodge differ only by port, which is part of
+    both origins: the app must be turned on there, and Host only picks the name, never a port."""
     import apps
 
     if lodge_chat_switched_off() or not lodge_chat_configured(WOLTS_DIR) or not lodge_page.running():
         return None
-    app_obj = get_app(name) if _APP_HOST_RE.fullmatch(name) and name == name.lower() else None
+    app_obj = get_app(name) if _APP_LINK_NAME_RE.fullmatch(name) and name == name.lower() else None
     if app_obj is None or app_obj.name != name or not app_obj.wolt_button or app_obj.public:
         return None
     if not (WOLTS_DIR / app_obj.keeper / "wolt" / "wolt.json").is_file():
@@ -1150,6 +1174,10 @@ def _app_frame(name: str, host_header: str, headers) -> _AppFrame | None:
         port = _split_host(host_header)[1]
         at = f":{port}" if port else ""
         return _AppFrame(app_obj, f"http://{name}.localhost{at}", f"http://localhost{at}")
+    if channel == "tailnet":
+        host = _split_host(host_header)[0]
+        app_port, lodge_origin = _tailnet_app_port(name), _tailnet_lodge_origin(host)
+        return _AppFrame(app_obj, f"https://{host}:{app_port}", lodge_origin) if app_port and lodge_origin else None
     domain, hostname = tunnel_mgr.get_tunnel_domain(), tunnel_mgr.get_tunnel_hostname()
     if channel == "cloudflare" and domain and hostname and app_cloudflare_enabled(app_obj):
         return _AppFrame(app_obj, f"https://{name}.{domain}".lower(), f"https://{hostname}".lower())
@@ -1239,7 +1267,9 @@ async def device_policy_headers(request: Request, call_next):
         return response
     app_origin = None
     if "app" in request.query_params and _EMBED.fullmatch(request.url.path):
-        frame = await _embed_app_frame(request)
+        # The page reads its address as written: spelled another way (/%6Codge-embed) it would draw the whole Lodge.
+        as_written = request.scope.get("raw_path") in (None, request.url.path.encode())
+        frame = await _embed_app_frame(request) if as_written else None
         app_origin = frame.app_origin if frame else ""
     csp = ", ".join(response.headers.getlist("content-security-policy"))
     for name, value in device_policy(request.url.path, csp, app_origin).items():
@@ -1923,6 +1953,7 @@ def _rest_session_locked(safe: str, idle_since: int):
         claim_native_id,
         stamp_resume_id,
         stop_and_settle,
+        stop_terminal,
     )
     registry = SessionRegistry(WOLTS_DIR)
     data = registry.get(safe, check_alive=False)
@@ -1965,7 +1996,7 @@ def _rest_session_locked(safe: str, idle_since: int):
         return JSONResponse({"error": "session is not idle long enough; rest aborted"}, status_code=409)
     stopped = stop_and_settle(
         registry, safe, data,
-        lambda seen: get_runtime().stop(RuntimeHandle.from_record(seen)),
+        lambda seen: stop_terminal(seen, get_runtime()),
         lambda record: record.update(status="resting", rested_at=now, rest_reason="idle"),
         wolt=wolt,
     )
@@ -3227,13 +3258,25 @@ async def auto_grant_revoke(request: Request):
 # Centralized app management. Uses woltspace.json manifests.
 # App names are globally unique. Keeper (owning wolt) is in woltspace.json.
 
-_APP_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+_APP_MANAGED_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
 
 
 def _invalid_app_name(name: str) -> JSONResponse | None:
-    if not _APP_NAME_RE.fullmatch(name):
+    if not _APP_MANAGED_NAME_RE.fullmatch(name):
         return JSONResponse({"error": "invalid app name"}, status_code=400)
     return None
+
+
+def _with_app_name_warning(name: str, state: dict) -> dict:
+    if _APP_LINK_NAME_RE.fullmatch(name):
+        return state
+    return {
+        **state,
+        "warning": (
+            f"App '{name}' started, but app links require a name starting with a letter. "
+            'Rename its folder and "name" in woltspace.json so links can open it.'
+        ),
+    }
 
 @app.get("/tunnel")
 async def tunnel_status():
@@ -3338,7 +3381,7 @@ async def app_start(name: str):
     try:
         state = await asyncio.to_thread(start_app, name)
         print(f"[apps] started {name} on port {state['port']}")
-        return state
+        return _with_app_name_warning(name, state)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=404)
     except RuntimeError as e:
@@ -3369,7 +3412,8 @@ async def app_restart(name: str):
     if invalid := _invalid_app_name(name):
         return invalid
     try:
-        return await asyncio.to_thread(restart_app, name)
+        state = await asyncio.to_thread(restart_app, name)
+        return _with_app_name_warning(name, state)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
     except RuntimeError as exc:
@@ -3883,8 +3927,8 @@ async def serve_app(app_name: str, request: Request, path: str = ""):
     app port (no proxy). Accessing /app/{name}/ while it's running
     redirects to the direct port URL so the browser lands on the right origin.
     """
-    if not re.match(r"^[a-zA-Z][a-zA-Z0-9_-]*$", app_name):
-        return JSONResponse({"error": "invalid app name"}, status_code=400)
+    if not _APP_LINK_NAME_RE.fullmatch(app_name):
+        return JSONResponse({"error": _INVALID_APP_LINK_NAME_MSG}, status_code=400)
     adir = app_dir(app_name)
     if not adir.exists():
         return HTMLResponse(_app_not_found(app_name), status_code=404)
@@ -4170,39 +4214,6 @@ async def tui_page(request: Request):
     })
 
 
-@app.get("/terminal")
-async def terminal_page(request: Request):
-    return templates.TemplateResponse(request, "terminal.html", context={
-        "cache_bust": int(time.time()),
-    })
-
-
-@app.get("/settings")
-async def settings_page(request: Request):
-    """Shared configuration surface for the lodge and desktop shell."""
-    harnesses = harness_metadata()
-    return templates.TemplateResponse(request, "settings.html", context={
-        "active_nav": "settings",
-        "cache_bust": int(time.time()),
-        "harness_default": get_default_harness(),
-        "harnesses": harnesses,
-        "harness_labels": {harness["id"]: harness["label"] for harness in harnesses},
-        "idle_timeout": get_idle_timeout(),
-        "flags": await run_in_threadpool(_flags_report_or_none),
-    })
-
-
-def _flags_report_or_none() -> dict | None:
-    """The Settings page shows everything else even when the flag report fails."""
-    try:
-        return _flags_report()
-    except Exception:  # the panel says so; the page stays up
-        import logging
-
-        logging.getLogger(__name__).exception("flag report failed")
-        return None
-
-
 # Flags read once at start are reported as the server saw them then. Only those keys
 # are kept (an absent key stays absent): never the rest of the environment.
 import flag_registry as _flag_registry  # noqa: E402 - container/lib, on the path above
@@ -4247,30 +4258,6 @@ def _flags_report() -> dict:
 async def flags_report():
     """Read-only: there is no route that changes a flag."""
     return JSONResponse(await run_in_threadpool(_flags_report), headers={"Cache-Control": "no-store"})
-
-
-@app.get("/w/{wolt_name}")
-async def lodge_wolt_page(request: Request, wolt_name: str):
-    """The lodge-native page for one persistent collaborator."""
-    wolt_dir = _builtin_wolt_dir(wolt_name)
-    if wolt_dir is None:
-        return PlainTextResponse("Not found", status_code=404)
-    config = next((w for w in _configured_wolts() if w.get("dir") == wolt_name), {})
-    return templates.TemplateResponse(request, "wolt.html", context={
-        "active_nav": "",
-        "cache_bust": int(time.time()),
-        "wolt_name": wolt_name,
-        "wolt": config,
-    })
-
-
-@app.get("/connectors")
-async def connectors_page(request: Request):
-    """Show lodge address and messaging connector health."""
-    return templates.TemplateResponse(request, "connectors.html", context={
-        "active_nav": "connectors",
-        "cache_bust": int(time.time()),
-    })
 
 
 _CONNECTOR_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -4433,53 +4420,6 @@ async def teams_settings_post(request: Request):
     return await _teams_settings(request, work)
 
 
-@app.get("/teams")
-async def teams_page(request: Request):
-    """Point to session-scoped team discovery without reading a roster."""
-    return templates.TemplateResponse(request, "teams.html", context={
-        "active_nav": "teams",
-        "cache_bust": int(time.time()),
-    })
-
-
-@app.get("/inbox")
-async def inbox_page(request: Request):
-    """Each agent's mailbox by counts, read from /inbox/summary; never message text."""
-    return templates.TemplateResponse(request, "inbox.html", context={
-        "active_nav": "inbox",
-        "cache_bust": int(time.time()),
-    })
-
-
-@app.get("/wolves")
-async def wolves_page(request: Request):
-    """The wolves: every scheduled wake-up in the lodge, editable in place.
-
-    The page renders the wolt picker from disk and reads everything else from
-    the /wolf/crons API, the same one `woltspace wolf` drives.
-    """
-    wolts = [
-        {"name": wolt["dir"], "type": wolt.get("type", "rodent"), "emoji": wolt["emoji"]}
-        for wolt in _configured_wolts()
-    ]
-    return templates.TemplateResponse(request, "wolves.html", context={
-        "active_nav": "wolves",
-        "cache_bust": int(time.time()),
-        "wolts": wolts,
-    })
-
-
-@app.get("/a/{app_name}")
-async def app_page(app_name: str, request: Request):
-    if not get_app(app_name):
-        return PlainTextResponse("App not found", status_code=404)
-    return templates.TemplateResponse(request, "app.html", context={
-        "active_nav": "apps",
-        "app_name": app_name,
-        "cache_bust": int(time.time()),
-    })
-
-
 # jerpint: this one will be important to nail we might review onboarding flow
 @app.get("/onboard")
 async def onboard_page():
@@ -4513,29 +4453,21 @@ async def lodge_page_call(path: str, request: Request):
     return await lodge_page.forward(request)
 
 
-def _classic_home(request: Request):
-    return templates.TemplateResponse(request, "home.html", context={
-        "active_nav": "home",
-        "cache_bust": int(time.time()),
-    })
-
-
-@app.get("/classic")
-async def classic_home(request: Request):
-    """The home page from before the Lodge."""
-    return _classic_home(request)
+def _lodge_off(request: Request):
+    return templates.TemplateResponse(
+        request, "lodge_off.html",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 # --- Catch-all: static files ---
 
 @app.get("/{path:path}")
 async def catch_all(path: str, request: Request):
-    # Root → the Lodge page. The earlier home answers at /classic, at its own
-    # views (/?view=wolts), and at the root while the Lodge page is off.
     if path == "" or path == "/":
-        if lodge_page.running() and "view" not in request.query_params:
+        if lodge_page.running():
             return await lodge_page.forward(request)
-        return _classic_home(request)
+        return _lodge_off(request)
     if lodge_page.serves(f"/{path}") and lodge_page.running():
         return await lodge_page.forward(request)
 

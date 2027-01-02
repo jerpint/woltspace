@@ -231,30 +231,3 @@ def test_legacy_onboard_url_returns_to_the_single_lodge_surface(tmp_path, monkey
 
     assert response.status_code == 307
     assert response.headers["location"] == "/"
-
-
-def test_home_picker_is_registry_driven_and_auth_agnostic(tmp_path, monkeypatch):
-    home = (ROOT / "templates" / "home.html").read_text()
-    script = (ROOT / "public" / "static" / "lodge.js").read_text()
-
-    assert "Pick your harness" in home
-    assert "switch it anytime in Settings" in home
-    assert "harnessList.forEach" in script
-    assert "/onboarding/harness" in script
-    assert "/onboard-status" not in script
-    assert "id === 'claude'" not in script
-
-
-def test_create_modal_uses_the_selected_harness_models():
-    modal = (ROOT / "templates" / "partials" / "create-modal.html").read_text()
-    script = (ROOT / "public" / "static" / "lodge.js").read_text()
-
-    assert "opus" not in modal.lower()
-    assert "sonnet" not in modal.lower()
-    assert "haiku" not in modal.lower()
-    assert 'id="create-harness"' in modal
-    assert "you can change it later in Settings" in modal
-    assert "modelLabelFor(createSelectedHarness, card.dataset.type)" in script
-    assert "harness: createSelectedHarness" in script
-    assert "This wolt will use" not in script
-    assert "modelLabelFor" in script

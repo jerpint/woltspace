@@ -340,7 +340,6 @@
       gap: 8px;
     }
     .tb-back { padding: 6px 8px; }
-    #wolt-back-name { display: none; }
     .tb-wolt-name { max-width: 100px; }
     .tb-actions {
       width: 100%;
@@ -367,10 +366,6 @@
       <path d="M10 20v-6h4v6"/>
       <path d="M5 15h3M16 15h3"/>
     </svg>
-  </a>
-  <a class="tb-back" id="wolt-back" href="/" title="Back to this wolt's sessions" hidden>
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5m0 0l7 7m-7-7l7-7"/></svg>
-    <span id="wolt-back-name">wolt</span>
   </a>
 
   <div class="tb-wolt">
@@ -442,13 +437,6 @@
       const w = wolts.find(w => w.dir === woltName || w.name === woltName);
       if (!w) return;
       document.getElementById('wolt-avatar').textContent = woltEmoji(w);
-      // Back to the wolt's page, where its sessions are listed.
-      const back = document.getElementById('wolt-back');
-      back.href = `/w/${encodeURIComponent(w.dir || w.name)}`;
-      const label = w.display_name || w.name || w.dir;
-      document.getElementById('wolt-back-name').textContent = label;
-      back.setAttribute('aria-label', `Back to ${label}`);
-      back.hidden = false;
     }).catch(() => {});
 
   const preview = document.getElementById('preview');
