@@ -50,7 +50,7 @@ CODEX_CONFIG = {  # each level of POLICY_FLAGS["codex"] as app-server config; a 
 DISCOVERY = FIRST_STATE = 10.0  # seconds: one thread discovery pass; a connection's first usable status
 JOIN_AGAIN = 1.0  # seconds before a codex thread that could not be joined is tried again
 BACKOFF, BACKOFF_CAP = 0.5, 10.0  # the codex observer's pause after each try, doubling to the cap
-STABLE_WATCH = 5.0  # seconds a codex watch must last before a drop starts that pause over
+STABLE_WATCH = 30.0  # seconds a codex watch must last before a drop starts that pause over
 CODEX_WS_MAX_SIZE = 64 * 1024 * 1024  # one app-server reply holds a whole thread; the library's default is 1 MiB
 log = logging.getLogger("native.launch")
 

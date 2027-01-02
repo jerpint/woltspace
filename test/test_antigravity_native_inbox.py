@@ -327,7 +327,7 @@ def test_lane_handles_pre_ready_paste_and_not_ready_wait(tmp_path, monkeypatch):
     fake_store = type("S", (), {
         "root": tmp_path,
         "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {},
-                                              "waiting": [{"seq": 1}]},
+                                              "waiting": [{"seq": 1}], "human_seq": None},
         "high_water": lambda self, w: 1,
     })()
     monkeypatch.setattr(sessions, "resolve_active_session", lambda w, r=None: "pal-1")
@@ -389,7 +389,7 @@ def test_pre_ready_paste_not_ready_arms_later_instead_of_immediate_queued_not_re
     fake_store = type("S", (), {
         "root": tmp_path,
         "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {},
-                                              "waiting": [{"seq": 1}]},
+                                              "waiting": [{"seq": 1}], "human_seq": None},
         "high_water": lambda self, w: 1,
     })()
     monkeypatch.setattr(sessions, "resolve_active_session", lambda w, r=None: "pal-1")
@@ -440,7 +440,7 @@ def test_pending_boot_prompt_blocks_paste_and_suppresses_queued_not_ready_within
     fake_store = type("S", (), {
         "root": tmp_path,
         "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {},
-                                              "waiting": [{"seq": 1}]},
+                                              "waiting": [{"seq": 1}], "human_seq": None},
         "high_water": lambda self, w: 1,
     })()
     monkeypatch.setattr(sessions, "resolve_active_session", lambda w, r=None: "pal-boot")
@@ -549,7 +549,7 @@ def test_pre_ready_paste_switches_to_native_when_ready_json_appears_mid_wait(tmp
     fake_store = type("S", (), {
         "root": tmp_path,
         "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {},
-                                              "waiting": [{"seq": 1}]},
+                                              "waiting": [{"seq": 1}], "human_seq": None},
         "high_water": lambda self, w: 1,
     })()
 

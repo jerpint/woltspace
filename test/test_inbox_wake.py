@@ -2129,3 +2129,56 @@ def test_a_hint_to_one_session_never_stands_for_older_mail_another_was_not_hinte
     assert turns.end(3) == ["pal-a"]
     sys.modules["native_adapters"].deliver = place  # pal-b's turn is over
     assert turns.end(3) == ["pal-a", "pal-b"]
+
+
+@pytest.mark.parametrize("lift", ["the window moves on", "the owner writes", "a rearm", "a new attempt"])
+def test_an_attempt_gets_so_many_hints_in_a_window_however_fast_it_takes_new_mail(lodge, turns, notices, caplog, lift):
+    lodge.store = inbox.Store(lodge.root, limits(keys=60))
+    token, sent = turns.tokens["pal-a"], []
+    for i in range(25):  # one every 10 s; each one it was hinted for, it takes
+        turns.now = i * 10
+        sent.append(lodge.store.admit("iwcl", f"m{i}", "pal", "hello", human=False))
+        inbox_wake.notify_admitted(lodge.root, sent[-1])
+        if i < 20:
+            got = lodge.store.fetch(token)
+            lodge.store.ack(token, got.seq, got.claim)
+            turns.end()  # with nothing queued
+    assert turns.end(5) == ["pal-a"] * 20 == ["pal-a"] * inbox_wake.HINT_CAP
+    assert [round(delay) for delay, _ in turns.timers] == [400]  # one look, when the first hint is 600 s old
+    assert [r.message for r in caplog.records if "capped" in r.message] == [
+        "inbox hints to pal-a capped: 20 in 600s; its mail stays queued"]
+    waiting = [m["seq"] for m in lodge.store.wake_facts("pal", None)["unanswered"]]
+    assert waiting == [m.seq for m in sent[20:]]  # never recorded as hinted
+    attempt = "a1"
+    if lift == "the window moves on":
+        turns.now = 600
+        turns.timers[0][1]()
+    elif lift == "the owner writes":
+        owner = mail(lodge, "owner")
+        inbox_wake.notify_admitted(lodge.root, owner)
+        assert notices.lines == [("hinted", [owner.seq], "pal-a", None)]
+        lodge.store.admit("iwcl", "late", "pal", "hello", human=False)  # others' newer mail still waits
+    elif lift == "a rearm":
+        inbox_wake.rearm(lodge.root, "pal")
+    else:
+        attempt = "a2"
+        lodge.registry.update("pal-a", attempt=attempt)
+    assert turns.end(5, attempt=attempt) == ["pal-a"] * 21  # hinted at once, and once
+
+
+def test_a_window_that_ran_out_with_no_hint_since_is_forgotten_with_the_queue(lodge, turns):
+    place = sys.modules["native_adapters"].deliver
+    mail(lodge)
+    assert turns.end() == ["pal-a"]
+    turns.now = inbox_wake.HINT_WINDOW
+    sys.modules["native_adapters"].deliver = lambda record, hint: ("pending", "busy")
+    mail(lodge, "k2")
+    turns.end()  # looked at, and not hinted: no hint is left in the window
+    for _ in range(2):
+        got = lodge.store.fetch(turns.tokens["pal-a"])
+        lodge.store.ack(turns.tokens["pal-a"], got.seq, got.claim)
+    turns.end()  # with nothing queued
+    assert inbox_wake._WINDOWS.get((str(lodge.root), "pal", "pal-a")) is None
+    sys.modules["native_adapters"].deliver = place
+    mail(lodge, "k3")
+    assert turns.end(3) == ["pal-a"] * 2

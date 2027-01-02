@@ -38,7 +38,9 @@ own lane is the rest of this description:
     (ready kind=turn_end) is a wake that hints once if mail is still queued.
   However often an attempt is looked at, mail it was already hinted for is hinted again only
   after a growing wait, and only so many times (_REPEATS), then the senders and the owner are
-  told once; newer mail, or a queue the session has begun to take, is hinted at once.
+  told once; newer mail, or a queue the session has begun to take, is hinted at once. Over all
+  of it, an attempt gets at most HINT_CAP hints in HINT_WINDOW seconds: what comes after them
+  waits for the window to move on, except the owner's new mail.
   submitted, pending, unknown, unavailable and failed are transport facts; none changes
   custody, and none is retried here. Mail waits for the agent's own fetch and ack.
 - no live session: all mail brings the wolt up (the owner's rule). The wolt's
@@ -105,6 +107,8 @@ _TIMERS: set[tuple] = set()  # lanes with a recheck timer running
 # the most hints in all. Any engine: a turn end reported over and over must not become a hint each time
 REPEAT_HINT_BASE, REPEAT_HINT_CAP, REPEAT_HINT_MAX = 30.0, 900.0, 10
 _REPEATS: dict[tuple, dict] = {}  # (root, wolt, session): the hints in a row that moved nothing
+HINT_CAP, HINT_WINDOW = 20, 600.0  # the most hints to one attempt in any so many seconds, whatever the mail
+_WINDOWS: dict[tuple, dict] = {}  # (root, wolt, session): the attempt's latest hints; taking the mail does not clear it
 _clock = time.monotonic
 
 
@@ -171,7 +175,7 @@ def rearm(wolts_dir, wolt: str) -> dict:
         for record in registry.records(wolt=wolt):  # any unresolved launch of the agent refuses it
             sessions.refuse_unresolved(record)
         store.set_wake(wolt, _kept(facts["wake"]), reset=True)
-    _forget_hints(str(wolts_dir), wolt)
+    _forget_hints(str(wolts_dir), wolt, windows=True)
     _schedule(str(wolts_dir), wolt)
     return {"wolt": wolt, "rearmed": True}
 
@@ -379,13 +383,16 @@ def _lane(store, registry, root: str, wolt: str, lane: str | None, once: bool, t
     key, span = (root, live), (facts["waiting"][0]["seq"], facts["waiting"][-1]["seq"])  # oldest, newest queued
     with _GUARD:  # one operation on a session at a time, whichever workers want it
         flight = _HINTS.get(key)
-        held = None if flight else _held_back(root, wolt, live, record.get("attempt"), lane, span)
+        held = None if flight else (_held_back(root, wolt, live, record.get("attempt"), lane, span)
+                                    or _capped(root, wolt, live, record.get("attempt"), lane, facts["human_seq"]))
         if flight is None and not held:
             mine = _HINTS[key] = {"attempt": record.get("attempt"), "mark": None, "result": None,
                                   "done": threading.Event()}
     if held == "spent":  # the last hint had its wait too: said once, and the mail stays queued
         _notice(root, wolt, "no_progress", lane)
         return answer(("blocked", {"reason": "no_progress"}))
+    if held == "capped":
+        return  # a wait, unanswered: its timer looks again
     if held:  # an earlier hint to this attempt covers this mail: answered as that hint, none sent now
         return answer(("hinted", {"session": live}))
     if flight is not None:
@@ -512,6 +519,36 @@ def _held_back(root: str, wolt: str, live: str, attempt: str | None, lane: str |
     return "held"
 
 
+def _capped(root: str, wolt: str, live: str, attempt: str | None, lane: str | None,
+            human_seq: int | None) -> str | None:
+    """Under _GUARD. "capped": this attempt had HINT_CAP hints within HINT_WINDOW, and the lane holds no
+    owner's mail newer than the last of them. One timer per lane looks again when a hint is free."""
+    key, now = (root, wolt, live), _clock()
+    window = _WINDOWS.get(key)
+    if window is None or window["attempt"] != attempt:
+        return None
+    times = window["times"] = [at for at in window["times"] if now - at < HINT_WINDOW]
+    if len(times) < HINT_CAP:
+        window["warned"] = False
+        return None
+    if human_seq is not None and human_seq > window["seq"]:
+        return None
+    if not window["warned"]:
+        window["warned"] = True
+        log.warning("inbox hints to %s capped: %d in %.0fs; its mail stays queued", live, len(times), HINT_WINDOW)
+    if lane not in window["armed"]:
+        window["armed"].add(lane)
+
+        def fire():
+            with _GUARD:
+                if _WINDOWS.get(key) is not window:
+                    return  # a new attempt or a rearm since
+                window["armed"].discard(lane)
+            _schedule(root, wolt, lane=lane)
+        _timer(max(1.0, times[-HINT_CAP] + HINT_WINDOW - now), fire)
+    return "capped"
+
+
 def _hint_sent(root: str, wolt: str, live: str, attempt: str | None, lane: str | None, span: tuple[int, int],
                mark: int) -> None:
     """A hint reached the attempt and covers every seq up to mark: one more in a row, and the next
@@ -523,13 +560,22 @@ def _hint_sent(root: str, wolt: str, live: str, attempt: str | None, lane: str |
             entry = _REPEATS[key] = {"attempt": attempt, "oldest": {lane: span[0]}, "count": 0, "armed": False,
                                      "told": set()}
         entry["seq"], entry["count"] = mark, entry["count"] + 1
+        window = _WINDOWS.get(key)
+        if window is None or window["attempt"] != attempt:
+            window = _WINDOWS[key] = {"attempt": attempt, "times": [], "armed": set(), "warned": False}
+        window["times"].append(_clock())
+        window["seq"] = mark
         entry["next_at"] = _clock() + min(REPEAT_HINT_BASE * 2 ** (entry["count"] - 1), REPEAT_HINT_CAP)
 
 
-def _forget_hints(root: str, wolt: str) -> None:
+def _forget_hints(root: str, wolt: str, windows: bool = False) -> None:
+    """The wolt's counts start over. windows: its hint windows too, and not only those that ran out."""
     with _GUARD:
         for key in [k for k in _REPEATS if k[:2] == (root, wolt)]:
             del _REPEATS[key]
+        for key in [k for k, window in _WINDOWS.items() if k[:2] == (root, wolt)
+                    and (windows or not window["times"] or _clock() - window["times"][-1] >= HINT_WINDOW)]:
+            del _WINDOWS[key]
 
 
 def _later(root: str, wolt: str, lane: str | None) -> bool:

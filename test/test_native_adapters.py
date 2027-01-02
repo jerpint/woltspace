@@ -919,7 +919,7 @@ def test_the_codex_observer_outlasts_every_old_window_and_stops_with_its_attempt
     assert len(watches) == 3 if end == "retired" else 300 <= clock[0] < 310
 
 
-@pytest.mark.parametrize("lasted, pauses_after", [(5.0, [0.5, 1, 2, 4]), (4.9, [8, 10, 10, 10])])
+@pytest.mark.parametrize("lasted, pauses_after", [(30.0, [0.5, 1, 2, 4]), (29.9, [8, 10, 10, 10])])
 def test_the_codex_observer_backs_off_on_failed_tries_and_starts_over_after_a_lasting_watch(lodge, monkeypatch, lasted,
                                                                                           pauses_after):
     wolts, _ = lodge
