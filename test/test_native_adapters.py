@@ -963,6 +963,9 @@ def test_a_codex_reconnect_announces_only_a_turn_that_really_ended(lodge, monkey
 
     def app_server(conn):
         first, size, then = next(script)
+        late = threading.Timer(5, conn.close)  # a watch that never joins is a failure, not a hang
+        late.daemon = True
+        late.start()
         try:
             for raw in conn:
                 message = json.loads(raw)
@@ -988,20 +991,58 @@ def test_a_codex_reconnect_announces_only_a_turn_that_really_ended(lodge, monkey
     assert said.count("turn_end") == announced
 
 
-def test_a_codex_call_takes_a_reply_over_the_librarys_default_size(tmp_path):
+@pytest.mark.parametrize("mirror", [True, False])
+def test_a_long_codex_thread_is_watched_on_one_connection_with_the_chat_mirror_on_or_off(lodge, monkeypatch, mirror):
+    """With the mirror on, the watch joins the thread (approvals) and reads its newest turn: both replies can be
+    over the websocket library's 1 MiB default. With it off, neither is ever asked for."""
     from websockets.sync.server import unix_serve
+    wolts, _ = lodge
+    (wolts / "woltspace.json").write_text(json.dumps({"chat_mirror": {"enabled": mirror, "permissions": mirror}}))
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(wolts))
+    monkeypatch.setenv("WOLTSPACE_WOLT_SESSION", "pal-x")
+    native = na.prepare(wolts, "pal-x", "codex", "a1")
+    assert native
+    directory, big, asked, said, shown, slept = Path(native["addr"]), "x" * 1_500_000, [], [], [], []
+    ended = threading.Event()
+    monkeypatch.setattr(launch, "announce_ready", lambda attempt, kind="ready": (said.append(kind), ended.set()))
+    monkeypatch.setattr(launch, "codex_thread", lambda plan, cwd, deadline: "t1")
+    monkeypatch.setattr(launch.chat_mirror, "report", lambda root, session, event, text: shown.append((event, text)))
+    monkeypatch.setattr(launch, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=slept.append))
+
+    def turn(name, answer):
+        return {"id": name, "items": [{"id": f"u-{name}", "type": "userMessage", "content": [{"type": "text", "text": "hi"}]},
+                                      {"id": f"a-{name}", "type": "agentMessage", "text": answer}]}
 
     def app_server(conn):
+        # the drop comes once the turn's end is announced, or when it never is
+        threading.Thread(target=lambda: (ended.wait(10), conn.close()), daemon=True).start()
         for raw in conn:
-            if "id" in (message := json.loads(raw)):
-                conn.send(json.dumps({"id": message["id"], "result": {"data": "x" * 1_500_000}}))
-    with unix_serve(app_server, str(tmp_path / "s")) as server:
+            message = json.loads(raw)
+            method, result = message.get("method"), {}
+            asked.append(method)
+            if method == "thread/read":
+                result = {"thread": {"status": {"type": "idle"}}}
+            elif method == "thread/resume":
+                result = {"thread": big}
+            elif method == "thread/turns/list":  # the first look is at a turn from before the watch
+                result = {"data": [turn("old", big) if asked.count(method) == 1 else turn("new", big)]}
+            if "id" in message:
+                conn.send(json.dumps({"id": message["id"], "result": result}))
+            if method == ("thread/resume" if mirror else "thread/read"):
+                for kind in ("active", "idle"):  # one turn runs
+                    conn.send(json.dumps({"method": "thread/status/changed",
+                                          "params": {"threadId": "t1", "status": {"type": kind}}}))
+    with unix_serve(app_server, str(directory / "app.sock")) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            [turns] = launch._codex_rpc(str(tmp_path / "s"), [("thread/turns/list", {})])
+            launch.observe_codex({"sock": str(directory / "app.sock")}, "/w", directory, native, lambda: not slept)
         finally:
             server.shutdown()
-    assert len(turns["data"]) == 1_500_000
+    assert said.count("turn_end") == 1  # the one turn that ran, and none for the idle it began with
+    assert asked.count("thread/read") == 1 and slept == [0.5]  # one watch, which ended only with the server's drop
+    assert asked.count("thread/resume") == (1 if mirror else 0)
+    assert asked.count("thread/turns/list") == (3 if mirror else 0)
+    assert shown == ([("UserPromptSubmit", "hi"), ("Stop", big)] if mirror else [])
 
 
 def test_a_codex_watch_says_whether_it_saw_a_status(lodge):
