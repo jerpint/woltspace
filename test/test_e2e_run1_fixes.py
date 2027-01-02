@@ -190,11 +190,12 @@ class TestPlatformFilesGetRealMimeTypes:
     @pytest.mark.parametrize("name,expected", [
         ("favicon.svg", "image/svg+xml"),
         ("manifest.json", "application/json"),
-        ("style.css", "text/css"),
+        ("wolt-shell/shell.css", "text/css"),
         ("onboard.html", "text/html"),
     ])
     def test_each_extension_is_answered_as_itself(self, tmp_path, monkeypatch,
                                                   name, expected):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("x")
 
         response = self._client(tmp_path, monkeypatch).get(f"/{name}")

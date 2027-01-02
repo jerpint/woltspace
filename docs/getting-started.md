@@ -103,7 +103,7 @@ To update, ask a wolt to "update Woltspace" or run `woltspace update` ([more](up
 | Have a small tool built and keep it | ask a wolt for an app; it appears under [Apps](lodge-app.md#apps-and-scheduled-jobs) |
 | Put your apps on your own domain | set up [app subdomains](wildcard-subdomain-setup.md) |
 | Use the lodge from your phone | [put it on your Tailscale network](tailscale.md), then [install the app](lodge-app.md#on-your-phone) |
-| Talk from Telegram, Slack or WhatsApp | `/connectors` in the lodge, "Set up with a wolt"; then [these commands](chat-commands.md) |
+| Talk from Telegram, Slack or WhatsApp | open Connectors in the Lodge app (`/`), "Set up with a wolt"; then [these commands](chat-commands.md) |
 | Speak instead of typing | [turn voice on](voice.md) |
 | Use another engine or model | [switch a wolt's engine](switching-models.md) |
 

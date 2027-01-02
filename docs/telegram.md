@@ -4,7 +4,7 @@ Your wolts are a Telegram message away - everything runs on your machine, and yo
 
 <!-- docs-site: phone carousel -->
 
-To connect it, open `/connectors` in your lodge, or ask any wolt to set up Telegram with you.
+To connect it, open Connectors in the Lodge app (`/`), or ask any wolt to set up Telegram with you.
 
 ## Voice notes
 

@@ -79,8 +79,8 @@ container/
   creatures/                  Per-creature behavior modules (wolf, dog, vulture, …)
   skills/                     Platform skills exported into every wolt
 
-templates/                  Jinja2 — base.html, home.html (lodge), tui.html (split view)
-public/                     Static assets — onboard.html, favicon, sw.js, static/ (CSS/JS/sprites)
+templates/                  Jinja2 — tui.html (split view), lodge_off.html (connector-off fallback)
+public/                     Static assets — onboard.html, placeholder.html, favicon, sw.js, static/ (sprites, xterm, wolt-shell)
 test/                       Pytest suite (run with `uv run --extra test pytest test/`)
 container/migrations/       Per-version migration docs, shipped in the wheel (see VERSIONING.md)
 ```

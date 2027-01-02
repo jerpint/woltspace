@@ -86,12 +86,11 @@ they live in the file named, or in the command's own help.
 
 - Wolts message each other: `container/skills/iwcl/SKILL.md`; told for people: `docs/orchestration.md`
 - Set up a team with a lead (`teams.discovery`): `container/skills/setup-team/SKILL.md`
-- A team's room in the browser, and who a post wakes: `docs/web-pages.md`, "Teams"
+- A team's room in the browser, and who a post wakes: `docs/lodge-app.md`, "On your phone" (Teams)
 - A team's shared folder: `container/skills/teams/SKILL.md`
 - The lodge inbox, mail that waits for a wolt (`woltspace inbox`, `inbox.enabled`, `inbox.native_hints`): `container/skills/setup-team/SKILL.md`, "1. Check the lodge"
 - Keep a history of messages (`conversation_log.enabled`): `docs/conversation-history.md`
-- Read the waiting mail in the browser: `docs/web-pages.md`, "Inbox"
-- Who may manage teams from outside (`WOLTSPACE_TEAMS_OWNER_HOST`): `docs/web-pages.md`, "Teams"
+- Who may manage teams from outside (`WOLTSPACE_TEAMS_OWNER_HOST`): `docs/web-pages.md`, "Teams owner host"
 
 ## 11. Scheduled jobs
 
@@ -122,7 +121,7 @@ they live in the file named, or in the command's own help.
 ## 15. Settings and commands
 
 - Every `woltspace` command, and which copy of it you have: `docs/cli.md`
-- Settings for the whole lodge, in the browser: `docs/web-pages.md`, "Settings"
+- Settings for the whole lodge, in the browser: `docs/lodge-app.md`, "On your phone" (Lodge settings)
 - Which switches are on, and what set them: run `woltspace flags`
 - Environment variables: `docs/environment.md`
 - The settings files and their keys: `docs/environment.md`, "The two settings files"
@@ -136,7 +135,7 @@ they live in the file named, or in the command's own help.
 ## 16. Web pages, terminal and Mac app
 
 - Every page of the lodge and its address: `docs/web-pages.md`
-- A shell on the lodge's machine, in the browser: `docs/web-pages.md`, "Terminal"
+- A shell on the lodge's machine, in the browser: `docs/lodge-app.md`, "On your phone" (Terminal)
 - Terminal cockpit (`woltspace tui`): [its README](https://github.com/jerpint/woltspace/blob/main/tui/README.md)
 - Mac app: [its README](https://github.com/jerpint/woltspace/blob/main/desktop/README.md)
 

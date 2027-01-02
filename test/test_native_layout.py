@@ -40,7 +40,8 @@ def test_source_installation_root_contains_runtime_and_assets():
     assert (root / "server").is_dir()
     assert (root / "container" / "lib" / "sessions.py").is_file()
     assert (root / "public" / "static").is_dir()
-    assert (root / "templates" / "home.html").is_file()
+    assert (root / "templates" / "tui.html").is_file()
+    assert (root / "templates" / "lodge_off.html").is_file()
 
 
 def test_native_layout_defaults_below_real_home(tmp_path, monkeypatch):

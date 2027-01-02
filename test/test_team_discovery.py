@@ -308,10 +308,6 @@ def test_lodge_directory_reads_the_roster_without_changing_it(lodge, directory_c
         ]},
         {"team_id": closed, "name": "Dispatch", "slug": "dispatch", "lead": None, "members": []},
     ]}
-    page = directory_client.get("/teams")
-    assert page.status_code == 200
-    assert "Survey" not in page.text and "Dispatch" not in page.text
-    assert "Survey" not in directory_client.get("/static/teams.css").text
     assert db.read_bytes() == before
 
     roster.delete(active)

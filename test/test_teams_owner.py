@@ -71,7 +71,10 @@ def test_rejects_forwarded_identity_and_missing_configuration(monkeypatch, sign)
 
 @pytest.fixture
 def surfaces(tmp_path, monkeypatch, sign):
+    import lodge_db
+
     (tmp_path / "woltspace.json").write_text('{"teams":{"discovery":true},"inbox":{"enabled":true}}')
+    lodge_db.connect(tmp_path).close()
     monkeypatch.setattr(lodge, "WOLTS_DIR", tmp_path)
     monkeypatch.setattr(lodge.tunnel_mgr, "get_tunnel_mode", lambda: "named")
     monkeypatch.setattr(lodge.tunnel_mgr, "get_tunnel_domain", lambda: "owner.test")
@@ -81,15 +84,17 @@ def surfaces(tmp_path, monkeypatch, sign):
 
 
 def test_owner_host_serves_only_teams(surfaces):
-    client, _ = surfaces
+    client, sign = surfaces
     assert lodge._extract_app_subdomain("teams.owner.test") is None
     assert lodge._extract_app_subdomain("example.owner.test") == "example"
-    assert client.get("/", follow_redirects=False).headers["location"] == "/teams"
-    assert client.get("/teams").status_code == 200
-    assert client.get("/static/teams.js").status_code == 200
-    for path in ("/wolt/alpha/site/", "/apps", "/app/example/", "/uploads/file.html",
+    for path in ("/", "/teams", "/static/teams.js",
+                 "/wolt/alpha/site/", "/apps", "/app/example/", "/uploads/file.html",
                  "/tools/example/", "/api/teams/unknown", "/connectors", "/livereload"):
-        assert client.get(path).status_code == 404, path
+        assert client.get(path, follow_redirects=False).status_code == 404, path
+    assert client.get(
+        "/api/teams/directory",
+        headers={"Cf-Access-Jwt-Assertion": sign()["Cf-Access-Jwt-Assertion"]},
+    ).status_code == 200
     assert client.options("/api/teams/settings").status_code == 404
     regular = client.get("https://lodge.owner.test/health")
     assert regular.status_code == 200

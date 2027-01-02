@@ -1102,10 +1102,7 @@ async def request_origin_guard(request: Request, call_next):
     hostname, _port = _split_host(host_header)
     if hostname and hostname == _teams_owner_hostname():
         path, method = request.url.path, request.method
-        if path == "/" and method in {"GET", "HEAD"}:
-            return RedirectResponse("/teams", status_code=307)
-        shell = method in {"GET", "HEAD"} and (path == "/teams" or path.startswith("/static/"))
-        if not shell and method not in _OWNER_TEAMS_API_METHODS.get(path, ()):
+        if method not in _OWNER_TEAMS_API_METHODS.get(path, ()):
             return JSONResponse({"error": "not found"}, status_code=404)
     elif not _allowed_http_hostname(hostname):
         # Say who knocked: a refused Host is how a stray tunnel to this port shows itself.
@@ -4202,39 +4199,6 @@ async def tui_page(request: Request):
     })
 
 
-@app.get("/terminal")
-async def terminal_page(request: Request):
-    return templates.TemplateResponse(request, "terminal.html", context={
-        "cache_bust": int(time.time()),
-    })
-
-
-@app.get("/settings")
-async def settings_page(request: Request):
-    """Shared configuration surface for the lodge and desktop shell."""
-    harnesses = harness_metadata()
-    return templates.TemplateResponse(request, "settings.html", context={
-        "active_nav": "settings",
-        "cache_bust": int(time.time()),
-        "harness_default": get_default_harness(),
-        "harnesses": harnesses,
-        "harness_labels": {harness["id"]: harness["label"] for harness in harnesses},
-        "idle_timeout": get_idle_timeout(),
-        "flags": await run_in_threadpool(_flags_report_or_none),
-    })
-
-
-def _flags_report_or_none() -> dict | None:
-    """The Settings page shows everything else even when the flag report fails."""
-    try:
-        return _flags_report()
-    except Exception:  # the panel says so; the page stays up
-        import logging
-
-        logging.getLogger(__name__).exception("flag report failed")
-        return None
-
-
 # Flags read once at start are reported as the server saw them then. Only those keys
 # are kept (an absent key stays absent): never the rest of the environment.
 import flag_registry as _flag_registry  # noqa: E402 - container/lib, on the path above
@@ -4279,30 +4243,6 @@ def _flags_report() -> dict:
 async def flags_report():
     """Read-only: there is no route that changes a flag."""
     return JSONResponse(await run_in_threadpool(_flags_report), headers={"Cache-Control": "no-store"})
-
-
-@app.get("/w/{wolt_name}")
-async def lodge_wolt_page(request: Request, wolt_name: str):
-    """The lodge-native page for one persistent collaborator."""
-    wolt_dir = _builtin_wolt_dir(wolt_name)
-    if wolt_dir is None:
-        return PlainTextResponse("Not found", status_code=404)
-    config = next((w for w in _configured_wolts() if w.get("dir") == wolt_name), {})
-    return templates.TemplateResponse(request, "wolt.html", context={
-        "active_nav": "",
-        "cache_bust": int(time.time()),
-        "wolt_name": wolt_name,
-        "wolt": config,
-    })
-
-
-@app.get("/connectors")
-async def connectors_page(request: Request):
-    """Show lodge address and messaging connector health."""
-    return templates.TemplateResponse(request, "connectors.html", context={
-        "active_nav": "connectors",
-        "cache_bust": int(time.time()),
-    })
 
 
 _CONNECTOR_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -4465,53 +4405,6 @@ async def teams_settings_post(request: Request):
     return await _teams_settings(request, work)
 
 
-@app.get("/teams")
-async def teams_page(request: Request):
-    """Point to session-scoped team discovery without reading a roster."""
-    return templates.TemplateResponse(request, "teams.html", context={
-        "active_nav": "teams",
-        "cache_bust": int(time.time()),
-    })
-
-
-@app.get("/inbox")
-async def inbox_page(request: Request):
-    """Each agent's mailbox by counts, read from /inbox/summary; never message text."""
-    return templates.TemplateResponse(request, "inbox.html", context={
-        "active_nav": "inbox",
-        "cache_bust": int(time.time()),
-    })
-
-
-@app.get("/wolves")
-async def wolves_page(request: Request):
-    """The wolves: every scheduled wake-up in the lodge, editable in place.
-
-    The page renders the wolt picker from disk and reads everything else from
-    the /wolf/crons API, the same one `woltspace wolf` drives.
-    """
-    wolts = [
-        {"name": wolt["dir"], "type": wolt.get("type", "rodent"), "emoji": wolt["emoji"]}
-        for wolt in _configured_wolts()
-    ]
-    return templates.TemplateResponse(request, "wolves.html", context={
-        "active_nav": "wolves",
-        "cache_bust": int(time.time()),
-        "wolts": wolts,
-    })
-
-
-@app.get("/a/{app_name}")
-async def app_page(app_name: str, request: Request):
-    if not get_app(app_name):
-        return PlainTextResponse("App not found", status_code=404)
-    return templates.TemplateResponse(request, "app.html", context={
-        "active_nav": "apps",
-        "app_name": app_name,
-        "cache_bust": int(time.time()),
-    })
-
-
 # jerpint: this one will be important to nail we might review onboarding flow
 @app.get("/onboard")
 async def onboard_page():
@@ -4545,29 +4438,21 @@ async def lodge_page_call(path: str, request: Request):
     return await lodge_page.forward(request)
 
 
-def _classic_home(request: Request):
-    return templates.TemplateResponse(request, "home.html", context={
-        "active_nav": "home",
-        "cache_bust": int(time.time()),
-    })
-
-
-@app.get("/classic")
-async def classic_home(request: Request):
-    """The home page from before the Lodge."""
-    return _classic_home(request)
+def _lodge_off(request: Request):
+    return templates.TemplateResponse(
+        request, "lodge_off.html",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 # --- Catch-all: static files ---
 
 @app.get("/{path:path}")
 async def catch_all(path: str, request: Request):
-    # Root → the Lodge page. The earlier home answers at /classic, at its own
-    # views (/?view=wolts), and at the root while the Lodge page is off.
     if path == "" or path == "/":
-        if lodge_page.running() and "view" not in request.query_params:
+        if lodge_page.running():
             return await lodge_page.forward(request)
-        return _classic_home(request)
+        return _lodge_off(request)
     if lodge_page.serves(f"/{path}") and lodge_page.running():
         return await lodge_page.forward(request)
 
