@@ -326,7 +326,8 @@ def test_lane_handles_pre_ready_paste_and_not_ready_wait(tmp_path, monkeypatch):
     pasted, later_calls, answered = [], [], []
     fake_store = type("S", (), {
         "root": tmp_path,
-        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {}},
+        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {},
+                                              "waiting": [{"seq": 1}]},
         "high_water": lambda self, w: 1,
     })()
     monkeypatch.setattr(sessions, "resolve_active_session", lambda w, r=None: "pal-1")
@@ -342,6 +343,7 @@ def test_lane_handles_pre_ready_paste_and_not_ready_wait(tmp_path, monkeypatch):
 
     # 2. Wake attempt active within 120s grace -> not_ready_wait -> arms _later, does NOT paste
     pasted.clear()
+    inbox_wake._REPEATS.clear()  # as a first hint
     reg.update("pal-1", wolt="pal", ag_wake_attempt="att-1", at=time.time() - 20)
     inbox_wake._lane(fake_store, reg, str(tmp_path), "pal", None, False, {}, {"upto": 2}, 0)
     assert not pasted and later_calls == [("pal", None)]
@@ -386,7 +388,8 @@ def test_pre_ready_paste_not_ready_arms_later_instead_of_immediate_queued_not_re
     later_return = [True]
     fake_store = type("S", (), {
         "root": tmp_path,
-        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {}},
+        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {},
+                                              "waiting": [{"seq": 1}]},
         "high_water": lambda self, w: 1,
     })()
     monkeypatch.setattr(sessions, "resolve_active_session", lambda w, r=None: "pal-1")
@@ -436,7 +439,8 @@ def test_pending_boot_prompt_blocks_paste_and_suppresses_queued_not_ready_within
     notices, answered, timers = [], [], []
     fake_store = type("S", (), {
         "root": tmp_path,
-        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {}},
+        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {},
+                                              "waiting": [{"seq": 1}]},
         "high_water": lambda self, w: 1,
     })()
     monkeypatch.setattr(sessions, "resolve_active_session", lambda w, r=None: "pal-boot")
@@ -544,7 +548,8 @@ def test_pre_ready_paste_switches_to_native_when_ready_json_appears_mid_wait(tmp
 
     fake_store = type("S", (), {
         "root": tmp_path,
-        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {}},
+        "wake_facts": lambda self, w, l: {"open": True, "queued": True, "unanswered": True, "senders": ["user"], "wake": {},
+                                              "waiting": [{"seq": 1}]},
         "high_water": lambda self, w: 1,
     })()
 
