@@ -74,6 +74,7 @@ export type Msg = {
   localUrl?: string;
   pending?: boolean;
   failed?: boolean;
+  queued?: boolean; // not sent because the room couldn't be reached: it goes again by itself
   thread?: string;
   origin?: PageOrigin;
   screen?: Screen;
