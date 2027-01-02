@@ -35,11 +35,21 @@ accident. A change that goes against a line here is a change to this file first,
 11. **One list.** Active on top, Recent under it, one scroll. No tabs, no "Earlier": what is over is in Recent, once.
     A group is Active while a seat runs. Recent is a fold that starts closed, and a search looks inside it. There
     is no switch that filters the list.
+    A newer Woltspace release is offered at the top of the list and in the ☰ menu, and only when there is one: on
+    the installed release line it installs from the page; a newer line has migration notes and
+    does not. Either one has "Ask a wolt": the update, done with you by a wolt you pick. The offer is always open: no tap to read it. The one on the list can be
+    put away for that release; the menu keeps it.
 12. **One rule for a chat's name**, everywhere it is shown: the owner's rename, else the session's title, else its
     first words.
 13. **One head line per chat**: who is on the other end and how it stands. A one-wolt chat shows its session, state
     and model; a group shows its seats. The same card behind it on a phone and on the desk.
 14. **One search**: the Cmd+K menu. The list has no second search box.
+
+## Ask a wolt
+
+A place in the page that needs a wolt's help writes the request and hands it over (`src/askWolt.ts`). The New message
+sheet opens as "Ask a wolt" with the request in the box: you pick the wolt, change the words if you like, and send.
+It is a chat like any other from there. The page never picks the wolt for you. First use: the update offer.
 
 ## The desk's sidebar
 

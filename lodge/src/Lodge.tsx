@@ -45,6 +45,7 @@ import { goOf, linkOf, sayOf, sealedSite } from "./pages";
 import { LinkAsk } from "./Page";
 import { SealedFrame } from "./Sealed";
 import { SessionsList } from "./SessionsList";
+import { UpdateOffer } from "./UpdateOffer";
 import { InstallSuggestion } from "./InstallSuggestion";
 
 export type Spot = "home" | "messages" | "wolts" | "map";
@@ -308,6 +309,7 @@ export function DeskList(props: DeskListProps) {
         noSearch={props.noSearch}
         onSearch={props.onSearch}
         tiles={props.tiles}
+        header={<UpdateOffer dismissible update={props.state.update} />}
         footer={<InstallSuggestion />}
       />
     );

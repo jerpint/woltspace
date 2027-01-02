@@ -8,7 +8,7 @@ import { IconButton } from "./ui/Button";
 import { Pill } from "./ui/Pill";
 import { Sheet } from "./ui/Sheet";
 
-const NEW_CHAT_DRAFT = "__new_chat__";
+export const NEW_CHAT_DRAFT = "__new_chat__";
 const GROUP_MAX = 8;
 
 export function ToSheet({
@@ -17,6 +17,7 @@ export function ToSheet({
   working,
   status,
   only,
+  ask,
   hasChat,
   onOpen,
   onStart,
@@ -30,6 +31,7 @@ export function ToSheet({
   working: Record<string, unknown>;
   status?: Record<string, { now?: string } | undefined>;
   only?: string;
+  ask?: boolean; // Ask a wolt (askWolt.ts): the request is already written, to one wolt of your choice
   hasChat?: (wolt: string) => boolean;
   onOpen?: (wolt: string) => void;
   onStart: (text: string, agents: Record<string, boolean>, people: Record<string, boolean>, title: string) => void;
@@ -152,14 +154,16 @@ export function ToSheet({
   const toWolt = wolts.find((w) => w.wolt === to);
   const tagWolts = group ? wolts.filter((w) => many.includes(w.wolt)) : toWolt ? [toWolt] : [];
   return (
-    <Sheet label="New message" onClose={onClose} z="var(--z-index-sheet)" size="tall" bare still>
+    <Sheet label={ask ? "Ask a wolt" : "New message"} onClose={onClose} z="var(--z-index-sheet)" size="tall" bare still>
       {() => (
         <>
           <div className="flex-none px-4 pt-2">
             <div className="w-10 h-[5px] rounded-full bg-line mx-auto mb-1" />
             <div className="flex items-center">
-              <b className="flex-1 font-mono text-ui text-dim tracking-wide">{group ? "NEW GROUP" : "NEW MESSAGE"}</b>
-              {!only && (
+              <b className="flex-1 font-mono text-ui text-dim tracking-wide">
+                {ask ? "ASK A WOLT" : group ? "NEW GROUP" : "NEW MESSAGE"}
+              </b>
+              {!only && !ask && (
                 <span className="mr-1">
                   <Pill
                     size="sm"
