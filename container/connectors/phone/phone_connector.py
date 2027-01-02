@@ -51,9 +51,13 @@ from pathlib import Path
 _LIB_DIR = str(Path(__file__).resolve().parents[2] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
+_HERE = str(Path(__file__).resolve().parent)  # theme.py ships beside this file
+if _HERE not in sys.path:
+    sys.path.append(_HERE)
 
 import chat_mirror
 import page_origin
+import theme
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mirror import PERMISSION_REPLY, TERMINAL_ONLY, VIA_PUSH, WAITING, Mirror, let_go, visible
@@ -64,6 +68,7 @@ log = logging.getLogger("phone_connector")
 NAME = "phone"
 DATA = Path(os.environ.get("WOLTSPACE_CONNECTOR_DATA") or ".")
 DIST = Path(os.environ.get("LODGE_PHONE_DIST") or Path(__file__).resolve().parent / "dist")
+WOLTS_DIR = Path(os.environ.get("WOLTSPACE_WOLTS_DIR") or "/workspace/wolts")
 LODGE_API = os.environ.get("WOLTSPACE_API", "http://127.0.0.1:7777").rstrip("/")
 VERSION = "native-poc-1"
 FOOTER = "\n↩️ reply to this message to talk to this session directly"  # the lodge's line under a notification
@@ -1237,6 +1242,14 @@ def harnesses_for_picker(lodge_wide=False):
             out[-1]["tier_picker"] = bool(h.get("tier_model_picker"))
     default = d.get("default")
     return {"default": default[:40] if isinstance(default, str) else "", "harnesses": out}
+
+
+def wolt_theme(wolt):
+    """A lodge phone: the colours a wolt wrote in its wolt/lodge-theme.txt, for the page to try. Read-only, and only
+    what theme.py lets through: known names, plain values, readable pairs. Nothing of the file's own text comes out."""
+    if not known_wolt(wolt):
+        return 404, {"error": "no such wolt"}
+    return 200, theme.theme(WOLTS_DIR / wolt, DIST / "theme-tokens.json")
 
 
 _IDLE_MAX = 8760 * 3600
@@ -4042,6 +4055,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             if url.path == "/api/harnesses":
                 picked = harnesses_for_picker()
                 return self.answer(502, {"error": "the lodge isn't answering"}) if picked is None else self.answer(200, picked)
+            if url.path == "/api/wolt/theme":
+                code, response = wolt_theme(q.get("wolt", [""])[0])
+                return self.answer(code, response)
             if url.path == "/api/lodge/settings":
                 code, response = lodge_settings()
                 return self.answer(code, response)

@@ -218,3 +218,16 @@ export const saveTeam = (body: { team_id?: number; name: string; lead: number; m
   teams<TeamSettings>("/api/teams/settings", body);
 export const fetchTeamRoom = (id: number) => teams<TeamRoom>(`/api/teams/room?team_id=${id}`);
 export const postToTeam = (body: TeamPostBody) => teams<{ post: TeamPost }>("/api/teams/room", body);
+
+// what a wolt wrote in its wolt/lodge-theme.txt, already checked by the connector: only safe values come out
+export async function fetchWoltTheme(wolt: string): Promise<{ vars: Record<string, string> } | null> {
+  if (!wolt) return null;
+  try {
+    const r = await send(`/api/wolt/theme?wolt=${encodeURIComponent(wolt)}`, { cache: "no-store" });
+    if (!r?.ok) return null;
+    const d = (await r.json()) as { vars?: Record<string, string> };
+    return d.vars ? { vars: d.vars } : null;
+  } catch {
+    return null;
+  }
+}

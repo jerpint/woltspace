@@ -4,6 +4,7 @@ import { App } from "./App";
 import { EmbedChat } from "./EmbedChat";
 import { isEmbedPath } from "./embedPath";
 import "./index.css";
+import "./themes.css";
 import { restWhenQuiet, stillWhileHidden } from "./still";
 
 stillWhileHidden();

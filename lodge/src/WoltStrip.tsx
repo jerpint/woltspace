@@ -2,6 +2,7 @@
 // who is paused or out of reach, and which one is the room's main agent.
 import { woltColor, voiceInk, plate, ring } from "./Message";
 import { useLook } from "./look";
+import { useTheme } from "./themes";
 import { useEffect, useRef } from "react";
 import type { State, Wolt } from "./room";
 import { personAvatar, verbs, woltAvatar } from "./sprites";
@@ -49,6 +50,7 @@ export function WoltStrip({
   const people = only ? [] : state.members.people;
   const [sky, flip] = useSky();
   useLook(); // the discs behind the faces are drawn for the look
+  useTheme(); // and for the theme
   // a busy wolt chews through its lines of lore, a new one every few seconds, like it does in the chats
   const anyBusy = wolts.some((w) => mood(w, state).busy);
   const tick = useTick(open && anyBusy);
