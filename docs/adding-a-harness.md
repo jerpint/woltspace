@@ -117,6 +117,81 @@ To implement `discover_session_id`: find where the agent writes new session/roll
 - **Hermes** (0.19.0): one Hermes home per wolt (`<wolt>/.hermes`), even natively, because Hermes keeps a persona and memory there. whermes rewrites its `config.yaml` every start (skills, memory off, queued input). Authenticates from `OPENROUTER_API_KEY` in the lodge environment. Its session id is discovered from `state.db`; two sessions of one wolt started within ~5 s in the same folder can swap ids. Native only; not in the container image.
 - Neither has been run from Telegram/Slack-started sessions or under plugin skill delivery yet.
 
+## What the lodge needs from a running engine
+
+Everything above is about launching an engine. This section is about what the lodge does with a session while it runs. For a new engine, answer every row: how it is done, or that the engine cannot do it. A row an engine cannot answer is a known gap, written down below, not a silent one.
+
+| # | Primitive | What the lodge needs from the engine |
+|---|---|---|
+| 1 | **Launch** | A command line: model, working folder, opening prompt. Wrapper script for per-wolt home, login, skills. |
+| 2 | **Resume** | A stable conversation id: one we choose, or one we can find after start. |
+| 3 | **Approval level** | Flags for Ask, Auto, Bypass. Say which levels exist; the lodge refuses the others. |
+| 4 | **Login check** | A file or variable `woltspace doctor` can look at. |
+| 5 | **Model list** | Tier defaults. Optional: a command that lists what the account may use. |
+| 6 | **Wake** | A way to start a turn from outside without typing into the terminal (new mail). Fallback: paste. |
+| 7 | **Ready** | A moment we can tell the engine accepts a wake, so waiting mail is delivered. |
+| 8 | **Busy or idle** | Whether a turn is running, for the "working" sign and for rest. |
+| 9 | **Prompt event** | Every prompt as it is submitted, with its text, whoever typed it. |
+| 10 | **Turn-end event** | The end of every turn, with the last answer text. Also for turns that fail or are interrupted. |
+| 11 | **Permission request** | Each tool approval the engine asks for, with an id, and a way to answer it from outside. |
+| 12 | **Question dialog** | Each multiple-choice question the engine asks, and a way to answer it from outside. |
+
+Rows 1 to 5 are the launch contract described above. Rows 6 to 8 are native delivery (`container/lib/native_adapters.py`, `container/lib/native/`). Rows 9 and 10 are the chat copy: what is typed in a session's terminal, and what it answers, show in its Lodge chat. Rows 11 and 12 are answering the engine from the chat.
+
+### Rules that hold for every engine
+
+- **One reporting shape.** Rows 9 and 10 go to the Lodge connector as the same two events Claude's hooks send (`UserPromptSubmit` with `prompt`, `Stop` with `last_assistant_message`), through `chat_mirror.report()`. The connector does not know which engine sent them.
+- **The lodge's own lines are noted before they are sent.** The opening prompt and every wake hint are recorded with `chat_mirror.typed()`, so the connector can tell them from the owner's typing. An engine must not need its own filter for this.
+- **A turn always ends.** An empty turn-end event is still sent, or the chat shows "working" forever.
+- **Report the prompt before the answer.** If the prompt is reported after the session's own reply reached the chat, the answer is shown twice.
+- **Never break the session.** Reporting runs beside the engine. Any failure is swallowed; a lodge that is down is ignored.
+- **Only while switched on.** No stream is held and nothing is posted while `chat_mirror.enabled` is off.
+- **Check what a field means across turns.** A hook field such as Antigravity's `lastUserInput` keeps its last value through turns that something else started. Report a prompt only when the engine shows a new one.
+- **Prefer the engine's own events to reading the screen.** Hooks, an event stream, an extension API or a protocol we already speak. Screen scraping is the last resort.
+
+### Where each engine stands
+
+"In review" means an open pull request, not yet on main. Update this table in the pull request that changes a cell.
+
+| Engine | Wake (6) | Prompt and turn end (9, 10) | Source of the events | Permission request (11) |
+|---|---|---|---|---|
+| Claude Code | hook | in review (#855, #874) | its hooks | in review (#826) |
+| Codex | app-server | in review (#866) | app-server turns list | in review (#877): the app-server's approval requests |
+| OpenCode 2 | HTTP | in review (#869) | the server's event stream | in review (#878): the server's permission events and reply endpoint |
+| Pi | extension | in review (#870) | extension events | none: Pi has no approvals |
+| Hermes | gateway | not working yet | the gateway wrapper | not started; the gateway emits an approval event |
+| Antigravity | agentapi | in review (#875) | its hooks (`.agents/hooks.json`) and the transcript | a notice only, in review (#881): a hook can deny but cannot allow |
+
+Question dialogs (12) are not started on any engine.
+
+### Known gaps
+
+- **Hermes** is the least proven engine. Its base support has open work (#816: the owner's own Hermes setup and keys, resume under native hints, interpreter discovery). A chat copy was written against the gateway wrapper and did not pass the live test; the cause is not yet known. Fix the base first, then rows 9 to 11.
+- **Antigravity**'s chat copy registers its hooks in the session folder's `.agents/hooks.json`, the file #743 moved inbox delivery away from (it can show as a change in a tracked repository, and it holds an absolute path that goes stale). No per-launch way to register hooks was found. A new sign-in also has first-run screens, and each new folder asks for trust, in the terminal.
+- **Antigravity's permission dialog cannot be answered from the chat.** Measured on 1.6.4: a `PreToolUse` hook that returns `allow`, with or without `permissionOverrides`, still leaves the terminal asking; only `deny` takes effect, and while a hook waits the terminal shows no dialog. So the chat only says that the terminal waits (#881), by reading the screen. An answer from the chat would need another way to run it, for example its ACP mode.
+- **OpenCode's Ask level sets nothing.** The lodge gives OpenCode no setting at that level, so OpenCode's own config decides what asks. A reject in OpenCode ends the run.
+- **Codex asks nobody by default.** At `on-request` its own reviewer decides; #877 sets `approvals_reviewer="user"` at the Ask level so the request reaches a person.
+- **Pi on a native lodge** cannot be given to a new wolt from the Lodge page: creation is refused because Pi only offers Bypass, which needs a grant, and the grant needs the wolt to exist. Until that is fixed, make the wolt on another engine, grant it (`woltspace auto grant <wolt>`), and start its session on Pi.
+- **OpenCode 1** (`opencode-ai`) is not supported natively: the lodge drives OpenCode 2 (`@opencode/cli`), which is a different package.
+- **Events missed while a stream is down** (OpenCode) are not shown in the chat.
+- **No per-engine "supported" flag yet.** On an engine without rows 9 and 10 the chat copy does nothing, and the app does not say so.
+
+### How to prove rows 9 and 10
+
+One live test, the same for every engine, in a clean container with a real session and the chat copy switched on:
+
+1. A chat message is answered in the chat.
+2. It is shown once.
+3. A chat message to an idle session is answered.
+4. It is shown once.
+5. A line typed in the terminal is copied to the chat once.
+6. The terminal answer is copied to the chat.
+7. Switch off: the typed line is not copied.
+8. Switch off: the answer is not copied.
+9. No lodge text (opening prompt, wake hint) shows in the chat.
+
+An engine supports the chat copy when all nine hold.
+
 ## Checklist: adding harness X
 
 1. **Research the CLI.** Install method suitable for a Docker image (npm / curl / binary) and the binary name. Non-interactive/attachable invocation, the model-selection flag, and how to pass an opening prompt. The session model: does it preset or assign ids, and where on disk? Auth: how to log in, where credentials land, what's containerizable. Config: file location and format, any trust/approval dialog. Instructions file and skills support.
@@ -127,3 +202,4 @@ To implement `discover_session_id`: find where the agent writes new session/roll
    - Offline: `uv run --extra test pytest test/ -k harness` — confirms the table is well-formed and the builders produce sane command lines.
    - Live bench: in a scratch tmux pane inside a running container, drive the wrapper by hand — `spawn`, attach, paste a message, confirm submit, let it write a session file, then `resume` and confirm it picks up the same conversation. This is where trust dialogs, paste timing, and session-id discovery reveal themselves.
    - Then rebuild the image from your branch and run a real session end to end (auth, spawn, resume) with the platform owner. Auth token-refresh staleness only shows up here.
+6. **Answer the running-engine rows.** Fill in the table in "What the lodge needs from a running engine" for your engine: how each of rows 6 to 12 is done, or that it cannot be. Add what cannot be done to "Known gaps".
