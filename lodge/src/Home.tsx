@@ -8,7 +8,7 @@ import { Search, X } from "lucide-react";
 import { woltColor, woltFace, type Ctx, voiceInk } from "./Message";
 import { woltName } from "./room";
 import type { Msg, State } from "./room";
-import { rootFresh } from "./Threads";
+import { isReplyMsg, rootFresh } from "./Threads";
 
 export type Block = {
   type: "strip" | "search" | "waiting" | "working" | "grid" | "chats";
@@ -23,10 +23,11 @@ export type Chat = {
   last: Msg;
   wolt: string;
   fresh: boolean;
+  human?: boolean;
   tag?: string;
   group?: string[];
   unread?: number;
-}; // unread: how many new messages (not yours)
+}; // unread: how many new messages (not yours); human: involves a person or proactive wolt message
 
 const ago = (t: number) => {
   const s = Date.now() / 1000 - t;
@@ -69,6 +70,7 @@ export function chatsByWolt(
         wolt: "",
         group: g.members,
         fresh: n2 > 0 || rootFresh(r, seen, state.me),
+        human: true,
         unread: n2,
       });
       continue;
@@ -90,6 +92,7 @@ export function chatsByWolt(
       last,
       wolt,
       fresh,
+      human: list.some(isReplyMsg),
       unread: n,
       tag: (list.filter((m) => m.meta?.session).at(-1)?.meta?.session || "")
         .replace(`${wolt}-`, "")

@@ -32,9 +32,14 @@ accident. A change that goes against a line here is a change to this file first,
 
 ## One of each
 
-11. **One list.** Active on top, Recent under it, one scroll. No tabs, no "Earlier": what is over is in Recent, once.
-    A group is Active while a seat runs. Recent is a fold that starts closed, and a search looks inside it. There
-    is no switch that filters the list.
+11. **One list, with one audience switch (`For you` / `All`).** Active on top, Recent under it, one scroll. No tabs,
+    no "Earlier": what is over is in Recent, once. A group is Active while a seat runs. Recent is a fold that starts
+    closed, and a search looks inside it. `For you` (the default) shows conversations that involve a person — chats
+    you started, groups, proactive wolt notifications (including linked Chat Mirror prompts), the open chat, live
+    sessions with a permission or question dialog open in their terminal (`waiting: true`, known only from the Chat
+    Mirror hooks), and failed sessions in Recent — while keeping quiet autonomous crons, chatless background workers,
+    and untouched terminal stubs under `All` (and reachable in search) so busy multi-wolt lodges do not drown out
+    human threads.
 12. **One rule for a chat's name**, everywhere it is shown: the owner's rename, else the session's title, else its
     first words.
 13. **One head line per chat**: who is on the other end and how it stands. A one-wolt chat shows its session, state

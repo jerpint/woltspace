@@ -386,6 +386,19 @@ class Mirror:
             c.execute("insert or replace into kv values (?, ?)", (key, json.dumps(value)))
         return value
 
+    def waiting_sessions(self) -> set[str]:
+        """Every session a request is open in, by what is kept: no screen is read, the page asks every few seconds."""
+        names = {r.session for r in list(WAITING.values())}
+        with self.chats.LOCK, self.chats.db() as c:
+            rows = c.execute("select k, v from kv where k like 'permission:%'").fetchall()
+        for key, raw in rows:
+            try:
+                if json.loads(raw):
+                    names.add(key.removeprefix("permission:"))
+            except (TypeError, ValueError):
+                continue  # an unreadable row says nothing
+        return names
+
     def arm(self, session: str) -> None:
         """A dialog comes up that nothing here waits on: held() reads the screen to know when it is over."""
         UNTIL[session] = time.monotonic() + DRAWN

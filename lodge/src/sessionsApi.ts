@@ -31,6 +31,7 @@ export type LodgeSession = {
   openable?: boolean;
   adapter?: string;
   engine?: string;
+  waiting?: boolean; // live, with a permission or question dialog open in its terminal (from the Chat Mirror hooks)
 };
 
 export type OpenSessionResult =

@@ -208,6 +208,7 @@ export function DirectChatRow({
   const effective: ChatLifecycle = lifecycle ?? live?.state ?? "stopped";
   const isLive = Boolean(live) || effective === "working" || effective === "resting";
   const working = effective === "working";
+  const needsYou = chat.fresh || live?.state === "waiting";
   const dot: keyof typeof DOT | undefined = working ? "working" : isLive ? "awake" : undefined;
   const badge = lifecycleLabel(effective);
   const dimmed = effective === "frozen" || effective === "ended";
@@ -222,7 +223,7 @@ export function DirectChatRow({
       <Tile
         label={[chat.wolt, chat.tag, showTitle ? title : ""].filter(Boolean).join(" · ")}
         selected={selected}
-        fresh={chat.fresh}
+        fresh={needsYou}
         onClick={onClick}
       >
         <Avatar src={woltFace(chat.wolt, creatureOf(chat.wolt))} state={dot} busy={working} compact />
@@ -262,7 +263,7 @@ export function DirectChatRow({
           <span className={`block truncate ${bodySize} text-dim`}>No messages yet</span>
         ) : null}
       </span>
-      {chat.fresh && <span className="flex-none w-2.5 h-2.5 rounded-full bg-acc" aria-hidden />}
+      {needsYou && <span className="flex-none w-2.5 h-2.5 rounded-full bg-acc" aria-hidden />}
     </Press>
   );
 }
@@ -292,12 +293,14 @@ export function LiveSessionRow({
   const nameSize = compact ? "text-body" : "text-reading";
   const bodySize = compact ? "text-ui" : "text-body";
   const dot: keyof typeof DOT = item.state === "working" ? "working" : "awake";
+  const needsYou = item.unread > 0 || item.state === "waiting";
 
   if (tile)
     return (
       <Tile
         label={[item.session.wolt, item.tag, titleLine].filter(Boolean).join(" · ")}
         selected={selected}
+        fresh={needsYou}
         onClick={onClick}
       >
         <Avatar
@@ -349,7 +352,12 @@ export function LiveSessionRow({
           </span>
         )}
       </span>
-      {item.unread > 0 && <span className="flex-none w-2.5 h-2.5 rounded-full bg-acc" aria-hidden />}
+      {needsYou && (
+        <>
+          <span className="flex-none w-2.5 h-2.5 rounded-full bg-acc" aria-hidden />
+          <span className="sr-only">waiting on you</span>
+        </>
+      )}
     </Press>
   );
 }
