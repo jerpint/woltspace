@@ -902,7 +902,7 @@ def test_the_codex_observer_outlasts_every_old_window_and_stops_with_its_attempt
         deadlines.append(deadline - clock[0])
         return "t1" if clock[0] > 200 else None  # held at a trust prompt past the old 90/120/180 s windows
 
-    def watch(sock, thread_id, directory_, attempt, on_known):
+    def watch(sock, thread_id, directory_, attempt, on_known, seen):
         watches.append(on_known is not None)
         if on_known:
             on_known()  # the first usable status
@@ -919,16 +919,130 @@ def test_the_codex_observer_outlasts_every_old_window_and_stops_with_its_attempt
     assert len(watches) == 3 if end == "retired" else 300 <= clock[0] < 310
 
 
-def test_the_codex_observer_backs_off_on_failed_tries_and_starts_over_after_a_working_watch(lodge, monkeypatch):
+@pytest.mark.parametrize("lasted, pauses_after", [(30.0, [0.5, 1, 2, 4]), (29.9, [8, 10, 10, 10])])
+def test_the_codex_observer_backs_off_on_failed_tries_and_starts_over_after_a_lasting_watch(lodge, monkeypatch, lasted,
+                                                                                          pauses_after):
     wolts, _ = lodge
     native = na.prepare(wolts, "pal-x", "codex", "a1")
     assert native
-    directory, pauses, saw = Path(native["addr"]), [], iter([False] * 4 + [True] + [False] * 3)
-    monkeypatch.setattr(launch, "time", types.SimpleNamespace(monotonic=lambda: 0.0, sleep=pauses.append))
+    directory, pauses, saw, clock = Path(native["addr"]), [], iter([False] * 4 + [True] + [False] * 3), [0.0]
+
+    def watch(*args):  # no status 4 times, then a status and a drop
+        clock[0] += lasted
+        return next(saw)
+    monkeypatch.setattr(launch, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=pauses.append))
     monkeypatch.setattr(launch, "codex_thread", lambda plan, cwd, deadline: "t1")
-    monkeypatch.setattr(launch, "watch_codex", lambda *args: next(saw))  # no status 4 times, then a status and a drop
+    monkeypatch.setattr(launch, "watch_codex", watch)
     launch.observe_codex({"sock": "s"}, "/w", directory, native, lambda: len(pauses) < 8)
-    assert pauses == [0.5, 1, 2, 4, 0.5, 1, 2, 4]
+    assert pauses == [0.5, 1, 2, 4, *pauses_after]
+
+
+@pytest.mark.parametrize("watches, limit, announced, pauses", [
+    # a thread over the library's 1 MiB default is joined, and the watch goes on to the next turn's end
+    ([("idle", 1_500_000, ["active", "idle"])], None, 1, [0.5]),
+    # over our own limit: the connection drops at every join, which is no turn end and no reason to hurry
+    ([("idle", 1_500_000, [])] * 6, 1_000_000, 0, [0.5, 1, 2, 4, 8, 10]),
+    ([("idle", 0, [])] * 3, None, 0, [0.5, 1, 2]),  # dropped while idle, idle again
+    ([("idle", 0, ["active"]), ("idle", 0, [])], None, 1, [0.5, 1]),  # the turn ended while the watch was down
+    ([("active", 0, ["idle"]), ("idle", 0, [])], None, 1, [0.5, 1]),  # its end was seen: not said again
+])
+def test_a_codex_reconnect_announces_only_a_turn_that_really_ended(lodge, monkeypatch, watches, limit, announced, pauses):
+    from websockets.exceptions import ConnectionClosed
+    from websockets.sync.server import unix_serve
+    wolts, _ = lodge
+    native = na.prepare(wolts, "pal-x", "codex", "a1")
+    assert native
+    directory, script, said, slept = Path(native["addr"]), iter(watches), [], []
+    assert launch.CODEX_WS_MAX_SIZE == 64 * 1024 * 1024
+    if limit:
+        monkeypatch.setattr(launch, "CODEX_WS_MAX_SIZE", limit)
+    monkeypatch.setattr(launch, "announce_ready", lambda attempt, kind="ready": said.append(kind))
+    monkeypatch.setattr(launch, "codex_thread", lambda plan, cwd, deadline: "t1")
+    monkeypatch.setattr(launch.CodexApprovals, "wanted", lambda self: True)  # the thread is joined
+    monkeypatch.setattr(launch, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=slept.append))
+
+    def app_server(conn):
+        first, size, then = next(script)
+        late = threading.Timer(5, conn.close)  # a watch that never joins is a failure, not a hang
+        late.daemon = True
+        late.start()
+        try:
+            for raw in conn:
+                message = json.loads(raw)
+                if message.get("method") == "thread/read":
+                    conn.send(json.dumps({"id": message["id"], "result": {"thread": {"status": {"type": first}}}}))
+                elif message.get("method") == "thread/resume":
+                    conn.send(json.dumps({"id": message["id"], "result": {"thread": "x" * size}}))
+                    for kind in then:
+                        conn.send(json.dumps({"method": "thread/status/changed",
+                                              "params": {"threadId": "t1", "status": {"type": kind}}}))
+                    if size <= launch.CODEX_WS_MAX_SIZE:
+                        return  # the drop; over the limit, the watcher's side drops it
+        except ConnectionClosed:
+            pass
+    with unix_serve(app_server, str(directory / "app.sock")) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            launch.observe_codex({"sock": str(directory / "app.sock")}, "/w", directory, native,
+                                 lambda: len(slept) < len(watches))
+        finally:
+            server.shutdown()
+    assert next(script, None) is None and slept == pauses  # every connection was made, each followed by its pause
+    assert said.count("turn_end") == announced
+
+
+@pytest.mark.parametrize("mirror", [True, False])
+def test_a_long_codex_thread_is_watched_on_one_connection_with_the_chat_mirror_on_or_off(lodge, monkeypatch, mirror):
+    """With the mirror on, the watch joins the thread (approvals) and reads its newest turn: both replies can be
+    over the websocket library's 1 MiB default. With it off, neither is ever asked for."""
+    from websockets.sync.server import unix_serve
+    wolts, _ = lodge
+    (wolts / "woltspace.json").write_text(json.dumps({"chat_mirror": {"enabled": mirror, "permissions": mirror}}))
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(wolts))
+    monkeypatch.setenv("WOLTSPACE_WOLT_SESSION", "pal-x")
+    native = na.prepare(wolts, "pal-x", "codex", "a1")
+    assert native
+    directory, big, asked, said, shown, slept = Path(native["addr"]), "x" * 1_500_000, [], [], [], []
+    ended = threading.Event()
+    monkeypatch.setattr(launch, "announce_ready", lambda attempt, kind="ready": (said.append(kind), ended.set()))
+    monkeypatch.setattr(launch, "codex_thread", lambda plan, cwd, deadline: "t1")
+    monkeypatch.setattr(launch.chat_mirror, "report", lambda root, session, event, text: shown.append((event, text)))
+    monkeypatch.setattr(launch, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=slept.append))
+
+    def turn(name, answer):
+        return {"id": name, "items": [{"id": f"u-{name}", "type": "userMessage", "content": [{"type": "text", "text": "hi"}]},
+                                      {"id": f"a-{name}", "type": "agentMessage", "text": answer}]}
+
+    def app_server(conn):
+        # the drop comes once the turn's end is announced, or when it never is
+        threading.Thread(target=lambda: (ended.wait(10), conn.close()), daemon=True).start()
+        for raw in conn:
+            message = json.loads(raw)
+            method, result = message.get("method"), {}
+            asked.append(method)
+            if method == "thread/read":
+                result = {"thread": {"status": {"type": "idle"}}}
+            elif method == "thread/resume":
+                result = {"thread": big}
+            elif method == "thread/turns/list":  # the first look is at a turn from before the watch
+                result = {"data": [turn("old", big) if asked.count(method) == 1 else turn("new", big)]}
+            if "id" in message:
+                conn.send(json.dumps({"id": message["id"], "result": result}))
+            if method == ("thread/resume" if mirror else "thread/read"):
+                for kind in ("active", "idle"):  # one turn runs
+                    conn.send(json.dumps({"method": "thread/status/changed",
+                                          "params": {"threadId": "t1", "status": {"type": kind}}}))
+    with unix_serve(app_server, str(directory / "app.sock")) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            launch.observe_codex({"sock": str(directory / "app.sock")}, "/w", directory, native, lambda: not slept)
+        finally:
+            server.shutdown()
+    assert said.count("turn_end") == 1  # the one turn that ran, and none for the idle it began with
+    assert asked.count("thread/read") == 1 and slept == [0.5]  # one watch, which ended only with the server's drop
+    assert asked.count("thread/resume") == (1 if mirror else 0)
+    assert asked.count("thread/turns/list") == (3 if mirror else 0)
+    assert shown == ([("UserPromptSubmit", "hi"), ("Stop", big)] if mirror else [])
 
 
 def test_a_codex_watch_says_whether_it_saw_a_status(lodge):

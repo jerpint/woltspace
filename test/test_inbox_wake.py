@@ -242,6 +242,7 @@ def test_a_live_session_gets_one_hint_after_the_lock_and_custody_is_unchanged(lo
     lodge.registry.create("pal-live", wolt="pal")
     for result in ("submitted", "unknown", "failed", "unavailable", "pending"):
         lodge.calls.delivered.clear()
+        inbox_wake._REPEATS.clear()  # each a first hint
         sys.modules["native_adapters"].deliver = (
             lambda record, hint, r=result: lodge.calls.delivered.append((record["name"], hint, held(lodge.root)))
             or (r, "x"))
@@ -446,6 +447,7 @@ def test_once_hints_each_attempt_once_and_retries_while_nothing_was_placed(lodge
     lodge.registry.update("pal-live", attempt="a2")  # a resume: a new attempt
     inbox_wake._wake(str(lodge.root), "pal", once=True)
     assert lodge.calls.delivered == ["a1", "a1", "a2"]
+    mail(lodge, "k2")
     inbox_wake._wake(str(lodge.root), "pal")  # a new arrival hints regardless
     assert len(lodge.calls.delivered) == 4
 
@@ -690,7 +692,8 @@ def test_a_running_reservation_is_waited_for_until_it_is_due_then_hinted(lodge, 
     sys.modules["native_adapters"].deliver = lambda record_, hint: lodge.calls.delivered.append(1) or result
     for _ in range(2):
         inbox_wake._wake(str(lodge.root), "pal")
-    assert len(lodge.calls.delivered) == (2 if result else 0)  # every pass hints while mail waits
+    # every pass tries until a hint is placed; the same mail is not hinted again at once
+    assert len(lodge.calls.delivered) == {None: 0, ("submitted", "ok"): 1, ("pending", "not_ready"): 2}[result]
     assert [o["how"] for o in wake_state(lodge).get("outcomes", [])] == (["hinted"] if result == ("submitted", "ok") else [])
     assert not wake.starts and "hint_unreachable" not in record(lodge, "pal-r")
 
@@ -1088,7 +1091,7 @@ def test_while_the_preferred_live_session_has_not_fetched_only_it_is_hinted(lodg
     mail(lodge, route={"session": "pal-s1", "chat": None})
     inbox_wake._wake(str(lodge.root), "pal")
     inbox_wake._wake(str(lodge.root), "pal", once=again)
-    assert [d[0] for d in lodge.calls.delivered] == ["pal-s1"] * (1 if again else 2)
+    assert [d[0] for d in lodge.calls.delivered] == ["pal-s1"]  # once, and never pal-s2
     lodge.store.fetch(lodge.store.grant("pal-s1", "pal"))  # it took the message: the preference is spent
     mail(lodge, "k2")
     inbox_wake._wake(str(lodge.root), "pal")
@@ -2006,3 +2009,176 @@ def test_a_session_never_ready_for_a_paste_is_rechecked_then_said_once(lodge, wa
     monkeypatch.setattr(inbox_wake, "_paste", lambda *a, **k: ("submitted", "ok"))
     inbox_wake._wake(str(lodge.root), "pal")  # a later look reaches it
     assert len(notices.lines) == 1 and wake_state(lodge)["lanes"]["pal-a"]["hinted"]["attempt"] == "a1"
+
+
+# -- mail left queued after its hint: hinted again slowly, then said once, never at every turn end ------
+
+@pytest.fixture
+def turns(lodge, wake, notices, monkeypatch):
+    """pal-a is live and its engine reports turn ends. Wakes run at once; the clock and timers go by hand."""
+    t = types.SimpleNamespace(now=0.0, timers=[])
+    monkeypatch.setattr(inbox_wake, "_clock", lambda: t.now)
+    monkeypatch.setattr(inbox_wake, "_timer", lambda delay, fire: t.timers.append((delay, fire)))
+    monkeypatch.setattr(inbox_wake, "_schedule", lambda root, wolt, once=False, lane=inbox_wake.EVERY:
+                        inbox_wake._run(root, wolt, once, lane))
+    store = inbox.Store(lodge.root, limits(name_chars=64))
+    for name in ("pal-a", "pal-b"):
+        lodge.registry.create(name, wolt="pal")
+        lodge.registry.update(name, attempt="a1", runtime={"x": 1})
+    t.tokens = {name: store.grant(name, "pal") for name in ("pal-a", "pal-b")}
+    wake.live = "pal-a"
+
+    def end(times=1, attempt="a1"):
+        for _ in range(times):
+            assert inbox_wake.ready(lodge.root, t.tokens["pal-a"], "pal-a", attempt, "turn_end")
+        return [name for name, *_ in lodge.calls.delivered]
+    t.end = end
+    return t
+
+
+def test_turn_ends_over_and_over_hint_once_for_the_same_mail_and_at_once_for_newer(lodge, turns):
+    mail(lodge)
+    assert turns.end(20) == ["pal-a"]
+    assert [delay for delay, _ in turns.timers] == [30]  # one look later, not one per turn end
+    turns.now = 29
+    assert turns.end() == ["pal-a"]
+    mail(lodge, "k2")
+    assert turns.end(20) == ["pal-a"] * 2
+    turns.now = 30
+    turns.timers[0][1]()  # the first mail's timer: the newer hint has its own wait
+    assert len(lodge.calls.delivered) == 2 and [delay for delay, _ in turns.timers] == [30, 30]
+
+
+@pytest.mark.parametrize("then", ["newer mail", "a new attempt"])
+def test_mail_never_taken_is_hinted_ever_more_slowly_then_said_once_and_newer_mail_still_hints(lodge, turns, notices,
+                                                                                               then):
+    first = mail(lodge)
+    turns.end()
+    waits = []
+    for hints in [*range(2, 11), 10]:  # the last wait is the tenth hint's own, before anything is said
+        turns.end(2)  # held back: these arm the one timer
+        (delay, fire), = turns.timers
+        turns.timers.clear()
+        waits.append(delay)
+        turns.now += delay
+        assert len(notices.lines) == 1
+        fire()  # no turn end comes any more: the timer alone brings the next hint
+        assert len(lodge.calls.delivered) == hints
+    assert waits == [30, 60, 120, 240, 480, 900, 900, 900, 900, 900]
+    assert len(lodge.calls.delivered) == inbox_wake.REPEAT_HINT_MAX == 10
+    turns.now += 10_000
+    turns.end(20)
+    assert len(lodge.calls.delivered) == 10 and turns.timers == []
+    assert notices.lines == [("hinted", [first.seq], "pal-a", None), ("blocked", [first.seq], "no_progress", None)]
+    assert notices.senders == [("pal", "no_progress", False)]
+    assert rows(lodge.root, "SELECT state FROM inbox_messages") == [("queued",)]
+    if then == "newer mail":
+        mail(lodge, "k2")
+        turns.end(5)
+    else:
+        lodge.registry.update("pal-a", attempt="a2")
+        turns.end(5, attempt="a2")
+    assert len(lodge.calls.delivered) == 11 and [delay for delay, _ in turns.timers] == [30]  # the count starts over
+
+
+def test_a_busy_answer_is_no_hint_so_the_turns_end_hints_at_once(lodge, turns):
+    place = sys.modules["native_adapters"].deliver
+    sys.modules["native_adapters"].deliver = lambda record, hint: ("pending", "busy")
+    mail(lodge)
+    assert turns.end() == []
+    sys.modules["native_adapters"].deliver = place
+    assert turns.end(5) == ["pal-a"]
+
+
+@pytest.mark.parametrize("how", ["took one of two", "gave it back", "rearm"])
+def test_progress_or_a_rearm_starts_the_count_over(lodge, turns, how):
+    mail(lodge)
+    if how == "took one of two":
+        mail(lodge, "k2")
+    assert turns.end(3) == ["pal-a"]
+    if how == "rearm":
+        inbox_wake.rearm(lodge.root, "pal")
+    else:
+        got = lodge.store.fetch(turns.tokens["pal-a"])
+        if how == "took one of two":
+            lodge.store.ack(turns.tokens["pal-a"], got.seq, got.claim)
+        else:
+            turns.end()  # nothing queued
+            lodge.store.release(turns.tokens["pal-a"], got.seq, got.claim)
+        turns.end()
+    assert turns.end(3) == ["pal-a"] * 2
+
+
+def test_each_session_has_its_own_count_whatever_lanes_its_mail_is_in(lodge, turns):
+    mail(lodge, "wolt")  # the wolt's own mail goes to pal-a too
+    mail(lodge, "a", route={"session": "pal-a", "chat": None})
+    assert turns.end(5) == ["pal-a"]  # two lanes, one hint
+    mail(lodge, "b", route={"session": "pal-b", "chat": None})
+    assert turns.end(5) == ["pal-a", "pal-b"]  # newer mail for pal-b is not newer mail for pal-a
+    got = lodge.store.fetch(turns.tokens["pal-b"])
+    lodge.store.ack(turns.tokens["pal-b"], got.seq, got.claim)
+    assert turns.end(5) == ["pal-a", "pal-b"]  # nor is pal-b's progress pal-a's
+
+
+def test_a_hint_to_one_session_never_stands_for_older_mail_another_was_not_hinted_for(lodge, turns):
+    place = sys.modules["native_adapters"].deliver
+    sys.modules["native_adapters"].deliver = lambda record, hint: (
+        ("pending", "busy") if record["name"] == "pal-b" else place(record, hint))
+    mail(lodge, "b", route={"session": "pal-b", "chat": None})
+    mail(lodge, "a", route={"session": "pal-a", "chat": None})
+    assert turns.end(3) == ["pal-a"]
+    sys.modules["native_adapters"].deliver = place  # pal-b's turn is over
+    assert turns.end(3) == ["pal-a", "pal-b"]
+
+
+@pytest.mark.parametrize("lift", ["the window moves on", "the owner writes", "a rearm", "a new attempt"])
+def test_an_attempt_gets_so_many_hints_in_a_window_however_fast_it_takes_new_mail(lodge, turns, notices, caplog, lift):
+    lodge.store = inbox.Store(lodge.root, limits(keys=60))
+    token, sent = turns.tokens["pal-a"], []
+    for i in range(25):  # one every 10 s; each one it was hinted for, it takes
+        turns.now = i * 10
+        sent.append(lodge.store.admit("iwcl", f"m{i}", "pal", "hello", human=False))
+        inbox_wake.notify_admitted(lodge.root, sent[-1])
+        if i < 20:
+            got = lodge.store.fetch(token)
+            lodge.store.ack(token, got.seq, got.claim)
+            turns.end()  # with nothing queued
+    assert turns.end(5) == ["pal-a"] * 20 == ["pal-a"] * inbox_wake.HINT_CAP
+    assert [round(delay) for delay, _ in turns.timers] == [400]  # one look, when the first hint is 600 s old
+    assert [r.message for r in caplog.records if "capped" in r.message] == [
+        "inbox hints to pal-a capped: 20 in 600s; its mail stays queued"]
+    waiting = [m["seq"] for m in lodge.store.wake_facts("pal", None)["unanswered"]]
+    assert waiting == [m.seq for m in sent[20:]]  # never recorded as hinted
+    attempt = "a1"
+    if lift == "the window moves on":
+        turns.now = 600
+        turns.timers[0][1]()
+    elif lift == "the owner writes":
+        owner = mail(lodge, "owner")
+        inbox_wake.notify_admitted(lodge.root, owner)
+        assert notices.lines == [("hinted", [owner.seq], "pal-a", None)]
+        lodge.store.admit("iwcl", "late", "pal", "hello", human=False)  # others' newer mail still waits
+    elif lift == "a rearm":
+        inbox_wake.rearm(lodge.root, "pal")
+    else:
+        attempt = "a2"
+        lodge.registry.update("pal-a", attempt=attempt)
+    assert turns.end(5, attempt=attempt) == ["pal-a"] * 21  # hinted at once, and once
+
+
+def test_a_window_that_ran_out_with_no_hint_since_is_forgotten_with_the_queue(lodge, turns):
+    place = sys.modules["native_adapters"].deliver
+    mail(lodge)
+    assert turns.end() == ["pal-a"]
+    turns.now = inbox_wake.HINT_WINDOW
+    sys.modules["native_adapters"].deliver = lambda record, hint: ("pending", "busy")
+    mail(lodge, "k2")
+    turns.end()  # looked at, and not hinted: no hint is left in the window
+    for _ in range(2):
+        got = lodge.store.fetch(turns.tokens["pal-a"])
+        lodge.store.ack(turns.tokens["pal-a"], got.seq, got.claim)
+    turns.end()  # with nothing queued
+    assert inbox_wake._WINDOWS.get((str(lodge.root), "pal", "pal-a")) is None
+    sys.modules["native_adapters"].deliver = place
+    mail(lodge, "k3")
+    assert turns.end(3) == ["pal-a"] * 2
