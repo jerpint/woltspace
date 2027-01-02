@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -148,9 +149,46 @@ def _start_address(status: dict[str, Any]) -> tuple[str, int]:
     # The endpoint is where to reach the lodge from this machine: a lodge that listens on every interface reports
     # 127.0.0.1 there. Started again on that, it would be gone for every other device, so the address it was started
     # on wins when the lodge recorded it.
-    owner = status.get("owner")
-    listens_on = str(owner.get("host") or "").strip() if isinstance(owner, dict) else ""
-    return listens_on or parsed.hostname, parsed.port
+    owner = status.get("owner") if isinstance(status.get("owner"), dict) else {}
+    listens_on = str(owner.get("host") or "").strip()
+    if listens_on or not _is_loopback(parsed.hostname):
+        return listens_on or parsed.hostname, parsed.port
+    # A lodge started by an older Woltspace did not record it. Its own command line still says, and nothing is guessed:
+    # without an answer the lodge is left running.
+    listens_on = _served_host(owner.get("pid"))
+    if not listens_on:
+        raise UpdateError(
+            "cannot tell which address this lodge listens on, so it was left running - start it again yourself with "
+            f"the address you want (woltspace stop, then woltspace start --host <address> --port {parsed.port}), then retry"
+        )
+    return listens_on, parsed.port
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def _served_host(pid: Any) -> str:
+    """The `--host` a running lodge was started with, read from its command line; empty when that cannot be read."""
+    if not isinstance(pid, int) or pid <= 0:
+        return ""
+    result = _run(["ps", "-ww", "-o", "args=", "-p", str(pid)])
+    words = result.stdout.split() if result.returncode == 0 else []
+    serve = next(
+        (i for i, word in enumerate(words) if word == "serve" and i and Path(words[i - 1]).name == "woltspace"), None
+    )
+    if serve is None:
+        return ""
+    for index in range(serve + 1, len(words)):
+        word = words[index]
+        if word == "--host" and index + 1 < len(words) and not words[index + 1].startswith("-"):
+            return words[index + 1]
+        if word.startswith("--host=") and len(word) > len("--host="):
+            return word.split("=", 1)[1]
+    return ""
 
 
 def _status(executable: str) -> dict[str, Any]:

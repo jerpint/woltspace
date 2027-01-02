@@ -158,7 +158,7 @@ def test_false_container_flag_does_not_block_native(native, monkeypatch):
 
 
 def lifecycle_run(calls, *, fail_install=False, initially_running=True):
-    statuses = iter(([{"state": "healthy", "endpoint": "http://127.0.0.1:7778", "connectors": []}, {"state": "stopped"}, {"state": "healthy", "connectors": []}] if initially_running else [{"state": "stopped"}, {"state": "stopped"}]))
+    statuses = iter(([{"state": "healthy", "endpoint": "http://127.0.0.1:7778", "owner": {"pid": 1, "host": "127.0.0.1"}, "connectors": []}, {"state": "stopped"}, {"state": "healthy", "connectors": []}] if initially_running else [{"state": "stopped"}, {"state": "stopped"}]))
     def run(argv):
         calls.append(argv)
         if argv[0] == "uv" and argv[1:3] == ["tool", "list"]: return receipt(argv)
@@ -220,7 +220,7 @@ def test_uv_tool_bin_wins_over_path(native, monkeypatch):
 
 def restart_run(calls, *, start_code=0, after=None):
     statuses = iter([
-        {"state": "healthy", "endpoint": "http://127.0.0.1:7778", "connectors": [{"name": "telegram", "state": "running"}]},
+        {"state": "healthy", "endpoint": "http://127.0.0.1:7778", "owner": {"pid": 1, "host": "127.0.0.1"}, "connectors": [{"name": "telegram", "state": "running"}]},
         {"state": "stopped"},
         after or {"state": "healthy", "connectors": [{"name": "telegram", "state": "running"}]},
     ])
@@ -274,7 +274,7 @@ def test_stopped_lodge_beside_another_lodge_counts_as_stopped(native, monkeypatc
     # After stop, status probes the default port; a different lodge there shows "conflict".
     calls = []
     statuses = iter([
-        {"state": "healthy", "endpoint": "http://127.0.0.1:7778", "wolts_dir": "/b", "owner": {"pid": 1}, "connectors": []},
+        {"state": "healthy", "endpoint": "http://127.0.0.1:7778", "wolts_dir": "/b", "owner": {"pid": 1, "host": "127.0.0.1"}, "connectors": []},
         {"state": "conflict", "owner": None, "wolts_dir": "/b", "endpoint": "http://127.0.0.1:7777", "health": {"wolts_dir": "/a", "pid": 9}},
         {"state": "healthy", "owner": {"pid": 2}, "connectors": []},
     ])
@@ -317,7 +317,7 @@ def test_update_refuses_this_lodge_running_without_owner_record(native, monkeypa
 
 def test_update_flags_another_lodge_on_the_shared_install(native, monkeypatch, capsys):
     statuses = iter([
-        {"state": "healthy", "endpoint": "http://127.0.0.1:7778", "wolts_dir": "/b", "owner": {"pid": 1}, "connectors": []},
+        {"state": "healthy", "endpoint": "http://127.0.0.1:7778", "wolts_dir": "/b", "owner": {"pid": 1, "host": "127.0.0.1"}, "connectors": []},
         {"state": "conflict", "owner": None, "wolts_dir": "/b", "endpoint": "http://127.0.0.1:7777", "health": {"wolts_dir": "/a", "pid": 9, "isolation": "host"}},
         {"state": "healthy", "owner": {"pid": 2}, "connectors": []},
     ])
@@ -355,17 +355,67 @@ def test_a_lodge_listening_on_every_interface_is_started_again_on_the_same_addre
     assert json.loads(capsys.readouterr().out)["endpoint"] == "http://127.0.0.1:7778"
 
 
-def test_start_address_falls_back_to_the_endpoint_for_an_older_owner_record():
-    endpoint = {"endpoint": "http://127.0.0.1:7778"}
-    assert updater._start_address({**endpoint, "owner": {"pid": 1}}) == ("127.0.0.1", 7778)
-    assert updater._start_address({**endpoint, "owner": {"pid": 1, "host": ""}}) == ("127.0.0.1", 7778)
-    assert updater._start_address({**endpoint, "owner": None}) == ("127.0.0.1", 7778)
-    assert updater._start_address({**endpoint, "owner": {"host": "192.168.1.20"}}) == ("192.168.1.20", 7778)
+SERVE = "/tools/python -m woltspace serve --host {} --port 7778 --isolation host --instance-id abc --no-doctor\n"
+
+
+def older_lodge(calls, command_line):
+    """A running lodge whose owner record has no host, as written before the lodge recorded it."""
+    statuses = iter([
+        {"state": "healthy", "endpoint": "http://127.0.0.1:7778", "owner": {"pid": 41}, "connectors": []},
+        {"state": "stopped"},
+        {"state": "healthy", "connectors": []},
+    ])
+
+    def run(argv):
+        calls.append(argv)
+        if argv[0] == "ps": return completed(argv, 0 if command_line else 1, stdout=command_line)
+        if argv[-2:] == ["status", "--json"]: return completed(argv, stdout=json.dumps(next(statuses)))
+        return completed(argv)
+    return run
+
+
+def test_the_first_restart_of_an_older_lodge_keeps_the_address_it_was_started_on(native, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(updater, "_run", older_lodge(calls, SERVE.format("0.0.0.0")))
+    assert updater.restart(argparse.Namespace(json=True)) == 0
+    assert ["ps", "-ww", "-o", "args=", "-p", "41"] in calls
+    assert ["/tools/woltspace", "start", "--host", "0.0.0.0", "--port", "7778"] in calls
+
+
+@pytest.mark.parametrize("command_line", ["", "/bin/sleep 100\n", "/tools/python -m woltspace serve --port 7778\n", "/tools/python -m woltspace serve --host --port 7778\n"])
+def test_an_older_lodge_is_left_running_when_its_address_cannot_be_told(native, monkeypatch, capsys, command_line):
+    calls = []
+    monkeypatch.setattr(updater, "_run", older_lodge(calls, command_line))
+    assert updater.restart(argparse.Namespace(json=True)) == 1
+    assert not [c for c in calls if c[1:2] in (["stop"], ["start"])]
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert "left running" in error and "woltspace start --host <address> --port 7778" in error
+
+
+def test_start_address_prefers_what_was_recorded_then_the_endpoint_then_the_command_line(monkeypatch):
+    asked = []
+
+    def run(argv):
+        asked.append(argv)
+        return completed(argv, stdout=SERVE.format("127.0.0.1").replace("--host ", "--host="))
+
+    monkeypatch.setattr(updater, "_run", run)
+    loopback = {"endpoint": "http://127.0.0.1:7778"}
+    assert updater._start_address({**loopback, "owner": {"pid": 1, "host": "192.168.1.20"}}) == ("192.168.1.20", 7778)
+    # an endpoint that is not loopback is the address itself: only 0.0.0.0 and :: are rewritten for dialling
+    assert updater._start_address({"endpoint": "http://192.168.1.20:7778", "owner": {"pid": 1}}) == ("192.168.1.20", 7778)
+    assert asked == []
+    assert updater._start_address({**loopback, "owner": {"pid": 1, "host": ""}}) == ("127.0.0.1", 7778)
+    assert asked == [["ps", "-ww", "-o", "args=", "-p", "1"]]
+    for owner in (None, {}, {"pid": 0}, {"pid": "1"}):
+        with pytest.raises(updater.UpdateError):
+            updater._start_address({**loopback, "owner": owner})
+    assert len(asked) == 1
 
 
 def test_restart_endpoint_brackets_ipv6(native, monkeypatch, capsys):
     statuses = iter([
-        {"state": "healthy", "endpoint": "http://[::1]:7778", "owner": {"pid": 1}, "connectors": []},
+        {"state": "healthy", "endpoint": "http://[::1]:7778", "owner": {"pid": 1, "host": "::1"}, "connectors": []},
         {"state": "stopped"},
         {"state": "healthy", "connectors": []},
     ])
