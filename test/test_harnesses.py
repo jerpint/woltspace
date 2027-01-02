@@ -1796,3 +1796,47 @@ def test_antigravity_command_refuses_invalid_and_v1_external_policies():
     ):
         with pytest.raises(ValueError):
             build_command("antigravity", "spawn", execution_policy=bad_policy)
+
+
+class TestSpawnModel:
+    """A launch names no model where the only candidate is a built-in name the harness has not confirmed."""
+
+    def _lodge(self, tmp_path, monkeypatch, config=None):
+        monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(tmp_path))
+        if config is not None:
+            (tmp_path / "woltspace.json").write_text(json.dumps({"harness": {"models": {"codex": config}}}))
+
+    def test_an_unconfirmed_seed_is_not_named(self, tmp_path, monkeypatch):
+        self._lodge(tmp_path, monkeypatch)  # codex's own list was never read
+        assert resolve_model("codex", "raccoon", "") == "gpt-5.5"  # what the pickers show is unchanged
+        assert harnesses.spawn_model("codex", "raccoon", "") is None
+        assert harnesses.spawn_model("codex", "otter", "") is None
+        assert harnesses.spawn_model("codex", "raccoon", "opus") is None  # a pin of another engine falls away
+
+    def test_a_short_list_without_the_seed_does_not_confirm_it(self, tmp_path, monkeypatch):
+        self._lodge(tmp_path, monkeypatch)
+        harnesses._write_model_cache("codex", RANKED[:2])
+        assert harnesses.spawn_model("codex", "raccoon", "") is None
+
+    def test_a_seed_the_harness_lists_is_named(self, tmp_path, monkeypatch):
+        self._lodge(tmp_path, monkeypatch)
+        harnesses._write_model_cache("codex", RANKED[3:])  # too short to rank, but it carries gpt-5.5
+        assert harnesses.spawn_model("codex", "raccoon", "") == "gpt-5.5"
+
+    def test_a_ranked_list_sets_the_model(self, tmp_path, monkeypatch):
+        self._lodge(tmp_path, monkeypatch)
+        harnesses._write_model_cache("codex", RANKED)
+        assert harnesses.spawn_model("codex", "raccoon", "") == "gpt-6-astra"
+
+    def test_what_somebody_chose_is_kept(self, tmp_path, monkeypatch):
+        self._lodge(tmp_path, monkeypatch)
+        assert harnesses.spawn_model("codex", "raccoon", "gpt-5.5") == "gpt-5.5"  # a pin
+        self._lodge(tmp_path, monkeypatch, {"tiers": {"raccoon": "gpt-5.5"}})
+        assert harnesses.spawn_model("codex", "raccoon", "") == "gpt-5.5"  # a saved tier
+        self._lodge(tmp_path, monkeypatch, {"catalog": ["gpt-5.5", "gpt-5.6-terra"]})
+        assert harnesses.spawn_model("codex", "raccoon", "") == "gpt-5.5"  # the lodge's own catalog
+
+    def test_engines_without_their_own_list_are_untouched(self, tmp_path, monkeypatch):
+        self._lodge(tmp_path, monkeypatch)
+        assert harnesses.spawn_model("claude", "raccoon", "") == "opus"
+        assert harnesses.spawn_model("claude", "raccoon", "fable") == "fable"

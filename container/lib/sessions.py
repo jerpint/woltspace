@@ -47,7 +47,7 @@ from harnesses import (
     normalize_harness_name,
     creature_model,
     is_valid_model,
-    resolve_model,
+    spawn_model,
     get_harness,
     get_default_harness,
     configured_default_level,
@@ -2436,9 +2436,9 @@ def start_session(
             raise InvalidEngine(f"unknown model '{requested_model}' for {harness}")
         resolved_model = requested_model
     elif harness == effective_default_harness:
-        resolved_model = resolve_model(harness, creature, pinned_model)
+        resolved_model = spawn_model(harness, creature, pinned_model)
     else:
-        resolved_model = resolve_model(harness, creature, "")
+        resolved_model = spawn_model(harness, creature, "")
 
     if app:
         if workdir is not None:
