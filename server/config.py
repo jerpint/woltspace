@@ -43,11 +43,8 @@ PUBLIC_DIR = WOLTSPACE_DIR / "public"
 # When no wolt exists yet (onboarding), use global .space/ for state
 if WOLT_NAME:
     STATE_DIR = WOLTS_DIR / WOLT_NAME / ".state"
-    SESSION_REGISTRY_DIR = STATE_DIR / "sessions"
 else:
     STATE_DIR = WOLTS_DIR / ".space" / "platform"
-    SESSION_REGISTRY_DIR = STATE_DIR / "sessions"
-SHARES_DIR = STATE_DIR / "shares"
 
 # Global state: wolts/.space/
 SPACE_DIR = WOLTS_DIR / ".space"
