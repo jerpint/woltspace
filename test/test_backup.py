@@ -884,6 +884,145 @@ def test_slim_keeps_every_transcript_even_inside_dropped_dirs(wolts, tmp_path):
     assert "beaverwolt/wolt/apps/demo/node_modules/left-pad" in listed
 
 
+# What an engine needs to resume a chat comes back
+
+AGY_ID = "0f4c2a10-1111-4222-8333-444455556666"
+AGY = "beaverwolt/.gemini/antigravity-cli"
+
+
+def _live_engine_db(path: Path, *statements: tuple):
+    """An engine's database as a running agent leaves it: WAL mode, its rows still in the -wal."""
+    import sqlite3
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA wal_autocheckpoint=0")
+    for sql, *args in statements:
+        conn.execute(sql, args)
+    return conn
+
+
+def _engine_chats(wolts: Path) -> list:
+    """One chat each for Antigravity, Pi and Hermes; the open connections."""
+    opened = [
+        _live_engine_db(wolts / AGY / "conversations" / f"{AGY_ID}.db",
+                        ("CREATE TABLE steps (body TEXT)",), ("INSERT INTO steps VALUES ('hello pond')",)),
+        _live_engine_db(wolts / AGY / "conversation_summaries.db",
+                        ("CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT)",),
+                        ("INSERT INTO conversation_summaries VALUES (?, ?)", AGY_ID,
+                         json.dumps([(wolts / "beaverwolt").as_uri()]))),
+        _live_engine_db(wolts / "beaverwolt/.hermes/state.db",
+                        ("CREATE TABLE sessions (id TEXT, cwd TEXT, started_at REAL)",),
+                        ("INSERT INTO sessions VALUES ('20261010_1', ?, 100.0)", str(wolts / "beaverwolt"))),
+    ]
+    for rel in (f"{AGY}/annotations/{AGY_ID}.pbtxt", "beaverwolt/.pi/agent/sessions/2026-10-10_a.jsonl"):
+        (wolts / rel).parent.mkdir(parents=True, exist_ok=True)
+        (wolts / rel).write_bytes(b"{}\n" * (backup_mod.SLIM_TEXT_MAX // 3 + 1))
+    for rel in (f"{AGY}/antigravity-oauth-token", "beaverwolt/.pi/agent/auth.json",
+                "beaverwolt/.hermes/auth.json", "beaverwolt/.hermes/.env"):
+        (wolts / rel).write_text(SECRET)
+    return opened
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_every_engines_chats_are_found_again_after_a_restore(wolts, tmp_path, monkeypatch, full):
+    import sqlite3
+
+    opened = _engine_chats(wolts)
+    try:
+        result = create_backup(wolts, out_dir=tmp_path / "out", full=full)
+    finally:
+        for conn in opened:
+            conn.close()
+    names = _members(result.archive)
+    assert not [n for n in names if n.endswith(backup_mod.SQLITE_COMPANIONS)]
+    assert not [n for n in names if n.endswith(("antigravity-oauth-token", "auth.json", ".env"))]
+    with tarfile.open(result.archive, "r:gz") as tar:
+        assert not [m.name for m in tar if m.isreg() and SECRET.encode() in tar.extractfile(m).read()]
+
+    back = restore_backup(result.archive, to=tmp_path / "back").wolts_dir
+    monkeypatch.setenv("WOLTSPACE_WOLTS_DIR", str(back))
+    record = {"wolt": "beaverwolt", "dir": str(wolts / "beaverwolt"), "created_at": 100}
+    assert _container_lib("harnesses")._hermes_discover_session_id(record, 0.0) == "20261010_1"
+    from woltspace.session_archive import _antigravity_summary_ids
+    assert _antigravity_summary_ids(wolts, back / "beaverwolt") == {AGY_ID}
+    conn = sqlite3.connect(back / AGY / "conversations" / f"{AGY_ID}.db")
+    try:
+        assert conn.execute("SELECT body FROM steps").fetchall() == [("hello pond",)]
+    finally:
+        conn.close()
+    for rel in (f"{AGY}/annotations/{AGY_ID}.pbtxt", "beaverwolt/.pi/agent/sessions/2026-10-10_a.jsonl"):
+        assert (back / rel).read_bytes() == (wolts / rel).read_bytes()
+
+
+def test_slim_keeps_every_session_file_an_engine_declares():
+    """harnesses.py says where each engine keeps its chats: a new one must be kept here too."""
+    for name, entry in _container_lib("harnesses").HARNESSES.items():
+        for prefix in entry.get("session_files", ()):
+            assert backup_mod.is_transcript(f"pal/{prefix}/x"), (name, prefix)
+
+
+@pytest.mark.parametrize("trouble", ["gone", "damaged", "locked"])
+def test_an_engine_database_that_cannot_be_read_is_a_warning(wolts, tmp_path, monkeypatch, trouble):
+    import sqlite3
+
+    db = wolts / "beaverwolt/.hermes/state.db"
+    db.parent.mkdir(parents=True)
+    db.write_bytes(b"not a database at all" * 100)
+    holder = None
+    if trouble == "locked":
+        db.unlink()
+        holder = sqlite3.connect(db, isolation_level=None)
+        holder.execute("CREATE TABLE sessions (id TEXT)")
+        holder.execute("BEGIN EXCLUSIVE")
+    real = backup_mod._snapshot_sqlite_file
+
+    def snapshot(path, **kw):
+        if trouble == "gone":
+            path.unlink()
+        return real(path, **kw)
+
+    monkeypatch.setattr(backup_mod, "_snapshot_sqlite_file", snapshot)
+    try:
+        result = create_backup(wolts, out_dir=tmp_path / "out")
+    finally:
+        if holder:
+            holder.close()
+    assert [item["path"] for item in result.manifest["unreadable"]] == ["beaverwolt/.hermes/state.db"]
+    assert f"{ARCHIVE_ROOT}/beaverwolt/.hermes/state.db" not in _members(result.archive)
+
+
+def test_an_engine_database_with_an_unknown_table_type_still_goes_in(wolts, tmp_path):
+    """Its module is the engine's: this SQLite can copy the table, not count it."""
+    import sqlite3
+
+    conn = _live_engine_db(wolts / "beaverwolt/.hermes/state.db",
+                           ("CREATE TABLE sessions (id TEXT)",), ("INSERT INTO sessions VALUES ('s1')",))
+    conn.execute("PRAGMA writable_schema=ON")
+    conn.execute("INSERT INTO sqlite_master VALUES ('table', 'vectors', 'vectors', 0, "
+                 "'CREATE VIRTUAL TABLE vectors USING vec0(embedding float[4])')")
+    conn.close()
+    result = create_backup(wolts, out_dir=tmp_path / "out")
+    assert result.manifest["unreadable"] == []
+    back = restore_backup(result.archive, to=tmp_path / "back").wolts_dir / "beaverwolt/.hermes/state.db"
+    conn = sqlite3.connect(back)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="no such module"):
+            conn.execute("SELECT count(*) FROM vectors")
+        assert conn.execute("SELECT id FROM sessions").fetchall() == [("s1",)]
+    finally:
+        conn.close()
+
+
+def test_a_backup_leaves_nothing_beside_an_idle_engine_database(wolts, tmp_path):
+    for conn in _engine_chats(wolts):
+        conn.close()
+    before = sorted(wolts.rglob("*"))
+    create_backup(wolts, out_dir=tmp_path / "out")
+    assert sorted(wolts.rglob("*")) == before
+
+
 # Slim leaves databases out unless a manifest opts them in
 
 
@@ -2172,10 +2311,10 @@ def test_the_databases_stream_from_a_private_file_beside_the_archive(
 
     @contextmanager
     def spy(db, **kw):
-        with real(db, **kw) as (path, meta):
+        with real(db, **kw) as path:
             seen[kw["label"]] = (path.parent.parent, path.stat().st_size,
                                  path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777)
-            yield path, meta
+            yield path
 
     monkeypatch.setattr(backup_mod, "_snapshot_sqlite_file", spy)
     result = create_backup(wolts, out_dir=out)
